@@ -1,18 +1,7 @@
-import { Elysia } from "elysia";
-import { cors } from "@elysiajs/cors";
 import { env } from "@/env";
+import { app } from "@/app";
 import { bootState } from "@/boot-state";
 import { logger, childLogger } from "@/lib/logger";
-import { loggerPlugin } from "@/plugins/plugin-logger";
-import { api } from "@/api";
-import { routeResources } from "@/plugins/route-resources";
-import { routeSettings } from "@/plugins/route-settings";
-import { studioPlugin } from "@/plugins/studio/index";
-import { authPlugin } from "@/plugins/auth/index";
-import { authGuard } from "@/plugins/auth/guard";
-import { readPlugin } from "@/plugins/read/index";
-import { managePlugin } from "@/plugins/manage/index";
-import { routeRoot, spaRoutes } from "@/plugins/route-spa";
 
 const bootLog = childLogger("boot");
 
@@ -186,20 +175,6 @@ await loadModels().catch((err) => {
   process.exit(1);
 });
 
-const app = new Elysia({ serve: { routes: spaRoutes } })
-  .use(loggerPlugin)
-  .use(cors())
-  // Before every area: the table in plugins/auth/guard.ts decides what each path needs
-  .use(authGuard)
-  .use(authPlugin)
-  .use(api)
-  .use(routeSettings)
-  .use(routeResources)
-  .use(studioPlugin)
-  .use(readPlugin)
-  .use(managePlugin)
-  .use(routeRoot);
-
 const listen = env.SOCKET_PATH
   ? { unix: env.SOCKET_PATH }
   : { hostname: env.HOST, port: env.PORT };
@@ -216,5 +191,3 @@ const shutdown = (signal: string) => {
 };
 process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("SIGTERM", () => shutdown("SIGTERM"));
-
-export type App = typeof app;

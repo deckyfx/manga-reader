@@ -2,7 +2,7 @@
  * The app as the tests see it, and small helpers for talking to it as somebody.
  *
  * Requests go through `app.handle()` — no port, no running server — with the same guard and plugins, in the same
- * order, as `src/index.ts`.
+ * order, as `src/app.ts`. What only a listening server does is in served.test.ts.
  */
 import { Elysia } from "elysia";
 import { authGuard } from "@/plugins/auth/guard";

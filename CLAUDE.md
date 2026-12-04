@@ -23,7 +23,7 @@ The ASP.NET Core (C#) server was removed; its last version is tagged `csharp-ser
 ```bash
 cd server
 bun install
-bun run dev              # bun --hot src/index.ts, listens on :3579 (the user runs the server; don't start it yourself)
+bun run dev              # bun --hot src/boot.ts, listens on :3579 (the user runs the server; don't start it yourself)
 bun run typecheck        # bun check (covers src/, client/, scripts/); tsc stays for the types:api emit
 bun run build            # embed migrations → typecheck → ./dist/app + dist/lib/*.so (built from src/boot.ts)
 bun run build --archive  # …and dist/manga-reader-<target>.tar.gz, for handing to CI or to a machine
@@ -66,7 +66,7 @@ questions, and this run uses the answers.
 
 **Boot** (`src/index.ts`): run embedded Drizzle migrations, fail page jobs interrupted by the last shutdown and sweep leftover deleted-page folders, download and load models (`bootState` tracks readiness; `/health` reports it), then listen. `env.ts` is the typed config (port, `DATABASE_URL`, model repos/dirs/enabled flags, `DEEPL_API_KEY`, …).
 
-**HTTP** is Elysia, one plugin per area:
+**HTTP** is Elysia, one plugin per area, put together in `src/app.ts` (which doesn't listen; `src/index.ts` does). A listening server goes through Bun's router and `app.handle()` through Elysia's, and they differ: what only shows over a socket is tested in `test/served.test.ts`.
 - `src/api.ts` + `src/plugins/route-*.ts`: extension and desktop routes (`/health`, `/ocr`, `/translate`, `/analyze`, `/api/translate-page/*` with SSE progress, `/api/settings`). The extension imports these types through Eden Treaty.
 - `src/plugins/studio/`: `/studio/api/*`, covering page detail, block edits, mask layers, re-clean, stage runs, text placement, publish, history and fonts.
 - `src/plugins/read/`: the `/read/api/*` reader skeleton.

@@ -1,0 +1,35 @@
+/**
+ * The whole app, put together but not listening: `src/index.ts` boots the server and then listens with it, and a test
+ * can serve the same thing on a port of its own.
+ */
+import { Elysia } from "elysia";
+import { cors } from "@elysiajs/cors";
+import { api } from "@/api";
+import { authGuard } from "@/plugins/auth/guard";
+import { authPlugin } from "@/plugins/auth/index";
+import { managePlugin } from "@/plugins/manage/index";
+import { loggerPlugin } from "@/plugins/plugin-logger";
+import { plainParams } from "@/plugins/plugin-plain-params";
+import { readPlugin } from "@/plugins/read/index";
+import { routeResources } from "@/plugins/route-resources";
+import { routeSettings } from "@/plugins/route-settings";
+import { routeRoot, spaRoutes } from "@/plugins/route-spa";
+import { studioPlugin } from "@/plugins/studio/index";
+
+export const app = new Elysia({ serve: { routes: spaRoutes } })
+  .use(loggerPlugin)
+  // Before every route that has a parameter in its path
+  .use(plainParams)
+  .use(cors())
+  // Before every area: the table in plugins/auth/guard.ts decides what each path needs
+  .use(authGuard)
+  .use(authPlugin)
+  .use(api)
+  .use(routeSettings)
+  .use(routeResources)
+  .use(studioPlugin)
+  .use(readPlugin)
+  .use(managePlugin)
+  .use(routeRoot);
+
+export type App = typeof app;
