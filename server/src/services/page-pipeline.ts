@@ -71,17 +71,29 @@ export function awaitsReading(b: PageBlock): boolean {
 }
 
 /**
- * Whether this block still has to be translated: never translated, or its source text changed since. Never one whose
- * translation a person wrote — nor one nobody knows about: a block edited before authorship was recorded can have a
- * new source text *and* a hand-written translation of it, which looks exactly like an outdated machine translation.
- * It keeps what it has and goes on saying it needs translating, for whoever opens the page to decide.
- *
- * A translation somebody cleared isn't waiting for anything until its source text changes.
+ * Whether this block has something to translate. `include` is one decision, not three: a block left out of cleaning
+ * must not be translated or lettered either, or the page ends up with English printed over Japanese nobody removed.
+ */
+const translatable = (b: PageBlock): boolean => b.kind === "text" && b.include && Boolean(b.source_text?.trim());
+
+/**
+ * Whether translating the whole page includes this block. Never one whose translation a person wrote — nor one that may
+ * be: a block edited before authorship was recorded can have a new source text *and* a hand-written translation of it,
+ * which looks exactly like an outdated machine translation. It keeps what it has and goes on saying it needs
+ * translating, for whoever opens the page to decide; asked for by id, either is replaced.
+ */
+export function translatesWithPage(b: PageBlock): boolean {
+  if (!translatable(b)) return false;
+  if (!b.translated_text?.trim()) return true;
+  return !b.translation_edited && !(b.translation_edited === undefined && b.needs_translate);
+}
+
+/**
+ * Whether this block still has to be translated: never translated, or its source text changed since. A translation
+ * somebody cleared isn't waiting for anything until its source text changes.
  */
 export function awaitsTranslation(b: PageBlock): boolean {
-  if (b.kind !== "text" || !b.include || !b.source_text?.trim()) return false;
-  if (b.translated_text === null) return true;
-  return b.needs_translate === true && (b.translation_edited === false || !b.translated_text.trim());
+  return translatesWithPage(b) && (b.translated_text === null || b.needs_translate === true);
 }
 
 export interface PageJob {
@@ -347,8 +359,8 @@ export class PagePipeline {
 
   /**
    * Translates text blocks with source text (or only `blockIds`); returns the engine used (e.g. "deepl"), or null
-   * when there was nothing to translate. A translation a person wrote is replaced only when its block is asked for by
-   * id; from then on it is the translator's again.
+   * when there was nothing to translate. A translation a person wrote, or may have, is replaced only when its block is
+   * asked for by id (see `translatesWithPage`); from then on it is the translator's again.
    *
    * A page goes in pieces of whatever the engine takes at once. A remote engine spends its time waiting for the
    * answer rather than translating, so a page's blocks sent one at a time cost one wait each — measured at 2.7s of
@@ -356,9 +368,7 @@ export class PagePipeline {
    * as it was, progress included.
    */
   async translate(job: PageJob, engines: Pick<PipelineEngines, "translate" | "batchSize">, blockIds?: number[]): Promise<string | null> {
-    // `include` is one decision, not three: a block left out of cleaning must not be translated or lettered
-    // either, or the page ends up with English printed over Japanese nobody removed
-    const targets = job.blocks.filter((b) => b.kind === "text" && b.include && b.source_text?.trim() && (blockIds ? blockIds.includes(b.id) : !b.translation_edited));
+    const targets = job.blocks.filter((b) => (blockIds ? translatable(b) && blockIds.includes(b.id) : translatesWithPage(b)));
     this.report({ stage: "translating", message: `Translating ${targets.length} text blocks…`, fraction: 0 });
     let engine: string | null = null;
     const size = Math.max(1, engines.batchSize());

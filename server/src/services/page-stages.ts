@@ -7,7 +7,7 @@
  */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { awaitsReading, awaitsTranslation, type PageBlock, type PageJob, type PagePipeline, type PipelineEngines } from "@/services/page-pipeline";
+import { awaitsReading, awaitsTranslation, translatesWithPage, type PageBlock, type PageJob, type PagePipeline, type PipelineEngines } from "@/services/page-pipeline";
 import { pageDir, PageStore, STAGE_FILES, type StageName } from "@/stores/page-store";
 
 /** Stages that run on a page's existing blocks, in pipeline order, and the stages each run makes stale. */
@@ -67,7 +67,7 @@ export async function runPageStage(
     }
     case "translate": {
       // The same blocks translate() works on, or a run that skipped the excluded ones would look partial
-      wholeStage = covers(job.blocks.filter((b) => b.kind === "text" && b.include && b.source_text?.trim() && !b.translation_edited));
+      wholeStage = covers(job.blocks.filter(translatesWithPage));
       const before = snapshot("translated_text");
       await pipeline.translate(job, engines, idsOf(awaitsTranslation));
       changed = snapshot("translated_text") !== before;

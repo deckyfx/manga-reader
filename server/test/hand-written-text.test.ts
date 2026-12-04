@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { join } from "node:path";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { bootState } from "@/boot-state";
 import { db } from "@/db/index";
 import { pageBlocks, pages } from "@/db/schema";
@@ -107,6 +107,21 @@ describe("running one stage", () => {
     expect(translated.body.blocks.map((b) => b.translated_text)).toEqual(["By hand", "machine 読"]);
     const status = (stage: string) => translated.body.stages.find((s) => s.stage === stage)?.status;
     expect([status("ocr"), status("translate"), status("render")]).toEqual(["fresh", "fresh", "stale"]);
+  });
+
+  test("over the whole page keeps a translation that may be a person's from before that was recorded", async () => {
+    const { pageId } = await chapterPage();
+    // Corrected back then, and perhaps translated by hand after: nobody knows, and the block still asks to be translated
+    await db.update(pageBlocks).set({ translationEdited: null, needsTranslate: true }).where(eq(pageBlocks.pageId, pageId));
+    await db.update(pageBlocks).set({ needsTranslate: false }).where(and(eq(pageBlocks.pageId, pageId), eq(pageBlocks.idx, 2)));
+    const whole = await runStage(pageId, "translate");
+    // Block 2 isn't waiting for anything, so asking for the whole page again means it too
+    expect(whole.body.blocks.map((b) => [b.translated_text, b.needs_translate])).toEqual([["old 1", true], ["machine 元2", false]]);
+
+    // Covering the page means the same blocks
+    await PageStore.markStale(pageId, ["translate"]);
+    expect((await runStage(pageId, "translate", [2])).body.stages.find((s) => s.stage === "translate")?.status).toBe("fresh");
+    expect(first(await runStage(pageId, "translate", [1]))).toEqual(["元1", false, "machine 元1", false]);
   });
 
   test("over every block but the hand-written ones covers the page as well", async () => {
