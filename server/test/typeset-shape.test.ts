@@ -203,17 +203,40 @@ describe("in a bubble", () => {
   ];
   const AREAS = [[90, 110], [140, 160], [150, 400], [240, 240], [320, 180], [420, 400]].flatMap(([w, h]) => [bubble(w, h), rectArea({ x: 0, y: 0, w, h }, false)]);
 
+  /** The smallest bubble can't hold the two longest texts, hyphens and all. */
+  const OVERFLOWS = [TEXTS[0], TEXTS[4]].map((text) => ({ text, area: AREAS[0] }));
+
+  /** Whether a pixel is one text may be on. Off the side of the area isn't, whatever the next row of its mask says. */
+  const isInside = ({ bound, mask }: TextArea, x: number, y: number): boolean =>
+    x >= 0 && y >= 0 && x < bound.w && y < bound.h && mask[y * bound.w + x] === 1;
+
+  test("a pixel past the side of an area isn't one of the next row's", () => {
+    const area = rectArea({ x: 0, y: 0, w: 10, h: 4 }, false);
+    expect([[0, 0], [9, 3], [10, 0], [-1, 1], [0, 4], [0, -1]].map(([x, y]) => isInside(area, x, y))).toEqual([true, true, false, false, false, false]);
+  });
+
+  test("text too long for its bubble at the smallest size keeps every word, spilling over evenly, and says so", () => {
+    for (const { text, area } of OVERFLOWS) {
+      const layout = typesetter.layout(text, area, 60);
+      expect([layout.fits, layout.fontSize]).toEqual([false, 10]);
+      expect(layout.lines.map((line) => line.text).join(" ")).toBe(text.toUpperCase());
+      for (const line of layout.lines) expect(line.x + line.width / 2).toBeCloseTo(area.bound.w / 2, 5);
+    }
+  });
+
   test("every line stays inside the shape, at no less than a little under the largest size that fits", () => {
     for (const text of TEXTS) {
       for (const area of AREAS) {
         const layout = typesetter.layout(text, area, 60);
-        if (!layout.fits) continue;
+        // There is no size these go at; what is done with them then is below
+        if (OVERFLOWS.some((o) => o.text === text && o.area === area)) continue;
+        expect([text, area.bound.w, area.bound.h, layout.fits]).toEqual([text, area.bound.w, area.bound.h, true]);
         expect(layout.fontSize).toBeLessThanOrEqual(layout.largestFit);
         expect(layout.fontSize).toBeGreaterThanOrEqual(Math.floor(layout.largestFit * 0.85));
         for (const line of layout.lines) {
           for (const x of [Math.ceil(line.x), Math.floor(line.x + line.width) - 1]) {
             for (const y of [line.baseline, line.baseline - layout.fontSize * 0.7]) {
-              expect([text, line.text, area.mask[Math.round(y) * area.bound.w + x]]).toEqual([text, line.text, 1]);
+              expect([text, line.text, x, y, isInside(area, x, Math.round(y))]).toEqual([text, line.text, x, y, true]);
             }
           }
         }
@@ -337,9 +360,23 @@ describe("hyphens", () => {
         // A fixed size takes whatever breaks it needs
         let freest = 38;
         while (freest > layout.largestFit && !typesetter.layout(text, area, 38, { font_size: freest }).fits) freest--;
-        expect([text, area.bound.w, layout.fontSize >= Math.floor(freest * 0.75)]).toEqual([text, area.bound.w, true]);
+        expect([text, area.bound.w, layout.fontSize >= Math.ceil(freest * 0.75)]).toEqual([text, area.bound.w, true]);
       }
     }
+  });
+
+  test("nor where the break that would do it is at the end of a line another word begins", () => {
+    // Whole, each is in three lines: 20 of 30, and 17 of 25. Filling the lines never comes to these breaks
+    const box = (w: number, h: number): TextArea => rectArea({ x: 0, y: 0, w, h }, false);
+    for (const [text, area] of [["Your long-forgotten promise", box(263, 101)], ["That short-tempered swordsman again", box(242, 116)]] as const) {
+      const layout = typesetter.layout(text, area, 38);
+      let freest = 38;
+      while (!typesetter.layout(text, area, 38, { font_size: freest }).fits) freest--;
+      expect([text, layout.fontSize >= Math.ceil(freest * 0.75)]).toEqual([text, true]);
+    }
+    // Neither does a block settled by its whole words lose a share for its looks on top: 16 of 24
+    const wide = typesetter.layout("Your long-forgotten promise", box(310, 55), 24);
+    expect(wide.fontSize).toBeGreaterThanOrEqual(18);
   });
 
   test("a word with a hyphen of its own breaks there, but a stutter doesn't", () => {

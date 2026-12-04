@@ -436,6 +436,34 @@ function* hyphenTiers(tokens: readonly Token[]): Generator<Split[][]> {
   yield pairs(splits).filter((pair) => pair.some((split) => split.name));
 }
 
+/** The block with some of its words broken in two. */
+interface Variant {
+  splits: Split[];
+  tokens: Token[];
+  breaker: LineBreaker;
+}
+
+/** The tiers of {@link hyphenTiers} made into blocks as they are asked for, and kept: they are gone through twice. */
+class HyphenTiers {
+  private readonly made: Variant[][] = [];
+  private readonly coming: Iterator<Split[][]>;
+
+  constructor(tokens: readonly Token[], private readonly make: (splits: Split[]) => Variant) {
+    this.coming = hyphenTiers(tokens);
+  }
+
+  *all(): Generator<Variant[]> {
+    for (let i = 0; ; i++) {
+      if (i === this.made.length) {
+        const next = this.coming.next();
+        if (next.done) return;
+        this.made.push(next.value.map(this.make));
+      }
+      yield this.made[i];
+    }
+  }
+}
+
 /** Points already worked out: the same words come back at every size, and each time a block is dragged. */
 const knownPoints = new Map<string, readonly number[]>();
 const KNOWN_POINTS_MOST = 2000;
@@ -527,20 +555,23 @@ export class Typesetter {
     const wholeSize = this.largestFit(ctx, whole, most, least);
     // Only a size above that one is worth looking for: the same one takes no hyphen
     const anywhere = wholeSize === most ? null : this.breakAnywhere(ctx, most, wholeSize === null ? least : wholeSize + 1);
-    const freest = anywhere?.size ?? wholeSize;
-    // With nothing to measure a loss against, any size will do: filling lines doesn't find every break that would fit
-    const floor = freest === null ? least : Math.max(least, smallestInstead(freest, most));
+    const tiers = new HyphenTiers(ctx.tokens, (splits) => {
+      const tokens = this.splitTokens(ctx, splits);
+      return { splits, tokens, breaker: this.breaker(ctx, tokens) };
+    });
+    const filled = anywhere?.size ?? wholeSize;
+    const freest = filled === most ? most : this.largestHyphenated(ctx, tiers, most, filled === null ? least : filled + 1) ?? filled;
+    if (freest === null) return this.breakAnywhere(ctx, most, least, true);
+    const floor = Math.max(least, smallestInstead(freest, most));
     if (wholeSize !== null && wholeSize >= floor) return this.bestShape(ctx, whole, ctx.tokens, wholeSize, floor, wholeSize);
 
-    for (const tier of hyphenTiers(ctx.tokens)) {
+    for (const tier of tiers.all()) {
       let largest = 0;
-      const fitting: { splits: Split[]; tokens: Token[]; breaker: LineBreaker; size: number }[] = [];
-      for (const splits of tier) {
-        const tokens = this.splitTokens(ctx, splits);
-        const breaker = this.breaker(ctx, tokens);
-        const size = this.largestFit(ctx, breaker, most, Math.max(floor, Math.ceil(largest * SHAPE_SIZE_RANGE)));
+      const fitting: (Variant & { size: number })[] = [];
+      for (const variant of tier) {
+        const size = this.largestFit(ctx, variant.breaker, most, Math.max(floor, Math.ceil(largest * SHAPE_SIZE_RANGE)));
         if (size === null) continue;
-        fitting.push({ splits, tokens, breaker, size });
+        fitting.push({ ...variant, size });
         largest = Math.max(largest, size);
       }
       // Too many to weigh them all: the largest are the likeliest
@@ -554,7 +585,39 @@ export class Typesetter {
       }
       if (best) return best;
     }
-    return anywhere ?? this.breakAnywhere(ctx, most, least, true);
+    return anywhere;
+  }
+
+  /**
+   * The largest size one of the tiers fits at, from `least` up; null when none does. Asked from where filling the lines
+   * stops: that breaks a word only where it is too wide for a line of its own, never to use the end of one, so the size
+   * it comes to can be well under what the block could have.
+   */
+  private largestHyphenated(ctx: LayoutContext, tiers: HyphenTiers, most: number, least: number): number | null {
+    // Every break there is, to take or leave, and no width for the hyphens: no tier does better, and it is one search
+    // against some hundreds
+    const highest = this.largestFit(ctx, this.breaker(ctx, this.loosened(ctx)), most, least);
+    if (highest === null) return null;
+    let largest: number | null = null;
+    for (const tier of tiers.all()) {
+      for (const { breaker } of tier) {
+        largest = this.largestFit(ctx, breaker, highest, largest === null ? least : largest + 1) ?? largest;
+        if (largest === highest) return largest;
+      }
+    }
+    return largest;
+  }
+
+  /** The block's pieces cut wherever a word may be broken, each part free to stay on the line of the one before. */
+  private loosened(ctx: LayoutContext): Token[] {
+    return ctx.tokens.flatMap((token) => {
+      const cuts = [0, ...wordBreaks(token.text).map(({ at }) => at), token.text.length];
+      return cuts.slice(1).map((end, i): Token => {
+        const forms = token.forms.slice(cuts[i], end);
+        const width = ctx.face.advance(forms, MEASURE_SIZE);
+        return { ...token, text: token.text.slice(cuts[i], end), forms, width, ...(i > 0 ? { startsLine: false, glue: true } : {}) };
+      });
+    });
   }
 
   /** The block's pieces with some of them broken in two. */
