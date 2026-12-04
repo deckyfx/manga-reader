@@ -131,10 +131,8 @@ async function loadModels(): Promise<void> {
   const loadErrors: string[] = [];
 
   if (env.OCR_MODEL_ENABLED) {
-    const load = env.OCR_ENGINE === "baberu"
-      ? (await import("@/services/baberu-ocr-service")).loadBaberuOcrModel
-      : (await import("@/services/ocr-service")).loadOcrModel;
-    await load().catch((err: Error) => { loadErrors.push(`OCR (${env.OCR_ENGINE}): ${err.message}`); });
+    const { loadOcrEngine } = await import("@/services/ocr-engine");
+    await loadOcrEngine().catch((err: Error) => { loadErrors.push(`OCR (${env.OCR_ENGINE}): ${err.message}`); });
   }
   {
     // The handler is registered either way: DeepL and Sugoi don't need the local model

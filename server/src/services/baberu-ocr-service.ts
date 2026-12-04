@@ -1,14 +1,8 @@
 import * as ort from "onnxruntime-node";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { env } from "@/env";
-import { bootState } from "@/boot-state";
-import { inferenceHandlers } from "@/queue/inference-queue";
-import { childLogger } from "@/lib/logger";
 import { pillowResize } from "@/lib/pillow-resize";
-import type { OcrInput, OcrOutput } from "@/services/ocr-service";
 
-const log = childLogger("ocr");
 const DEBUG_DIR = "./data/debug/ocr";
 
 // int4 vision: the published fp16 graph takes ~100 s per crop on onnxruntime-node CPU (no fast
@@ -152,19 +146,4 @@ export class BaberuOcr {
 
     return tokens.filter((id) => id >= SPECIAL_IDS).map((id) => this.charset[id - SPECIAL_IDS] ?? "").join("");
   }
-}
-
-/** Load Baberu OCR and register it as the `ocr` inference handler. */
-export async function loadBaberuOcrModel(dir: string = env.OCR_MODELS_DIR): Promise<void> {
-  const model = await BaberuOcr.load(dir);
-  inferenceHandlers.ocr = async (input: unknown, signal: AbortSignal): Promise<OcrOutput> => {
-    const { imageBuffer } = input as OcrInput;
-    const start = Date.now();
-    const tag = env.OCR_DEBUG ? start.toString(36) : undefined;
-    const text = await model.recognize(imageBuffer, signal, tag);
-    if (tag) log.debug({ tag, text }, `OCR debug — "${text}"`);
-    return { text, processingTimeMs: Date.now() - start };
-  };
-  bootState.ocrReady = true;
-  log.info("Baberu OCR model loaded.");
 }

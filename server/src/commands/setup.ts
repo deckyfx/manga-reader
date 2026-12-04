@@ -9,6 +9,7 @@ import * as p from "@clack/prompts";
 import { existsSync } from "node:fs";
 import { chmod } from "node:fs/promises";
 import { join } from "node:path";
+import { DEFAULT_OCR_ENGINE } from "@/lib/model-pins";
 
 /** What the questions produce: settings for the file, and for the process about to use them. */
 export type Settings = Record<string, string>;
@@ -37,7 +38,7 @@ export function renderEnv(settings: Settings): string {
     `DATA_DIR=${settings.DATA_DIR ?? "./data"}`,
     "",
     "# Which reader turns pictures into Japanese.",
-    `OCR_ENGINE=${settings.OCR_ENGINE ?? "baberu"}`,
+    `OCR_ENGINE=${settings.OCR_ENGINE ?? DEFAULT_OCR_ENGINE}`,
     "",
     "# Which translator turns it into English: auto | local | deepl | sugoi.",
     `PREFERRED_TRANSLATION_ENGINE=${settings.PREFERRED_TRANSLATION_ENGINE ?? "auto"}`,
@@ -105,9 +106,10 @@ export async function runSetup(dir = process.cwd(), thenStarting = true): Promis
 
   settings.OCR_ENGINE = keep(await p.select({
     message: "Which OCR reader?",
-    initialValue: "baberu",
+    initialValue: DEFAULT_OCR_ENGINE,
     options: [
-      { value: "baberu", label: "Baberu", hint: "the default; faster, and better on stylised lettering" },
+      { value: "hayai", label: "Hayai", hint: "the default; gets the most kanji right, and is faster than Baberu" },
+      { value: "baberu", label: "Baberu", hint: "a smaller download, and less memory" },
       { value: "manga-ocr", label: "Manga-OCR", hint: "the older, widely used model" },
     ],
   }));
