@@ -108,6 +108,7 @@ export async function runSetup(dir = process.cwd(), thenStarting = true): Promis
     initialValue: "baberu",
     options: [
       { value: "baberu", label: "Baberu", hint: "the default; faster, and better on stylised lettering" },
+      { value: "hayai", label: "Hayai", hint: "newer; gets more kanji right and is a little faster, for a larger download" },
       { value: "manga-ocr", label: "Manga-OCR", hint: "the older, widely used model" },
     ],
   }));

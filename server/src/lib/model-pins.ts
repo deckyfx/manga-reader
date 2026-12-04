@@ -26,11 +26,32 @@ export const PINNED_MODELS: Readonly<Record<string, PinnedModel>> = {
       "d9cc13153e9a1cd8fdfa3b7b1cc329da2020aeae", // v1.0
     ],
   },
+  // The int4/int8 conversion that says what it was made from and how, with the licence (Apache-2.0) beside the files.
+  // The author's own ONNX repo (JustANormalTinkerer/hayai-ocr-v2.7-supernova-onnx) has neither, though it holds a
+  // slightly newer fine-tune under the same file names: OCR_MODEL_REPO can name it.
+  "artsaraiva/hayai-ocr-v2.7-onnx": { revision: "faa0433c8d5150f1745ea1e3b711ecc674498fdc", supersedes: [] },
   "mayocream/manga-ocr-onnx": { revision: "24b12778d85800835e2ca409236de281b8ab7b9f", supersedes: [] },
   "Xenova/opus-mt-ja-en": { revision: "1a906cfaaf7c8f4193f67f5885c082aa6dbd9d16", supersedes: [] },
   "ogkalu/lama-manga-onnx-dynamic": { revision: "ee4ed4a8447b6730fc41d34f90876b6c48af925a", supersedes: [] },
   "ogkalu/comic-text-and-bubble-detector": { revision: "16e8a622f91fabc6b5b65c96d32d1183f8843546", supersedes: [] },
 };
+
+/** The readers there are, and what each is made of unless the settings say otherwise. */
+export const OCR_ENGINES = {
+  baberu: {
+    repo: "genshiai-daichi/baberu-ocr",
+    folder: "baberu",
+    files: ["onnx/vision_int4.onnx", "onnx/decoder_prefill_int8.onnx", "onnx/decoder_step_int8.onnx", "tokenizer/vocab.json"],
+  },
+  hayai: {
+    repo: "artsaraiva/hayai-ocr-v2.7-onnx",
+    folder: "hayai",
+    files: ["hayai_prefill_int4.onnx", "hayai_decode_int8.onnx", "pos_embedding.npy", "tokenizer.json"],
+  },
+  "manga-ocr": { repo: "mayocream/manga-ocr-onnx", folder: "ocr", files: ["encoder_model.onnx", "decoder_model.onnx", "vocab.txt"] },
+} as const;
+
+export type OcrEngineName = keyof typeof OCR_ENGINES;
 
 /** The text detector comes from a GitHub release rather than Hugging Face; its contents are its version. */
 export const TEXT_SEG_RELEASE = {

@@ -78,6 +78,19 @@ The server binds to `127.0.0.1` by default. Set `HOST=0.0.0.0` to reach it from 
 
 `data/secret.key` appears on first start and encrypts the authenticator secrets. Back it up with the database: without it, enrolled authenticator apps stop working and have to be set up again.
 
+### Choosing a reader
+
+`OCR_ENGINE` in `server/.env` decides what turns a crop into text. Each downloads its own model on the next start.
+If your `.env` also sets `OCR_MODEL_REPO`, `OCR_MODEL_FILES` or `OCR_MODELS_DIR`, they have to follow the engine, or go.
+
+| `OCR_ENGINE` | Languages | Download | Notes |
+|---|---|---|---|
+| `baberu` (default) | Japanese, Chinese, English | 122 MB | [Baberu OCR](https://huggingface.co/genshiai-daichi/baberu-ocr) v1.2, 115M parameters. Writes full-width punctuation (`！？．．．`). |
+| `hayai` | Japanese, Chinese, Korean, English | 199 MB | [Hayai OCR](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova) v2.7, 158M parameters, in [this conversion](https://huggingface.co/artsaraiva/hayai-ocr-v2.7-onnx). Scores higher on the published Japanese benchmarks and reads a crop in about 70% of Baberu's time on a processor, for some 130 MB more memory. Sometimes writes a small kana large (`ねえ` for `ねぇ`), and writes half-width punctuation (`!?...`). |
+| `manga-ocr` | Japanese | 461 MB | [Manga-OCR](https://huggingface.co/mayocream/manga-ocr-onnx), the older, widely used model. |
+
+`bun run ocr:compare <folder of crops>` reads the same pictures with each engine you have and times them.
+
 ### Which version of a model
 
 The default models are pinned to the version this server was checked with, so two installs read a page the same way.
@@ -174,7 +187,7 @@ and sharp keep their libraries on that platform alone.
 
 ## Server Features
 
-- ONNX OCR (Manga-OCR or Baberu) and Japanese→English translation: the built-in Opus-MT, DeepL, or a self-hosted Sugoi
+- ONNX OCR (Baberu, Hayai or Manga-OCR) and Japanese→English translation: the built-in Opus-MT, DeepL, or a self-hosted Sugoi
 - Jitendex dictionary lookups with Kuromoji tokenization (`/analyze`)
 - Page pipeline: comic text detection, block OCR and translation, LaMa inpainting to clean lettering, bubble-aware typesetting
 - Studio for correcting and re-lettering pages, with per-stage state, partial re-runs, publish history and rollback

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bootState } from "@/boot-state";
 import { env } from "@/env";
-import { PINNED_MODELS } from "@/lib/model-pins";
+import { OCR_ENGINES, PINNED_MODELS } from "@/lib/model-pins";
 import { installModel } from "@/services/model-installer";
 import { configuredModels, modelState, readRecord, writeRecord, type ModelSource } from "@/services/model-record";
 
@@ -316,7 +316,7 @@ describe("what the settings ask for", () => {
   };
 
   test("every default model is pinned to a commit, and is the server's to update", () => {
-    for (const engine of ["baberu", "manga-ocr"]) {
+    for (const engine of Object.keys(OCR_ENGINES)) {
       Bun.env.OCR_ENGINE = engine;
       for (const { source: model } of configuredModels()) {
         expect(model.revision).toMatch(model.direct ? /^[0-9a-f]{64}$/ : /^[0-9a-f]{40}$/);
