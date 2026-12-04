@@ -21,6 +21,11 @@ export class BootState {
     this.downloadProgress.set(label, pct);
   }
 
+  /** Forgets a download that failed, so it isn't reported as still going. */
+  clearDownloadProgress(label: string): void {
+    this.downloadProgress.delete(label);
+  }
+
   /** Snapshot of in-progress downloads (only those not yet at 100%). */
   get activeDownloads(): Record<string, number> {
     const result: Record<string, number> = {};

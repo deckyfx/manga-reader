@@ -90,18 +90,13 @@ async function loadModels(): Promise<void> {
   bootState.bubbleEnabled = env.BUBBLE_MODEL_ENABLED;
   bootState.textSegEnabled = env.TEXT_SEG_MODEL_ENABLED;
 
-  const { downloadHfModel, downloadFile, printDownloadPlan } = await import("@/services/model-downloader");
+  const { downloadFile } = await import("@/services/model-downloader");
+  const { installModel, printDownloadPlan } = await import("@/services/model-installer");
+  const { configuredModels } = await import("@/services/model-record");
   const { KUROMOJI_DICT_FILES } = await import("@/services/analyze-service");
 
-  const entries = [
-    env.OCR_MODEL_ENABLED && { repo: env.OCR_MODEL_REPO, dir: env.OCR_MODELS_DIR, files: env.OCR_MODEL_FILES, label: "OCR" },
-    env.TRANSLATE_MODEL_ENABLED && { repo: env.TRANSLATE_MODEL_REPO, dir: env.TRANSLATE_MODELS_DIR, files: env.TRANSLATE_MODEL_FILES, label: "Translate" },
-    env.INPAINT_MODEL_ENABLED && { repo: env.INPAINT_MODEL_REPO, dir: env.INPAINT_MODELS_DIR, files: env.INPAINT_MODEL_FILES, label: "Inpaint" },
-    env.BUBBLE_MODEL_ENABLED && { repo: env.BUBBLE_MODEL_REPO, dir: env.BUBBLE_MODELS_DIR, files: env.BUBBLE_MODEL_FILES, label: "Bubble" },
-    env.TEXT_SEG_MODEL_ENABLED && { repo: "", dir: env.TEXT_SEG_MODELS_DIR, files: env.TEXT_SEG_MODEL_FILES, label: "TextSeg" },
-  ].filter(Boolean) as { repo: string; dir: string; files: string[]; label: string }[];
-
-  printDownloadPlan(entries);
+  const models = configuredModels().filter((model) => model.enabled).map((model) => model.source);
+  printDownloadPlan(models);
 
   if (env.DICT_MODEL_ENABLED) {
     const { join } = await import("node:path");
@@ -114,29 +109,9 @@ async function loadModels(): Promise<void> {
     }
   }
 
-  if (env.OCR_MODEL_ENABLED) {
-    await downloadHfModel({ repo: env.OCR_MODEL_REPO, dir: env.OCR_MODELS_DIR, files: env.OCR_MODEL_FILES, label: "OCR" })
-      .catch((err: Error) => bootLog.error({ err }, "OCR download failed"));
-  }
-  if (env.TRANSLATE_MODEL_ENABLED) {
-    await downloadHfModel({ repo: env.TRANSLATE_MODEL_REPO, dir: env.TRANSLATE_MODELS_DIR, files: env.TRANSLATE_MODEL_FILES, label: "Translate" })
-      .catch((err: Error) => bootLog.error({ err }, "Translate download failed"));
-  }
-  if (env.INPAINT_MODEL_ENABLED) {
-    await downloadHfModel({ repo: env.INPAINT_MODEL_REPO, dir: env.INPAINT_MODELS_DIR, files: env.INPAINT_MODEL_FILES, label: "Inpaint" })
-      .catch((err: Error) => bootLog.error({ err }, "Inpaint download failed"));
-  }
-  if (env.BUBBLE_MODEL_ENABLED) {
-    await downloadHfModel({ repo: env.BUBBLE_MODEL_REPO, dir: env.BUBBLE_MODELS_DIR, files: env.BUBBLE_MODEL_FILES, label: "Bubble" })
-      .catch((err: Error) => bootLog.error({ err }, "Bubble download failed"));
-  }
-  if (env.TEXT_SEG_MODEL_ENABLED) {
-    const textSegUrl = Bun.env.TEXT_SEG_MODEL_URL
-      ?? "https://github.com/zyddnys/manga-image-translator/releases/download/beta-0.3/comictextdetector.pt.onnx";
-    const { join, basename } = await import("node:path");
-    const dest = join(env.TEXT_SEG_MODELS_DIR, basename(env.TEXT_SEG_MODEL_FILES[0]));
-    await downloadFile(textSegUrl, dest, `TextSeg/${basename(env.TEXT_SEG_MODEL_FILES[0])}`)
-      .catch((err: Error) => bootLog.error({ err }, "TextSeg download failed"));
+  // One at a time, and one failing is no reason not to have the others
+  for (const model of models) {
+    await installModel(model).catch((err: Error) => bootLog.error({ err }, `${model.label} download failed`));
   }
 
   if (env.DICT_MODEL_ENABLED) {
