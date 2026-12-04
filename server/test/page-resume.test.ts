@@ -526,6 +526,19 @@ describe("pages waiting for a forced run", () => {
     expect([batchRun(key)!.error, awaitsStartOver(id)]).toEqual(["no list", false]);
   });
 
+  test("are let go when the run breaks before their turn", async () => {
+    const waiting = (await PageStore.findById(await finishedPage()))!;
+    // Nothing in a run is known to throw between two pages; this page does, once the one behind it has been claimed
+    const breaks = { ...waiting, get id(): string {
+      if (awaitsStartOver(waiting.id)) throw new Error("broken");
+      return "breaks";
+    } };
+    const key = `breaks:${crypto.randomUUID()}`;
+    await startBatchRun(key, async () => [breaks, waiting], { cleanSfx: false, publish: false, force: true });
+    while (batchRun(key)!.running) await Bun.sleep(5);
+    expect([batchRun(key)!.error, detections, awaitsStartOver(waiting.id)]).toEqual(["broken", 0, false]);
+  });
+
   test("an edit let in while the run was still listing its pages is kept", async () => {
     const id = await finishedPage();
     const listed = Promise.withResolvers<void>();
