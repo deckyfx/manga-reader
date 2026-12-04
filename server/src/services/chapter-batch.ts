@@ -33,6 +33,7 @@ export async function startChapterRun(chapterId: number, options: { force: boole
   const state = await startBatchRun(keyFor(chapterId), () => pagesToRun(chapterId, options.force), {
     cleanSfx: options.cleanSfx,
     publish: true,
+    force: options.force,
   });
   return state ? { ...state, chapterId } : null;
 };

@@ -234,6 +234,12 @@ export const pages = sqliteTable("pages", {
   cleanSfx: integer("clean_sfx", { mode: "boolean" }).notNull().default(false),
   /** Threshold overrides for this page (shared/page-tuning.ts) as JSON; null means every default. */
   tuningJson: text("tuning_json"),
+  /**
+   * Somebody has worked on this page in the Studio since it was last run from its original: edited a block, drew,
+   * moved or removed a region, painted the mask. Starting over would undo that, so it is what a person is warned about
+   * first. Pages worked on before this was recorded read false — see services/hand-edits.ts, which looks further.
+   */
+  handEdited: integer("hand_edited", { mode: "boolean" }).notNull().default(false),
   /** Bumped on every publish so open extension tabs reload the result. */
   revision: integer("revision").notNull().default(0),
   /**
@@ -348,6 +354,16 @@ export const pageBlocks = sqliteTable("page_blocks", {
    */
   needsTranslate: integer("needs_translate", { mode: "boolean" }).notNull().default(false),
   needsRender: integer("needs_render", { mode: "boolean" }).notNull().default(false),
+  /** The region moved or changed shape since its text was read. */
+  needsOcr: integer("needs_ocr", { mode: "boolean" }).notNull().default(false),
+  /** A person wrote the source text: reading the whole page again leaves it alone. */
+  sourceEdited: integer("source_edited", { mode: "boolean" }).notNull().default(false),
+  /**
+   * A person wrote the translation: translating the whole page again leaves it alone. Null means nobody knows — it was
+   * written before this was recorded — and is told apart from false because such a block may hold a hand-written
+   * translation that is still waiting to be burned (see `awaitsTranslation` in services/page-pipeline.ts).
+   */
+  translationEdited: integer("translation_edited", { mode: "boolean" }),
   updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
 }, (table) => ({
   pageBlockIdx: uniqueIndex("page_blocks_page_idx_idx").on(table.pageId, table.idx),

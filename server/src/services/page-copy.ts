@@ -52,6 +52,8 @@ async function fillCopy(source: Page, copy: Page, chapterId: number | null): Pro
     cleanSfx: source.cleanSfx,
     // A copy is cleaned the way its source was tuned to be
     tuningJson: source.tuningJson,
+    // The blocks come with their edits, and so does the warning about losing them
+    handEdited: source.handEdited,
   });
 
   await copyPageImages(source.id, copy.id);

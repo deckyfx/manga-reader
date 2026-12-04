@@ -335,6 +335,7 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
         return startBatchRun(runKey(params.id), () => pagesToRun(params.id, body?.force ?? false), {
           cleanSfx: body?.clean_sfx ?? false,
           publish: false,
+          force: body?.force ?? false,
           // An import uploads a page at a time while this run is translating: keep picking up new ones as they land
           follow: true,
         });

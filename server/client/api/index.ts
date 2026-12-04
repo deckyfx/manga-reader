@@ -266,7 +266,7 @@ export const importWorkspacePageUrls = (id: number, urls: string[], startIndex: 
 export const uploadWorkspacePages = (id: number, files: File[], startIndex: number, sources?: string[]) =>
   unwrap(api.studio.api.workspaces({ id }).pages.post({ files, start_index: startIndex, ...(sources ? { sources } : {}) }));
 
-/** Translates the pages that need it; 409 when a run is already going. */
+/** Translates the pages that need it, each carrying on from where it is (`force` starts them over); 409 when a run is already going. */
 export const startWorkspaceRun = (id: number, body: { force?: boolean; clean_sfx?: boolean } = {}) =>
   unwrap(api.studio.api.workspaces({ id }).run.post(body));
 
@@ -342,6 +342,9 @@ export interface BlockContent {
   include?: boolean;
   source_text?: string | null;
   translated_text?: string | null;
+  /** Whether a person wrote those texts; the server takes it to be so when left out. */
+  source_edited?: boolean;
+  translation_edited?: boolean;
   style?: TextStyle | null;
 }
 
@@ -490,9 +493,15 @@ export const reorderChapterPages = (id: number, ids: string[]) => unwrap(api.man
 
 export const chapterExportUrl = (id: number) => `/manage/api/chapters/${id}/export`;
 
-/** Translates a chapter's pages: skips finished ones unless `force`. */
+/**
+ * Translates a chapter's unfinished pages, each carrying on from where it is. `force` runs every page again from its
+ * original, losing edits made by hand: ask first, with `getChapterHandEdits`.
+ */
 export const startChapterRun = (id: number, body?: { force?: boolean; clean_sfx?: boolean }) =>
   unwrap(api.manage.api.chapters({ id }).run.post(body ?? {}));
+
+/** How many pages a forced run would start over, and the ids of those holding edits made by hand. */
+export const getChapterHandEdits = (id: number) => unwrap(api.manage.api.chapters({ id })["hand-edits"].get());
 
 export const getChapterRun = (id: number) => unwrap(api.manage.api.chapters({ id }).run.get());
 

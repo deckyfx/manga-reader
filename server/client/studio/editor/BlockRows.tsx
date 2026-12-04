@@ -4,7 +4,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Languages, Loader2, ScanText, Trash2, TriangleAlert } from "lucide-react";
+import { Languages, Loader2, PencilLine, ScanText, Trash2, TriangleAlert } from "lucide-react";
 import { runStage, updateBlock, type TextStyle, type StudioBlock, type StudioPageDetail } from "../../api";
 import { Toggle } from "../../components/Toggle";
 import { StyleEditor, IconButton } from "./StyleEditor";
@@ -62,6 +62,7 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
       <div className="flex items-center gap-2 text-xs">
         <span className="font-semibold text-sky-400">#{block.id}</span>
         <BlockNeeds block={block} />
+        <ByHand block={block} />
         {block.render && !block.render.fits && (
           <span className="flex items-center gap-1 text-amber-400" title="The text did not fit its area">
             <TriangleAlert size={12} /> overflow
@@ -153,6 +154,17 @@ export function BlockNeeds({ block }: { block: StudioBlock }) {
     return <span className="rounded-full bg-amber-900/50 px-1.5 text-[10px] text-amber-300" title="Changed since the page was last burned">re-burn</span>;
   }
   return null;
+}
+
+/** Marks a text block holding text a person wrote, which reading or translating the whole page leaves alone. */
+function ByHand({ block }: { block: StudioBlock }) {
+  if (!block.source_edited && !block.translation_edited) return null;
+  const label = block.source_edited && block.translation_edited ? "by hand" : block.source_edited ? "source by hand" : "translation by hand";
+  return (
+    <span className="flex items-center gap-1 text-gray-500" title="Kept until this block is run again, or the page starts over">
+      <PencilLine size={12} aria-hidden /> {label}
+    </span>
+  );
 }
 
 /** One sound-effect region: selectable, with its include-in-cleaning toggle and optional new lettering. */

@@ -211,6 +211,8 @@ export function PageCanvas({
         include: block.include,
         source_text: block.source_text,
         translated_text: block.translated_text,
+        source_edited: block.source_edited,
+        translation_edited: block.translation_edited,
         // Its lettering style (font, colours, rotation, offset, text box) comes back too, including a canvas change
         // that hasn't reached `blocks` yet
         style: currentStyle(id),

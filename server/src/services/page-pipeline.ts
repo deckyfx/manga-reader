@@ -58,6 +58,47 @@ export interface PageBlock extends Box {
   needs_translate?: boolean;
   /** Changed since the last render (text, style, shape, cleaning): set by edits, cleared by `render`. */
   needs_render?: boolean;
+  /** Moved or reshaped since its text was read: set by edits, cleared by `ocr`. */
+  needs_ocr?: boolean;
+  /** A person wrote `source_text`: an `ocr` of the whole page leaves it alone. */
+  source_edited?: boolean;
+  /** A person wrote `translated_text`: a `translate` of the whole page leaves it alone. Undefined: not known. */
+  translation_edited?: boolean;
+}
+
+/**
+ * Whether this block's text still has to be read: never read, or its region moved since. Never one a person wrote — nor
+ * one that may be: a region moved before that was recorded has no `needs_ocr`, so it keeps the text it has until its
+ * block is read by id.
+ */
+export function awaitsReading(b: PageBlock): boolean {
+  return b.kind === "text" && !b.source_edited && (b.source_text === null || b.needs_ocr === true);
+}
+
+/**
+ * Whether this block has something to translate. `include` is one decision, not three: a block left out of cleaning
+ * must not be translated or lettered either, or the page ends up with English printed over Japanese nobody removed.
+ */
+const translatable = (b: PageBlock): boolean => b.kind === "text" && b.include && Boolean(b.source_text?.trim());
+
+/**
+ * Whether translating the whole page includes this block. Never one whose translation a person wrote — nor one that may
+ * be: a block edited before authorship was recorded can have a new source text *and* a hand-written translation of it,
+ * which looks exactly like an outdated machine translation. It keeps what it has and goes on saying it needs
+ * translating, for whoever opens the page to decide; asked for by id, either is replaced.
+ */
+export function translatesWithPage(b: PageBlock): boolean {
+  if (!translatable(b)) return false;
+  if (!b.translated_text?.trim()) return true;
+  return !b.translation_edited && !(b.translation_edited === undefined && b.needs_translate);
+}
+
+/**
+ * Whether this block still has to be translated: never translated, or its source text changed since. A translation
+ * somebody cleared isn't waiting for anything until its source text changes.
+ */
+export function awaitsTranslation(b: PageBlock): boolean {
+  return translatesWithPage(b) && (b.translated_text === null || b.needs_translate === true);
 }
 
 export interface PageJob {
@@ -278,10 +319,13 @@ export class PagePipeline {
       .toFile(this.path("overlay.png"));
   }
 
-  /** Crops each text block (or only `blockIds`) from original.png and reads its source text. */
+  /**
+   * Crops each text block (or only `blockIds`) from original.png and reads its source text. Text a person wrote is
+   * read over only when its block is asked for by id; from then on it is the reader's again.
+   */
   async ocr(job: PageJob, readText: PipelineEngines["ocr"], blockIds?: number[]): Promise<void> {
     mkdirSync(this.path("crops"), { recursive: true });
-    const targets = job.blocks.filter((b) => b.kind === "text" && (!blockIds || blockIds.includes(b.id)));
+    const targets = job.blocks.filter((b) => b.kind === "text" && (blockIds ? blockIds.includes(b.id) : !b.source_edited));
     this.report({ stage: "ocr", message: `Reading ${targets.length} text blocks…`, fraction: 0 });
     for (const [i, b] of targets.entries()) {
       this.report({ stage: "ocr", message: `Reading text ${i + 1}/${targets.length}`, fraction: i / targets.length, detail: true });
@@ -294,6 +338,8 @@ export class PagePipeline {
       if (changed) {
         b.needs_translate = true;
         b.needs_render = true;
+        // Outdated by this reading, so a translation of unknown origin counts as the machine's from here on
+        b.translation_edited ??= false;
         // A new reading that says nothing at all — no text, or only punctuation, which reads the same in either
         // language — takes the block out of cleaning: painting over artwork to remove nothing costs the artwork.
         // It stays on the page, dashed, for anyone who thinks the reader was wrong.
@@ -311,6 +357,8 @@ export class PagePipeline {
         }
       }
       b.source_text = read;
+      b.source_edited = false;
+      b.needs_ocr = false;
     }
     await this.writeJob(job);
     this.report({ stage: "ocr", message: `Read ${targets.length} text blocks`, fraction: 1 });
@@ -318,7 +366,8 @@ export class PagePipeline {
 
   /**
    * Translates text blocks with source text (or only `blockIds`); returns the engine used (e.g. "deepl"), or null
-   * when there was nothing to translate.
+   * when there was nothing to translate. A translation a person wrote, or may have, is replaced only when its block is
+   * asked for by id (see `translatesWithPage`); from then on it is the translator's again.
    *
    * A page goes in pieces of whatever the engine takes at once. A remote engine spends its time waiting for the
    * answer rather than translating, so a page's blocks sent one at a time cost one wait each — measured at 2.7s of
@@ -326,9 +375,7 @@ export class PagePipeline {
    * as it was, progress included.
    */
   async translate(job: PageJob, engines: Pick<PipelineEngines, "translate" | "batchSize">, blockIds?: number[]): Promise<string | null> {
-    // `include` is one decision, not three: a block left out of cleaning must not be translated or lettered
-    // either, or the page ends up with English printed over Japanese nobody removed
-    const targets = job.blocks.filter((b) => b.kind === "text" && b.include && b.source_text?.trim() && (!blockIds || blockIds.includes(b.id)));
+    const targets = job.blocks.filter((b) => (blockIds ? translatable(b) && blockIds.includes(b.id) : translatesWithPage(b)));
     this.report({ stage: "translating", message: `Translating ${targets.length} text blocks…`, fraction: 0 });
     let engine: string | null = null;
     // The whole page whatever is being translated: one bubble done again needs its neighbours as much as the first time
@@ -351,6 +398,7 @@ export class PagePipeline {
         if (translated !== b.translated_text) b.needs_render = true;
         b.translated_text = translated;
         b.needs_translate = false;
+        b.translation_edited = false;
       }
       engine = out.engine;
     }

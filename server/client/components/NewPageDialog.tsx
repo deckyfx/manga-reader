@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { ImageUp, Link2, Loader2, X } from "lucide-react";
 import { createPage } from "../api";
 import { usePageJobEvents } from "../hooks/usePageJobEvents";
+import { useConfirm } from "./ConfirmDialog";
 import { JobProgress } from "./JobProgress";
 import { Toggle } from "./Toggle";
 
@@ -27,6 +28,7 @@ export function NewPageDialog({ onClose, onCreated }: { onClose: () => void; onC
   const [url, setUrl] = useState("");
   const [cleanSfx, setCleanSfx] = useState(false);
   const [force, setForce] = useState(false);
+  const confirm = useConfirm();
   const [submitting, setSubmitting] = useState(false);
   const [jobId, setJobId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -40,6 +42,16 @@ export function NewPageDialog({ onClose, onCreated }: { onClose: () => void; onC
   const canSubmit = !submitting && !running && (source === "upload" ? file !== null : url.trim() !== "");
 
   const submit = async () => {
+    // Which page the image belongs to is only known once it is sent, so this can't say whether there are edits to lose
+    if (force) {
+      const confirmed = await confirm({
+        title: "Start over if this image is already in the Studio?",
+        message: "Its page runs again from the original image: regions you drew, text you edited and lettering styles are replaced by what the run finds.",
+        confirmLabel: "Start over",
+        danger: true,
+      });
+      if (!confirmed) return;
+    }
     setSubmitting(true);
     setError(null);
     setJobId(null);
