@@ -79,7 +79,21 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => {
+/** What a test holds up, and the runs it holds: let go after it, so that one which fails midway leaves nothing behind. */
+const gates: (() => void)[] = [];
+const heldRuns: (() => Promise<unknown>)[] = [];
+
+/** A promise for a test to hold work up with. */
+function newGate() {
+  const gate = Promise.withResolvers<void>();
+  gates.push(gate.resolve);
+  return gate;
+}
+
+afterEach(async () => {
+  for (const open of gates.splice(0)) open();
+  // Before the mocks go: what is left of a run must not meet the real detector
+  await Promise.allSettled(heldRuns.splice(0).map((finish) => finish()));
   mock.restore();
 });
 
@@ -429,10 +443,10 @@ describe("starting over", () => {
 });
 
 describe("pages waiting for a forced run", () => {
-  /** A forced run over these pages, held while it detects the first; `resume` lets it go on, and waits for its end. */
+  /** A forced run over these pages, held while it detects the first; `finish` lets it go on, and waits for its end. */
   async function heldRun(ids: string[], load = async () => Promise.all(ids.map(async (id) => (await PageStore.findById(id))!))) {
     const key = `held:${crypto.randomUUID()}`;
-    const gate = Promise.withResolvers<void>();
+    const gate = newGate();
     const detecting = Promise.withResolvers<void>();
     const detect = spyOn(PagePipeline.prototype, "detect");
     const original = detect.getMockImplementation()!;
@@ -448,6 +462,7 @@ describe("pages waiting for a forced run", () => {
       while (batchRun(key)!.running) await Bun.sleep(5);
       return batchRun(key)!;
     };
+    heldRuns.push(finish);
     return { started, detecting: detecting.promise, finish };
   }
 
@@ -542,7 +557,7 @@ describe("pages waiting for a forced run", () => {
   test("an edit let in while the run was still listing its pages is kept", async () => {
     const id = await finishedPage();
     const listed = Promise.withResolvers<void>();
-    const go = Promise.withResolvers<void>();
+    const go = newGate();
     const held = await heldRun([id], async () => {
       const pages = [(await PageStore.findById(id))!];
       listed.resolve();
@@ -561,7 +576,7 @@ describe("pages waiting for a forced run", () => {
 
   test("an edit that already held the page when the run started is kept", async () => {
     const id = await finishedPage();
-    const go = Promise.withResolvers<void>();
+    const go = newGate();
     // Past its check and not saved yet, as a mask still being decoded is
     const editing = withPageLock(id, async () => {
       await go.promise;
@@ -579,7 +594,7 @@ describe("pages waiting for a forced run", () => {
   test("an edit noted before the run was asked for, but not over yet, is kept", async () => {
     const id = await finishedPage();
     const noted = Promise.withResolvers<void>();
-    const go = Promise.withResolvers<void>();
+    const go = newGate();
     // As a painted mask is: noted first, then written
     const editing = withPageLock(id, async () => {
       await PageStore.noteHandEdit(id);
@@ -627,7 +642,7 @@ describe("pages waiting for a forced run", () => {
       ] as const) {
         const id = await finishedPage();
         await PageStore.setStage(id, "render", "stale");
-        const go = Promise.withResolvers<void>();
+        const go = newGate();
         // Let in before the run had its list, and done after
         const changing = withPageLock(id, async () => {
           await go.promise;
