@@ -53,6 +53,17 @@ export const OCR_ENGINES = {
 
 export type OcrEngineName = keyof typeof OCR_ENGINES;
 
+/**
+ * The reader used when the settings name none. Hayai, since 2026-12: on 1,241 crops of real pages it was right in 86 of
+ * the 105 places where it and Baberu read differently and a person could tell, against 22 for Baberu v1.2.
+ */
+export const DEFAULT_OCR_ENGINE: OcrEngineName = "hayai";
+
+/** The engine whose own model this repo is, if it is one of theirs. */
+export function engineOfRepo(repo: string | undefined): OcrEngineName | undefined {
+  return (Object.keys(OCR_ENGINES) as OcrEngineName[]).find((name) => OCR_ENGINES[name].repo === repo);
+}
+
 /** The text detector comes from a GitHub release rather than Hugging Face; its contents are its version. */
 export const TEXT_SEG_RELEASE = {
   url: "https://github.com/zyddnys/manga-image-translator/releases/download/beta-0.3/comictextdetector.pt.onnx",

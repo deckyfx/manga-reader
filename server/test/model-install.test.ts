@@ -340,6 +340,7 @@ describe("what the settings ask for", () => {
   });
 
   test("a revision in the environment wins", () => {
+    Bun.env.OCR_ENGINE = "baberu";
     Bun.env.OCR_MODEL_REVISION = "v1.0";
     expect(source("OCR")).toMatchObject({ origin: "genshiai-daichi/baberu-ocr", revision: "v1.0" });
     expect(source("OCR").knownRevisions).toContain(PINNED_MODELS["genshiai-daichi/baberu-ocr"].revision);

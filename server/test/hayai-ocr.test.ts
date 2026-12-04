@@ -195,14 +195,26 @@ describe("choosing the engine", () => {
   });
   const ocrModel = () => configuredModels()[0];
 
-  test("baberu stays the default, whatever isn't an engine", () => {
+  test("hayai is the default, whatever isn't an engine", () => {
     for (const name of NAMES) delete Bun.env[name];
-    expect(env.OCR_ENGINE).toBe("baberu");
-    expect(env.OCR_MODELS_DIR).toEndWith("/models/baberu");
+    expect(env.OCR_ENGINE).toBe("hayai");
+    expect(env.OCR_MODELS_DIR).toEndWith("/models/hayai");
     for (const name of ["", "tesseract", "toString"]) {
       Bun.env.OCR_ENGINE = name;
-      expect(env.OCR_ENGINE).toBe("baberu");
+      expect(env.OCR_ENGINE).toBe("hayai");
     }
+  });
+
+  test("settings that name an engine's repo and no engine mean that engine, not the default", () => {
+    for (const name of NAMES) delete Bun.env[name];
+    for (const [repo, engine] of [["genshiai-daichi/baberu-ocr", "baberu"], ["mayocream/manga-ocr-onnx", "manga-ocr"], ["somebody/else", "hayai"]] as const) {
+      Bun.env.OCR_MODEL_REPO = repo;
+      expect(env.OCR_ENGINE).toBe(engine);
+    }
+    // Saying which still wins
+    Bun.env.OCR_MODEL_REPO = "genshiai-daichi/baberu-ocr";
+    Bun.env.OCR_ENGINE = "hayai";
+    expect(env.OCR_ENGINE).toBe("hayai");
   });
 
   test("hayai brings its own repo, folder and files", () => {

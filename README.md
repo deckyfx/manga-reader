@@ -85,8 +85,8 @@ If your `.env` also sets `OCR_MODEL_REPO`, `OCR_MODEL_FILES` or `OCR_MODELS_DIR`
 
 | `OCR_ENGINE` | Languages | Download | Notes |
 |---|---|---|---|
-| `baberu` (default) | Japanese, Chinese, English | 122 MB | [Baberu OCR](https://huggingface.co/genshiai-daichi/baberu-ocr) v1.2, 115M parameters. Writes full-width punctuation (`！？．．．`). |
-| `hayai` | Japanese, Chinese, Korean, English | 199 MB | [Hayai OCR](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova) v2.7, 158M parameters, in [this conversion](https://huggingface.co/artsaraiva/hayai-ocr-v2.7-onnx). Scores higher on the published Japanese benchmarks and reads a crop in about 70% of Baberu's time on a processor, for some 130 MB more memory. Sometimes writes a small kana large (`ねえ` for `ねぇ`), and writes half-width punctuation (`!?...`). |
+| `hayai` (default) | Japanese, Chinese, Korean, English | 199 MB | [Hayai OCR](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova) v2.7, 158M parameters, in [this conversion](https://huggingface.co/artsaraiva/hayai-ocr-v2.7-onnx). Scores higher on the published Japanese benchmarks and reads a crop in about 70% of Baberu's time on a processor, for some 130 MB more memory. Sometimes writes a small kana large (`ねえ` for `ねぇ`), and writes half-width punctuation (`!?...`). |
+| `baberu` | Japanese, Chinese, English | 122 MB | [Baberu OCR](https://huggingface.co/genshiai-daichi/baberu-ocr) v1.2, 115M parameters. Writes full-width punctuation (`！？．．．`). |
 | `manga-ocr` | Japanese | 461 MB | [Manga-OCR](https://huggingface.co/mayocream/manga-ocr-onnx), the older, widely used model. |
 
 `bun run ocr:compare <folder of crops>` reads the same pictures with each engine you have and times them.
@@ -100,7 +100,7 @@ when a download fails, the old files stay and the log says so. `--doctor` shows 
 
 | Variable in `server/.env` | What it does |
 |---|---|
-| `OCR_MODEL_REVISION`, `TRANSLATE_MODEL_REVISION`, `INPAINT_MODEL_REVISION`, `BUBBLE_MODEL_REVISION` | Another commit, tag or branch of that model's repo. `OCR_MODEL_REVISION=v1.0` keeps Baberu where it was before v1.2. |
+| `OCR_MODEL_REVISION`, `TRANSLATE_MODEL_REVISION`, `INPAINT_MODEL_REVISION`, `BUBBLE_MODEL_REVISION` | Another commit, tag or branch of that model's repo. With `OCR_ENGINE=baberu`, `OCR_MODEL_REVISION=v1.0` keeps Baberu where it was before v1.2. |
 | `TEXT_SEG_MODEL_URL`, `TEXT_SEG_MODEL_SHA256` | The text detector's address, and the hash it must have. |
 | `HF_ENDPOINT` | A Hugging Face mirror. |
 

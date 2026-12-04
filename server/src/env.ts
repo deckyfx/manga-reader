@@ -1,4 +1,4 @@
-import { defaultRevision, OCR_ENGINES, TEXT_SEG_RELEASE, type OcrEngineName } from "@/lib/model-pins";
+import { DEFAULT_OCR_ENGINE, defaultRevision, engineOfRepo, OCR_ENGINES, type OcrEngineName, TEXT_SEG_RELEASE } from "@/lib/model-pins";
 
 /** Type-safe singleton for all environment configuration. */
 class EnvConfig {
@@ -127,12 +127,13 @@ class EnvConfig {
   // the server was checked with (lib/model-pins.ts); a repo of your own follows `main` unless you name a revision.
 
   /**
-   * "baberu" (default; Japanese/Chinese/English), "hayai" (Japanese/Chinese/Korean/English) or "manga-ocr" (Japanese
-   * only). Sets the OCR repo/dir/files defaults.
+   * "hayai" (default; Japanese/Chinese/Korean/English), "baberu" (Japanese/Chinese/English) or "manga-ocr" (Japanese
+   * only). Sets the OCR repo/dir/files defaults. Settings that name no engine but one of their repos mean that engine:
+   * its files are of no use to another, so a change of default must not pair them with one.
    */
   get OCR_ENGINE(): OcrEngineName {
     const name = Bun.env.OCR_ENGINE ?? "";
-    return Object.hasOwn(OCR_ENGINES, name) ? (name as OcrEngineName) : "baberu";
+    return Object.hasOwn(OCR_ENGINES, name) ? (name as OcrEngineName) : engineOfRepo(Bun.env.OCR_MODEL_REPO) ?? DEFAULT_OCR_ENGINE;
   }
   get OCR_MODEL_REPO(): string { return Bun.env.OCR_MODEL_REPO ?? OCR_ENGINES[this.OCR_ENGINE].repo; }
   get OCR_MODEL_REVISION(): string { return Bun.env.OCR_MODEL_REVISION || defaultRevision(this.OCR_MODEL_REPO); }
