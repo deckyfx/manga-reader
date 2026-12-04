@@ -60,6 +60,11 @@ function markStaleIn(tx: Tx, pageId: string, stages: readonly StageName[]): void
     .run();
 }
 
+/** Records that a person worked on the page, in the transaction that stores what they did. */
+function noteHandEditIn(tx: Tx, pageId: string): void {
+  tx.update(pages).set({ handEdited: true }).where(eq(pages.id, pageId)).run();
+}
+
 /** Folder name of a deleted page whose cleanup is pending: `<page id>.deleting-<timestamp>`. */
 const PARKED_FOLDER = /^[A-Za-z0-9-]+\.deleting-\d+$/;
 
@@ -308,7 +313,7 @@ export class PageStore {
    */
   static markFinalized(id: string, rawDeleted: boolean): void {
     db.transaction((tx) => {
-      tx.update(pages).set({ finalizedAt: sql`(datetime('now'))`, rawDeleted, updatedAt: sql`(datetime('now'))` }).where(eq(pages.id, id)).run();
+      tx.update(pages).set({ finalizedAt: sql`(datetime('now'))`, rawDeleted, handEdited: false, updatedAt: sql`(datetime('now'))` }).where(eq(pages.id, id)).run();
       tx.delete(pageBlocks).where(eq(pageBlocks.pageId, id)).run();
       tx.delete(pageStages).where(eq(pageStages.pageId, id)).run();
     });
@@ -359,6 +364,11 @@ export class PageStore {
       .where(and(eq(pageStages.pageId, pageId), inArray(pageStages.stage, stages)));
   }
 
+  /** Records that a person worked on the page, for work that isn't in its blocks (a painted mask, a re-cleaned area). */
+  static async noteHandEdit(pageId: string): Promise<void> {
+    await db.update(pages).set({ handEdited: true }).where(eq(pages.id, pageId));
+  }
+
   /** Drops all stage state, before a page is run from scratch. */
   static async clearStages(pageId: string): Promise<void> {
     await db.delete(pageStages).where(eq(pageStages.pageId, pageId));
@@ -392,6 +402,9 @@ export class PageStore {
         ...(r.cleanJson ? { clean: JSON.parse(r.cleanJson) as PageBlock["clean"] } : {}),
         ...(r.needsTranslate ? { needs_translate: true } : {}),
         ...(r.needsRender ? { needs_render: true } : {}),
+        ...(r.needsOcr ? { needs_ocr: true } : {}),
+        ...(r.sourceEdited ? { source_edited: true } : {}),
+        ...(r.translationEdited === null ? {} : { translation_edited: r.translationEdited }),
       })),
     };
   }
@@ -424,6 +437,9 @@ export class PageStore {
           cleanJson: b.clean ? JSON.stringify(b.clean) : null,
           needsTranslate: b.needs_translate ?? false,
           needsRender: b.needs_render ?? false,
+          needsOcr: b.needs_ocr ?? false,
+          sourceEdited: b.source_edited ?? false,
+          translationEdited: b.translation_edited ?? null,
         })))
         .run();
     });
@@ -432,15 +448,19 @@ export class PageStore {
   /**
    * Sets one block's source text, translation, include-in-cleaning flag and/or lettering style (null clears it), and
    * marks `staleStages` stale in the same transaction. False (and nothing marked) when the block doesn't exist.
+   *
+   * `sourceEdited` / `translationEdited` say who the text belongs to from now on, and are given only with a text that
+   * changed. A source text somebody typed needs no reading, and a translation somebody typed needs no translating: it
+   * answers the source text as it is now.
    */
   static async updateBlock(
     pageId: string,
     idx: number,
-    fields: { sourceText?: string; translatedText?: string; include?: boolean; style?: TextStyle | null },
+    fields: { sourceText?: string; translatedText?: string; include?: boolean; style?: TextStyle | null; sourceEdited?: boolean; translationEdited?: boolean },
     staleStages: readonly StageName[] = [],
   ): Promise<boolean> {
     // The block is out of date for exactly the stages this edit makes stale; a flag already set stays set
-    const needsTranslate = staleStages.includes("translate") ? true : undefined;
+    const needsTranslate = fields.translationEdited ? false : staleStages.includes("translate") ? true : undefined;
     const needsRender = staleStages.includes("render") ? true : undefined;
     return db.transaction((tx) => {
       const rows = tx
@@ -451,6 +471,9 @@ export class PageStore {
           include: fields.include,
           needsTranslate,
           needsRender,
+          needsOcr: fields.sourceEdited === undefined ? undefined : false,
+          sourceEdited: fields.sourceEdited,
+          translationEdited: fields.translationEdited,
           styleJson: fields.style === undefined ? undefined : fields.style === null ? null : JSON.stringify(fields.style),
           updatedAt: sql`(datetime('now'))`,
         })
@@ -459,20 +482,23 @@ export class PageStore {
         .all();
       if (rows.length === 0) return false;
       markStaleIn(tx, pageId, staleStages);
+      // A field saved back as it was outdates nothing, and is no work to lose
+      if (staleStages.length > 0) noteHandEditIn(tx, pageId);
       return true;
     });
   }
 
   /**
    * Adds a block drawn in the Studio with the next free index and marks `staleStages` stale, all in one transaction.
-   * Returns the new index. Call under the page lock.
+   * Text it comes with counts as written by a person unless the caller knows better (undoing a delete does). Returns
+   * the new index. Call under the page lock.
    */
   static async insertBlock(
     pageId: string,
     kind: PageBlock["kind"],
     geometry: BlockGeometry,
     include = true,
-    text: { sourceText?: string | null; translatedText?: string | null; style?: TextStyle | null } = {},
+    text: { sourceText?: string | null; translatedText?: string | null; style?: TextStyle | null; sourceEdited?: boolean; translationEdited?: boolean } = {},
     staleStages: readonly StageName[] = [],
   ): Promise<number> {
     return db.transaction((tx) => {
@@ -500,9 +526,12 @@ export class PageStore {
           // translation of it
           needsRender: true,
           needsTranslate: kind === "text" && Boolean(text.sourceText?.trim()) && !text.translatedText?.trim(),
+          sourceEdited: Boolean(text.sourceText?.trim()) && (text.sourceEdited ?? true),
+          translationEdited: Boolean(text.translatedText?.trim()) && (text.translationEdited ?? true),
         })
         .run();
       markStaleIn(tx, pageId, staleStages);
+      noteHandEditIn(tx, pageId);
       return idx;
     });
   }
@@ -525,6 +554,8 @@ export class PageStore {
           areaJson: null,
           // Moved or reshaped: its lettering has to be placed and burned again
           needsRender: true,
+          // …and, when its text is read from the page at all, read from where it is now
+          needsOcr: staleStages.includes("ocr") ? true : undefined,
           updatedAt: sql`(datetime('now'))`,
         })
         .where(and(eq(pageBlocks.pageId, pageId), eq(pageBlocks.idx, idx)))
@@ -532,6 +563,7 @@ export class PageStore {
         .all();
       if (rows.length === 0) return false;
       markStaleIn(tx, pageId, staleStages);
+      noteHandEditIn(tx, pageId);
       return true;
     });
   }
@@ -546,6 +578,7 @@ export class PageStore {
         .all();
       if (rows.length === 0) return false;
       markStaleIn(tx, pageId, staleStages);
+      noteHandEditIn(tx, pageId);
       return true;
     });
   }
