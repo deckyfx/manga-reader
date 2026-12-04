@@ -2,7 +2,7 @@
  * The shape of a block of lettering: whole sets of line breaks are weighed by the rules comic lettering guides agree on,
  * and a little size is given up for a better one. It still has to fit the bubble, and to keep what was typed.
  */
-import { beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { LineBreaker, type BlockStyle } from "@/shared/line-breaks";
 import { isName } from "@/shared/name-words";
 import { rectArea, type TextArea, type TextLayout, type Typesetter, typesetBlock, typesetPage } from "@/shared/typeset";
@@ -263,9 +263,15 @@ describe("in a bubble", () => {
     }
   });
 
-  test("glued pieces have no spaces to lose at a break", () => {
-    // Four breaks' worth of spaces would be the whole width of the text, and there are none
-    expect(breakerOf([1, 1, 1, 1], true, 4 / 3).best([1, 1, 1, 1])?.ends).toEqual([1, 2, 3, 4]);
+  test("glued pieces have no spaces to lose at a break, and are weighed like any others", () => {
+    const pieces = ["aa,", "aa", "aa", "aa,"].map((text, i) => ({ text, glue: i > 0, startsLine: false, width: text.length }));
+    // A space as wide as two words: taken off for breaks that drop none, there would be no text left to shape
+    const breaker = new LineBreaker(pieces, 6, { centred: true, typed: false, aspect: 1.2, roundness: 1, lineHeight: 1.5 });
+    expect(breaker.best([100, 100])?.ends).toEqual([1, 4]);
+  });
+
+  test("text of no width at all still has its breaks", () => {
+    expect(breakerOf([0, 0], true).best([5, 5])?.ends).toEqual([1, 2]);
   });
 });
 
@@ -358,6 +364,51 @@ describe("hyphens", () => {
     expect(typesetter.layout("Shirayuki", bubble(130, 190), 38, { font_size: 22 }).fits).toBe(true);
     // Only with the bottom row left empty
     expect(typesetter.layout("Are you serious?", bubble(110, 170), 38, { font_size: 20 }).fits).toBe(true);
+  });
+});
+
+/** Counted, not timed: what is tried is what a long text or a tall area used to multiply. */
+describe("text far longer, or an area far taller, than a bubble's", () => {
+  const fitsSpy = spyOn(LineBreaker.prototype, "fits"), bestSpy = spyOn(LineBreaker.prototype, "best");
+  const calls = (text: string, w: number, h: number, size: number): { fits: number; best: number; layout: TextLayout } => {
+    fitsSpy.mockClear();
+    bestSpy.mockClear();
+    const layout = typesetter.layout(text, rectArea({ x: 0, y: 0, w, h }, false), size);
+    return { fits: fitsSpy.mock.calls.length, best: bestSpy.mock.calls.length, layout };
+  };
+  afterAll(() => {
+    fitsSpy.mockRestore();
+    bestSpy.mockRestore();
+  });
+
+  /** 78 words, with some seventy places for a hyphen: 2,500 pairs of them. */
+  const LONG = "We were walking through the abandoned neighbourhood when somebody mentioned the investigation, and suddenly everything I had remembered about that conversation became extraordinarily important to understand. ".repeat(3);
+
+  test("one word is only ever tried on one line, however many the area has room for", () => {
+    const { fits, best, layout } = calls("Huh?!", 300, 4000, 60);
+    expect(layout.lines).toHaveLength(1);
+    expect(fits).toBe(1);
+    // Once for each size its looks may take it down to
+    expect(best).toBeLessThanOrEqual(10);
+  });
+
+  test("nor is text tried on fewer lines than would hold it, or on many more than it needs", () => {
+    const { fits, best, layout } = calls("This is a good deal of text for a thin bubble, so there is a lot of it.", 100, 900, 16);
+    expect(layout.lines.length).toBeGreaterThan(6);
+    expect(fits).toBeLessThanOrEqual(6);
+    // Eight line counts, at each of the sizes its looks may take it down to
+    expect(best).toBeLessThanOrEqual(8 * 4);
+  });
+
+  test("a long text has the breaks in its widest words tried, not every pair there is", () => {
+    const { fits, layout } = calls(LONG, 130, 1200, 38);
+    expect(layout.fits).toBe(true);
+    expect(fits).toBeLessThan(40_000);
+  });
+
+  test("dialogue has every way of breaking it tried, and so fits where a few wouldn't do", () => {
+    const layout = typesetter.layout("Extraordinary circumstances!", bubble(130, 60), 24);
+    expect([layout.fits, said(layout)]).toEqual([true, "EXTRAORDI- | NARY CIRCUM- | STANCES!"]);
   });
 });
 

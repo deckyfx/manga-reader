@@ -9,6 +9,7 @@ import { hyphenateSync } from "hyphen/en";
 import { LetteringFace, letterForms, pathData, type FaceTraits } from "./lettering-face";
 import { LineBreaker, type BlockStyle } from "./line-breaks";
 import { isName } from "./name-words";
+import { TextRows, type AreaGeometry, type Frame } from "./text-rows";
 
 export interface Box {
   x: number;
@@ -151,6 +152,16 @@ const SIZE_COST = 6;
 /** Share of its bounds an area fills, from a round bubble (π/4) to a box. */
 const ROUND_FILL = 0.82;
 const BOX_FILL = 0.96;
+/** Line counts weighed at one size, from the fewest that fit: more than this many extra lines never make a better block. */
+const LINE_COUNTS_TRIED = 8;
+/**
+ * How much breaking words is worth trying, so that a whole chapter pasted into a bubble can't freeze the preview: about
+ * this many pieces of text in all for seeing what fits, and for weighing what does. Dialogue is nowhere near either (a
+ * 20-word block has every pair of 25 breaks tried, and 60 of them weighed); past them the widest words are broken first.
+ */
+const SPLIT_BUDGET = 6000;
+const WEIGH_BUDGET = 1200;
+const LEAST_TRIES = 4;
 const SOFT_HYPHEN = "­";
 /** The automatic size is capped at page height / this, so lettering stays in proportion to the page. */
 const PAGE_SIZE_DIVISOR = 40;
@@ -185,27 +196,6 @@ interface Token {
   width: number;
 }
 
-/** Row-wise free span through the interior's centre column, plus its centroid. */
-interface AreaGeometry {
-  left: Int32Array;
-  right: Int32Array;
-  cx: number;
-  cy: number;
-  width: number;
-  height: number;
-  /** Proportions of the interior itself, and how much of its own extent it fills: the margin around it isn't part of it. */
-  aspect: number;
-  fill: number;
-}
-
-/** The rows `lineCount` lines of one size would take, and the span free along each of them. */
-interface Frame {
-  top: number;
-  lineHeight: number;
-  left: number[];
-  right: number[];
-}
-
 /** Lines that fit: the size they are at, and the largest there was room for. */
 interface Arrangement {
   size: number;
@@ -230,10 +220,9 @@ interface LayoutContext {
   face: LetteringFace;
   tokens: Token[];
   geometry: AreaGeometry;
+  rows: TextRows;
   lineHeight: number;
   align: TextAlign;
-  /** Frames already worked out, by size and line count: every way of breaking a word is tried in the same ones. */
-  frames: Map<number, (Frame | null)[]>;
 }
 
 /** A whole-box area: an explicit text box, or a sound-effect region. */
@@ -404,27 +393,6 @@ function areaGeometry(area: TextArea): AreaGeometry | null {
   return { left, right, cx, cy, width: w, height: h, aspect: (x1 - x0) / (y1 - y0), fill: count / ((x1 - x0) * (y1 - y0)) };
 }
 
-/** The rows of `lineCount` lines centred on the area, with the narrowest span along each; null when one has none. */
-function frameOf(g: AreaGeometry, lineCount: number, lineHeight: number): Frame | null {
-  const top = Math.round(g.cy - (lineCount * lineHeight) / 2);
-  if (top < 0 || top + lineCount * lineHeight > g.height) return null;
-  const left: number[] = [], right: number[] = [];
-  for (let row = 0; row < lineCount; row++) {
-    let l = 0, r = g.width;
-    for (let y = top + row * lineHeight; y < top + (row + 1) * lineHeight; y++) {
-      l = Math.max(l, g.left[y]);
-      r = Math.min(r, g.right[y]);
-    }
-    if (r <= l) return null;
-    left.push(l);
-    right.push(r);
-  }
-  return { top, lineHeight, left, right };
-}
-
-/** The width free along each row, at the size words are measured at. */
-const roomIn = (frame: Frame, size: number): number[] => frame.left.map((l, row) => ((frame.right[row] - l) * MEASURE_SIZE) / size);
-
 /** The smallest size a block may be lettered at for the sake of its hyphens, when `freest` is what it could have. */
 function smallestInstead(freest: number, asked: number): number {
   const size = freest * (1 - HYPHEN_SIZE_LOSS);
@@ -432,19 +400,40 @@ function smallestInstead(freest: number, asked: number): number {
   return Math.ceil(small ? freest * (1 - SMALL_SIZE_LOSS) : size);
 }
 
-/** Sets of breaks to try, the milder ones first: one hyphen before two, and an ordinary word before a name. */
+/** How many ways of breaking words a budget allows for a text of this many pieces. */
+const tries = (budget: number, pieces: number): number => Math.max(LEAST_TRIES, Math.floor(budget / pieces));
+
+/** The breaks in the widest words, `most` of them at the most, in reading order. */
+function widestSplits(splits: Split[], tokens: readonly Token[], most: number): Split[] {
+  if (splits.length <= most) return splits;
+  const kept = new Set(splits.toSorted((a, b) => tokens[b.index].width - tokens[a.index].width).slice(0, most));
+  return splits.filter((split) => kept.has(split));
+}
+
+/**
+ * Sets of breaks to try, the milder ones first: one hyphen before two, and an ordinary word before a name. Each tier is
+ * only made when the ones before it came to nothing, and none is larger than the text's share of SPLIT_BUDGET.
+ */
 function* hyphenTiers(tokens: readonly Token[]): Generator<Split[][]> {
   const splits = tokens.flatMap((token, index) => wordBreaks(token.text).map(({ at, own }): Split => {
     const letters = (part: string): number => (part.match(/\p{L}/gu) ?? []).length;
     const stub = !own && Math.min(letters(token.text.slice(0, at)), letters(token.text.slice(at))) <= STUB_LETTERS;
     return { index, at, own, name: token.name && !own, cost: own && !token.name ? 0 : HYPHEN_COST + (stub ? STUB_COST : 0) };
   }));
-  const pairs = splits.flatMap((first, i) => splits.slice(i + 1).map((second) => [first, second]));
-  const ordinary = splits.filter((split) => !split.name);
-  yield ordinary.map((split) => [split]);
-  yield pairs.filter((pair) => !pair.some((split) => split.name));
-  yield splits.filter((split) => split.name).map((split) => [split]);
-  yield pairs.filter((pair) => pair.some((split) => split.name));
+  const most = tries(SPLIT_BUDGET, tokens.length);
+  const singles = (from: Split[]): Split[][] => widestSplits(from, tokens, most).map((split) => [split]);
+  // n breaks make n(n - 1) / 2 pairs
+  const paired = Math.floor((1 + Math.sqrt(1 + 8 * most)) / 2);
+  const pairs = (from: Split[]): Split[][] => {
+    const kept = widestSplits(from, tokens, paired);
+    return kept.flatMap((first, i) => kept.slice(i + 1).map((second) => [first, second]));
+  };
+  const ordinary = splits.filter((split) => !split.name), names = splits.filter((split) => split.name);
+  yield singles(ordinary);
+  yield pairs(ordinary);
+  if (names.length === 0) return;
+  yield singles(names);
+  yield pairs(splits).filter((pair) => pair.some((split) => split.name));
 }
 
 /** Points already worked out: the same words come back at every size, and each time a block is dragged. */
@@ -518,14 +507,9 @@ export class Typesetter {
     const geometry = areaGeometry(area);
     if (tokens.length === 0 || !geometry) return { fontSize: 0, largestFit: 0, lines: [], fits: tokens.length === 0 };
 
-    const ctx: LayoutContext = {
-      face,
-      tokens,
-      geometry,
-      lineHeight: style.line_height ?? LINE_HEIGHT,
-      align: style.align ?? "center",
-      frames: new Map(),
-    };
+    const lineHeight = style.line_height ?? LINE_HEIGHT;
+    const rows = new TextRows(geometry, lineHeight, MEASURE_SIZE);
+    const ctx: LayoutContext = { face, tokens, geometry, rows, lineHeight, align: style.align ?? "center" };
     const most = style.font_size ?? Math.floor(maxFontSize);
     const least = style.font_size ?? MIN_FONT_SIZE;
 
@@ -559,6 +543,9 @@ export class Typesetter {
         fitting.push({ splits, tokens, breaker, size });
         largest = Math.max(largest, size);
       }
+      // Too many to weigh them all: the largest are the likeliest
+      const weighed = tries(WEIGH_BUDGET, ctx.tokens.length);
+      if (fitting.length > weighed) fitting.sort((a, b) => b.size - a.size).length = weighed;
       let best: (Arrangement & { cost: number }) | null = null;
       for (const { splits, tokens, breaker, size } of fitting) {
         const found = this.bestShape(ctx, breaker, tokens, size, floor, largest);
@@ -600,7 +587,7 @@ export class Typesetter {
   /** The largest size the text fits at, in any number of lines. */
   private largestFit(ctx: LayoutContext, breaker: LineBreaker, most: number, least: number): number | null {
     for (let size = most; size >= least; size--) {
-      if (this.framesAt(ctx, size).some((frame) => frame && breaker.fits(roomIn(frame, size)))) return size;
+      for (const frame of ctx.rows.for(size, breaker.count, breaker.inked)) if (breaker.fits(frame.room)) return size;
     }
     return null;
   }
@@ -613,9 +600,12 @@ export class Typesetter {
     const floor = Math.max(least, Math.ceil(largest * SHAPE_SIZE_RANGE));
     for (let size = most; size >= floor; size--) {
       const smaller = SIZE_COST * (1 - size / largest);
-      for (const frame of this.framesAt(ctx, size)) {
-        const breaks = frame && breaker.best(roomIn(frame, size));
-        if (breaks && (!best || breaks.cost + smaller < best.cost)) best = { size, frame, ends: breaks.ends, cost: breaks.cost + smaller };
+      let tried = 0;
+      for (const frame of ctx.rows.for(size, breaker.count, breaker.inked)) {
+        const breaks = breaker.best(frame.room);
+        if (!breaks) continue;
+        if (!best || breaks.cost + smaller < best.cost) best = { size, frame, ends: breaks.ends, cost: breaks.cost + smaller };
+        if (++tried === LINE_COUNTS_TRIED) break;
       }
     }
     if (!best) return null;
@@ -640,26 +630,17 @@ export class Typesetter {
     };
   }
 
-  /** The rows for one line, two lines and so on at this size, centred on the area; null where they have no room. */
-  private framesAt(ctx: LayoutContext, size: number): (Frame | null)[] {
-    let frames = ctx.frames.get(size);
-    if (!frames) {
-      const { geometry: g } = ctx;
-      const lineHeight = Math.max(1, Math.round(size * ctx.lineHeight));
-      frames = Array.from({ length: Math.floor(g.height / lineHeight) }, (_, i) => frameOf(g, i + 1, lineHeight));
-      ctx.frames.set(size, frames);
-    }
-    return frames;
-  }
-
   /**
    * The largest size at which lines filled as far as they go will fit, with as many hyphens as it takes. They use every
    * row, unless `spareRow` lets them leave some over and so sit a little high: better than overflowing, if not than much else.
    */
   private breakAnywhere(ctx: LayoutContext, most: number, least: number, spareRow = false): Arrangement | null {
+    // Both sides of a hyphen keep HYPHEN_MIN_PART characters, so no word makes more lines than this
+    const pieces = ctx.tokens.reduce((sum, { text }) => sum + Math.max(1, Math.floor(text.length / HYPHEN_MIN_PART)), 0);
+    const inked = ctx.tokens.reduce((sum, { width }) => sum + width, 0);
     for (let size = most; size >= least; size--) {
-      for (const frame of this.framesAt(ctx, size)) {
-        const lines = frame && this.fillLines(ctx, frame, size);
+      for (const frame of ctx.rows.for(size, pieces + (spareRow ? 1 : 0), inked)) {
+        const lines = this.fillLines(ctx, frame, size);
         if (lines && (spareRow || lines.length === frame.left.length)) return { size, largest: size, lines };
       }
     }

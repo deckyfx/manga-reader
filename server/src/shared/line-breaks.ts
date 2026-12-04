@@ -97,6 +97,14 @@ export class LineBreaker {
   private readonly sentence: boolean[];
   private readonly clause: boolean[];
   private readonly forced: number;
+  /** Pieces with no letter or digit in them, and words short enough to look lost on a line of their own. */
+  private readonly mark: boolean[];
+  private readonly tiny: boolean[];
+  private readonly sentencesUpTo: number[] = [0];
+  /** How many pieces there are, the widest of them, and the width of them all without the spaces. */
+  readonly count: number;
+  readonly widest: number;
+  readonly inked: number;
 
   constructor(private readonly pieces: readonly BreakPiece[], private readonly space: number, private readonly style: BlockStyle) {
     for (const [i, piece] of pieces.entries()) {
@@ -106,6 +114,12 @@ export class LineBreaker {
     this.clause = pieces.map(({ text }) => TRAILING_OFF.test(text));
     this.sentence = pieces.map(({ text }, i) => !this.clause[i] && endsSentence(text));
     this.forced = pieces.filter((piece, i) => i > 0 && piece.startsLine).length;
+    this.mark = pieces.map(({ text }) => !HAS_WORD.test(text));
+    this.tiny = pieces.map(({ text }) => (text.match(/[\p{L}\p{N}]/gu) ?? []).length <= TINY_WORD);
+    for (const [i, ends] of this.sentence.entries()) this.sentencesUpTo.push(this.sentencesUpTo[i] + (ends ? 1 : 0));
+    this.count = pieces.length;
+    this.widest = pieces.reduce((widest, piece) => Math.max(widest, piece.width), 0);
+    this.inked = this.widthUpTo[pieces.length];
   }
 
   /** Width of a line holding the pieces from `start` up to `end`. */
@@ -250,13 +264,10 @@ export class LineBreaker {
     const last = end === pieces.length;
     const alone = end - start === 1;
     let cost = 0;
-    const { text } = pieces[start];
-    if (!HAS_WORD.test(text)) cost += alone ? MARK_ALONE : start > 0 ? MARK_FIRST : 0;
-    else if (alone) {
-      if (start > 0 && !last && !sentence[start] && !clause[start] && (text.match(/[\p{L}\p{N}]/gu) ?? []).length <= TINY_WORD) cost += TINY_WORD_ALONE;
-    }
+    if (this.mark[start]) cost += alone ? MARK_ALONE : start > 0 ? MARK_FIRST : 0;
+    else if (alone && this.tiny[start] && start > 0 && !last && !sentence[start] && !clause[start]) cost += TINY_WORD_ALONE;
     if (!alone && start > 0 && !sentence[start - 1] && !clause[start - 1]) cost += sentence[start] ? CARRIED_SENTENCE : clause[start] ? CARRIED_CLAUSE : 0;
-    for (let i = start; i < end - 1; i++) if (sentence[i]) cost += SENTENCE_INSIDE;
+    cost += SENTENCE_INSIDE * (this.sentencesUpTo[end - 1] - this.sentencesUpTo[start]);
     if (last) return cost;
     if (ABBREVIATION.test(pieces[end - 1].text)) return cost + TITLE_LEFT;
     if (sentence[end - 1]) return cost + BREAK_AFTER_SENTENCE;
