@@ -1,8 +1,9 @@
 # Plan: translation quality, Studio and reader
 
-Written 2026-12-04 from a look at comparable projects (Koharu, manga-image-translator, BallonsTranslator, comic-translate,
-Mihon, Komga, Kavita, Mokuro and others), published research, and an inventory of this codebase at `3ed3d6d`. One PR per
-item, through the same branch → PR → CodeRabbit loop as the other plans.
+Written 2026-12-04 from a look at comparable projects (Koharu, manga-image-translator, BallonsTranslator,
+comic-translate, Mihon, Komga, Kavita, Mokuro and others), published research, and an inventory of this codebase at
+`3ed3d6d`, before any of it was built. One PR per item, through the same branch → PR → CodeRabbit loop as the other
+plans.
 
 **The main goal:** a chapter that reads as one translation. Pronouns, names and tone stay right from bubble to bubble and
 from chapter to chapter, and what a person corrects is never lost and improves what comes after.
@@ -10,14 +11,14 @@ from chapter to chapter, and what a person corrects is never lost and improves w
 Prices, versions and vote counts below are from 2026-12-04 and will age. "Measured here" means on the development machine
 (16 threads, AMD integrated GPU, 27 GB of memory, no CUDA).
 
-## 0. What exists today
+## 0. What existed then
 
-| Area | Today | Gap |
+| Area | Then | Gap |
 |---|---|---|
 | Batch runs | "Run all" and "Translate chapter" take every page with a stage that isn't fresh | An edited page that wasn't burned counts, restarts from detection and loses its blocks, text and styles |
 | Translation | DeepL, Sugoi or the built-in model, one page's blocks per request | DeepL gets `text` and `target_lang` only, and translates each entry on its own. No glossary, character names or neighbouring pages |
 | OCR | Baberu by default, manga-ocr as the alternative | Files come from an unpinned `main` and existing ones are kept, so installs differ. The development machine has v1.0; v1.2 is out |
-| Reading order | Top to bottom, right to left within 40 px (`src/lib/mask.ts`) | No panels; ignores the series' reading direction |
+| Reading order | Top to bottom, right to left within 40 px (`server/src/lib/mask.ts`) | No panels; ignores the series' reading direction |
 | Lettering | Anime Ace, capitals, greedy line breaks at the largest size that fits | Barred I everywhere, no `♥ ♪ é`, ragged shapes, one font family |
 | Studio | Per-block editing on one page at a time; undo for shapes and masks | No chapter script view, find and replace, style presets, proofread state, or undo for typed text |
 | Reader | Single page, right to left or left to right, fit modes, one page preloaded each way | No double page, long strip, zoom or swipe; progress lives in one browser and there is no "read" mark; full-size PNGs |
@@ -26,12 +27,12 @@ Prices, versions and vote counts below are from 2026-12-04 and will age. "Measur
 
 | # | Phase | Size | State |
 |---|---|---|---|
-| Q1 | Batch runs keep hand edits | M | [#21](https://github.com/deckyfx/manga-reader/pull/21) |
-| Q2 | Lettering: crossbar I, missing characters, line shape | M | [#24](https://github.com/deckyfx/manga-reader/pull/24) |
-| Q3 | DeepL: the page as context, source language | S | [#20](https://github.com/deckyfx/manga-reader/pull/20) |
-| Q4 | Pinned model versions, Baberu v1.2 | S–M | [#22](https://github.com/deckyfx/manga-reader/pull/22) |
-| Q5 | Hayai v2.7 as the default OCR engine | M | [#23](https://github.com/deckyfx/manga-reader/pull/23) |
-| T1 | Compare translators on our own chapters (script only) | S | After Q3 |
+| Q1 | Batch runs keep hand edits | M | Done, [#21](https://github.com/deckyfx/manga-reader/pull/21) |
+| Q2 | Lettering: crossbar I, missing characters, line shape | M | Done, [#24](https://github.com/deckyfx/manga-reader/pull/24) |
+| Q3 | DeepL: the page as context, source language | S | Done, [#20](https://github.com/deckyfx/manga-reader/pull/20) |
+| Q4 | Pinned model versions, Baberu v1.2 | S–M | Done, [#22](https://github.com/deckyfx/manga-reader/pull/22) |
+| Q5 | Hayai v2.7 as the default OCR engine | M | Done, [#23](https://github.com/deckyfx/manga-reader/pull/23) |
+| T1 | Compare translators on our own chapters (script only) | S | Next |
 | T2 | LLM engine, any OpenAI-compatible address | M | If T1 says so |
 | T3 | Character sheet and glossary per series | M | With T2 |
 | T4 | Editable chapter recap | S–M | Only if T1 shows a gain |
@@ -66,11 +67,12 @@ billed. It carries the page's Japanese in reading order and the last five lines 
 **Q4, models.** Every default model is pinned to a revision. An existing install moves to a new revision by itself,
 all of a model's files together, and keeps the old ones when the download fails.
 
-**Q5, Hayai.** [Hayai v2.7](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova) reads 95.2% of
-[JMangaBench](https://github.com/muscgab/JMangaBench_Read) exactly, against 81.9% for Baberu v1.1, and Koharu made it its
-default. On our own pages the engines disagreed on 105 blocks where one reading was clearly right: Hayai had it in 86,
-Baberu v1.2 in 22 and v1.0 in 19. It is therefore the default here too, and Baberu and manga-ocr stay available. An
-install whose settings name Baberu keeps it until they are changed.
+**Q5, Hayai.** On [JMangaBench](https://github.com/muscgab/JMangaBench_Read), [Hayai
+v2.7](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova) reads 95.2% of the boxes right against 81.9%
+for Baberu v1.1, counting spellings that read the same (`♥` and `♡`) as equal; with Unicode normalization only, 83.3%
+against 70.9%. Koharu made it its default. On our own pages the engines disagreed on 105 blocks where one reading was
+clearly right: Hayai had it in 86, Baberu v1.2 in 22 and v1.0 in 19. It is therefore the default here too, and Baberu
+and manga-ocr stay available. An install whose settings name Baberu keeps it until they are changed.
 
 ## 3. T1–T4: translation with context
 
