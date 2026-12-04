@@ -5,6 +5,8 @@
 import { env } from "@/env";
 import { inferenceHandlers } from "@/queue/inference-queue";
 import type { PipelineEngines } from "@/services/page-pipeline";
+import type { TranslateManyInput, TranslateManyOutput } from "@/services/translate-service";
+import { PAGE_LANGUAGE } from "@/services/translation-context";
 
 const signal = new AbortController().signal;
 
@@ -21,8 +23,9 @@ export async function translateEngine(): Promise<Pick<PipelineEngines, "translat
   const { loadTranslateModel, translationBatchSize } = await import("@/services/translate-service");
   await loadTranslateModel();
   return {
-    translate: async (texts) => {
-      const out = (await inferenceHandlers.translate({ texts }, signal)) as { translations: string[]; engine: string };
+    translate: async (texts, context) => {
+      const input: TranslateManyInput = { texts, sourceLang: PAGE_LANGUAGE, context };
+      const out = (await inferenceHandlers.translate(input, signal)) as TranslateManyOutput;
       return { texts: out.translations, engine: out.engine };
     },
     batchSize: translationBatchSize,
