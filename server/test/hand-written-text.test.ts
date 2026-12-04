@@ -109,6 +109,14 @@ describe("running one stage", () => {
     expect([status("ocr"), status("translate"), status("render")]).toEqual(["fresh", "fresh", "stale"]);
   });
 
+  test("over every block but the hand-written ones covers the page as well", async () => {
+    const { pageId } = await chapterPage();
+    await edit(pageId, 1, { translated_text: "By hand" });
+    await edit(pageId, 2, { source_text: "直した" });
+    const translated = await runStage(pageId, "translate", [2]);
+    expect(translated.body.stages.find((s) => s.stage === "translate")?.status).toBe("fresh");
+  });
+
   test("on the block itself replaces its text, which is then the machine's", async () => {
     const { pageId } = await chapterPage();
     await edit(pageId, 1, { source_text: "手書き", translated_text: "By hand" });

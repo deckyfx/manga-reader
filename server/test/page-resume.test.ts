@@ -340,8 +340,8 @@ describe("a run that stopped part way", () => {
   test("the same image sent again carries on too, unless it is forced", async () => {
     const id = await newPage("#fffffe");
     const image = Buffer.from(await Bun.file(join(pageDir(id), "original.png")).arrayBuffer());
-    const send = async (force: boolean) => {
-      const sent = await submitPageJob(async () => image, { source: "upload", cleanSfx: false, force });
+    const send = async (force: boolean, cleanSfx = false) => {
+      const sent = await submitPageJob(async () => image, { source: "upload", cleanSfx, force });
       if (!sent.ok) throw new Error(sent.error);
       while (!["done", "error"].includes(translationJobs.get(sent.job_id)!.status)) await Bun.sleep(5);
       return sent.job_id;
@@ -350,7 +350,18 @@ describe("a run that stopped part way", () => {
     await edit(sent, 1, { translated_text: "By hand" });
     await PageStore.update(sent, { status: "error" });
     expect(await send(false)).toBe(sent);
+    // Finished, rather than refused for the edits it holds: that would leave them alone too
+    expect((await PageStore.findById(sent))?.status).toBe("done");
     expect([detections, (await block(sent, 1)).translated_text]).toEqual([1, "By hand"]);
+    expect((await statuses(sent)).render).toBe("fresh");
+
+    // Sound effects can be added to what is there, but leaving them out again means starting over: refused
+    await send(false, true);
+    expect((await statuses(sent)).clean_sfx).toBe("fresh");
+    await send(false, false);
+    expect((await PageStore.findById(sent))?.errorMessage).toContain("Run again");
+    expect([detections, (await block(sent, 1)).translated_text]).toEqual([1, "By hand"]);
+
     expect(await send(true)).toBe(sent);
     expect([detections, (await block(sent, 1)).translated_text]).toEqual([2, "machine 読2"]);
   });
