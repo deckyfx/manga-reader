@@ -60,8 +60,12 @@ function markStaleIn(tx: Tx, pageId: string, stages: readonly StageName[]): void
     .run();
 }
 
+/** Told of every edit as it is saved, while they listen: see `PageStore.onHandEdit`. */
+const handEditListeners = new Set<(pageId: string) => void>();
+
 /** Records that a person worked on the page, in the transaction that stores what they did. */
 function noteHandEditIn(tx: Tx, pageId: string): void {
+  for (const listener of handEditListeners) listener(pageId);
   tx.update(pages).set({ handEdited: true }).where(eq(pages.id, pageId)).run();
 }
 
@@ -366,7 +370,13 @@ export class PageStore {
 
   /** Records that a person worked on the page, for work that isn't in its blocks (a painted mask, a re-cleaned area). */
   static async noteHandEdit(pageId: string): Promise<void> {
-    await db.update(pages).set({ handEdited: true }).where(eq(pages.id, pageId));
+    db.transaction((tx) => noteHandEditIn(tx, pageId));
+  }
+
+  /** Calls `listener` with the page of every edit made by hand from now on. Returns how to stop. */
+  static onHandEdit(listener: (pageId: string) => void): () => void {
+    handEditListeners.add(listener);
+    return () => void handEditListeners.delete(listener);
   }
 
   /** Drops all stage state, before a page is run from scratch. */

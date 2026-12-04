@@ -37,6 +37,22 @@ const runs = new Map<string, BatchRunState>();
  */
 const rescanRequested = new Set<string>();
 
+/**
+ * The pages each forced run has yet to finish starting over, by run. Whoever asked for the run agreed to lose what the
+ * pages held then, not what is done to them while they wait their turn, so until it comes they can't be worked on. Kept
+ * here rather than as a page status: a restart cancels the run, and the pages are then exactly what they were.
+ */
+const startingOver = new Map<string, Set<string>>();
+
+/** Why a page a forced run is going to start over can't be worked on. */
+export const STARTS_OVER_SOON = "this page is about to start over as part of a run";
+
+/** Whether a forced run that is going now will start this page over (or is doing it). */
+export function awaitsStartOver(pageId: string): boolean {
+  for (const pages of startingOver.values()) if (pages.has(pageId)) return true;
+  return false;
+}
+
 /** Whether a page still needs the pipeline: never translated, failed, missing its result, or a stage went stale. */
 export async function needsRun(page: Page): Promise<boolean> {
   // Finalized pages are finished on purpose; redoing one is a deliberate "Run again", never part of a batch
@@ -107,10 +123,31 @@ export async function startBatchRun(
   };
   runs.set(key, state);
 
+  // A forced run claims its pages as soon as it knows them, and notes every edit from before it asks for them: one that
+  // was let in before the claim (while the list loaded, or already holding the page's lock) is still saved, and nobody
+  // agreed to lose it, so that page is left as it is
+  const claimed = new Set<string>();
+  const editedSince = new Set<string>();
+  const stopNoting = options.force ? PageStore.onHandEdit((pageId) => editedSince.add(pageId)) : () => {};
+  if (options.force) startingOver.set(key, claimed);
+  // Every page this run has tried, successful or not: a page that fails is not tried again by the same run, or a
+  // following run would loop on it for as long as it keeps failing
+  const attempted = new Set<string>();
+  const load = async (): Promise<Page[]> => {
+    const fresh = (await loadPages()).filter((page) => !attempted.has(page.id));
+    if (options.force) for (const page of fresh) claimed.add(page.id);
+    return fresh;
+  };
+  const release = (): void => {
+    stopNoting();
+    startingOver.delete(key);
+  };
+
   let pages: Page[];
   try {
-    pages = await loadPages();
+    pages = await load();
   } catch (err) {
+    release();
     state.running = false;
     state.finishedAt = new Date().toISOString();
     state.error = err instanceof Error ? err.message : String(err);
@@ -123,8 +160,11 @@ export async function startBatchRun(
     state.currentPageId = page.id;
     try {
       // Admission under the page's lock (the run itself queues behind it), so it can't land mid-publish
-      const result = await withPageLock(page.id, () =>
-        runStoredPage(page.id, { source: page.source, cleanSfx: options.cleanSfx, force: options.force ?? false }));
+      const result = await withPageLock(page.id, async () => {
+        // Asked under the lock, so an edit that held it has been noted by now; later ones were refused
+        if (editedSince.has(page.id)) return { ok: false as const, error: "a page was edited after this run was asked for, so it was left as it is" };
+        return runStoredPage(page.id, { source: page.source, cleanSfx: options.cleanSfx, force: options.force ?? false });
+      });
       if (!result.ok) {
         state.failed++;
         state.error = result.error;
@@ -138,21 +178,26 @@ export async function startBatchRun(
         state.error = after.errorMessage ?? "page failed";
       } else {
         // Readers are served published snapshots, so a translated page has to be published to become readable. A page
-        // that turned out to need nothing has nothing new for them
-        if (options.publish && after && hasUnpublishedEdits(after)) await withPageLock(page.id, () => publishPage(page.id));
+        // that turned out to need nothing has nothing new for them — decided under the lock, since somebody may have
+        // published it between the run ending and this
+        if (options.publish) {
+          await withPageLock(page.id, async () => {
+            const current = await PageStore.findById(page.id);
+            if (current && hasUnpublishedEdits(current)) await publishPage(page.id);
+          });
+        }
         state.done++;
       }
     } catch (err) {
       state.failed++;
       state.error = err instanceof Error ? err.message : String(err);
       log.error({ err, key, pageId: page.id }, "Run failed on a page");
+    } finally {
+      claimed.delete(page.id);
     }
   };
 
   void (async () => {
-    // Every page this run has tried, successful or not: a page that fails is not tried again by the same run, or a
-    // following run would loop on it for as long as it keeps failing
-    const attempted = new Set<string>();
     let batch = pages;
     // Carries on while there is work, or while a start was refused since the last look — see rescanRequested
     while (batch.length > 0 || (options.follow && rescanRequested.has(key))) {
@@ -164,7 +209,7 @@ export async function startBatchRun(
       // Taken before looking, so a request arriving during the look is still there afterwards and forces another
       rescanRequested.delete(key);
       try {
-        batch = (await loadPages()).filter((page) => !attempted.has(page.id));
+        batch = await load();
       } catch (err) {
         log.warn({ err, key }, "A following run couldn't look for new pages, and stopped");
         state.error = err instanceof Error ? err.message : String(err);
@@ -172,13 +217,19 @@ export async function startBatchRun(
       }
       state.total += batch.length;
     }
+  })().catch((err: unknown) => {
+    state.error = err instanceof Error ? err.message : String(err);
+    log.error({ err, key }, "Run stopped");
+  }).finally(() => {
+    // However it ended: a page nobody lets go of could never be worked on again
+    release();
     state.currentPageId = null;
     state.running = false;
     state.finishedAt = new Date().toISOString();
     // A request left over from a run that didn't follow means nothing to the next run
     rescanRequested.delete(key);
     log.info({ key, done: state.done, failed: state.failed }, "Run finished");
-  })();
+  });
 
   return state;
 }

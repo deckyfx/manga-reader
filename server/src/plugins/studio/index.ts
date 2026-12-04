@@ -38,6 +38,7 @@ import { runExclusiveResult, withPageLock } from "@/queue/page-queue";
 import { fetchImage } from "@/services/image-fetch";
 import { enginesNotReady, pageEngines } from "@/services/page-engines";
 import { historyFile, listHistory, restoreResult } from "@/services/page-history";
+import { awaitsStartOver, STARTS_OVER_SOON } from "@/services/page-batch";
 import { finalizePage, planFinalize } from "@/services/page-finalize";
 import { pageLocation, pageLocations } from "@/services/page-location";
 import { publishBlocker, publishDraft } from "@/services/draft-publish";
@@ -190,7 +191,7 @@ const BlockSchema = t.Object({
   needs_translate: t.Boolean(),
   /** It changed since the page was last rendered: this block is why the render is out of date. */
   needs_render: t.Boolean(),
-  /** A person wrote its source text / its translation: only a run on this very block replaces it. */
+  /** A person wrote its source text / its translation: only a run on this very block, or starting the page over, replaces it. */
   source_edited: t.Boolean(),
   translation_edited: t.Boolean(),
 });
@@ -252,15 +253,17 @@ async function pageDetail(id: string) {
   };
 }
 
-/** Why a page can't be edited right now (missing, or still running in the pipeline), as a status + message. */
 /**
- * The page, if it can be worked on now. A finalized page can't — its working state is gone — except that one which
- * kept its original may be redone (`redo`), which runs every stage again from that original.
+ * The page, if it can be worked on now; otherwise why not, as a status and message. Not while it is in the pipeline, nor
+ * while a forced run is going to start it over: what is done to it until then would be gone. Nor once it is finalized —
+ * its working state is gone — except that one which kept its original may be redone (`redo`), which runs every stage
+ * again from that original.
  */
 async function editablePage(id: string, { redo = false } = {}): Promise<{ page: Page } | { code: 404 | 409; error: string }> {
   const page = await PageStore.findById(id);
   if (!page) return { code: 404, error: "page not found" };
   if (page.status === "queued" || page.status === "running") return { code: 409, error: "page is still being translated" };
+  if (awaitsStartOver(id)) return { code: 409, error: STARTS_OVER_SOON };
   if (page.finalizedAt !== null) {
     if (page.rawDeleted) return { code: 409, error: "this page is finalized without its original, so it can't be changed" };
     if (!redo) return { code: 409, error: "this page is finalized — redo it to work on it again" };

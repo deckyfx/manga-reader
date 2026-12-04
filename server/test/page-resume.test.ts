@@ -16,8 +16,10 @@ import { bootState } from "@/boot-state";
 import { db } from "@/db/index";
 import { pageBlocks, pages, pageStages } from "@/db/schema";
 import { maskToPng } from "@/lib/mask";
-import { batchRun, needsRun, startBatchRun } from "@/services/page-batch";
+import { withPageLock } from "@/queue/page-queue";
+import { awaitsStartOver, batchRun, needsRun, startBatchRun, STARTS_OVER_SOON } from "@/services/page-batch";
 import { pageEngines } from "@/services/page-engines";
+import { publishPage } from "@/services/page-publish";
 import { submitPageJob } from "@/services/page-jobs";
 import { PagePipeline } from "@/services/page-pipeline";
 import { inpaintModelPath } from "@/services/inpaint-service";
@@ -426,7 +428,186 @@ describe("starting over", () => {
   });
 });
 
+describe("pages waiting for a forced run", () => {
+  /** A forced run over these pages, held while it detects the first; `resume` lets it go on, and waits for its end. */
+  async function heldRun(ids: string[], load = async () => Promise.all(ids.map(async (id) => (await PageStore.findById(id))!))) {
+    const key = `held:${crypto.randomUUID()}`;
+    const gate = Promise.withResolvers<void>();
+    const detecting = Promise.withResolvers<void>();
+    const detect = spyOn(PagePipeline.prototype, "detect");
+    const original = detect.getMockImplementation()!;
+    detect.mockImplementation(async function (this: PagePipeline, image, source) {
+      detecting.resolve();
+      await gate.promise;
+      return original.call(this, image, source);
+    });
+    const started = startBatchRun(key, load, { cleanSfx: false, publish: false, force: true });
+    const finish = async () => {
+      gate.resolve();
+      await started;
+      while (batchRun(key)!.running) await Bun.sleep(5);
+      return batchRun(key)!;
+    };
+    return { started, detecting: detecting.promise, finish };
+  }
+
+  test("can't be worked on until their turn has come and gone", async () => {
+    const [first, waiting, other] = [await finishedPage(), await finishedPage(), await finishedPage()];
+    const held = await heldRun([first, waiting]);
+    await held.detecting;
+
+    const painted = Buffer.from(await png("#ffffff", WIDTH, HEIGHT)).toString("base64");
+    const at = `/studio/api/pages/${waiting}`;
+    const attempts: [string, string, unknown?][] = [
+      ["PATCH", `${at}/blocks/1`, { translated_text: "By hand" }],
+      ["POST", `${at}/blocks`, { kind: "text", x: 10, y: 10, w: 20, h: 20 }],
+      ["PUT", `${at}/blocks/1`, { x: 10, y: 10, w: 20, h: 20 }],
+      ["DELETE", `${at}/blocks/1`],
+      ["PUT", `${at}/mask/add`, { image: painted }],
+      ["DELETE", `${at}/mask/add`],
+      ["POST", `${at}/reclean`, { areas: [{ x: 0, y: 0, w: 9, h: 9 }] }],
+      ["PATCH", `${at}/tuning`, { mask_dilate: 6 }],
+      ["POST", `${at}/run`, { stage: "render" }],
+      ["POST", `${at}/place`],
+      ["POST", `${at}/rerun`, {}],
+      ["POST", `${at}/publish`],
+      ["POST", `${at}/rollback`, { revision: 1 }],
+      ["DELETE", at],
+    ];
+    for (const [method, path, body] of attempts) {
+      const refused = await call(method, path, body, { cookie });
+      expect([method, path, refused.status, refused.body.error]).toEqual([method, path, 409, STARTS_OVER_SOON]);
+    }
+    const finalize = await call("POST", "/studio/api/pages/finalize", { ids: [waiting] }, { cookie });
+    expect(finalize.body.pages[0]).toMatchObject({ ok: false, reason: STARTS_OVER_SOON });
+    // Nothing about the page says so: a server restart must leave it as it is
+    expect(await PageStore.findById(waiting)).toMatchObject({ status: "done", handEdited: false });
+    await edit(other, 1, { translated_text: "By hand" });
+
+    expect(await held.finish()).toMatchObject({ done: 2, failed: 0 });
+    for (const id of [first, waiting]) await edit(id, 1, { translated_text: "By hand" });
+  });
+
+  test("are let go one by one as they finish", async () => {
+    const ids = [await finishedPage(), await finishedPage()];
+    const held = await heldRun(ids);
+    await held.detecting;
+    expect(ids.map(awaitsStartOver)).toEqual([true, true]);
+    // Seen from inside the second page's run: the first is free by then
+    const seen: boolean[][] = [];
+    spyOn(pageEngines, "ocr").mockImplementation(async () => {
+      seen.push(ids.map(awaitsStartOver));
+      return "読";
+    });
+    await held.finish();
+    expect(seen).toEqual([[true, true], [false, true]]);
+    expect(ids.map(awaitsStartOver)).toEqual([false, false]);
+  });
+
+  test("are all let go when the run fails on them, or can't even list them", async () => {
+    const id = await finishedPage();
+    const page = (await PageStore.findById(id))!;
+    bootState.ocrReady = false;
+    try {
+      expect(await run(id, { force: true })).toMatchObject({ failed: 1 });
+    } finally {
+      bootState.ocrReady = true;
+    }
+    expect(awaitsStartOver(id)).toBe(false);
+
+    const key = `broken:${crypto.randomUUID()}`;
+    let looks = 0;
+    // The second look fails, after a first that claimed the page
+    await startBatchRun(key, async () => {
+      if (looks++ > 0) throw new Error("no list");
+      return [page];
+    }, { cleanSfx: false, publish: false, force: true, follow: true });
+    while (batchRun(key)!.running) await Bun.sleep(5);
+    expect([batchRun(key)!.error, awaitsStartOver(id)]).toEqual(["no list", false]);
+  });
+
+  test("an edit let in while the run was still listing its pages is kept", async () => {
+    const id = await finishedPage();
+    const listed = Promise.withResolvers<void>();
+    const go = Promise.withResolvers<void>();
+    const held = await heldRun([id], async () => {
+      const pages = [(await PageStore.findById(id))!];
+      listed.resolve();
+      await go.promise;
+      return pages;
+    });
+    await listed.promise;
+    await edit(id, 1, { translated_text: "By hand" });
+    go.resolve();
+    const state = await held.finish();
+    expect(state).toMatchObject({ done: 0, failed: 1 });
+    expect(state.error).toContain("edited after this run was asked for");
+    expect([detections, (await block(id, 1)).translated_text]).toEqual([0, "By hand"]);
+    expect((await PageStore.findById(id))?.status).toBe("done");
+  });
+
+  test("an edit that already held the page when the run started is kept", async () => {
+    const id = await finishedPage();
+    const go = Promise.withResolvers<void>();
+    // Past its check and not saved yet, as a mask still being decoded is
+    const editing = withPageLock(id, async () => {
+      await go.promise;
+      await PageStore.updateBlock(id, 1, { translatedText: "By hand", translationEdited: true }, ["render"]);
+    });
+    const held = await heldRun([id]);
+    await held.started;
+    expect(awaitsStartOver(id)).toBe(true);
+    go.resolve();
+    await editing;
+    expect(await held.finish()).toMatchObject({ done: 0, failed: 1 });
+    expect([detections, (await block(id, 1)).translated_text]).toEqual([0, "By hand"]);
+  });
+
+  test("a draft isn't published over a chapter page that is waiting", async () => {
+    const [first, origin, draft] = [await finishedPage(), await finishedPage(), await finishedPage()];
+    await PageStore.update(draft, { originPageId: origin });
+    await edit(draft, 1, { translated_text: "By hand" });
+    await PageStore.setStage(draft, "render", "fresh");
+    const held = await heldRun([first, origin]);
+    await held.detecting;
+    const refused = await call("POST", `/studio/api/pages/${draft}/publish`, undefined, { cookie });
+    expect([refused.status, refused.body.error]).toEqual([409, "the chapter page is about to start over as part of a run"]);
+    await held.finish();
+    expect((await call("POST", `/studio/api/pages/${draft}/publish`, undefined, { cookie })).status).toBe(200);
+  });
+
+  test("a run that isn't forced holds nobody up", async () => {
+    const id = await finishedPage();
+    const seen: boolean[] = [];
+    await edit(id, 1, { source_text: "直した" });
+    spyOn(pageEngines, "translate").mockImplementation(async (texts) => {
+      seen.push(awaitsStartOver(id));
+      return { texts, engine: "test" };
+    });
+    await run(id);
+    expect(seen).toEqual([false]);
+  });
+});
+
 describe("publishing what a chapter run finished", () => {
+  test("a page somebody publishes as the run ends isn't published again by it", async () => {
+    const id = await finishedPage();
+    await edit(id, 1, { translated_text: "By hand" });
+    const render = PagePipeline.prototype.render;
+    let published: Promise<unknown> | undefined;
+    spyOn(PagePipeline.prototype, "render").mockImplementation(async function (this: PagePipeline, job) {
+      // Waiting for the page since before the run lets go of it, so it gets there first, and takes its time
+      published = withPageLock(id, async () => {
+        await Bun.sleep(50);
+        return publishPage(id);
+      });
+      return render.call(this, job);
+    });
+    expect(await run(id, { publish: true })).toMatchObject({ done: 1 });
+    await published;
+    expect((await PageStore.findById(id))?.revision).toBe(1);
+  });
+
   test("a resumed page is published; one that needed nothing isn't published twice", async () => {
     const id = await finishedPage();
     await edit(id, 1, { translated_text: "By hand" });

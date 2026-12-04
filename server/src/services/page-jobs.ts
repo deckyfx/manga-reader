@@ -190,8 +190,8 @@ async function startRun(
 
 /**
  * Runs the pipeline for a page that already has its original stored (an imported chapter page, or "run again" in the
- * Studio): carrying on from the first stage that is out of date, or from the original with `force`. Unlike {@link submitPageJob} it never looks a page up by image hash, so chapter pages keep their
- * own job. `done` resolves when the run has finished.
+ * Studio): carrying on from the first stage that is out of date, or from the original with `force`. Unlike
+ * {@link submitPageJob} it never looks a page up by image hash, so chapter pages keep their own job. `done` resolves when the run has finished.
  */
 export async function runStoredPage(id: string, options: SubmitPageOptions): Promise<
   { ok: true; job_id: string; done: Promise<void> } | { ok: false; code: 400 | 404 | 409 | 429 | 503; error: string }
@@ -278,7 +278,8 @@ export async function submitPageJob(load: () => Promise<Buffer>, options: Submit
     translationJobs.create(id, options.cleanSfx);
 
     try {
-      // Same page already translated with the same options: replay the stored result (including Studio edits)
+      // Same page already translated with the same options: replay the result as it was last burned. Studio edits made
+      // since aren't in it, and aren't run here: burning them is a step somebody takes on purpose
       const resultPath = join(pageDir(id), "result.png");
       if (!options.force && row.status === "done" && row.cleanSfx === options.cleanSfx && existsSync(resultPath)) {
         const result = Buffer.from(await Bun.file(resultPath).arrayBuffer()).toString("base64");
