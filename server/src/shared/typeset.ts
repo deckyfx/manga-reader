@@ -86,8 +86,8 @@ export interface LayoutLine {
 export interface TextLayout {
   fontSize: number;
   /**
-   * The largest size the text would have fitted at, which a better-shaped block may be a little under. Laid out again
-   * under this limit it comes out the same; under its own `fontSize`, it could give up some more.
+   * The largest size the text would have fitted at with the same hyphens, which a better-shaped block may be a little
+   * under. This, not `fontSize`, is what a page's shared size is taken from, so that size is given up once.
    */
   largestFit: number;
   lines: LayoutLine[];
@@ -127,11 +127,21 @@ const MEASURE_SIZE = 100;
 /** Words shorter than this are never hyphenated; each part keeps at least HYPHEN_MIN_PART letters. */
 const HYPHEN_MIN_WORD = 7;
 const HYPHEN_MIN_PART = 3;
-/** Hyphenate only when it allows a clearly larger font; breaking at a hyphen the word already has needs less of one. */
-const HYPHEN_GAIN = 1.4;
-const OWN_HYPHEN_GAIN = 1.25;
-/** What a hyphen costs against a break that needs none, when two ways of breaking a word are otherwise as good. */
+/** What a hyphen costs when ways of breaking a word are compared; least at one the word already has. */
 const HYPHEN_COST = 0.3;
+/** …and more where it strands a stub of a word: `SERI-OUS` reads worse than `UNBE-LIEVABLE`. */
+const STUB_COST = 0.4;
+const STUB_LETTERS = 3;
+/**
+ * The share of its size a block may give up to have fewer hyphens, against the size it would have with a break allowed
+ * anywhere. Past it the next-worse breaks are used: lettering much smaller than its neighbours' is as plain a fault as
+ * a hyphen, and harder to read.
+ */
+const HYPHEN_SIZE_LOSS = 0.25;
+/** Less where the block would end up small anyway: under this many pixels, or this share of the size asked for. */
+const SMALL_SIZE_LOSS = 0.2;
+const SMALL_SIZE = 14;
+const SMALL_SHARE = 0.5;
 /**
  * A better-shaped block may be this much smaller than the largest that fits, and each share of the size given up costs
  * this much: a tenth of the size for a block that was plainly ragged, nothing for one that was nearly right.
@@ -171,6 +181,8 @@ interface Token {
   startsLine: boolean;
   /** Somebody's name, as far as that can be seen: never hyphenated while there is another way. */
   name: boolean;
+  /** Width of its forms at MEASURE_SIZE. */
+  width: number;
 }
 
 /** Row-wise free span through the interior's centre column, plus its centroid. */
@@ -201,11 +213,15 @@ interface Arrangement {
   lines: LayoutLine[];
 }
 
-/** One way of breaking a word in two, as the pieces that replace the block's. */
-interface Variant {
-  tokens: Token[];
-  /** How much larger it has to make the lettering to be worth it. */
-  gain: number;
+/** One place a word may be broken in two. */
+interface Split {
+  /** Which token, and before which of its characters. */
+  index: number;
+  at: number;
+  /** The word has a hyphen there already. */
+  own: boolean;
+  /** It breaks somebody's name (not the honorific off it). */
+  name: boolean;
   cost: number;
 }
 
@@ -213,7 +229,6 @@ interface Variant {
 interface LayoutContext {
   face: LetteringFace;
   tokens: Token[];
-  widths: number[];
   geometry: AreaGeometry;
   lineHeight: number;
   align: TextAlign;
@@ -320,7 +335,7 @@ const BREAK_INSIDE = /(?<=\/)|(?<=[\p{L}\p{N}](?:--|\.{2,}|…)["'”’]?)(?=["
  * The text as wrappable pieces. Line breaks typed into the text are kept: the first word after one starts a new line.
  * Several breaks in a row count as one — a blank line inside a bubble is wasted space, not a paragraph.
  */
-function tokenize(text: string, uppercase: boolean, traits: FaceTraits): Token[] {
+function tokenize(text: string, uppercase: boolean, face: LetteringFace): Token[] {
   const tokens: Token[] = [];
   let broken = false;
   for (const [row, line] of text.split(/\r\n|[\r\n]/).entries()) {
@@ -333,13 +348,15 @@ function tokenize(text: string, uppercase: boolean, traits: FaceTraits): Token[]
     }
     for (const [index, word] of words.entries()) {
       // The forms are decided on the whole word: a piece of it no longer shows which I is the pronoun
-      const forms = letterForms(word, traits);
+      const forms = letterForms(word, face.traits);
       const name = isName(typed, index, text);
       let at = 0;
       word.split(BREAK_INSIDE).forEach((part, i) => {
+        const drawn = forms.slice(at, at + part.length);
         tokens.push({
           text: part,
-          forms: forms.slice(at, at + part.length),
+          forms: drawn,
+          width: face.advance(drawn, MEASURE_SIZE),
           glue: i > 0,
           startsLine: broken && index === 0 && i === 0,
           name,
@@ -408,28 +425,56 @@ function frameOf(g: AreaGeometry, lineCount: number, lineHeight: number): Frame 
 /** The width free along each row, at the size words are measured at. */
 const roomIn = (frame: Frame, size: number): number[] => frame.left.map((l, row) => ((frame.right[row] - l) * MEASURE_SIZE) / size);
 
+/** The smallest size a block may be lettered at for the sake of its hyphens, when `freest` is what it could have. */
+function smallestInstead(freest: number, asked: number): number {
+  const size = freest * (1 - HYPHEN_SIZE_LOSS);
+  const small = size < Math.max(SMALL_SIZE, asked * SMALL_SHARE);
+  return Math.ceil(small ? freest * (1 - SMALL_SIZE_LOSS) : size);
+}
+
+/** Sets of breaks to try, the milder ones first: one hyphen before two, and an ordinary word before a name. */
+function* hyphenTiers(tokens: readonly Token[]): Generator<Split[][]> {
+  const splits = tokens.flatMap((token, index) => wordBreaks(token.text).map(({ at, own }): Split => {
+    const letters = (part: string): number => (part.match(/\p{L}/gu) ?? []).length;
+    const stub = !own && Math.min(letters(token.text.slice(0, at)), letters(token.text.slice(at))) <= STUB_LETTERS;
+    return { index, at, own, name: token.name && !own, cost: own && !token.name ? 0 : HYPHEN_COST + (stub ? STUB_COST : 0) };
+  }));
+  const pairs = splits.flatMap((first, i) => splits.slice(i + 1).map((second) => [first, second]));
+  const ordinary = splits.filter((split) => !split.name);
+  yield ordinary.map((split) => [split]);
+  yield pairs.filter((pair) => !pair.some((split) => split.name));
+  yield splits.filter((split) => split.name).map((split) => [split]);
+  yield pairs.filter((pair) => pair.some((split) => split.name));
+}
+
+/** Points already worked out: the same words come back at every size, and each time a block is dragged. */
+const knownPoints = new Map<string, readonly number[]>();
+const KNOWN_POINTS_MOST = 2000;
+
 /** English hyphenation points (Knuth–Liang patterns), left to right, keeping HYPHEN_MIN_PART characters on each side. */
-function hyphenationPoints(word: string): number[] {
+function hyphenationPoints(word: string): readonly number[] {
+  const known = knownPoints.get(word);
+  if (known) return known;
   const points: number[] = [];
   let at = 0;
   for (const ch of hyphenateSync(word.toLowerCase())) {
     if (ch !== SOFT_HYPHEN) at++;
     else if (at >= HYPHEN_MIN_PART && word.length - at >= HYPHEN_MIN_PART) points.push(at);
   }
+  if (knownPoints.size >= KNOWN_POINTS_MOST) knownPoints.clear();
+  knownPoints.set(word, points);
   return points;
 }
 
-/**
- * Where a word may be broken in two, left to right: after a hyphen of its own between two real words (`HALF-HEARTED`),
- * and at the hyphenation points of a run of HYPHEN_MIN_WORD letters or more.
- */
+/** After a word's own hyphen, between two real words: `HALF-HEARTED`, but not a stutter, which is one word to the reader. */
+function ownHyphens(word: string): { at: number; own: boolean }[] {
+  return [...word.matchAll(/(?<=(\p{L}{3,}))[-‐‑](?=(\p{L}{3,}))/gu)].flatMap(({ 1: before, 2: after, index }) =>
+    after.startsWith(before) ? [] : [{ at: index + 1, own: true }]);
+}
+
+/** Where a word may be broken in two, left to right: at its own hyphens, and inside a run of HYPHEN_MIN_WORD letters or more. */
 function wordBreaks(word: string): { at: number; own: boolean }[] {
-  const breaks: { at: number; own: boolean }[] = [];
-  for (const match of word.matchAll(/(?<=(\p{L}{3,}))[-‐‑](?=(\p{L}{3,}))/gu)) {
-    const [, before, after] = match;
-    // A stutter (`WHAT-WHATEVER`) is one word to the reader
-    if (!after.startsWith(before)) breaks.push({ at: match.index + 1, own: true });
-  }
+  const breaks = ownHyphens(word);
   for (const { 0: letters, index } of word.matchAll(/\p{L}+/gu)) {
     if (letters.length < HYPHEN_MIN_WORD) continue;
     for (const at of hyphenationPoints(letters)) breaks.push({ at: index + at, own: false });
@@ -464,20 +509,18 @@ export class Typesetter {
    * Word-wrapped lines of `text` inside the area's shape. With a fixed `style.font_size` the text is wrapped at that
    * size; otherwise at the largest up to `maxFontSize` that fits, or a little less where that makes a better-shaped
    * block (see {@link LineBreaker}). Each line gets the interior's width at its own height, so text follows oval and
-   * cloud bubbles. One word may be hyphenated, when it buys a clearly larger font (or is needed at a fixed size), and
-   * never a name; only a block that would overflow otherwise is broken wherever it has to be. A line break typed into
-   * `text` is kept.
+   * cloud bubbles. Words are hyphenated as little as they can be without the lettering getting much smaller for it
+   * (see {@link arrange}), and names last of all. A line break typed into `text` is kept.
    */
   layout(text: string, area: TextArea, maxFontSize: number, style: TextStyle = {}): TextLayout {
     const face = this.faceFor(style);
-    const tokens = tokenize(face.drawable(text), style.uppercase ?? true, face.traits);
+    const tokens = tokenize(face.drawable(text), style.uppercase ?? true, face);
     const geometry = areaGeometry(area);
     if (tokens.length === 0 || !geometry) return { fontSize: 0, largestFit: 0, lines: [], fits: tokens.length === 0 };
 
     const ctx: LayoutContext = {
       face,
       tokens,
-      widths: tokens.map((t) => face.advance(t.forms, MEASURE_SIZE)),
       geometry,
       lineHeight: style.line_height ?? LINE_HEIGHT,
       align: style.align ?? "center",
@@ -486,37 +529,60 @@ export class Typesetter {
     const most = style.font_size ?? Math.floor(maxFontSize);
     const least = style.font_size ?? MIN_FONT_SIZE;
 
-    const found = this.arrange(ctx, most, least) ?? this.breakAnywhere(ctx, most, least);
+    const found = this.arrange(ctx, most, least);
     if (found) return { fontSize: found.size, largestFit: found.largest, lines: found.lines, fits: true };
     return { fontSize: least, largestFit: least, lines: this.overflowLines(ctx, least), fits: false };
   }
 
-  /** The best-looking lines at the sizes allowed, hyphenating one word at most. Null when the text doesn't fit so. */
+  /**
+   * The best-looking lines at the sizes allowed, with the mildest breaks that don't cost the block too much of its size
+   * (HYPHEN_SIZE_LOSS): no hyphen, then one, then two, then in a name, then wherever it takes. Null when nothing fits.
+   */
   private arrange(ctx: LayoutContext, most: number, least: number): Arrangement | null {
     const whole = this.breaker(ctx, ctx.tokens);
     const wholeSize = this.largestFit(ctx, whole, most, least);
+    // Only a size above that one is worth looking for: the same one takes no hyphen
+    const anywhere = wholeSize === most ? null : this.breakAnywhere(ctx, most, wholeSize === null ? least : wholeSize + 1);
+    const freest = anywhere?.size ?? wholeSize;
+    if (freest === null) return this.breakAnywhere(ctx, most, least, true);
+    const floor = Math.max(least, smallestInstead(freest, most));
+    if (wholeSize !== null && wholeSize >= floor) return this.bestShape(ctx, whole, ctx.tokens, wholeSize, floor, wholeSize);
 
-    // Ways of breaking a word that are worth their hyphen. The largest is what the others are measured against
-    let largest = 0;
-    const worthwhile: { variant: Variant; breaker: LineBreaker; size: number }[] = [];
-    for (const variant of this.variants(ctx)) {
-      const floor = Math.max(least, wholeSize === null ? least : Math.ceil(wholeSize * variant.gain), Math.ceil(largest * SHAPE_SIZE_RANGE));
-      if (floor > most) continue;
-      const breaker = this.breaker(ctx, variant.tokens);
-      const size = this.largestFit(ctx, breaker, most, floor);
-      if (size === null) continue;
-      worthwhile.push({ variant, breaker, size });
-      largest = Math.max(largest, size);
+    for (const tier of hyphenTiers(ctx.tokens)) {
+      let largest = 0;
+      const fitting: { splits: Split[]; tokens: Token[]; breaker: LineBreaker; size: number }[] = [];
+      for (const splits of tier) {
+        const tokens = this.splitTokens(ctx, splits);
+        const breaker = this.breaker(ctx, tokens);
+        const size = this.largestFit(ctx, breaker, most, Math.max(floor, Math.ceil(largest * SHAPE_SIZE_RANGE)));
+        if (size === null) continue;
+        fitting.push({ splits, tokens, breaker, size });
+        largest = Math.max(largest, size);
+      }
+      let best: (Arrangement & { cost: number }) | null = null;
+      for (const { splits, tokens, breaker, size } of fitting) {
+        const found = this.bestShape(ctx, breaker, tokens, size, floor, largest);
+        const cost = splits.reduce((sum, split) => sum + split.cost, found?.cost ?? 0);
+        if (found && (!best || cost < best.cost)) best = { ...found, cost };
+      }
+      if (best) return best;
     }
-    const unbroken = wholeSize === null ? null : this.bestShape(ctx, whole, ctx.tokens, wholeSize, least, wholeSize);
+    return anywhere;
+  }
 
-    let best: (Arrangement & { cost: number; gain: number }) | null = null;
-    for (const { variant, breaker, size } of worthwhile) {
-      const found = this.bestShape(ctx, breaker, variant.tokens, size, least, largest);
-      if (found && (!best || found.cost + variant.cost < best.cost)) best = { ...found, cost: found.cost + variant.cost, gain: variant.gain };
-    }
-    // The size each ended up at, after giving some up for its shape, is what the hyphen has to be worth
-    return best && (!unbroken || best.size >= unbroken.size * best.gain) ? best : unbroken;
+  /** The block's pieces with some of them broken in two. */
+  private splitTokens(ctx: LayoutContext, splits: readonly Split[]): Token[] {
+    return ctx.tokens.flatMap((token, index) => {
+      const here = splits.filter((split) => split.index === index);
+      if (here.length === 0) return [token];
+      return [...here, null].map((split, i): Token => {
+        const from = i === 0 ? 0 : here[i - 1].at;
+        const part = (letters: string): string => letters.slice(from, split?.at) + (split && !split.own ? "-" : "");
+        const forms = part(token.forms);
+        const width = ctx.face.advance(forms, MEASURE_SIZE);
+        return { ...token, text: part(token.text), forms, width, ...(i > 0 ? { startsLine: true, glue: false } : {}) };
+      });
+    });
   }
 
   private breaker(ctx: LayoutContext, tokens: readonly Token[]): LineBreaker {
@@ -528,9 +594,7 @@ export class Typesetter {
       roundness: Math.min(1, Math.max(0, (BOX_FILL - geometry.fill) / (BOX_FILL - ROUND_FILL))),
       lineHeight: ctx.lineHeight * MEASURE_SIZE,
     };
-    const pieces = tokens.map((token) => ({ ...token, width: tokens === ctx.tokens ? 0 : face.advance(token.forms, MEASURE_SIZE) }));
-    if (tokens === ctx.tokens) pieces.forEach((piece, i) => (piece.width = ctx.widths[i]));
-    return new LineBreaker(pieces, face.advance(" ", MEASURE_SIZE), style);
+    return new LineBreaker(tokens, face.advance(" ", MEASURE_SIZE), style);
   }
 
   /** The largest size the text fits at, in any number of lines. */
@@ -588,29 +652,15 @@ export class Typesetter {
     return frames;
   }
 
-  /** Each way of breaking one word in two: at a hyphen it already has, or at an English hyphenation point. */
-  private *variants(ctx: LayoutContext): Generator<Variant> {
-    for (const [index, token] of ctx.tokens.entries()) {
-      for (const { at, own } of wordBreaks(token.text)) {
-        // A name may lose its honorific to the next line, but is never broken itself
-        if (token.name && !own) continue;
-        const head: Token = { ...token, text: token.text.slice(0, at) + (own ? "" : "-"), forms: token.forms.slice(0, at) + (own ? "" : "-") };
-        const tail: Token = { ...token, text: token.text.slice(at), forms: token.forms.slice(at), startsLine: true, glue: false };
-        yield {
-          tokens: [...ctx.tokens.slice(0, index), head, tail, ...ctx.tokens.slice(index + 1)],
-          gain: own ? OWN_HYPHEN_GAIN : HYPHEN_GAIN,
-          cost: own && !token.name ? 0 : HYPHEN_COST,
-        };
-      }
-    }
-  }
-
-  /** The last thing before overflowing: lines filled as far as they go, hyphenating as many words as it takes. */
-  private breakAnywhere(ctx: LayoutContext, most: number, least: number): Arrangement | null {
+  /**
+   * The largest size at which lines filled as far as they go will fit, with as many hyphens as it takes. They use every
+   * row, unless `spareRow` lets them leave some over and so sit a little high: better than overflowing, if not than much else.
+   */
+  private breakAnywhere(ctx: LayoutContext, most: number, least: number, spareRow = false): Arrangement | null {
     for (let size = most; size >= least; size--) {
       for (const frame of this.framesAt(ctx, size)) {
         const lines = frame && this.fillLines(ctx, frame, size);
-        if (lines) return { size, largest: size, lines };
+        if (lines && (spareRow || lines.length === frame.left.length)) return { size, largest: size, lines };
       }
     }
     return null;
@@ -618,12 +668,12 @@ export class Typesetter {
 
   /** Text that doesn't fit the shape: wrapped to the area's full width and centred vertically, spilling over. */
   private overflowLines(ctx: LayoutContext, size: number): LayoutLine[] {
-    const { face, tokens, widths, geometry, align } = ctx;
+    const { face, tokens, geometry, align } = ctx;
     const scale = size / MEASURE_SIZE;
     const space = face.advance(" ", size);
     const rows: { text: string; forms: string; width: number }[] = [];
-    for (const [i, token] of tokens.entries()) {
-      const width = widths[i] * scale;
+    for (const token of tokens) {
+      const width = token.width * scale;
       const last = rows.at(-1);
       const gap = token.glue ? 0 : space;
       if (last && !token.startsLine && last.width + gap + width <= geometry.width) {
@@ -647,7 +697,7 @@ export class Typesetter {
   }
 
   private fillLines(ctx: LayoutContext, frame: Frame, size: number): LayoutLine[] | null {
-    const { face, tokens, widths } = ctx;
+    const { face, tokens } = ctx;
     const scale = size / MEASURE_SIZE;
     const space = face.advance(" ", size);
     const lines: LayoutLine[] = [];
@@ -663,7 +713,7 @@ export class Typesetter {
         // A break typed into the text ends the line here, however much room is left
         if (!fromCarry && text !== "" && tokens[next].startsLine) break;
         const piece: Piece = carry ?? tokens[next];
-        const pieceWidth = fromCarry ? face.advance(piece.forms, size) : widths[next] * scale;
+        const pieceWidth = fromCarry ? face.advance(piece.forms, size) : tokens[next].width * scale;
         const gap = text === "" || (!fromCarry && tokens[next].glue) ? 0 : space;
         if (width + gap + pieceWidth <= available) {
           text += (gap ? " " : "") + piece.text;
@@ -685,7 +735,6 @@ export class Typesetter {
       }
       lines.push(this.line(ctx, frame, row, size, { text, forms }, width));
     }
-    // With a row to spare it sits a little high, which still beats spilling over: centred, it was tried already
     return next === tokens.length && carry === null ? lines : null;
   }
 
@@ -695,11 +744,12 @@ export class Typesetter {
    */
   private hyphenate(face: LetteringFace, piece: Piece, available: number, size: number): { head: Piece; tail: Piece; width: number } | null {
     const { text: word, forms } = piece;
-    if (word.length < HYPHEN_MIN_WORD) return null;
-    for (const k of hyphenationPoints(word).reverse()) {
-      const head = { text: `${word.slice(0, k)}-`, forms: `${forms.slice(0, k)}-` };
+    const points = word.length < HYPHEN_MIN_WORD ? [] : hyphenationPoints(word).map((at) => ({ at, own: false }));
+    for (const { at, own } of [...points, ...ownHyphens(word)].sort((a, b) => b.at - a.at)) {
+      const hyphen = own ? "" : "-";
+      const head = { text: word.slice(0, at) + hyphen, forms: forms.slice(0, at) + hyphen };
       const width = face.advance(head.forms, size);
-      if (width <= available) return { head, tail: { text: word.slice(k), forms: forms.slice(k) }, width };
+      if (width <= available) return { head, tail: { text: word.slice(at), forms: forms.slice(at) }, width };
     }
     return null;
   }
@@ -827,8 +877,9 @@ export function typesetBlock(
   const best = options.bestFontSize ?? entry.style.font_size ?? typesetter.layout(entry.text, entry.area, ceiling, entry.style).largestFit;
   if (best <= 0) return null;
   const target = emphasis === undefined ? pageFontSize : Math.min(ceiling, Math.round(pageFontSize * emphasis));
-  const cap = fixed ? maxFontSize : Math.min(target, best);
-  const layout = typesetter.layout(entry.text, entry.area, cap, entry.style);
+  // Not limited by `best` as well: how many hyphens a block takes depends on the size asked for, and asked for its own
+  // best it would settle for less than that
+  const layout = typesetter.layout(entry.text, entry.area, fixed ? maxFontSize : target, entry.style);
   return {
     id: entry.id,
     layout,

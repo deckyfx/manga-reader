@@ -221,16 +221,15 @@ describe("in a bubble", () => {
     }
   });
 
-  test("laying a block out again under the limit it was given changes nothing: size is given up once, not twice", () => {
+  test("size is given up for looks once: the page's shared size comes from what fitted, and a block is laid out once at it", () => {
     for (const text of TEXTS) {
       for (const area of AREAS) {
         const layout = typesetter.layout(text, area, 60);
-        expect(typesetter.layout(text, area, layout.largestFit)).toEqual(layout);
-        // Which is how a page does it: measured for the shared size first, then laid out under it
-        const { blocks: [block] } = typesetPage(typesetter, [{ id: 1, text, area, style: {} }], { width: 2400, height: 2400 });
-        expect(block.layout).toEqual(layout);
-        // …and one block by itself, as while its box is dragged
-        expect(typesetBlock(typesetter, { id: 1, text, area, style: {} }, { width: 2400, height: 2400 }, 60)?.layout).toEqual(layout);
+        const page = { width: 2400, height: 2400 };
+        expect(typesetBlock(typesetter, { id: 1, text, area, style: {} }, page, 60)?.layout).toEqual(layout);
+        const { pageFontSize, blocks: [block] } = typesetPage(typesetter, [{ id: 1, text, area, style: {} }], page);
+        expect(pageFontSize).toBe(layout.largestFit);
+        expect(block.layout).toEqual(typesetter.layout(text, area, layout.largestFit));
       }
     }
   });
@@ -248,23 +247,68 @@ describe("in a bubble", () => {
 describe("hyphens", () => {
   const hyphens = (layout: TextLayout): number => layout.lines.filter((line, i) => line.text.endsWith("-") && i < layout.lines.length - 1).length;
 
-  test("at most one in a bubble", () => {
-    // Was UNBE- | LIEV- | ABLE!
-    const layout = typesetter.layout("Unbelievable!", bubble(150, 190), 38);
-    expect(said(layout)).toBe("UNBE- | LIEVABLE!");
-    expect(hyphens(typesetter.layout("Unbelievable! Extraordinary! Irresponsible!", bubble(200, 400), 38))).toBeLessThanOrEqual(1);
-  });
-
   test("none when the word fits whole at a size not far off", () => {
-    // Was ARE | YOU | SERI- | OUS?
-    expect(said(typesetter.layout("Are you serious?", bubble(150, 170), 38))).toEndWith("SERIOUS?");
+    // Was ARE | YOU | SERI- | OUS? at 20
+    const layout = typesetter.layout("Are you serious?", bubble(130, 150), 24);
+    expect([said(layout), layout.fontSize]).toEqual(["ARE YOU | SERIOUS?", 15]);
   });
 
-  test("never in a name, though its honorific may go to the next line", () => {
-    for (const text of ["Shirayuki!", "I'm looking for Christopher", "Kirigaya is strong"]) {
-      expect([text, hyphens(typesetter.layout(text, bubble(150, 260), 38))]).toEqual([text, 0]);
-    }
+  test("but one rather than lettering much smaller than it could be", () => {
+    // Whole, the word would fit at 17
+    const layout = typesetter.layout("Are you serious?", bubble(150, 170), 38);
+    expect([said(layout), layout.fontSize]).toEqual(["ARE | YOU | SERI- | OUS?", 23]);
+  });
+
+  test("sooner where the lettering would end up small: there is less of it to give up", () => {
+    // Whole, 13 of 17: the share that was worth it at 15 of 20 above
+    const layout = typesetter.layout("Are you serious?", bubble(110, 130), 24);
+    expect([said(layout), layout.fontSize]).toEqual(["ARE | YOU | SERI- | OUS?", 17]);
+  });
+
+  test("looks don't take a block below what its hyphens could: the two losses don't add up", () => {
+    // I'M NOT | INTERESTED IN YOUR | ENTERTAINMENT! is the neater block, at 16 of the 24 a hyphen would give
+    const layout = typesetter.layout("I'm not interested in your entertainment!", bubble(270, 240), 24);
+    expect([said(layout), layout.fontSize]).toEqual(["I'M NOT | INTERESTED | IN YOUR | ENTERTAINMENT!", 18]);
+  });
+
+  test("two are weighed against each other, not taken as the lines happen to fill", () => {
+    // Filled line by line it would be EXTRAOR- | DINARY
+    expect(said(typesetter.layout("Extraordinary circumstances!", bubble(100, 130), 24))).toBe("EXTRA- | ORDINARY | CIRCUM- | STANCES!");
+  });
+
+  test("one before two, unless one costs as much", () => {
+    // Was UNBE- | LIEV- | ABLE! in both, at 23 and 21
+    const wide = typesetter.layout("Unbelievable!", bubble(180, 120), 24);
+    expect([said(wide), wide.fontSize]).toEqual(["UNBE- | LIEVABLE!", 21]);
+    const narrow = typesetter.layout("Unbelievable!", bubble(130, 160), 24);
+    expect([said(narrow), narrow.fontSize]).toEqual(["UNBE- | LIEV- | ABLE!", 21]);
+  });
+
+  test("an ordinary word before a name, and a name only rather than lettering much too small", () => {
+    // Whole, the first is a little smaller than it could be; the second would be 14 instead of 24
+    expect(hyphens(typesetter.layout("Takahashi", bubble(280, 375), 38))).toBe(0);
+    expect(hyphens(typesetter.layout("Shirayuki!", bubble(130, 150), 24))).toBe(1);
+    const mixed = said(typesetter.layout("Ryuunosuke and Kirigaya are unstoppable", bubble(271, 338), 38));
+    expect(mixed).toContain("RYUUNOSUKE");
+    expect(mixed).toContain("UNSTOP- | PABLE");
     expect(said(typesetter.layout("Takahashi-san, I think I left my umbrella at the station.", bubble(200, 380), 38))).toStartWith("TAKAHASHI- | SAN,");
+  });
+
+  test("at a point that leaves two real halves, when there is a choice", () => {
+    // By the outline alone it would be MYS- | TERIOUS
+    expect(said(typesetter.layout("Mysterious conversation", bubble(120, 170), 30))).toBe("MYSTE- | RIOUS | CONVER- | SATION");
+  });
+
+  test("the fewest hyphens never cost a block more than a quarter of the size any breaks would give it", () => {
+    for (const text of ["Unbelievable!", "Are you serious?", "Shirayuki!", "Congratulations, everyone!", "Good morning, Nakamura-kun!", "Half-hearted fool!"]) {
+      for (const area of [[90, 120], [110, 160], [130, 150], [150, 190], [180, 120], [230, 300]].map(([w, h]) => bubble(w, h))) {
+        const layout = typesetter.layout(text, area, 38);
+        // A fixed size takes whatever breaks it needs
+        let freest = 38;
+        while (freest > layout.largestFit && !typesetter.layout(text, area, 38, { font_size: freest }).fits) freest--;
+        expect([text, area.bound.w, layout.fontSize >= Math.floor(freest * 0.75)]).toEqual([text, area.bound.w, true]);
+      }
+    }
   });
 
   test("a word with a hyphen of its own breaks there, but a stutter doesn't", () => {
@@ -277,6 +321,8 @@ describe("hyphens", () => {
     expect(layout.fits).toBe(true);
     expect(hyphens(layout)).toBe(2);
     expect(typesetter.layout("Shirayuki", bubble(130, 190), 38, { font_size: 22 }).fits).toBe(true);
+    // Only with the bottom row left empty
+    expect(typesetter.layout("Are you serious?", bubble(110, 170), 38, { font_size: 20 }).fits).toBe(true);
   });
 });
 
