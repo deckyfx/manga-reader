@@ -96,11 +96,25 @@ export type FolderRecord = Record<string, ModelRecord>;
 
 const RECORD_FILE = ".models.json";
 
-/** The folder's record; empty when there is none, or when it can't be read — then everything is checked again. */
+/** What was parsed, before anything is known about its fields. */
+type Loose<T> = { [K in keyof T]?: T[K] | null } | null;
+
+const isFileRecord = (file: Loose<FileRecord>): boolean =>
+  typeof file?.size === "number" && typeof file.mtimeMs === "number" && typeof file.sha256 === "string" && typeof file.gitOid === "string"
+  && (file.revision === null || typeof file.revision === "string");
+
+const isModelRecord = (record: Loose<ModelRecord>): boolean =>
+  typeof record?.requested === "string" && typeof record.revision === "string"
+  && typeof record.files === "object" && record.files !== null && Object.values(record.files).every(isFileRecord);
+
+/**
+ * The folder's record, without the models whose entry isn't one: those are checked again, as all of them are when there
+ * is no record or it can't be read.
+ */
 export function readRecord(dir: string): FolderRecord {
   try {
     const parsed = JSON.parse(readFileSync(join(dir, RECORD_FILE), "utf8")) as FolderRecord | null;
-    return parsed && typeof parsed === "object" ? parsed : {};
+    return Object.fromEntries(Object.entries(parsed ?? {}).filter(([, record]) => isModelRecord(record)));
   } catch {
     return {};
   }

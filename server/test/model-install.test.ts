@@ -123,6 +123,26 @@ describe("a model the server chose", () => {
     expect(read("encoder.onnx")).toBe("ENCODER TWO");
   });
 
+  test("is checked again, not given up on, when its record is JSON but not a record", async () => {
+    await installModel(pinned(V2));
+    const good = readRecord(dir)[REPO];
+    const { files, ...noFiles } = good;
+    const broken = [
+      null, [], "text", { [REPO]: null }, { [REPO]: noFiles }, { [REPO]: { ...good, files: null } }, { [REPO]: { ...good, revision: 2 } },
+      { [REPO]: { ...good, files: { ...files, "encoder.onnx": { ...files["encoder.onnx"], revision: undefined } } } },
+    ];
+    for (const record of broken) {
+      writeFileSync(join(dir, ".models.json"), JSON.stringify(record));
+      expect(readRecord(dir)).toEqual({});
+      await installModel(pinned(V2));
+      expect(readRecord(dir)).toEqual({ [REPO]: good });
+    }
+    // Another model's entry in the same folder is no worse for it
+    writeFileSync(join(dir, ".models.json"), JSON.stringify({ [REPO]: good, "somebody/else": { files: null } }));
+    expect(readRecord(dir)).toEqual({ [REPO]: good });
+    expect(hub.downloaded).toHaveLength(PATHS.length);
+  });
+
   test("moves an older install to the new pin, downloading only what changed", async () => {
     oldInstall("one");
     await installModel(pinned(V2));
