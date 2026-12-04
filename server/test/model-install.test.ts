@@ -227,6 +227,20 @@ describe("when the new version can't be had", () => {
     expect(set()).toEqual(version("two"));
     expect(leftovers()).toEqual([]);
   });
+
+  test("a swap whose note can't be read stops nothing: the files are checked and put right", async () => {
+    oldInstall("one");
+    const staging = join(dir, ".incoming-abc");
+    mkdirSync(staging);
+    writeFileSync(join(staging, "ready.json"), "");
+    // Half swapped: a new encoder beside an old decoder
+    writeFileSync(join(dir, "encoder.onnx"), "encoder two");
+
+    await installModel(pinned(V2));
+    expect(set()).toEqual(version("two"));
+    expect(hub.downloaded).toEqual(["onnx/decoder.onnx@2"]);
+    expect(leftovers()).toEqual([]);
+  });
 });
 
 describe("files that are somebody's own", () => {

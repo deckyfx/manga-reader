@@ -45,12 +45,13 @@ export async function fetchFile(
 
   let done = 0;
   let printed = false;
+  let writer: Bun.FileSink | undefined;
   try {
     const res = await fetch(url, { signal: idle.signal });
     if (!res.ok || !res.body) throw new Error(`HTTP ${res.status} fetching ${url}`);
     const total = options.size ?? Number(res.headers.get("content-length") ?? 0);
 
-    const writer = Bun.file(temporary).writer();
+    writer = Bun.file(temporary).writer();
     const reader = res.body.getReader();
     for (;;) {
       const { done: eof, value } = await reader.read();
@@ -64,12 +65,17 @@ export async function fetchFile(
       bootState.setDownloadProgress(label, total > 0 ? Math.round((done / total) * 100) : -1);
     }
     await writer.end();
+    writer = undefined;
     flush(temporary);
     await options.verify?.(temporary);
 
     renameSync(temporary, dest);
     bootState.setDownloadProgress(label, 100);
   } catch (err) {
+    // Closed before it is removed, which Windows insists on; why the download failed is what there is to tell
+    try {
+      await writer?.end();
+    } catch { /* the sink failed with the download */ }
     rmSync(temporary, { force: true });
     // Nothing is being downloaded any more, and /health lists what is
     bootState.clearDownloadProgress(label);
@@ -91,7 +97,7 @@ export function formatBytes(bytes: number): string {
 // ── Internals ─────────────────────────────────────────────────────────────────
 
 /** Puts the bytes on the disk before the file gets its name, so a power cut can't leave the name on an empty file. */
-function flush(path: string): void {
+export function flush(path: string): void {
   const file = openSync(path, "r+");
   try {
     fsyncSync(file);

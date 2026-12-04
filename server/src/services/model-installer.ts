@@ -14,7 +14,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, s
 import { basename, join } from "node:path";
 import { env } from "@/env";
 import { childLogger } from "@/lib/logger";
-import { fetchFile, formatBytes } from "@/services/model-downloader";
+import { fetchFile, flush, formatBytes } from "@/services/model-downloader";
 import {
   fileNames, modelState, readRecord, unchanged, writeRecord,
   type FileRecord, type FolderRecord, type ModelRecord, type ModelSource,
@@ -160,6 +160,7 @@ function swapIn(source: ModelSource, staging: string, names: string[], record: M
   const ready: ReadyFile = { names, origin: source.origin, record };
   const marker = join(staging, READY_FILE);
   writeFileSync(`${marker}.tmp`, JSON.stringify(ready));
+  flush(`${marker}.tmp`);
   renameSync(`${marker}.tmp`, marker);
 
   const old = join(staging, "old");
@@ -187,20 +188,27 @@ function swapIn(source: ModelSource, staging: string, names: string[], record: M
   }
 }
 
-/** Finishes a swap the server died in the middle of. Everything it needs is already on the disk. */
+/**
+ * Finishes a swap the server died in the middle of. Everything it needs is already on the disk. One that can't be
+ * finished is no reason not to start: the files are then looked at like any others, and put right if they are a mix.
+ */
 function finishInterrupted(dir: string): void {
   if (!existsSync(dir)) return;
   for (const entry of readdirSync(dir)) {
     const staging = join(dir, entry);
     const marker = join(staging, READY_FILE);
     if (!entry.startsWith(INCOMING) || !existsSync(marker)) continue;
-    const ready = JSON.parse(readFileSync(marker, "utf8")) as ReadyFile;
-    for (const name of ready.names) {
-      if (existsSync(join(staging, name))) renameSync(join(staging, name), join(dir, name));
+    try {
+      const ready = JSON.parse(readFileSync(marker, "utf8")) as ReadyFile;
+      for (const name of ready.names) {
+        if (existsSync(join(staging, name))) renameSync(join(staging, name), join(dir, name));
+      }
+      remember(dir, ready.origin, ready.record);
+      rmSync(staging, { recursive: true, force: true });
+      log.info({ dir }, `Finished replacing the files of ${ready.origin}, which the last shutdown interrupted`);
+    } catch (err) {
+      log.warn({ err, dir: staging }, "Couldn't finish replacing a model's files, which the last shutdown interrupted; they will be checked instead");
     }
-    remember(dir, ready.origin, ready.record);
-    rmSync(staging, { recursive: true, force: true });
-    log.info({ dir }, `Finished replacing the files of ${ready.origin}, which the last shutdown interrupted`);
   }
 }
 
