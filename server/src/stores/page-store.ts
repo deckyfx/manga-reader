@@ -180,6 +180,28 @@ export class PageStore {
   }
 
   /**
+   * The page read just before this one, by the same order as {@link listByChapter}. A loose page has none: the Inbox
+   * is in no order anybody reads.
+   *
+   * The chapter decides when a page is in both, because filing a workspace's page gives it the chapter's numbering.
+   */
+  static async previousPage(id: string): Promise<Page | undefined> {
+    const page = await PageStore.findById(id);
+    if (!page) return undefined;
+    const siblings = page.chapterId !== null ? eq(pages.chapterId, page.chapterId)
+      : page.workspaceId !== null ? eq(pages.workspaceId, page.workspaceId)
+      : null;
+    if (!siblings) return undefined;
+    return db
+      .select()
+      .from(pages)
+      .where(and(siblings, sql`(${pages.sortOrder}, ${pages.createdAt}, ${pages.id}) < (${page.sortOrder}, ${page.createdAt}, ${page.id})`))
+      .orderBy(desc(pages.sortOrder), desc(pages.createdAt), desc(pages.id))
+      .limit(1)
+      .get();
+  }
+
+  /**
    * Pages not filed into a chapter yet (extension jobs and uploads), newest first. Workspace pages are left out, as
    * in the Studio's list: they are filed with their workspace, not one at a time.
    */
@@ -606,6 +628,10 @@ export class PageStore {
       write: async (job) => PageStore.writeJob(pageId, job),
       resultChanged: () => PageStore.noteResultChanged(pageId),
       tuning: () => PageStore.tuning(pageId),
+      previousBlocks: async () => {
+        const previous = await PageStore.previousPage(pageId);
+        return (previous && (await PageStore.readJob(previous.id))?.blocks) ?? [];
+      },
     };
   }
 
