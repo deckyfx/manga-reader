@@ -7,6 +7,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { childLogger } from "@/lib/logger";
 import { runStoredPage } from "@/services/page-jobs";
+import { hasUnpublishedEdits } from "@/services/page-history";
 import { publishPage } from "@/services/page-publish";
 import { withPageLock } from "@/queue/page-queue";
 import { pageDir, PageStore } from "@/stores/page-store";
@@ -75,6 +76,11 @@ export async function startBatchRun(
     cleanSfx: boolean;
     publish: boolean;
     /**
+     * Run every page again from its original, losing what was done to it by hand. Without it a page carries on from its
+     * first stage that is out of date, on the blocks it has.
+     */
+    force?: boolean;
+    /**
      * Keep going while pages keep arriving: once the list is done, ask `loadPages` again and run whatever is new.
      * For a workspace being imported into, whose pages land one at a time while the run is already translating the
      * first ones — without it, every page uploaded after the run started would wait for a run of its own.
@@ -118,7 +124,7 @@ export async function startBatchRun(
     try {
       // Admission under the page's lock (the run itself queues behind it), so it can't land mid-publish
       const result = await withPageLock(page.id, () =>
-        runStoredPage(page.id, { source: page.source, cleanSfx: options.cleanSfx, force: true }));
+        runStoredPage(page.id, { source: page.source, cleanSfx: options.cleanSfx, force: options.force ?? false }));
       if (!result.ok) {
         state.failed++;
         state.error = result.error;
@@ -131,8 +137,9 @@ export async function startBatchRun(
         state.failed++;
         state.error = after.errorMessage ?? "page failed";
       } else {
-        // Readers are served published snapshots, so a translated page has to be published to become readable
-        if (options.publish) await withPageLock(page.id, () => publishPage(page.id));
+        // Readers are served published snapshots, so a translated page has to be published to become readable. A page
+        // that turned out to need nothing has nothing new for them
+        if (options.publish && after && hasUnpublishedEdits(after)) await withPageLock(page.id, () => publishPage(page.id));
         state.done++;
       }
     } catch (err) {
