@@ -402,6 +402,17 @@ describe("starting over", () => {
     expect(detections).toBe(1);
   });
 
+  test("is needed when the text mask is gone and a block still has to be read, which can make cleaning due", async () => {
+    const id = await finishedPage();
+    const job = (await PageStore.readJob(id))!;
+    // Read as nothing, so left out of cleaning: a new reading that says something puts it back
+    PageStore.writeJob(id, { ...job, blocks: job.blocks.map((b) => (b.id === 1 ? { ...b, source_text: "……", include: false, needs_ocr: true } : b)) });
+    await rm(join(pageDir(id), "mask.png"));
+    await PageStore.setStage(id, "render", "error", "no");
+    expect(await run(id)).toMatchObject({ done: 1, failed: 0 });
+    expect(detections).toBe(1);
+  });
+
   test("is refused, not done, when nobody forced it and there are edits to lose", async () => {
     const id = await newPage();
     expect((await call("POST", `/studio/api/pages/${id}/blocks`, { kind: "text", x: 10, y: 10, w: 60, h: 50, translated_text: "Mine" }, { cookie })).status).toBe(200);

@@ -115,7 +115,9 @@ async function stageState(pageId: string): Promise<{ job: PageJob; stages: Map<s
 export async function canResume(pageId: string, cleanSfx: boolean): Promise<boolean> {
   const state = await stageState(pageId);
   if (state?.stages.get("detect") !== "fresh") return false;
-  const cleans = (["clean_text", "clean_sfx"] as const).some((stage) => isDue(stage, pageId, state.stages, state.job, cleanSfx));
+  // Reading counts as well: what a block turns out to say can put it into cleaning, or take it out
+  const cleans = state.job.blocks.some(awaitsReading)
+    || (["clean_text", "clean_sfx"] as const).some((stage) => isDue(stage, pageId, state.stages, state.job, cleanSfx));
   return !cleans || existsSync(join(pageDir(pageId), "mask.png"));
 }
 
