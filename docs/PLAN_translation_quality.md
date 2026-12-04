@@ -26,11 +26,11 @@ Prices, versions and vote counts below are from 2026-12-04 and will age. "Measur
 
 | # | Phase | Size | State |
 |---|---|---|---|
-| Q1 | Batch runs keep hand edits | M | Next |
-| Q2 | Lettering: crossbar I, missing characters, line shape | M | Next |
-| Q3 | DeepL: the page as context, source language | S | Next |
-| Q4 | Pinned model versions, Baberu v1.2 | S–M | Next |
-| Q5 | Hayai v2.7 as an OCR engine, compared before it becomes the default | M | Next |
+| Q1 | Batch runs keep hand edits | M | [#21](https://github.com/deckyfx/manga-reader/pull/21) |
+| Q2 | Lettering: crossbar I, missing characters, line shape | M | [#24](https://github.com/deckyfx/manga-reader/pull/24) |
+| Q3 | DeepL: the page as context, source language | S | [#20](https://github.com/deckyfx/manga-reader/pull/20) |
+| Q4 | Pinned model versions, Baberu v1.2 | S–M | [#22](https://github.com/deckyfx/manga-reader/pull/22) |
+| Q5 | Hayai v2.7 as the default OCR engine | M | [#23](https://github.com/deckyfx/manga-reader/pull/23) |
 | T1 | Compare translators on our own chapters (script only) | S | After Q3 |
 | T2 | LLM engine, any OpenAI-compatible address | M | If T1 says so |
 | T3 | Character sheet and glossary per series | M | With T2 |
@@ -60,14 +60,17 @@ corrections to lose.
   no lone last word, hyphens last. [TypeR](https://github.com/ScanR/TypeR) is the reference for what good looks like.
 
 **Q3, DeepL.** The [`context` parameter](https://developers.deepl.com/docs/best-practices/working-with-context) isn't
-billed. It carries the page's Japanese in reading order, with `source_lang: JA`.
+billed. It carries the page's Japanese in reading order and the last five lines of the page before it, with
+`source_lang: JA` and DeepL's better model.
 
 **Q4, models.** Every default model is pinned to a revision. An existing install moves to a new revision by itself,
 all of a model's files together, and keeps the old ones when the download fails.
 
 **Q5, Hayai.** [Hayai v2.7](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova) reads 95.2% of
 [JMangaBench](https://github.com/muscgab/JMangaBench_Read) exactly, against 81.9% for Baberu v1.1, and Koharu made it its
-default. It is added beside the others. Baberu stays the default until the two have been compared on our own pages.
+default. On our own pages the engines disagreed on 105 blocks where one reading was clearly right: Hayai had it in 86,
+Baberu v1.2 in 22 and v1.0 in 19. It is therefore the default here too, and Baberu and manga-ocr stay available. An
+install whose settings name Baberu keeps it until they are changed.
 
 ## 3. T1–T4: translation with context
 
@@ -221,4 +224,3 @@ Offline reading in the browser waits for hosting: a service worker needs HTTPS, 
 
 - The lasting model choice: hosted, local or both. T1's numbers decide it.
 - Which chapters T1 uses, and who marks them.
-- Whether Hayai becomes the default OCR engine, once Q5's comparison is in.
