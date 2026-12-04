@@ -33,6 +33,12 @@ if (command.type === "version") {
   process.exit(0);
 }
 
+if (command.type === "licenses") {
+  const { printLicences } = await import("@/lib/licences");
+  printLicences();
+  process.exit(0);
+}
+
 if (command.type === "doctor") {
   const { runDoctor } = await import("@/commands/doctor");
   await runDoctor();

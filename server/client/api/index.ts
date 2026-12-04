@@ -1,5 +1,5 @@
 import { treaty } from "@elysiajs/eden";
-import type { FontVariant, TextStyle } from "../../src/shared/typeset";
+import type { FontName, TextStyle } from "../../src/shared/typeset";
 import type { App } from "../../src/index";
 
 /** Type-safe API client via Eden Treaty; request and response shapes come from the server's route schemas. */
@@ -309,7 +309,7 @@ export const setPageTuning = (id: string, changes: { flat_tolerance?: number | n
 export const placeText = (id: string) => unwrap(api.studio.api.pages({ id }).place.post());
 
 /** A lettering font, loaded by the Studio's live text preview. */
-export const fontUrl = (variant: FontVariant) => `/studio/api/fonts/${variant}`;
+export const fontUrl = (name: FontName) => `/studio/api/fonts/${name}`;
 
 /** Painted mask layers: `add` marks text the detector missed, `erase` marks art it wrongly took for text. */
 export type MaskLayerName = "add" | "erase";

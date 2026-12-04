@@ -10,6 +10,8 @@ export type CliResult =
   | { type: "version" }
   /** Write the settings file, then stop — for changing one's mind later. */
   | { type: "setup" }
+  /** Print the licences of what the executable carries, then stop. */
+  | { type: "licenses" }
   /** Say what this machine can and cannot run, then stop. */
   | { type: "doctor" }
   /** Start the server, asking the setup questions first if there are no settings and somebody is watching. */
@@ -38,6 +40,7 @@ ${BOLD}Usage:${RESET}
   ${cyan}app --doctor${RESET}         Check this machine: libraries, models, fonts, folders
   ${cyan}app --help${RESET}           Show this
   ${cyan}app --version${RESET}        Print the version
+  ${cyan}app --licenses${RESET}       Print the licence of the font that comes with it
 
 ${BOLD}Settings${RESET} come from ${green}.env${RESET} in the directory you start it from, and from the environment.
 Everything it stores — the database, the models, the pages, the logs — lives under ${green}DATA_DIR${RESET} (./data).
@@ -58,6 +61,7 @@ ${BOLD}Examples:${RESET}
 export function parseCli(argv: readonly string[] = Bun.argv): CliResult {
   if (argv.includes("-h") || argv.includes("--help")) return { type: "help" };
   if (argv.includes("-V") || argv.includes("--version")) return { type: "version" };
+  if (argv.includes("--licenses")) return { type: "licenses" };
   if (argv.includes("--setup")) return { type: "setup" };
   if (argv.includes("--doctor")) return { type: "doctor" };
   return { type: "serve" };

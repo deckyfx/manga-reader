@@ -5,18 +5,15 @@
  * since both go through typesetPage.
  */
 import { beforeAll, describe, expect, test } from "bun:test";
-import { emphasisScales, pageMaxFontSize, rectArea, sourceGlyphSize, Typesetter, typesetPage, type TypesetEntry } from "@/shared/typeset";
-import { FONT_FILES } from "@/services/typeset-service";
+import { emphasisScales, pageMaxFontSize, rectArea, sourceGlyphSize, type Typesetter, typesetPage, type TypesetEntry } from "@/shared/typeset";
+import { getTypesetter } from "@/services/typeset-service";
 import type { StudioPageDetail } from "../client/api";
 import { buildLettering } from "../client/studio/text/typesetter";
 
 let typesetter: Typesetter;
 
 beforeAll(async () => {
-  const [regular, bold, italic] = await Promise.all(
-    (["regular", "bold", "italic"] as const).map((variant) => Bun.file(FONT_FILES[variant]).arrayBuffer()),
-  );
-  typesetter = Typesetter.fromBuffers({ regular, bold, italic });
+  typesetter = await getTypesetter();
 });
 
 const PAGE = { width: 2000, height: 3000 };

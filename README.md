@@ -144,7 +144,7 @@ Started with no `.env` and someone there to answer, it asks a few questions — 
 it, which reader and translator, whether to translate whole pages — writes them, and carries on. Unattended it
 skips the questions and takes the defaults, so it can be started by a service manager. `--setup` asks again,
 `--doctor` reports what this machine can and cannot run (libraries, models, fonts, folders) and exits non-zero if
-something would stop the server.
+something would stop the server. `--licenses` prints the licence of the symbol font inside the executable.
 
 `bun run build --archive` also writes `dist/manga-reader-<target>.tar.gz` — the binary and its libraries, ready to hand
 to CI or to a machine. `--target=` picks one of `ubuntu64` (the default), `linux-arm64`, `macos-arm64`,
