@@ -6,6 +6,7 @@ import animeAce from "../../assets/fonts/anime-ace/animeace.ttf" with { type: "f
 import animeAceBold from "../../assets/fonts/anime-ace/animeace_b.ttf" with { type: "file" };
 import animeAceItalic from "../../assets/fonts/anime-ace/animeace_i.ttf" with { type: "file" };
 // Dela Gothic One (OFL, https://github.com/syakuzen/DelaGothic at da8b03e), cut down to the symbols Anime Ace lacks.
+// Its licence goes wherever it does: see @/lib/licences.
 // To add one: pyftsubset DelaGothicOne-Regular.ttf --text='♥♡♪…' --layout-features='' --no-hinting --name-IDs='*'
 //   --notdef-outline --drop-tables+=GSUB,GPOS,GDEF,BASE,vhea,vmtx,DSIG,gasp
 import symbols from "../../assets/fonts/dela-gothic-one/dela-gothic-symbols.ttf" with { type: "file" };

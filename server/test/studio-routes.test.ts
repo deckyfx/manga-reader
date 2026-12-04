@@ -222,6 +222,16 @@ describe("lettering fonts", () => {
     }
     expect((await fetchRaw("/studio/api/fonts/comic-sans", cookie)).status).toBe(422);
   });
+
+  test("the symbols, which are under the OFL, say where their licence is, and it is there", async () => {
+    const { cookie } = await signedIn("contributor");
+    const link = (await fetchRaw("/studio/api/fonts/symbols", cookie)).headers.get("link") ?? "";
+    expect(link).toEndWith("rel=\"license\"");
+    const licence = await fetchRaw(link.slice(1, link.indexOf(">")), cookie);
+    expect(licence.status).toBe(200);
+    expect(await licence.text()).toBe(await Bun.file("assets/fonts/dela-gothic-one/OFL.txt").text());
+    expect((await fetchRaw("/studio/api/fonts/bold", cookie)).headers.get("link")).toBeNull();
+  });
 });
 
 describe("publish history", () => {

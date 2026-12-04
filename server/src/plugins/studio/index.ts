@@ -11,6 +11,7 @@
  * DELETE /studio/api/pages/:id/blocks/:idx       remove a region
  * PATCH /studio/api/pages/:id/blocks/:idx        edit source text / translation / include-in-cleaning / lettering style (marks later stages stale)
  * GET   /studio/api/fonts/:name                  a lettering font (regular / bold / italic / symbols), for the Studio's live preview
+ * GET   /studio/api/fonts/symbols/OFL.txt        the licence the symbol font comes under
  * POST  /studio/api/pages/:id/place              find and store each block's text area (no burn), for the live preview
  * PUT   /studio/api/pages/:id/mask/:layer        save a painted mask layer (add / erase) as a PNG
  * DELETE /studio/api/pages/:id/mask/:layer       clear a painted mask layer
@@ -45,6 +46,7 @@ import { discardPage } from "@/services/page-discard";
 import { publishPage } from "@/services/page-publish";
 import { decodeBase64Image, runStoredPage, submitPageJob } from "@/services/page-jobs";
 import { MASK_LAYER_FILES, PagePipeline, type BlockShape, type PageBlock } from "@/services/page-pipeline";
+import { SYMBOL_FONT_LICENCE } from "@/lib/licences";
 import { FONT_FILES } from "@/services/typeset-service";
 import { applyTuning, staleStagesFor, tuningError, type TuningKey } from "@/shared/page-tuning";
 import { FONT_NAMES, FONT_VARIANTS, TEXT_ALIGNS, type TextStyle } from "@/shared/typeset";
@@ -364,10 +366,19 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
   .get(
     "/fonts/:name",
     ({ params }) => new Response(Bun.file(FONT_FILES[params.name]), {
-      headers: { "content-type": "font/ttf", "cache-control": "public, max-age=86400" },
+      headers: {
+        "content-type": "font/ttf",
+        "cache-control": "public, max-age=86400",
+        // A browser is handed a copy of the font, and so is told where its licence is
+        ...(params.name === "symbols" ? { link: "</studio/api/fonts/symbols/OFL.txt>; rel=\"license\"" } : {}),
+      },
     }),
     { params: t.Object({ name: t.UnionEnum([...FONT_NAMES]) }) },
   )
+
+  .get("/fonts/symbols/OFL.txt", () => new Response(SYMBOL_FONT_LICENCE, {
+    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=86400" },
+  }))
 
   .get(
     "/pages/:id/files/:file",

@@ -59,7 +59,7 @@ dotnet run
 ## Server architecture
 
 **Entry** (`src/boot.ts`): the one entry for source runs and the executable alike. Before the server is imported it
-loads the shared libraries the embedded addons need, and answers `--help`, `--version`, `--doctor` and `--setup` —
+loads the shared libraries the embedded addons need, and answers `--help`, `--version`, `--licenses`, `--doctor` and `--setup` —
 importing the server *does* things (the database module creates its file, the logger its folder), so a question
 about the machine must be answered first. A first run with no `.env` and somebody watching is offered the setup
 questions, and this run uses the answers.
