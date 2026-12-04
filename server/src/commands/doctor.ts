@@ -91,7 +91,7 @@ async function fonts(): Promise<Check[]> {
   try {
     const { getTypesetter } = await import("@/services/typeset-service");
     await getTypesetter();
-    return [{ area: "fonts", state: "ok", detail: "the three Anime Ace faces load and parse" }];
+    return [{ area: "fonts", state: "ok", detail: "the three Anime Ace faces and their symbols load and parse" }];
   } catch (err) {
     return [{ area: "fonts", state: "bad", detail: err instanceof Error ? err.message : String(err) }];
   }

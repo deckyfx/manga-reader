@@ -3,16 +3,13 @@
  * text as if the break weren't in it.
  */
 import { beforeAll, describe, expect, test } from "bun:test";
-import { rectArea, Typesetter } from "@/shared/typeset";
-import { FONT_FILES } from "@/services/typeset-service";
+import { rectArea, type Typesetter } from "@/shared/typeset";
+import { getTypesetter } from "@/services/typeset-service";
 
 let typesetter: Typesetter;
 
 beforeAll(async () => {
-  const [regular, bold, italic] = await Promise.all(
-    (["regular", "bold", "italic"] as const).map((variant) => Bun.file(FONT_FILES[variant]).arrayBuffer()),
-  );
-  typesetter = Typesetter.fromBuffers({ regular, bold, italic });
+  typesetter = await getTypesetter();
 });
 
 /** A plain rectangular bubble, wide enough to hold the test phrases on one line. */

@@ -10,7 +10,7 @@
  * PUT   /studio/api/pages/:id/blocks/:idx        move / resize / reshape a region
  * DELETE /studio/api/pages/:id/blocks/:idx       remove a region
  * PATCH /studio/api/pages/:id/blocks/:idx        edit source text / translation / include-in-cleaning / lettering style (marks later stages stale)
- * GET   /studio/api/fonts/:variant               a lettering font (regular / bold / italic), for the Studio's live preview
+ * GET   /studio/api/fonts/:name                  a lettering font (regular / bold / italic / symbols), for the Studio's live preview
  * POST  /studio/api/pages/:id/place              find and store each block's text area (no burn), for the live preview
  * PUT   /studio/api/pages/:id/mask/:layer        save a painted mask layer (add / erase) as a PNG
  * DELETE /studio/api/pages/:id/mask/:layer       clear a painted mask layer
@@ -47,7 +47,7 @@ import { decodeBase64Image, runStoredPage, submitPageJob } from "@/services/page
 import { MASK_LAYER_FILES, PagePipeline, type BlockShape, type PageBlock } from "@/services/page-pipeline";
 import { FONT_FILES } from "@/services/typeset-service";
 import { applyTuning, staleStagesFor, tuningError, type TuningKey } from "@/shared/page-tuning";
-import { FONT_VARIANTS, TEXT_ALIGNS, type TextStyle } from "@/shared/typeset";
+import { FONT_NAMES, FONT_VARIANTS, TEXT_ALIGNS, type TextStyle } from "@/shared/typeset";
 import { imageSize, maskFromImage, maskToPng } from "@/lib/mask";
 import { pageDir, PageStore, type StageName } from "@/stores/page-store";
 import { PageSummary, toSummary } from "@/plugins/studio/page-summary";
@@ -362,11 +362,11 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
   )
 
   .get(
-    "/fonts/:variant",
-    ({ params }) => new Response(Bun.file(FONT_FILES[params.variant]), {
+    "/fonts/:name",
+    ({ params }) => new Response(Bun.file(FONT_FILES[params.name]), {
       headers: { "content-type": "font/ttf", "cache-control": "public, max-age=86400" },
     }),
-    { params: t.Object({ variant: t.UnionEnum([...FONT_VARIANTS]) }) },
+    { params: t.Object({ name: t.UnionEnum([...FONT_NAMES]) }) },
   )
 
   .get(

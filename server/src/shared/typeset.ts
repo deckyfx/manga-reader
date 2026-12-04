@@ -6,7 +6,7 @@
  */
 import { parse } from "opentype.js";
 import { hyphenateSync } from "hyphen/en";
-import { LetteringFace, letterForms, type FaceTraits } from "./lettering-face";
+import { LetteringFace, letterForms, pathData, type FaceTraits } from "./lettering-face";
 
 export interface Box {
   x: number;
@@ -18,8 +18,18 @@ export interface Box {
 export const FONT_VARIANTS = ["regular", "bold", "italic"] as const;
 export type FontVariant = (typeof FONT_VARIANTS)[number];
 
+/** The font files lettering needs: the variants a block can have, and the symbols none of them has (♥ ♪ ★). */
+export const FONT_NAMES = [...FONT_VARIANTS, "symbols"] as const;
+export type FontName = (typeof FONT_NAMES)[number];
+
 export const TEXT_ALIGNS = ["left", "center", "right"] as const;
 export type TextAlign = (typeof TEXT_ALIGNS)[number];
+
+/** Every font file, read by `load` — from disk by the server, over HTTP by the Studio. */
+export async function loadFonts(load: (name: FontName) => Promise<ArrayBuffer>): Promise<Record<FontName, ArrayBuffer>> {
+  const [regular, bold, italic, symbols] = await Promise.all([load("regular"), load("bold"), load("italic"), load("symbols")]);
+  return { regular, bold, italic, symbols };
+}
 
 /** Per-block overrides; every field is optional and falls back to the automatic layout. */
 export interface TextStyle {
@@ -129,18 +139,6 @@ const EMPHASIS_MIN_PEERS = 3;
 /** However large the original, emphasis stops at this multiple of the page cap. */
 const EMPHASIS_CEILING = 2;
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
-/** ASCII stand-ins for typographic characters, used only when the font lacks the original glyph. */
-const GLYPH_FALLBACKS: Record<string, string> = {
-  "—": "--",
-  "–": "-",
-  "‘": "'",
-  "’": "'",
-  "“": "\"",
-  "”": "\"",
-  "…": "...",
-  "　": " ",
-};
-
 /** Part of a word: its letters, and the forms that draw them. */
 type Piece = Pick<Token, "text" | "forms">;
 
@@ -340,28 +338,15 @@ const safeColor = (value: string | undefined, fallback: string): string => (valu
 export class Typesetter {
   constructor(private readonly faces: Record<FontVariant, LetteringFace>) {}
 
-  /** Parses the three Anime Ace variants (regular, bold, italic). */
-  static fromBuffers(buffers: Record<FontVariant, ArrayBuffer>): Typesetter {
-    const face = (variant: FontVariant): LetteringFace => new LetteringFace(parse(buffers[variant]), FACE_TRAITS[variant]);
+  /** Parses the three Anime Ace variants (regular, bold, italic) and the font that fills in their symbols. */
+  static fromBuffers(buffers: Record<FontName, ArrayBuffer>): Typesetter {
+    const symbols = parse(buffers.symbols);
+    const face = (variant: FontVariant): LetteringFace => new LetteringFace(parse(buffers[variant]), FACE_TRAITS[variant], symbols);
     return new Typesetter({ regular: face("regular"), bold: face("bold"), italic: face("italic") });
   }
 
   private faceFor(style: TextStyle): LetteringFace {
     return this.faces[style.font ?? DEFAULT_FONT] ?? this.faces[DEFAULT_FONT];
-  }
-
-  /**
-   * Replace characters the font has no glyph for with ASCII look-alikes. Translations often contain
-   * typographic punctuation (DeepL's em dash, curly quotes) that comic fonts like Anime Ace lack, which
-   * would otherwise render as empty boxes.
-   */
-  private withAvailableGlyphs(face: LetteringFace, text: string): string {
-    let result = "";
-    for (const ch of text) {
-      const fallback = GLYPH_FALLBACKS[ch];
-      result += fallback !== undefined && !face.has(ch) ? fallback : ch;
-    }
-    return result;
   }
 
   /**
@@ -372,7 +357,7 @@ export class Typesetter {
    */
   layout(text: string, area: TextArea, maxFontSize: number, style: TextStyle = {}): TextLayout {
     const face = this.faceFor(style);
-    const tokens = tokenize(this.withAvailableGlyphs(face, text), style.uppercase ?? true, face.traits);
+    const tokens = tokenize(face.drawable(text), style.uppercase ?? true, face.traits);
     const geometry = areaGeometry(area);
     if (tokens.length === 0 || !geometry) return { fontSize: 0, lines: [], fits: tokens.length === 0 };
 
@@ -537,7 +522,7 @@ export class Typesetter {
         bounds.x2 = Math.max(bounds.x2, box.x2);
         bounds.y2 = Math.max(bounds.y2, box.y2);
       }
-      return path.toPathData(2);
+      return pathData(path);
     }).join(" ").trim();
     if (!d || bounds.x1 > bounds.x2) return null;
     return {

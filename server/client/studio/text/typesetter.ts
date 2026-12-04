@@ -1,18 +1,16 @@
 import { useEffect, useState } from "react";
 import { fontUrl, type LetteringPaths, type StudioPageDetail, type TextStyle } from "../../api";
-import { areaFromStored, FONT_VARIANTS, rectArea, shiftArea, Typesetter, typesetBlock, typesetPage, type Box, type TypesetEntry } from "../../../src/shared/typeset";
+import { areaFromStored, loadFonts, rectArea, shiftArea, Typesetter, typesetBlock, typesetPage, type Box, type TypesetEntry } from "../../../src/shared/typeset";
 
 let shared: Promise<Typesetter> | null = null;
 
 /** The shared typesetter with the fonts the server letters with, loaded once per tab (retried after a failure). */
 export function loadTypesetter(): Promise<Typesetter> {
-  shared ??= Promise.all(
-    FONT_VARIANTS.map(async (variant) => {
-      const res = await fetch(fontUrl(variant));
-      if (!res.ok) throw new Error(`font ${variant}: HTTP ${res.status}`);
-      return res.arrayBuffer();
-    }),
-  ).then(([regular, bold, italic]) => Typesetter.fromBuffers({ regular, bold, italic }));
+  shared ??= loadFonts(async (name) => {
+    const res = await fetch(fontUrl(name));
+    if (!res.ok) throw new Error(`font ${name}: HTTP ${res.status}`);
+    return res.arrayBuffer();
+  }).then((buffers) => Typesetter.fromBuffers(buffers));
   shared.catch(() => {
     shared = null;
   });

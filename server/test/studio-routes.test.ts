@@ -211,9 +211,9 @@ describe("stage images", () => {
 });
 
 describe("lettering fonts", () => {
-  test("the three faces are served as TrueType; nothing else is", async () => {
+  test("the three faces and their symbols are served as TrueType; nothing else is", async () => {
     const { cookie } = await signedIn("contributor");
-    for (const variant of ["regular", "bold", "italic"]) {
+    for (const variant of ["regular", "bold", "italic", "symbols"]) {
       const font = await fetchRaw(`/studio/api/fonts/${variant}`, cookie);
       expect(font.status).toBe(200);
       expect(font.headers.get("content-type")).toBe("font/ttf");

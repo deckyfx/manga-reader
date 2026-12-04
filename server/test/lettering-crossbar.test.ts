@@ -5,14 +5,13 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { parse } from "opentype.js";
 import { letterForms } from "@/shared/lettering-face";
-import { FACE_TRAITS, FONT_VARIANTS, rectArea, type TextStyle, Typesetter } from "@/shared/typeset";
-import { FONT_FILES } from "@/services/typeset-service";
+import { FACE_TRAITS, FONT_VARIANTS, rectArea, type TextStyle, type Typesetter } from "@/shared/typeset";
+import { FONT_FILES, getTypesetter } from "@/services/typeset-service";
 
 let typesetter: Typesetter;
 
 beforeAll(async () => {
-  const [regular, bold, italic] = await Promise.all(FONT_VARIANTS.map((variant) => Bun.file(FONT_FILES[variant]).arrayBuffer()));
-  typesetter = Typesetter.fromBuffers({ regular, bold, italic });
+  typesetter = await getTypesetter();
 });
 
 const forms = (word: string) => letterForms(word, { plainI: "i" });
