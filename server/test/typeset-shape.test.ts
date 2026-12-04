@@ -1,0 +1,301 @@
+/**
+ * The shape of a block of lettering: whole sets of line breaks are weighed by the rules comic lettering guides agree on,
+ * and a little size is given up for a better one. It still has to fit the bubble, and to keep what was typed.
+ */
+import { beforeAll, describe, expect, test } from "bun:test";
+import { LineBreaker, type BlockStyle } from "@/shared/line-breaks";
+import { isName } from "@/shared/name-words";
+import { rectArea, type TextArea, type TextLayout, type Typesetter, typesetBlock, typesetPage } from "@/shared/typeset";
+import { getTypesetter } from "@/services/typeset-service";
+
+let typesetter: Typesetter;
+
+beforeAll(async () => {
+  typesetter = await getTypesetter();
+});
+
+/** The interior of an oval bubble, with the margin kept clear of its outline. */
+function bubble(w: number, h: number): TextArea {
+  const area = rectArea({ x: 0, y: 0, w, h }, false);
+  const margin = Math.max(4, Math.round(Math.min(w, h) * 0.08));
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (((x + 0.5 - w / 2) / (w / 2 - margin)) ** 2 + ((y + 0.5 - h / 2) / (h / 2 - margin)) ** 2 > 1) area.mask[y * w + x] = 0;
+    }
+  }
+  return area;
+}
+
+const said = (layout: TextLayout): string => layout.lines.map((line) => line.text).join(" | ");
+
+/** Breaks for words as wide as they have letters, in a round bubble with room to spare unless given less. */
+function broken(text: string, lines: number, room = 100, style: Partial<BlockStyle> = {}): string | null {
+  const words = text.split(" ");
+  const pieces = words.map((word) => ({ text: word, glue: false, startsLine: false, width: word.length }));
+  const breaker = new LineBreaker(pieces, 1, { centred: true, typed: false, aspect: 1.2, roundness: 1, lineHeight: 1.5, ...style });
+  const best = breaker.best(Array.from({ length: lines }, () => room));
+  return best && best.ends.map((end, i) => words.slice(i === 0 ? 0 : best.ends[i - 1], end).join(" ")).join(" | ");
+}
+
+describe("the outline", () => {
+  test("of two lines, the first is the shorter", () => {
+    expect(broken("aaaa bbbb cccc", 2)).toBe("aaaa | bbbb cccc");
+    expect(broken("aaaaa bbb cccc dddd", 2)).toBe("aaaaa bbb | cccc dddd");
+  });
+
+  test("the first and last of three or more are no longer than those between", () => {
+    expect(broken("aaaa bbbb cccc dddd", 3)).toBe("aaaa | bbbb cccc | dddd");
+    const lengths = broken("aaa bbb ccc ddd eee fff ggg hhh iii jjj", 4)?.split(" | ").map((line) => line.length) ?? [];
+    expect(Math.max(lengths[0], lengths[3])).toBeLessThanOrEqual(Math.max(lengths[1], lengths[2]));
+  });
+
+  test("the body is nearly flat, not a diamond", () => {
+    const lengths = broken(Array.from({ length: 22 }, () => "aaa").join(" "), 6)?.split(" | ").map((line) => line.length) ?? [];
+    const body = lengths.slice(1, -1);
+    expect(Math.max(...body) - Math.min(...body)).toBeLessThanOrEqual(4);
+  });
+
+  test("text set against one side is a paragraph instead: full lines, and what is left on the last", () => {
+    expect(broken("aaaa bbbb cccc dddd eeee", 3, 10, { centred: false })).toBe("aaaa bbbb | cccc dddd | eeee");
+  });
+});
+
+describe("how it reads", () => {
+  test("a line ends where a sentence or a clause does, when it can", () => {
+    expect(broken("aaaa. bbbb cc dddd", 2)).toBe("aaaa. | bbbb cc dddd");
+    expect(broken("aaa bb, cccc dd eee", 2)).toBe("aaa bb, | cccc dd eee");
+  });
+
+  test("no word is left behind a full stop or a comma at the end of a line", () => {
+    // By width alone these would be "aaaa bb. cc | …" and "aaaa bb, cc | …"
+    for (const mark of [".", ",", "!", "..."]) {
+      expect(broken(`aaaa bb${mark} cc dddd eeee`, 2)).toBe(`aaaa bb${mark} | cc dddd eeee`);
+    }
+  });
+
+  test("a title stays with its name, its full stop ending nothing", () => {
+    expect(broken("aaaa Mr. Bbb ccccc ddd", 2)).not.toContain("Mr. |");
+  });
+
+  test("a mark is never alone on a line, nor first on one after what it belongs to", () => {
+    for (const mark of ["!?", "♥", "..."]) {
+      expect(broken(`aaaa bbbb ${mark} cccc dddd`, 3)?.split(" | ").some((line) => line.startsWith(mark))).toBe(false);
+      expect(broken(`aaaa bbbbbbb ${mark}`, 2)).toBe(`aaaa | bbbbbbb ${mark}`);
+    }
+  });
+
+  test("a short word isn't left for the last line when another will go with it", () => {
+    expect(broken("aaaaa bbbb ccccc ddd eee him", 3)).toEndWith("eee him");
+  });
+});
+
+/**
+ * Each rule on its own: two sets of lines alike in everything it doesn't look at. Which breaks win is every rule at
+ * once, and more than one often asks for the same ones.
+ */
+describe("what each rule costs", () => {
+  /** Lines of `word/width` pieces, the width being the word's length when it isn't given. */
+  function cost(lines: string[], style: Partial<BlockStyle> = {}): number {
+    const ends: number[] = [];
+    const pieces = lines.flatMap((line, i) => {
+      const words = line.split(" ").map((word) => {
+        const [text, width] = word.split("/");
+        return { text, glue: false, startsLine: false, width: width ? Number(width) : text.length };
+      });
+      ends.push((ends[i - 1] ?? 0) + words.length);
+      return words;
+    });
+    return new LineBreaker(pieces, 1, { centred: true, typed: false, aspect: 1.2, roundness: 1, lineHeight: 1.5, ...style }).cost(ends);
+  }
+
+  test("the longer of two lines first", () => {
+    expect(cost(["aaaa bbbb", "ccc ddd"])).toBeGreaterThan(cost(["ccc ddd", "aaaa bbbb"]) + 0.3);
+  });
+
+  test("a first or last line outside the body", () => {
+    expect(cost(["aaaa bbbb", "ccc ddd", "eee fff"])).toBeGreaterThan(cost(["ccc ddd", "aaaa bbbb", "eee fff"]) + 0.3);
+    expect(cost(["eee fff", "ccc ddd", "aaaa bbbb"])).toBeGreaterThan(cost(["ccc ddd", "aaaa bbbb", "eee fff"]) + 0.3);
+  });
+
+  test("a paragraph's short first line, where its last may be short", () => {
+    const full = "aaaa bbbb", short = "c d";
+    expect(cost([short, full, full], { centred: false })).toBeGreaterThan(cost([full, full, short], { centred: false }) + 0.3);
+  });
+
+  test("a break that isn't after punctuation, against one that is", () => {
+    expect(cost(["aaa bbb", "ccc ddd"])).toBeGreaterThan(cost(["aaa bb,", "ccc ddd"]));
+    expect(cost(["aaa bb,", "ccc ddd"])).toBeGreaterThan(cost(["aaa bb.", "ccc ddd"]));
+  });
+
+  test("a word left behind a comma, and more so behind a full stop", () => {
+    expect(cost(["aa, bbb", "ccc ddd"])).toBeGreaterThan(cost(["aaa bbb", "ccc ddd"]) + 0.3);
+    expect(cost(["aa. bbb", "ccc ddd"])).toBeGreaterThan(cost(["aa, bbb", "ccc ddd"]) + 0.3);
+  });
+
+  test("a line opening with the end of what the one before it said", () => {
+    expect(cost(["aaa bbb", "cc, ddd"])).toBeGreaterThan(cost(["aaa bbb", "ccc ddd"]));
+    expect(cost(["aaa bbb", "cc. ddd"])).toBeGreaterThan(cost(["aaa bbb", "cc, ddd"]));
+  });
+
+  test("a mark alone on a line, or first on one", () => {
+    expect(cost(["aaa bbb", "!?!?/4", "ccc ddd"])).toBeGreaterThan(cost(["aaa bbb", "cccc", "ccc ddd"]) + 2);
+    expect(cost(["aaa bbb", "♥ ccc"])).toBeGreaterThan(cost(["aaa bbb", "c ccc"]) + 1);
+  });
+
+  test("a tiny word with a line of the body to itself", () => {
+    expect(cost(["aaa bbb", "the/5", "ccc ddd"])).toBeGreaterThan(cost(["aaa bbb", "there/5", "ccc ddd"]) + 0.3);
+  });
+});
+
+describe("in a bubble", () => {
+  test("the block that was ragged isn't", () => {
+    // Was IF | YOU | KEEP THIS | UP, YOU'LL | NEVER BE | ABLE TO | BEAT | HIM. at 30
+    const layout = typesetter.layout("If you keep this up, you'll never be able to beat him.", bubble(300, 340), 38);
+    expect(said(layout)).toBe("IF YOU | KEEP THIS | UP, YOU'LL | NEVER BE | ABLE TO | BEAT HIM.");
+    expect(layout.fontSize).toBeGreaterThanOrEqual(27);
+    // At a size with room to spare, it breaks after the comma too
+    const roomy = typesetter.layout("If you keep this up, you'll never be able to beat him.", bubble(320, 300), 22);
+    expect(said(roomy)).toBe("IF YOU | KEEP THIS UP, | YOU'LL NEVER | BE ABLE TO | BEAT HIM.");
+    expect(roomy.fontSize).toBe(22);
+  });
+
+  test("size isn't given up for nothing: a block that is well shaped at the largest that fits stays there", () => {
+    const layout = typesetter.layout("What are you doing here?", bubble(240, 240), 38);
+    expect(said(layout)).toBe("WHAT | ARE YOU | DOING | HERE?");
+    expect(layout.fontSize).toBe(layout.largestFit);
+    // Three lines at 23 would be the neater block here, but not by enough for a seventh of the size
+    const narration = typesetter.layout("Ten years ago, the village of Hinamizawa vanished overnight.", rectArea({ x: 0, y: 0, w: 460, h: 120 }, false), 38);
+    expect([narration.fontSize, narration.largestFit]).toEqual([27, 27]);
+  });
+
+  test("an outline is whole at every size", () => {
+    // Some of these put a coordinate a hair over a whole number, which opentype.js writes as NaN
+    for (let size = 10; size <= 60; size++) {
+      const area = bubble(300, 220);
+      expect([size, typesetter.paths(typesetter.layout("Good morning, everyone!", area, size), area)?.d.includes("NaN")]).toEqual([size, false]);
+    }
+  });
+
+  test("a dash or trailing dots inside a word are somewhere to break", () => {
+    expect(said(typesetter.layout("Wait—are you sure?", bubble(170, 220), 30))).toStartWith("WAIT-- | ARE");
+    expect(said(typesetter.layout("Well...maybe", bubble(170, 220), 30))).toBe("WELL... | MAYBE");
+  });
+
+  test("a narration box takes lines as wide as they come, a bubble stacks the same words", () => {
+    // The box is as it is found on a page: with a margin kept clear inside its border, which doesn't make it round
+    const box = rectArea({ x: 0, y: 0, w: 500, h: 200 }, false);
+    for (let i = 0; i < box.mask.length; i++) {
+      const x = i % 500, y = Math.floor(i / 500);
+      if (x < 16 || y < 16 || x >= 484 || y >= 184) box.mask[i] = 0;
+    }
+    expect(typesetter.layout("The next morning", box, 24).lines).toHaveLength(1);
+    expect(typesetter.layout("The next morning", bubble(500, 200), 24).lines.length).toBeGreaterThan(1);
+  });
+
+  test("typed breaks are kept, and the lines between them aren't broken again for looks", () => {
+    // Left to itself this would be a stack; typed, it is the letterer's to decide, however lopsided
+    expect(said(typesetter.layout("Hello there my friend\nbye", bubble(500, 300), 24))).toBe("HELLO THERE MY FRIEND | BYE");
+  });
+
+  const TEXTS = [
+    "If you keep this up, you'll never be able to beat him.", "I-I'm sorry! It's my fault, isn't it?", "Huh?!", "Unbelievable! Extraordinary!",
+    "Takahashi-san, I think I left my umbrella at the station.", "Wait—are you telling me he's still alive?", "One\nTwo\nThree four five six",
+  ];
+  const AREAS = [[90, 110], [140, 160], [150, 400], [240, 240], [320, 180], [420, 400]].flatMap(([w, h]) => [bubble(w, h), rectArea({ x: 0, y: 0, w, h }, false)]);
+
+  test("every line stays inside the shape, at no less than a little under the largest size that fits", () => {
+    for (const text of TEXTS) {
+      for (const area of AREAS) {
+        const layout = typesetter.layout(text, area, 60);
+        if (!layout.fits) continue;
+        expect(layout.fontSize).toBeLessThanOrEqual(layout.largestFit);
+        expect(layout.fontSize).toBeGreaterThanOrEqual(Math.floor(layout.largestFit * 0.85));
+        for (const line of layout.lines) {
+          for (const x of [Math.ceil(line.x), Math.floor(line.x + line.width) - 1]) {
+            for (const y of [line.baseline, line.baseline - layout.fontSize * 0.7]) {
+              expect([text, line.text, area.mask[Math.round(y) * area.bound.w + x]]).toEqual([text, line.text, 1]);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  test("laying a block out again under the limit it was given changes nothing: size is given up once, not twice", () => {
+    for (const text of TEXTS) {
+      for (const area of AREAS) {
+        const layout = typesetter.layout(text, area, 60);
+        expect(typesetter.layout(text, area, layout.largestFit)).toEqual(layout);
+        // Which is how a page does it: measured for the shared size first, then laid out under it
+        const { blocks: [block] } = typesetPage(typesetter, [{ id: 1, text, area, style: {} }], { width: 2400, height: 2400 });
+        expect(block.layout).toEqual(layout);
+        // …and one block by itself, as while its box is dragged
+        expect(typesetBlock(typesetter, { id: 1, text, area, style: {} }, { width: 2400, height: 2400 }, 60)?.layout).toEqual(layout);
+      }
+    }
+  });
+
+  test("room in the last row is used even when the first ones could take everything", () => {
+    // Two rows would hold it all, but three is what there is: every row has to get something
+    const pieces = ["aa", "bb", "cc"].map((text) => ({ text, glue: false, startsLine: false, width: 2 }));
+    const breaker = new LineBreaker(pieces, 1, { centred: true, typed: false, aspect: 1, roundness: 1, lineHeight: 1.5 });
+    expect(breaker.fits([5, 5, 5])).toBe(true);
+    expect(breaker.fits([5, 5, 1])).toBe(false);
+    expect(breaker.fits([5, 1])).toBe(false);
+  });
+});
+
+describe("hyphens", () => {
+  const hyphens = (layout: TextLayout): number => layout.lines.filter((line, i) => line.text.endsWith("-") && i < layout.lines.length - 1).length;
+
+  test("at most one in a bubble", () => {
+    // Was UNBE- | LIEV- | ABLE!
+    const layout = typesetter.layout("Unbelievable!", bubble(150, 190), 38);
+    expect(said(layout)).toBe("UNBE- | LIEVABLE!");
+    expect(hyphens(typesetter.layout("Unbelievable! Extraordinary! Irresponsible!", bubble(200, 400), 38))).toBeLessThanOrEqual(1);
+  });
+
+  test("none when the word fits whole at a size not far off", () => {
+    // Was ARE | YOU | SERI- | OUS?
+    expect(said(typesetter.layout("Are you serious?", bubble(150, 170), 38))).toEndWith("SERIOUS?");
+  });
+
+  test("never in a name, though its honorific may go to the next line", () => {
+    for (const text of ["Shirayuki!", "I'm looking for Christopher", "Kirigaya is strong"]) {
+      expect([text, hyphens(typesetter.layout(text, bubble(150, 260), 38))]).toEqual([text, 0]);
+    }
+    expect(said(typesetter.layout("Takahashi-san, I think I left my umbrella at the station.", bubble(200, 380), 38))).toStartWith("TAKAHASHI- | SAN,");
+  });
+
+  test("a word with a hyphen of its own breaks there, but a stutter doesn't", () => {
+    expect(said(typesetter.layout("Half-hearted", bubble(160, 200), 38))).toBe("HALF- | HEARTED");
+    expect(said(typesetter.layout("Wha-what?!", bubble(160, 200), 38))).toBe("WHA-WHAT?!");
+  });
+
+  test("anything rather than overflow: a fixed size that takes two hyphens, or one in a name, gets them", () => {
+    const layout = typesetter.layout("Unbelievable!", bubble(120, 190), 38, { font_size: 20 });
+    expect(layout.fits).toBe(true);
+    expect(hyphens(layout)).toBe(2);
+    expect(typesetter.layout("Shirayuki", bubble(130, 190), 38, { font_size: 22 }).fits).toBe(true);
+  });
+});
+
+describe("recognising a name", () => {
+  const names = (text: string): string[] => {
+    const words = text.split(" ");
+    return words.filter((_, i) => isName(words, i, text));
+  };
+
+  test("by its honorific, by a capital in mid-sentence, here or elsewhere, or by reading as Japanese", () => {
+    expect(names("Smith-san! Wait!")).toEqual(["Smith-san!"]);
+    expect(names("where is Christopher today")).toEqual(["Christopher"]);
+    expect(names("Christopher! Where is Christopher?")).toEqual(["Christopher!", "Christopher?"]);
+    expect(names("Shirayuki! Kobayashi!")).toEqual(["Shirayuki!", "Kobayashi!"]);
+    expect(names("SHIRAYUKI IS UNBELIEVABLE")).toContain("SHIRAYUKI");
+  });
+
+  test("a capital that only starts a sentence isn't one", () => {
+    expect(names("Unbelievable! Intimidation won't work. Absolutely not.")).toEqual([]);
+    expect(names("UNBELIEVABLE INTIMIDATION")).toEqual([]);
+  });
+});
