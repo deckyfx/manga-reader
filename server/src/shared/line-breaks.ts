@@ -115,15 +115,45 @@ export class LineBreaker {
   fits(available: readonly number[]): boolean {
     const { pieces } = this;
     if (available.length > pieces.length) return false;
-    let next = 0;
+    let next = 0, usedAll = true;
     for (const room of available) {
-      const start = next;
-      // Taking all a line has room for leaves the least for the rest, so if this fails nothing else would do
-      while (next < pieces.length && (next === start || !pieces[next].startsLine) && this.width(start, next + 1) <= room) next++;
-      // Done before the last row. The text may still go further down by taking less of the first ones
-      if (next === start) return next === pieces.length && this.search(available, 1) !== null;
+      const end = this.fill(next, next, room);
+      if (end === next) usedAll = false;
+      next = end;
     }
-    return next === pieces.length;
+    // Every line took all it had room for, so if something is left over then nothing else would do either
+    if (next < pieces.length) return false;
+    // A line left empty may still be filled by taking less of the ones before it
+    return usedAll || this.fitsInEvery(available);
+  }
+
+  /** Where a line of this width from `start` would be full, knowing it holds the pieces up to `end`. */
+  private fill(start: number, end: number, room: number): number {
+    const { pieces } = this;
+    while (end < pieces.length && (end === start || !pieces[end].startsLine) && this.width(start, end + 1) <= room) end++;
+    return end;
+  }
+
+  /**
+   * The same as {@link fits}, sure of the answer where a line is too narrow for the piece that filling the ones before
+   * it leaves there (a notch, the waist of two joined bubbles): every place each line could end is kept, not the furthest.
+   */
+  private fitsInEvery(available: readonly number[]): boolean {
+    const total = this.pieces.length;
+    let reached = new Uint8Array(total + 1);
+    reached[0] = 1;
+    for (const room of available) {
+      const next = new Uint8Array(total + 1);
+      // A line starting later ends no earlier, so each place is marked once
+      let marked = 0;
+      for (let start = 0, end = 0; start < total; start++) {
+        if (!reached[start]) continue;
+        end = this.fill(start, Math.max(start, end), room);
+        for (marked = Math.max(marked, start); marked < end; marked++) next[marked + 1] = 1;
+      }
+      reached = next;
+    }
+    return reached[total] === 1;
   }
 
   /** The best breaks into exactly as many lines as there are widths, or null when they don't go. */
@@ -142,8 +172,9 @@ export class LineBreaker {
   }
 
   /**
-   * The breaks closest to a block whose edge lines (a paragraph's last) are `edge` as wide as its body. Lines are weighed one by one here,
-   * which is what lets every set of breaks be covered at once; how they look together is for {@link cost}.
+   * The breaks closest to a block whose edge lines (a paragraph's last) are `edge` as wide as its body. Lines are
+   * weighed one by one here, which is what lets every set of breaks be covered at once; how they look together is for
+   * {@link cost}.
    */
   private search(available: readonly number[], edge: number): number[] | null {
     const { pieces } = this;
@@ -151,7 +182,9 @@ export class LineBreaker {
     const { centred } = this.style;
     const isEdge = (line: number): boolean => (centred ? line === 0 || (count > 2 && line === count - 1) : line === count - 1);
     const shares = available.map((_, line) => (isEdge(line) ? edge : 1));
-    const body = (this.width(0, total) - (count - 1) * this.space) / shares.reduce((sum, share) => sum + share, 0);
+    // Each break drops a space, as far as there are any: glued pieces have none between them
+    const dropped = Math.min((count - 1) * this.space, this.gapUpTo[total]);
+    const body = Math.max(Number.EPSILON, this.width(0, total) - dropped) / shares.reduce((sum, share) => sum + share, 0);
 
     // reached[end]: the cheapest way to have set the pieces before `end` in the lines so far
     let reached = new Float64Array(total + 1).fill(Infinity);

@@ -544,8 +544,8 @@ export class Typesetter {
     // Only a size above that one is worth looking for: the same one takes no hyphen
     const anywhere = wholeSize === most ? null : this.breakAnywhere(ctx, most, wholeSize === null ? least : wholeSize + 1);
     const freest = anywhere?.size ?? wholeSize;
-    if (freest === null) return this.breakAnywhere(ctx, most, least, true);
-    const floor = Math.max(least, smallestInstead(freest, most));
+    // With nothing to measure a loss against, any size will do: filling lines doesn't find every break that would fit
+    const floor = freest === null ? least : Math.max(least, smallestInstead(freest, most));
     if (wholeSize !== null && wholeSize >= floor) return this.bestShape(ctx, whole, ctx.tokens, wholeSize, floor, wholeSize);
 
     for (const tier of hyphenTiers(ctx.tokens)) {
@@ -567,7 +567,7 @@ export class Typesetter {
       }
       if (best) return best;
     }
-    return anywhere;
+    return anywhere ?? this.breakAnywhere(ctx, most, least, true);
   }
 
   /** The block's pieces with some of them broken in two. */

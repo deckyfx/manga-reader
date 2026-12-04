@@ -234,13 +234,38 @@ describe("in a bubble", () => {
     }
   });
 
+  /** Pieces of these widths, with a space of 1 between them unless they are glued. */
+  const breakerOf = (widths: number[], glue = false, space = 1): LineBreaker => new LineBreaker(
+    widths.map((width, i) => ({ text: "a".repeat(width), glue: glue && i > 0, startsLine: false, width })), space,
+    { centred: true, typed: false, aspect: 1, roundness: 1, lineHeight: 1.5 },
+  );
+
   test("room in the last row is used even when the first ones could take everything", () => {
     // Two rows would hold it all, but three is what there is: every row has to get something
-    const pieces = ["aa", "bb", "cc"].map((text) => ({ text, glue: false, startsLine: false, width: 2 }));
-    const breaker = new LineBreaker(pieces, 1, { centred: true, typed: false, aspect: 1, roundness: 1, lineHeight: 1.5 });
-    expect(breaker.fits([5, 5, 5])).toBe(true);
-    expect(breaker.fits([5, 5, 1])).toBe(false);
-    expect(breaker.fits([5, 1])).toBe(false);
+    expect(breakerOf([2, 2, 2]).fits([5, 5, 5])).toBe(true);
+    expect(breakerOf([2, 2, 2]).fits([5, 5, 1])).toBe(false);
+    expect(breakerOf([2, 2, 2]).fits([5, 1])).toBe(false);
+  });
+
+  test("text fits past a row too narrow for the word that filling the ones above would leave there", () => {
+    // Filled, the first row takes both threes and leaves the eight for a row of three. 3 | 3 | 8 3 goes
+    expect(breakerOf([3, 3, 8, 3]).fits([7, 3, 12])).toBe(true);
+    expect(breakerOf([3, 3, 8, 3]).fits([7, 3, 11])).toBe(false);
+  });
+
+  test("what is said to fit can be broken, and what can't be isn't", () => {
+    const rows = [3, 5, 8, 12];
+    for (const a of rows) for (const b of rows) for (const c of rows) {
+      for (const widths of [[3, 3, 8, 3], [2, 5, 2, 5], [8, 1, 1, 1], [1, 1, 1, 8], [5, 3, 3, 5, 2]]) {
+        const breaker = breakerOf(widths);
+        expect([widths, a, b, c, breaker.fits([a, b, c])]).toEqual([widths, a, b, c, breaker.best([a, b, c]) !== null]);
+      }
+    }
+  });
+
+  test("glued pieces have no spaces to lose at a break", () => {
+    // Four breaks' worth of spaces would be the whole width of the text, and there are none
+    expect(breakerOf([1, 1, 1, 1], true, 4 / 3).best([1, 1, 1, 1])?.ends).toEqual([1, 2, 3, 4]);
   });
 });
 
@@ -314,6 +339,14 @@ describe("hyphens", () => {
   test("a word with a hyphen of its own breaks there, but a stutter doesn't", () => {
     expect(said(typesetter.layout("Half-hearted", bubble(160, 200), 38))).toBe("HALF- | HEARTED");
     expect(said(typesetter.layout("Wha-what?!", bubble(160, 200), 38))).toBe("WHA-WHAT?!");
+  });
+
+  test("also where filling the lines wouldn't come to it: the word would fit whole on a line of its own", () => {
+    const widthOf = (text: string): number => typesetter.layout(text, rectArea({ x: 0, y: 0, w: 2000, h: 60 }, false), 20, { font_size: 20 }).lines[0].width;
+    // Room for two lines, each a little short of two whole words
+    const w = Math.ceil(Math.max(widthOf("Aaaaaa abc-"), widthOf("def bbbbbb"))) + 1;
+    const layout = typesetter.layout("Aaaaaa abc-def bbbbbb", rectArea({ x: 0, y: 0, w, h: 45 }, false), 20, { font_size: 20 });
+    expect([layout.fits, said(layout)]).toEqual([true, "AAAAAA ABC- | DEF BBBBBB"]);
   });
 
   test("anything rather than overflow: a fixed size that takes two hyphens, or one in a name, gets them", () => {
