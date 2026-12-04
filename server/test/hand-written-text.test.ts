@@ -1,10 +1,13 @@
 /**
  * Whose text a block holds: what a person wrote is left alone by a run over the whole page, is replaced by a run on
- * that very block, and stays theirs through every copy of the page.
+ * that very block, and stays theirs through every copy of the page. And what a forced run would cost, said beforehand.
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { join } from "node:path";
+import { eq } from "drizzle-orm";
 import { bootState } from "@/boot-state";
+import { db } from "@/db/index";
+import { pageBlocks, pages } from "@/db/schema";
 import { pageEngines } from "@/services/page-engines";
 import { pageDir, PageStore, STAGE_NAMES } from "@/stores/page-store";
 import { WorkspaceStore } from "@/stores/workspace-store";
@@ -139,5 +142,41 @@ describe("copies of a page", () => {
     const [one, two] = (await PageStore.readJob(pageId))!.blocks;
     expect([one!.source_edited, two!.translation_edited]).toEqual([true, true]);
     expect((await PageStore.findById(pageId))?.handEdited).toBe(true);
+  });
+});
+
+describe("what a forced chapter run would cost", () => {
+  const cost = async (chapterId: number) => (await call<{ pages: number; edited: string[] }>("GET", `/manage/api/chapters/${chapterId}/hand-edits`, undefined, { cookie })).body;
+
+  test("counts the pages it starts over, and names the ones worked on by hand", async () => {
+    const { chapterId, pageId } = await chapterPage();
+    await addPage(chapterId);
+    expect(await cost(chapterId)).toEqual({ pages: 2, edited: [] });
+    // Burned since, so nothing but the record says a region was taken out
+    await call("DELETE", `/studio/api/pages/${pageId}/blocks/2`, undefined, { cookie });
+    for (const stage of STAGE_NAMES) if (stage !== "clean_sfx") await PageStore.setStage(pageId, stage, "fresh");
+    expect(await cost(chapterId)).toEqual({ pages: 2, edited: [pageId] });
+    expect((await call("GET", "/manage/api/chapters/999999/hand-edits", undefined, { cookie })).status).toBe(404);
+  });
+
+  test("a page worked on before it was recorded is known by what that left behind", async () => {
+    const traces: ((id: string) => Promise<unknown>)[] = [
+      (id) => edit(id, 1, { style: { font_size: 20 } }),
+      (id) => call("PUT", `/studio/api/pages/${id}/blocks/1`, { x: 20, y: 80, w: 100, h: 60, shape: { type: "ellipse" } }, { cookie }),
+      (id) => Bun.write(join(pageDir(id), "mask-add.png"), "painted"),
+    ];
+    for (const leaveTrace of traces) {
+      const { chapterId, pageId } = await chapterPage();
+      await leaveTrace(pageId);
+      for (const stage of STAGE_NAMES) if (stage !== "clean_sfx") await PageStore.setStage(pageId, stage, "fresh");
+      await db.update(pages).set({ handEdited: false }).where(eq(pages.id, pageId));
+      expect(await cost(chapterId)).toEqual({ pages: 1, edited: [pageId] });
+    }
+    // An edit nobody burned yet
+    const { chapterId, pageId } = await chapterPage();
+    await edit(pageId, 1, { translated_text: "By hand" });
+    await db.update(pages).set({ handEdited: false }).where(eq(pages.id, pageId));
+    await db.update(pageBlocks).set({ translationEdited: null }).where(eq(pageBlocks.pageId, pageId));
+    expect(await cost(chapterId)).toEqual({ pages: 1, edited: [pageId] });
   });
 });

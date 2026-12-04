@@ -356,7 +356,7 @@ export function StudioPageEditor() {
       key: "translate-all",
       label: "Translate all",
       icon: <Languages size={14} />,
-      hint: "Translate every text block again",
+      hint: "Translate every text block again, except translations written by hand",
       onSelect: () => afterSaves("translate-all", () => translateAllM.mutate()),
       unavailable: unavailableWhen(translating, [translateAllM.isPending, "Already translating"], [queued.has("translate-all"), "Waiting for edits to save"]),
       pending: translateAllM.isPending,

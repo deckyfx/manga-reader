@@ -291,7 +291,7 @@ export function StudioWorkspacePage() {
           <button
             onClick={() => runM.mutate()}
             disabled={runM.isPending || run?.running === true || pages.length === 0}
-            title={run?.running ? "A run is going" : "Translate the pages that need it"}
+            title={run?.running ? "A run is going" : "Translate the pages that need it, keeping edits made to them"}
             className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium transition-colors hover:bg-indigo-500 disabled:opacity-40"
           >
             <Play size={14} /> Run all{pending ? ` (${pending})` : ""}
