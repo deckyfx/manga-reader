@@ -4,8 +4,9 @@
  * The asking itself needs a terminal, so what is pinned here is everything around it: which command an argument
  * list means, when the questions may be asked at all, and that the file they produce says what was chosen.
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { parseCli } from "@/cli-parser";
+import { printLicences } from "@/lib/licences";
 import { applySettings, envPath, renderEnv } from "@/commands/setup";
 
 const argv = (...args: string[]) => ["bun", "app", ...args];
@@ -24,6 +25,20 @@ describe("what the arguments ask for", () => {
 
   test("the questions can be asked again on purpose", () => {
     expect(parseCli(argv("--setup"))).toEqual({ type: "setup" });
+  });
+
+  test("so do the licences of what is inside, the whole text of them", () => {
+    expect(parseCli(argv("--licenses"))).toEqual({ type: "licenses" });
+    const print = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      printLicences();
+      const printed = print.mock.calls.join("\n");
+      expect(printed).toContain("Copyright 2020 The Dela Gothic Project Authors");
+      expect(printed).toContain("PERMISSION & CONDITIONS");
+      expect(printed).toContain("OTHER DEALINGS IN THE FONT SOFTWARE.");
+    } finally {
+      print.mockRestore();
+    }
   });
 
   test("an argument it doesn't know is not worth refusing to start over", () => {

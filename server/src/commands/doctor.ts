@@ -13,6 +13,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { arch, cpus, freemem, platform, release, totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import { env } from "@/env";
+import { configuredModels, fileNames, modelState, readRecord, type ModelSource } from "@/services/model-record";
 
 type State = "ok" | "warn" | "bad";
 
@@ -91,29 +92,45 @@ async function fonts(): Promise<Check[]> {
   try {
     const { getTypesetter } = await import("@/services/typeset-service");
     await getTypesetter();
-    return [{ area: "fonts", state: "ok", detail: "the three Anime Ace faces load and parse" }];
+    return [{ area: "fonts", state: "ok", detail: "the three Anime Ace faces and their symbols load and parse" }];
   } catch (err) {
     return [{ area: "fonts", state: "bad", detail: err instanceof Error ? err.message : String(err) }];
   }
 }
 
-/** Every model this server is set up to use: is it switched on, and is it actually there? */
+/** Which version of a model the files are, as far as the record beside them says. Nothing is hashed or asked for. */
+function revisionOf(source: ModelSource): { state: State; detail: string } {
+  const record = readRecord(source.dir)[source.origin];
+  const asked = source.revision.slice(0, 12);
+  const theirs = !source.knownRevisions;
+  const older = fileNames(source).map((name) => record?.files[name]?.revision).find((revision) => revision && revision !== source.revision);
+  switch (modelState(source, record)) {
+    case "current":
+      return { state: "ok", detail: asked ? `revision ${asked}, verified` : "downloaded here, from an address without a hash to check" };
+    case "foreign":
+      return { state: "warn", detail: `some of it is not from ${source.origin}, so it is never updated; empty the folder to have revision ${asked}` };
+    default:
+      if (theirs) return { state: "ok", detail: "your own choice of model, left as it is" };
+      return older
+        ? { state: "warn", detail: `revision ${older.slice(0, 12)}; the next start moves it to ${asked}` }
+        : { state: "ok", detail: `not checked against revision ${asked} yet; the next start does, and fetches what differs` };
+  }
+}
+
+/** Every model this server is set up to use: is it switched on, is it actually there, and which version is it? */
 function models(): Check[] {
-  const wanted = [
-    { area: `ocr (${env.OCR_ENGINE})`, on: env.OCR_MODEL_ENABLED, dir: env.OCR_MODELS_DIR, files: env.OCR_MODEL_FILES },
-    { area: "translate", on: env.TRANSLATE_MODEL_ENABLED, dir: env.TRANSLATE_MODELS_DIR, files: env.TRANSLATE_MODEL_FILES },
-    { area: "inpaint", on: env.INPAINT_MODEL_ENABLED, dir: env.INPAINT_MODELS_DIR, files: env.INPAINT_MODEL_FILES },
-    { area: "bubble", on: env.BUBBLE_MODEL_ENABLED, dir: env.BUBBLE_MODELS_DIR, files: env.BUBBLE_MODEL_FILES },
-    { area: "text_seg", on: env.TEXT_SEG_MODEL_ENABLED, dir: env.TEXT_SEG_MODELS_DIR, files: env.TEXT_SEG_MODEL_FILES },
+  const wanted: { area: string; on: boolean; dir: string; files: string[]; source?: ModelSource }[] = [
+    ...configuredModels().map(({ area, enabled, source }) => ({ area, on: enabled, dir: source.dir, files: source.files, source })),
     { area: "dictionary", on: env.DICT_MODEL_ENABLED, dir: env.DICT_DIR, files: [] },
   ];
-  return wanted.map(({ area, on, dir, files }) => {
+  return wanted.map(({ area, on, dir, files, source }) => {
     if (!on) return { area, state: "ok" as State, detail: "switched off" };
     const missing = files.filter((file) => !existsSync(join(dir, file.split("/").pop() ?? file)));
     const size = sizeOf(dir);
     if (!existsSync(dir) || size === 0) return { area, state: "warn" as State, detail: `nothing in ${dir} yet — it downloads on the next start` };
     if (missing.length > 0) return { area, state: "warn" as State, detail: `${missing.join(", ")} missing from ${dir} — they download on the next start` };
-    return { area, state: "ok" as State, detail: `${mb(size)} in ${dir}` };
+    const version = source ? revisionOf(source) : { state: "ok" as State, detail: "" };
+    return { area, state: version.state, detail: `${mb(size)} in ${dir}${version.detail ? ` — ${version.detail}` : ""}` };
   });
 }
 

@@ -211,9 +211,9 @@ describe("stage images", () => {
 });
 
 describe("lettering fonts", () => {
-  test("the three faces are served as TrueType; nothing else is", async () => {
+  test("the three faces and their symbols are served as TrueType; nothing else is", async () => {
     const { cookie } = await signedIn("contributor");
-    for (const variant of ["regular", "bold", "italic"]) {
+    for (const variant of ["regular", "bold", "italic", "symbols"]) {
       const font = await fetchRaw(`/studio/api/fonts/${variant}`, cookie);
       expect(font.status).toBe(200);
       expect(font.headers.get("content-type")).toBe("font/ttf");
@@ -221,6 +221,16 @@ describe("lettering fonts", () => {
       expect(Buffer.from(await font.arrayBuffer()).subarray(0, 4).toString("hex")).toBe("00010000");
     }
     expect((await fetchRaw("/studio/api/fonts/comic-sans", cookie)).status).toBe(422);
+  });
+
+  test("the symbols, which are under the OFL, say where their licence is, and it is there", async () => {
+    const { cookie } = await signedIn("contributor");
+    const link = (await fetchRaw("/studio/api/fonts/symbols", cookie)).headers.get("link") ?? "";
+    expect(link).toEndWith("rel=\"license\"");
+    const licence = await fetchRaw(link.slice(1, link.indexOf(">")), cookie);
+    expect(licence.status).toBe(200);
+    expect(await licence.text()).toBe(await Bun.file("assets/fonts/dela-gothic-one/OFL.txt").text());
+    expect((await fetchRaw("/studio/api/fonts/bold", cookie)).headers.get("link")).toBeNull();
   });
 });
 

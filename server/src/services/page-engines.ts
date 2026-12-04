@@ -1,14 +1,15 @@
 import { bootState } from "@/boot-state";
 import { inferenceQueue } from "@/queue/inference-queue";
 import type { PipelineEngines } from "@/services/page-pipeline";
-import { translationBatchSize } from "@/services/translate-service";
+import { translationBatchSize, type TranslateManyInput, type TranslateManyOutput } from "@/services/translate-service";
+import { PAGE_LANGUAGE } from "@/services/translation-context";
 import { resolveTranslationEngine } from "@/services/translation-engine";
 
 /** OCR and translation go through the inference queue so page work doesn't race single bubble requests. */
 export const pageEngines: PipelineEngines = {
   ocr: async (image) => (await inferenceQueue.enqueue<{ imageBuffer: Buffer }, { text: string }>("ocr", { imageBuffer: image })).text,
-  translate: async (texts) => {
-    const out = await inferenceQueue.enqueue<{ texts: string[] }, { translations: string[]; engine: string }>("translate", { texts });
+  translate: async (texts, context) => {
+    const out = await inferenceQueue.enqueue<TranslateManyInput, TranslateManyOutput>("translate", { texts, sourceLang: PAGE_LANGUAGE, context });
     return { texts: out.translations, engine: out.engine };
   },
   batchSize: translationBatchSize,

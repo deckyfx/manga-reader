@@ -5,13 +5,18 @@
 import animeAce from "../../assets/fonts/anime-ace/animeace.ttf" with { type: "file" };
 import animeAceBold from "../../assets/fonts/anime-ace/animeace_b.ttf" with { type: "file" };
 import animeAceItalic from "../../assets/fonts/anime-ace/animeace_i.ttf" with { type: "file" };
+// Dela Gothic One (OFL, https://github.com/syakuzen/DelaGothic at da8b03e), cut down to the symbols Anime Ace lacks.
+// Its licence goes wherever it does: see @/lib/licences.
+// To add one: pyftsubset DelaGothicOne-Regular.ttf --text='♥♡♪…' --layout-features='' --no-hinting --name-IDs='*'
+//   --notdef-outline --drop-tables+=GSUB,GPOS,GDEF,BASE,vhea,vmtx,DSIG,gasp
+import symbols from "../../assets/fonts/dela-gothic-one/dela-gothic-symbols.ttf" with { type: "file" };
 import { dilateMask, type Box } from "@/lib/mask";
-import { rectArea, Typesetter, type FontVariant, type TextArea } from "@/shared/typeset";
+import { loadFonts, rectArea, Typesetter, type FontName, type TextArea } from "@/shared/typeset";
 
 export type { TextArea } from "@/shared/typeset";
 
-/** Bundled font files by variant (embedded in the single-file build). */
-export const FONT_FILES: Record<FontVariant, string> = { regular: animeAce, bold: animeAceBold, italic: animeAceItalic };
+/** Bundled font files (embedded in the single-file build). */
+export const FONT_FILES: Record<FontName, string> = { regular: animeAce, bold: animeAceBold, italic: animeAceItalic, symbols };
 
 /** Grey levels from the bubble background still counted as background when flood-filling the interior. */
 const BACKGROUND_TOLERANCE = 40;
@@ -151,11 +156,8 @@ export function isDarkBackground(rgb: Buffer, width: number, height: number, box
 
 let sharedTypesetter: Promise<Typesetter> | null = null;
 
-/** Process-wide typesetter (all three fonts parsed), loaded on first use. */
+/** Process-wide typesetter (every font parsed), loaded on first use. */
 export function getTypesetter(): Promise<Typesetter> {
-  sharedTypesetter ??= (async () => {
-    const [regular, bold, italic] = await Promise.all([FONT_FILES.regular, FONT_FILES.bold, FONT_FILES.italic].map((f) => Bun.file(f).arrayBuffer()));
-    return Typesetter.fromBuffers({ regular, bold, italic });
-  })();
+  sharedTypesetter ??= loadFonts((name) => Bun.file(FONT_FILES[name]).arrayBuffer()).then((buffers) => Typesetter.fromBuffers(buffers));
   return sharedTypesetter;
 }

@@ -6,6 +6,7 @@ import {
   chapterExportUrl,
   copyPageIntoChapter,
   getChapter,
+  getChapterHandEdits,
   getChapterRun,
   importChapterPages,
   importChapterPageUrls,
@@ -107,6 +108,8 @@ export function ManageChapterPage() {
       void runQ.refetch();
     },
   });
+  // Asked at the moment of clicking, not cached: a page may have been edited in the Studio since this one was opened
+  const handEditsM = useMutation({ mutationFn: () => getChapterHandEdits(chapterId) });
   const rerunM = useMutation({ mutationFn: (pageId: string) => rerunPage(pageId, { clean_sfx: cleanSfx }), onSuccess: reload });
   const publishPageM = useMutation({ mutationFn: (pageId: string) => publishPageEdits(pageId), onSuccess: reload });
   // Working on a chapter in the Studio means draft copies: readers keep the published chapter until a draft goes back
@@ -131,7 +134,7 @@ export function ManageChapterPage() {
   const chapter = chapterQ.data?.chapter;
   const series = chapterQ.data?.series;
   const pages = chapterQ.data?.pages ?? [];
-  const error = chapterQ.error ?? importM.error ?? reorderM.error ?? runM.error ?? rerunM.error ?? unfileM.error ?? addM.error
+  const error = chapterQ.error ?? importM.error ?? reorderM.error ?? runM.error ?? handEditsM.error ?? rerunM.error ?? unfileM.error ?? addM.error
     ?? publishPageM.error ?? publishChapterM.error ?? toStudioM.error;
 
   // Pages holding work readers can't see yet
@@ -161,6 +164,39 @@ export function ManageChapterPage() {
     if (confirmed) unfileM.mutate(page.id);
   };
 
+  // Both give up quietly when the question can't be asked: the failed check shows with the page's other errors
+  /** Asks before every page starts over, saying how many hold edits that would be lost. */
+  const forceAll = async () => {
+    const { pages: total, edited } = await handEditsM.mutateAsync();
+    const confirmed = await confirm({
+      title: "Translate every page again?",
+      message: `${total === 1 ? "1 page starts" : `${total} pages start`} over from the original image, and readers get each one as it finishes. ${
+        edited.length > 0
+          ? `${edited.length} of them ${edited.length === 1 ? "holds" : "hold"} edits made by hand: regions, text, lettering styles or mask work. Those will be lost.`
+          : "None of them is known to hold edits made by hand."
+      }`,
+      confirmLabel: "Start over",
+      danger: true,
+    });
+    if (confirmed) runM.mutate(true);
+  };
+
+  /** The same for one page, whose result still waits to be published. */
+  const rerun = async (page: ReadPage) => {
+    const { edited } = await handEditsM.mutateAsync();
+    const confirmed = await confirm({
+      title: "Run this page again?",
+      message: `Every stage runs again from the original image. ${
+        edited.includes(page.id)
+          ? "This page holds edits made by hand: regions, text, lettering styles or mask work. Those will be lost."
+          : "The page isn't known to hold edits made by hand."
+      } What readers see doesn't change until you publish.`,
+      confirmLabel: "Run again",
+      danger: true,
+    });
+    if (confirmed) rerunM.mutate(page.id);
+  };
+
   if (chapterQ.isLoading) return <Loader2 className="m-4 animate-spin text-gray-500" />;
   if (!chapter || !series) return <p className="m-4 text-sm text-red-400">{chapterQ.error?.message ?? "Chapter not found"}</p>;
 
@@ -185,16 +221,16 @@ export function ManageChapterPage() {
           <button
             onClick={() => runM.mutate(false)}
             disabled={running || runM.isPending || pages.length === 0}
-            title="Translate the pages that still need it"
+            title="Translate the pages that still need it, keeping edits made to them"
             className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium transition-colors hover:bg-indigo-500 disabled:opacity-50"
           >
             {running || runM.isPending ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
             Translate chapter{pending ? ` (${pending})` : ""}
           </button>
           <button
-            onClick={() => runM.mutate(true)}
-            disabled={running || runM.isPending || pages.length === 0}
-            title="Translate every page again, including finished ones"
+            onClick={() => void forceAll().catch(() => undefined)}
+            disabled={running || runM.isPending || handEditsM.isPending || pages.length === 0}
+            title="Run every page again from its original, including finished ones"
             className="rounded-lg bg-gray-800 px-2.5 py-1.5 text-xs text-gray-300 hover:bg-gray-700 disabled:opacity-50"
           >
             Force all
@@ -376,8 +412,8 @@ export function ManageChapterPage() {
                     </button>
                   )}
                   <button
-                    onClick={() => rerunM.mutate(page.id)}
-                    disabled={rerunM.isPending || running}
+                    onClick={() => void rerun(page).catch(() => undefined)}
+                    disabled={rerunM.isPending || handEditsM.isPending || running}
                     title="Translate this page again"
                     aria-label="Translate this page again"
                     className="rounded bg-gray-900/90 p-1 text-gray-300 hover:text-gray-50 disabled:opacity-40"

@@ -1,19 +1,21 @@
 /**
- * Compare manga-ocr with Baberu OCR on bubble crops.
+ * Compare the OCR engines on bubble crops.
  *
  *   bun run ocr:compare <image|dir>...
+ *   ENGINES=baberu,hayai bun run ocr:compare <image|dir>...
  *
  * Put the correct text in `<image>.txt` beside an image to also get a character error rate.
- * Expects both models downloaded: data/models/ocr (manga-ocr) and data/models/baberu.
+ * Compares every engine whose model is in data/models, or the ones named; a model gets there by starting the server
+ * once with its OCR_ENGINE.
  */
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { basename, extname, join } from "node:path";
-import { loadOcrModel } from "@/services/ocr-service";
-import { BaberuOcr } from "@/services/baberu-ocr-service";
+import { env } from "@/env";
+import { OCR_ENGINES, type OcrEngineName } from "@/lib/model-pins";
 import { inferenceHandlers } from "@/queue/inference-queue";
+import { loadOcrEngine } from "@/services/ocr-engine";
+import type { OcrOutput } from "@/services/ocr-service";
 
-const MANGA_OCR_DIR = "data/models/ocr";
-const BABERU_DIR = "data/models/baberu";
 const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 
 /** Character error rate (Levenshtein over code points, whitespace ignored). */
@@ -60,17 +62,41 @@ if (images.length === 0) {
 }
 
 process.env.OCR_DEBUG = "false";
-let started = performance.now();
-await loadOcrModel(MANGA_OCR_DIR);
-const mangaOcr = inferenceHandlers.ocr;
-if (!mangaOcr) throw new Error("manga-ocr handler not registered");
-console.log(`manga-ocr loaded in ${Math.round(performance.now() - started)}ms`);
+const folder = (engine: OcrEngineName): string => `${env.DATA_DIR}/models/${OCR_ENGINES[engine].folder}`;
+const known = Object.keys(OCR_ENGINES) as OcrEngineName[];
+const named = Bun.env.ENGINES?.split(",");
+/** Whether an engine's model is all there. One that is only partly there, as an interrupted download leaves it, is mentioned. */
+function downloaded(engine: OcrEngineName): boolean {
+  if (!existsSync(folder(engine))) return false;
+  const missing = OCR_ENGINES[engine].files.map((file) => basename(file)).filter((name) => !existsSync(join(folder(engine), name)));
+  if (missing.length > 0) console.error(`skip: ${engine}, whose model lacks ${missing.join(", ")}`);
+  return missing.length === 0;
+}
+const engines = known.filter((engine) => (named ? named.includes(engine) : downloaded(engine)));
+if (engines.length === 0) {
+  console.error(`No engine to compare: name some of ${known.join(", ")} in ENGINES, or download their models first`);
+  process.exit(1);
+}
 
-started = performance.now();
-const baberu = await BaberuOcr.load(BABERU_DIR);
-console.log(`baberu    loaded in ${Math.round(performance.now() - started)}ms\n`);
+interface Contestant {
+  name: OcrEngineName;
+  read: (image: Buffer) => Promise<string>;
+  ms: number[];
+  cer: number[];
+}
 
-const stats = { manga: { ms: [] as number[], cer: [] as number[] }, baberu: { ms: [] as number[], cer: [] as number[] } };
+const contestants: Contestant[] = [];
+for (const name of engines) {
+  // Loaded the way the server loads it, one after another: each takes the queue's handler, which is kept here
+  process.env.OCR_ENGINE = name;
+  const started = performance.now();
+  await loadOcrEngine(folder(name));
+  console.log(`${name.padEnd(9)} loaded in ${Math.round(performance.now() - started)}ms`);
+  const handler = inferenceHandlers.ocr;
+  const signal = new AbortController().signal;
+  contestants.push({ name, read: async (image) => ((await handler({ imageBuffer: image }, signal)) as OcrOutput).text, ms: [], cer: [] });
+}
+console.log("");
 let identical = 0;
 
 for (const [index, path] of images.entries()) {
@@ -78,37 +104,33 @@ for (const [index, path] of images.entries()) {
   const expectedPath = path.slice(0, -extname(path).length) + ".txt";
   const expected = existsSync(expectedPath) ? (await Bun.file(expectedPath).text()).trim() : null;
 
-  started = performance.now();
-  const { text: mangaText } = (await mangaOcr({ imageBuffer: image }, new AbortController().signal)) as { text: string };
-  const mangaMs = performance.now() - started;
-
-  started = performance.now();
-  const baberuText = await baberu.recognize(image);
-  const baberuMs = performance.now() - started;
-
-  stats.manga.ms.push(mangaMs);
-  stats.baberu.ms.push(baberuMs);
-  if (mangaText === baberuText) identical++;
-
-  const row = (name: string, ms: number, text: string, key: "manga" | "baberu"): string => {
+  const rows: string[] = [];
+  const readings = new Set<string>();
+  for (const engine of contestants) {
+    const started = performance.now();
+    const text = await engine.read(image);
+    const ms = performance.now() - started;
+    engine.ms.push(ms);
+    readings.add(text);
     let score = "        ";
     if (expected !== null) {
       const rate = cer(text, expected);
-      stats[key].cer.push(rate);
+      engine.cer.push(rate);
       score = `CER${pct(rate)}`;
     }
-    return `  ${name.padEnd(9)} ${String(Math.round(ms)).padStart(5)}ms  ${score}  ${text}`;
-  };
+    rows.push(`  ${engine.name.padEnd(9)} ${String(Math.round(ms)).padStart(5)}ms  ${score}  ${text}`);
+  }
+  if (readings.size === 1) identical++;
 
-  console.log(`[${index + 1}/${images.length}] ${basename(path)}${mangaText === baberuText ? "  (same)" : ""}`);
-  console.log(row("manga-ocr", mangaMs, mangaText, "manga"));
-  console.log(row("baberu", baberuMs, baberuText, "baberu"));
+  console.log(`[${index + 1}/${images.length}] ${basename(path)}${readings.size === 1 ? "  (same)" : ""}`);
+  for (const row of rows) console.log(row);
   if (expected !== null) console.log(`  ${"expected".padEnd(9)} ${" ".repeat(19)}  ${expected}`);
 }
 
 const mean = (values: number[]): string =>
   values.length ? pct(values.reduce((sum, v) => sum + v, 0) / values.length) : "   n/a";
 console.log(`\n${images.length} images, ${identical} identical outputs`);
-console.log(`  manga-ocr  median ${Math.round(median(stats.manga.ms))}ms  mean CER ${mean(stats.manga.cer)}`);
-console.log(`  baberu     median ${Math.round(median(stats.baberu.ms))}ms  mean CER ${mean(stats.baberu.cer)}`);
+for (const { name, ms, cer: rates } of contestants) {
+  console.log(`  ${name.padEnd(9)}  median ${Math.round(median(ms))}ms  mean CER ${mean(rates)}`);
+}
 process.exit(0);

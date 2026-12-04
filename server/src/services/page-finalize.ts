@@ -19,6 +19,7 @@ import { readdir, rm, stat } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join, relative } from "node:path";
 import { childLogger } from "@/lib/logger";
+import { awaitsStartOver, STARTS_OVER_SOON } from "@/services/page-batch";
 import { hasUnpublishedEdits, historyFile } from "@/services/page-history";
 import { pageDir, PageStore } from "@/stores/page-store";
 import type { Page } from "@/db/schema";
@@ -49,6 +50,8 @@ async function walk(dir: string, base = dir): Promise<string[]> {
 /** Why this page can't be finalized as asked, or null. */
 export function finalizeBlocker(page: Page, deleteRaw: boolean): string | null {
   if (page.status === "queued" || page.status === "running") return "it is still being translated";
+  // Finalized now, it would be run again all the same
+  if (awaitsStartOver(page.id)) return STARTS_OVER_SOON;
   if (page.finalizedAt !== null) {
     if (page.rawDeleted) return "it is already finalized";
     // Finalized with the original kept: the only thing left to do is delete that too

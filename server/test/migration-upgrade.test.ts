@@ -195,6 +195,22 @@ describe("upgrading a database that already holds a library", () => {
     migrated.close();
   });
 
+  /**
+   * Whose translation it is was not recorded before 0024, and a run must not take "nobody knows" for "the machine's":
+   * that is the difference between keeping and overwriting a translation written by hand just before the upgrade.
+   */
+  test("blocks from before authorship was recorded keep their text, and don't claim to know who wrote it", () => {
+    const before = "0023_cool_toxin.sql";
+    const db = databaseAsOf("authorship", AT);
+    apply(db, rest(AT).filter((file) => file <= before));
+    db.exec("INSERT INTO page_blocks (page_id, idx, kind, x, y, w, h, source_text, translated_text, needs_translate) VALUES ('p1', 1, 'text', 0, 0, 9, 9, '元', 'By hand', 1)");
+    apply(db, rest(before));
+    expect(db.query("SELECT source_text, translated_text, needs_translate, needs_ocr, source_edited, translation_edited FROM page_blocks").all())
+      .toEqual([{ source_text: "元", translated_text: "By hand", needs_translate: 1, needs_ocr: 0, source_edited: 0, translation_edited: null }]);
+    expect(db.query("SELECT DISTINCT hand_edited FROM pages").all()).toEqual([{ hand_edited: 0 }]);
+    db.close();
+  });
+
   test("a fresh database and an upgraded one end up with the same shape", () => {
     const upgraded = databaseAsOf("shape-upgraded", AT);
     upgraded.exec("PRAGMA foreign_keys = OFF");

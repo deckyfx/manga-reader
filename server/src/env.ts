@@ -1,3 +1,5 @@
+import { DEFAULT_OCR_ENGINE, defaultRevision, engineOfRepo, OCR_ENGINES, type OcrEngineName, TEXT_SEG_RELEASE } from "@/lib/model-pins";
+
 /** Type-safe singleton for all environment configuration. */
 class EnvConfig {
   private static instance: EnvConfig;
@@ -96,7 +98,7 @@ class EnvConfig {
   // ── Model directories ────────────────────────────────────────────────────
 
   get OCR_MODELS_DIR(): string {
-    return Bun.env.OCR_MODELS_DIR ?? `${this.DATA_DIR}/models/${this.OCR_ENGINE === "baberu" ? "baberu" : "ocr"}`;
+    return Bun.env.OCR_MODELS_DIR ?? `${this.DATA_DIR}/models/${OCR_ENGINES[this.OCR_ENGINE].folder}`;
   }
   get TRANSLATE_MODELS_DIR(): string { return Bun.env.TRANSLATE_MODELS_DIR ?? `${this.DATA_DIR}/models/translate`; }
   get INPAINT_MODELS_DIR(): string { return Bun.env.INPAINT_MODELS_DIR ?? `${this.DATA_DIR}/models/inpaint`; }
@@ -118,20 +120,28 @@ class EnvConfig {
 
   // ── Model repos ──────────────────────────────────────────────────────────
 
-  /** "baberu" (default; Japanese/Chinese/English) or "manga-ocr" (Japanese only). Sets the OCR repo/dir/files defaults. */
-  get OCR_ENGINE(): "baberu" | "manga-ocr" { return Bun.env.OCR_ENGINE === "manga-ocr" ? "manga-ocr" : "baberu"; }
-  get OCR_MODEL_REPO(): string {
-    return Bun.env.OCR_MODEL_REPO ?? (this.OCR_ENGINE === "baberu" ? "genshiai-daichi/baberu-ocr" : "mayocream/manga-ocr-onnx");
+  /** Where Hugging Face is, under the name its own tools use: a mirror can be named here. */
+  get HF_ENDPOINT(): string { return (Bun.env.HF_ENDPOINT || "https://huggingface.co").replace(/\/+$/, ""); }
+
+  // Each *_MODEL_REVISION is the commit, tag or branch its repo is downloaded at. The default repos are pinned to what
+  // the server was checked with (lib/model-pins.ts); a repo of your own follows `main` unless you name a revision.
+
+  /**
+   * "hayai" (default; Japanese/Chinese/Korean/English), "baberu" (Japanese/Chinese/English) or "manga-ocr" (Japanese
+   * only). Sets the OCR repo/dir/files defaults. Settings that name no engine but one of their repos mean that engine:
+   * its files are of no use to another, so a change of default must not pair them with one.
+   */
+  get OCR_ENGINE(): OcrEngineName {
+    const name = Bun.env.OCR_ENGINE ?? "";
+    return Object.hasOwn(OCR_ENGINES, name) ? (name as OcrEngineName) : engineOfRepo(Bun.env.OCR_MODEL_REPO) ?? DEFAULT_OCR_ENGINE;
   }
+  get OCR_MODEL_REPO(): string { return Bun.env.OCR_MODEL_REPO ?? OCR_ENGINES[this.OCR_ENGINE].repo; }
+  get OCR_MODEL_REVISION(): string { return Bun.env.OCR_MODEL_REVISION || defaultRevision(this.OCR_MODEL_REPO); }
   get OCR_MODEL_ENABLED(): boolean { return Bun.env.OCR_MODEL_ENABLED !== "false"; }
-  get OCR_MODEL_FILES(): string[] {
-    const defaults = this.OCR_ENGINE === "baberu"
-      ? "onnx/vision_int4.onnx,onnx/decoder_prefill_int8.onnx,onnx/decoder_step_int8.onnx,tokenizer/vocab.json"
-      : "encoder_model.onnx,decoder_model.onnx,vocab.txt";
-    return (Bun.env.OCR_MODEL_FILES ?? defaults).split(",");
-  }
+  get OCR_MODEL_FILES(): string[] { return Bun.env.OCR_MODEL_FILES?.split(",") ?? [...OCR_ENGINES[this.OCR_ENGINE].files]; }
 
   get TRANSLATE_MODEL_REPO(): string { return Bun.env.TRANSLATE_MODEL_REPO ?? "Xenova/opus-mt-ja-en"; }
+  get TRANSLATE_MODEL_REVISION(): string { return Bun.env.TRANSLATE_MODEL_REVISION || defaultRevision(this.TRANSLATE_MODEL_REPO); }
   get TRANSLATE_MODEL_ENABLED(): boolean { return Bun.env.TRANSLATE_MODEL_ENABLED !== "false"; }
   get TRANSLATE_MODEL_FILES(): string[] {
     return (Bun.env.TRANSLATE_MODEL_FILES ?? "onnx/encoder_model.onnx,onnx/decoder_model.onnx,tokenizer.json").split(",");
@@ -139,18 +149,27 @@ class EnvConfig {
 
   /** Manga-finetuned LaMa with dynamic input size (generic Carve/LaMa-ONNX leaves blocks on manga). */
   get INPAINT_MODEL_REPO(): string { return Bun.env.INPAINT_MODEL_REPO ?? "ogkalu/lama-manga-onnx-dynamic"; }
+  get INPAINT_MODEL_REVISION(): string { return Bun.env.INPAINT_MODEL_REVISION || defaultRevision(this.INPAINT_MODEL_REPO); }
   get INPAINT_MODEL_ENABLED(): boolean { return Bun.env.INPAINT_MODEL_ENABLED === "true"; }
   get INPAINT_MODEL_FILES(): string[] {
     return (Bun.env.INPAINT_MODEL_FILES ?? "lama-manga-dynamic.onnx").split(",");
   }
 
   get BUBBLE_MODEL_REPO(): string { return Bun.env.BUBBLE_MODEL_REPO ?? "ogkalu/comic-text-and-bubble-detector"; }
+  get BUBBLE_MODEL_REVISION(): string { return Bun.env.BUBBLE_MODEL_REVISION || defaultRevision(this.BUBBLE_MODEL_REPO); }
   get BUBBLE_MODEL_ENABLED(): boolean { return Bun.env.BUBBLE_MODEL_ENABLED === "true"; }
   get BUBBLE_MODEL_FILES(): string[] {
     return (Bun.env.BUBBLE_MODEL_FILES ?? "detector-v4-s_int8.onnx").split(",");
   }
 
   get TEXT_SEG_MODEL_REPO(): string { return Bun.env.TEXT_SEG_MODEL_REPO ?? "zyddnys/manga-image-translator"; }
+  /** Where the detector is really downloaded from: a release file, not the repo named above. */
+  get TEXT_SEG_MODEL_URL(): string { return Bun.env.TEXT_SEG_MODEL_URL || TEXT_SEG_RELEASE.url; }
+  /** What that file must hash to. Another URL's file isn't checked unless its hash is given here. */
+  get TEXT_SEG_MODEL_SHA256(): string | undefined {
+    if (Bun.env.TEXT_SEG_MODEL_SHA256) return Bun.env.TEXT_SEG_MODEL_SHA256.toLowerCase();
+    return this.TEXT_SEG_MODEL_URL === TEXT_SEG_RELEASE.url ? TEXT_SEG_RELEASE.sha256 : undefined;
+  }
   get TEXT_SEG_MODEL_ENABLED(): boolean { return Bun.env.TEXT_SEG_MODEL_ENABLED === "true"; }
   get TEXT_SEG_MODEL_FILES(): string[] {
     return (Bun.env.TEXT_SEG_MODEL_FILES ?? "comictextdetector.pt.onnx").split(",");

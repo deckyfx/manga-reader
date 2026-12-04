@@ -8,6 +8,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { childLogger } from "@/lib/logger";
 import { withPageLock } from "@/queue/page-queue";
+import { awaitsStartOver } from "@/services/page-batch";
 import { copyPageImages } from "@/services/page-copy";
 import { publishPage } from "@/services/page-publish";
 import { pageDir, PageStore } from "@/stores/page-store";
@@ -48,6 +49,8 @@ export async function publishDraft(draft: Page): Promise<PublishOutcome> {
     if (origin.status === "queued" || origin.status === "running") {
       return { ok: false as const, code: 409 as const, error: "the chapter page is still being translated" };
     }
+    // Readers would get the draft's work for as long as it takes the run to replace it
+    if (awaitsStartOver(origin.id)) return { ok: false as const, code: 409 as const, error: "the chapter page is about to start over as part of a run" };
     await PageStore.update(origin.id, {
       width: draft.width,
       height: draft.height,
@@ -55,7 +58,10 @@ export async function publishDraft(draft: Page): Promise<PublishOutcome> {
       cleanSfx: draft.cleanSfx,
       // What readers now see was cleaned with the draft's thresholds, so the chapter page keeps them for its next run
       tuningJson: draft.tuningJson,
+      handEdited: draft.handEdited,
     });
+    // Said as an edit as well: a run being asked for right now must not start over what is copied here
+    if (draft.handEdited) await PageStore.noteHandEdit(origin.id);
     await copyPageImages(draft.id, origin.id);
     await PageStore.copyStagesAndBlocks(draft.id, origin.id);
     const { revision, notified } = await publishPage(origin.id);

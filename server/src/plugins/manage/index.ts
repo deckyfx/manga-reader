@@ -20,8 +20,9 @@
  * POST   /manage/api/chapters/:id/pages/:pageId copy an Inbox draft into the chapter (or move it, keep_draft=false)
  * PUT    /manage/api/chapters/:id/pages/reorder set the chapter's reading order
  * GET    /manage/api/chapters/:id/export        the chapter as a ZIP of published images
- * POST   /manage/api/chapters/:id/run           translate the chapter (skips finished pages unless forced)
+ * POST   /manage/api/chapters/:id/run           translate what isn't finished, keeping edits (forced: every page from its original)
  * GET    /manage/api/chapters/:id/run           progress of that run
+ * GET    /manage/api/chapters/:id/hand-edits    what a forced run would start over, and which of it holds edits made by hand
  * POST   /manage/api/chapters/:id/publish       publish every page of the chapter that has unpublished edits
  * POST   /manage/api/chapters/:id/to-studio     work on it in the Studio: a workspace of draft copies
  * POST   /manage/api/pages/:id/publish          publish one page, so readers get its current result
@@ -58,6 +59,7 @@ import { CoverTooLargeError, deleteCover, saveCover } from "@/services/library-c
 import { CoverStore } from "@/stores/cover-store";
 import { copyPageIntoChapter } from "@/services/page-copy";
 import { ChapterStore, SeriesStore, SERIES_STATUSES, VolumeStore } from "@/stores/library-store";
+import { holdsHandEdits } from "@/services/hand-edits";
 import { SessionStore, UserStore } from "@/stores/user-store";
 import { hashSecret, SESSION_COOKIE } from "@/services/auth";
 import { hashPassword } from "@/services/auth";
@@ -571,6 +573,22 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
     {
       params: t.Object({ id: IdParam }),
       response: { 200: t.Union([ChapterRunSchema, t.Object({ chapter_id: t.Integer(), pending: t.Integer() })]), 404: ErrBody },
+    },
+  )
+
+  .get(
+    "/chapters/:id/hand-edits",
+    async ({ params, status }) => {
+      if (!(await ChapterStore.findById(params.id))) return status(404, { error: "chapter not found" });
+      const pages = await pagesToRun(params.id, true);
+      const edited: string[] = [];
+      for (const page of pages) if (await holdsHandEdits(page)) edited.push(page.id);
+      return { pages: pages.length, edited };
+    },
+    {
+      params: t.Object({ id: IdParam }),
+      /** `edited`: the ids of those pages that starting over would cost somebody's work. */
+      response: { 200: t.Object({ pages: t.Integer(), edited: t.Array(t.String()) }), 404: ErrBody },
     },
   )
 

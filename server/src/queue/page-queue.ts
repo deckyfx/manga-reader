@@ -57,6 +57,19 @@ export function runExclusiveResult<T>(task: () => Promise<T>, label?: string): P
 /** Tail of each page's lock chain; removed once the page has no pending work. */
 const pageLocks = new Map<string, Promise<void>>();
 
+/** Pages edited by whoever holds their lock now. An edit isn't over when it is noted: images may still be written. */
+const editedByHolder = new Set<string>();
+
+/** Remembers, until the page's lock is let go, that its holder edited the page. Nothing to remember without a lock. */
+export function noteEditUnderLock(pageId: string): void {
+  if (pageLocks.has(pageId)) editedByHolder.add(pageId);
+}
+
+/** The pages whose lock is held by an edit that has been noted and isn't over. */
+export function pagesBeingEdited(): string[] {
+  return [...editedByHolder];
+}
+
 /**
  * Runs `task` after every earlier task for the same page settles, so multi-step page mutations (edit, re-run,
  * publish, rollback) never interleave. Tasks for different pages don't wait on each other.
@@ -64,7 +77,9 @@ const pageLocks = new Map<string, Promise<void>>();
 export function withPageLock<T>(pageId: string, task: () => Promise<T>): Promise<T> {
   const previous = pageLocks.get(pageId) ?? Promise.resolve();
   const result = previous.then(() => task());
-  const settled = result.then(() => {}, () => {});
+  // Before the next task for this page starts, which waits on `settled`
+  const letGo = (): void => void editedByHolder.delete(pageId);
+  const settled = result.then(letGo, letGo);
   pageLocks.set(pageId, settled);
   void settled.then(() => {
     if (pageLocks.get(pageId) === settled) pageLocks.delete(pageId);
