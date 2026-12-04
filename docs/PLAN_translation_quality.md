@@ -94,8 +94,9 @@ Turbo, higher is better.
   remembered names made names more consistent. Summaries added little.
 - [Three previous sentences](https://aclanthology.org/2020.lrec-1.447/) hold what a dropped subject refers to about four
   times in five.
-- A model can't be trusted to say who is speaking: the best published result on detected boxes is
-  [56.7%](https://aclanthology.org/2026.emnlp-main.2632/).
+- A model can't be trusted to say who is speaking: a [2026 method](https://aclanthology.org/2026.emnlp-main.2632/) is
+  right for 74.6% of dialogue when it is given the dialogue regions, and for 56.7% end to end, where a region the
+  detector missed counts as wrong.
 
 The model in the first test is old, which is why T1 repeats it. What follows from it:
 - **Confirmed facts carry from chapter to chapter, not prose the model wrote.** A wrong "he" in a summary is read again on
