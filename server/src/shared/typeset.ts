@@ -469,7 +469,7 @@ function hyphenationPoints(word: string): readonly number[] {
 /** After a word's own hyphen, between two real words: `HALF-HEARTED`, but not a stutter, which is one word to the reader. */
 function ownHyphens(word: string): { at: number; own: boolean }[] {
   return [...word.matchAll(/(?<=(\p{L}{3,}))[-‐‑](?=(\p{L}{3,}))/gu)].flatMap(({ 1: before, 2: after, index }) =>
-    after.startsWith(before) ? [] : [{ at: index + 1, own: true }]);
+    after.toLowerCase().startsWith(before.toLowerCase()) ? [] : [{ at: index + 1, own: true }]);
 }
 
 /** Where a word may be broken in two, left to right: at its own hyphens, and inside a run of HYPHEN_MIN_WORD letters or more. */

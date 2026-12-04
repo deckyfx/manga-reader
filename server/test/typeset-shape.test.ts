@@ -339,6 +339,8 @@ describe("hyphens", () => {
   test("a word with a hyphen of its own breaks there, but a stutter doesn't", () => {
     expect(said(typesetter.layout("Half-hearted", bubble(160, 200), 38))).toBe("HALF- | HEARTED");
     expect(said(typesetter.layout("Wha-what?!", bubble(160, 200), 38))).toBe("WHA-WHAT?!");
+    // As typed, too, where its two halves differ in case
+    expect(said(typesetter.layout("Sor-sorry", rectArea({ x: 0, y: 0, w: 64, h: 200 }, false), 30, { uppercase: false }))).toBe("Sor-sorry");
   });
 
   test("also where filling the lines wouldn't come to it: the word would fit whole on a line of its own", () => {
@@ -373,7 +375,17 @@ describe("recognising a name", () => {
     expect(names("SHIRAYUKI IS UNBELIEVABLE")).toContain("SHIRAYUKI");
   });
 
+  test("a title doesn't end the sentence its name is in", () => {
+    expect(names("ask Dr. Elizabeth about it")).toContain("Elizabeth");
+    expect(names("ask (Mrs. Elizabeth) about it")).toContain("Elizabeth)");
+    expect(names("that will do. Understanding is all")).toEqual([]);
+  });
+
   test("a capital that only starts a sentence isn't one", () => {
+    // However the text is padded, and whatever the sentence before it ended with
+    const padded = "  Understanding this is hard";
+    expect(isName(["Understanding", "this", "is", "hard"], 0, padded)).toBe(false);
+    expect(names("i love you♥ Understanding that… Absolutely")).toEqual([]);
     expect(names("Unbelievable! Intimidation won't work. Absolutely not.")).toEqual([]);
     expect(names("UNBELIEVABLE INTIMIDATION")).toEqual([]);
   });

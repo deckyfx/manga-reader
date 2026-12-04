@@ -45,7 +45,9 @@ export interface BreakSet {
 const SENTENCE_END = /[.!?♥♡♩♪♫♬★☆]["'”’)\]]*$/;
 const TRAILING_OFF = /(?:\.{2,}|…|--|—|[,;:])["'”’)\]]*$/;
 /** Abbreviated titles, whose full stop ends nothing. */
-const ABBREVIATION = /^(?:mr|mrs|ms|dr|st|vs|prof)\.$/i;
+const ABBREVIATION = /^["'“‘(]*(?:mr|mrs|ms|dr|st|vs|prof)\.$/i;
+/** Whether a word closes a sentence, its full stop being more than an abbreviation's. */
+export const endsSentence = (word: string): boolean => SENTENCE_END.test(word) && !ABBREVIATION.test(word);
 const HAS_WORD = /[\p{L}\p{N}]/u;
 
 const MARK_ALONE = 8;
@@ -102,7 +104,7 @@ export class LineBreaker {
       this.gapUpTo.push(this.gapUpTo[i] + (i === 0 || piece.glue ? 0 : space));
     }
     this.clause = pieces.map(({ text }) => TRAILING_OFF.test(text));
-    this.sentence = pieces.map(({ text }, i) => !this.clause[i] && SENTENCE_END.test(text) && !ABBREVIATION.test(text));
+    this.sentence = pieces.map(({ text }, i) => !this.clause[i] && endsSentence(text));
     this.forced = pieces.filter((piece, i) => i > 0 && piece.startsLine).length;
   }
 
