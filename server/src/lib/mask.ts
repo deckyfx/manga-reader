@@ -118,7 +118,7 @@ function pad(box: Box, padding: number, width: number, height: number): Box {
 }
 
 /** Top-to-bottom, then right-to-left (manga reading order). */
-function readingOrder(a: Box, b: Box): number {
+export function readingOrder(a: Box, b: Box): number {
   return Math.abs(a.y - b.y) > 40 ? a.y - b.y : b.x + b.w - (a.x + a.w);
 }
 
