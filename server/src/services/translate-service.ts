@@ -42,6 +42,9 @@ export interface TranslateManyOutput {
   processingTimeMs: number;
 }
 
+/** How many texts DeepL takes in one request: the API's own limit. */
+const DEEPL_BATCH = 50;
+
 /**
  * How many texts this server's engine will take in one request.
  *
@@ -51,7 +54,7 @@ export interface TranslateManyOutput {
  */
 export function translationBatchSize(): number {
   switch (resolveTranslationEngine()) {
-    case "deepl": return 50; // the API's own limit per request
+    case "deepl": return DEEPL_BATCH;
     case "sugoi": return 64; // tools/sugoi caps a request at 128 sentences
     default: return 1;
   }
@@ -295,11 +298,16 @@ function chunk<T>(items: readonly T[], size: number): T[][] {
 }
 
 /**
- * How much context goes with a DeepL request, in characters. The API sets no limit of its own short of the 128 KiB a
- * whole request may be, and doesn't bill for it; this is several times what an ordinary page says, and leaves the
- * fifty texts beside it all the room they could want.
+ * How much context goes with a DeepL request, in characters. The API sets no limit of its own short of what a whole
+ * request may be, and doesn't bill for it; this is several times what an ordinary page says.
  */
 const DEEPL_CONTEXT_LIMIT = 4000;
+
+/** What a whole request may be, in bytes: the API's 128 KiB, less a little for the context's own key and quotes. */
+const DEEPL_BODY_LIMIT = 127 * 1024;
+
+/** The most bytes one character can take in a JSON body: a control character, written out as `\u0007`. */
+const JSON_BYTES_PER_CHARACTER = 6;
 
 /** The body of POST /v2/translate, as far as this server uses it. */
 interface DeepLRequest {
@@ -324,16 +332,19 @@ type DeepLOptions = Pick<TranslateManyInput, "sourceLang" | "context"> & { targe
  * was. Somebody is watching for the answer, so it keeps the default, faster model; and it may be in any language.
  */
 function deepLRequest(texts: string[], options: DeepLOptions): DeepLRequest {
-  const context = options.context && contextAround(options.context, texts, DEEPL_CONTEXT_LIMIT);
-  return {
+  const request: DeepLRequest = {
     text: texts,
     target_lang: options.targetLang.toUpperCase(),
     ...(options.sourceLang ? { source_lang: options.sourceLang.toUpperCase() } : {}),
-    ...(context ? { context } : {}),
     // A preference rather than a model's name: DeepL serves it as best it can for every language pair, and its
     // documentation makes no difference between free and paid keys, so there is nothing to fall back from
     ...(options.context ? { model_type: "quality_optimized" } : {}),
   };
+  if (!options.context) return request;
+  // The texts come first: context only takes the room they leave, so it can never be what makes a request too large
+  const room = Math.floor((DEEPL_BODY_LIMIT - Buffer.byteLength(JSON.stringify(request))) / JSON_BYTES_PER_CHARACTER);
+  const context = contextAround(options.context, Math.min(DEEPL_CONTEXT_LIMIT, room));
+  return context ? { ...request, context } : request;
 }
 
 async function runDeepL(texts: string[], options: DeepLOptions, signal?: AbortSignal): Promise<TranslateManyOutput> {
@@ -345,9 +356,10 @@ async function runDeepL(texts: string[], options: DeepLOptions, signal?: AbortSi
   // Three attempts this long, and the waits between them, still end inside the queue's own two minutes
   const patienceMs = options.context ? 30_000 : 15_000;
   const translations: string[] = [];
-  // Fifty at a time, which is the API's limit for one request
-  for (const batch of chunk(texts, 50)) {
-    const body = JSON.stringify(deepLRequest(batch, options));
+  for (const [i, batch] of chunk(texts, DEEPL_BATCH).entries()) {
+    // The positions are the texts' own, so they are cut where the texts are
+    const context = options.context && { ...options.context, at: options.context.at.slice(i * DEEPL_BATCH, (i + 1) * DEEPL_BATCH) };
+    const body = JSON.stringify(deepLRequest(batch, { ...options, context }));
     const got = await withRetry(async () => {
       let res: Response;
       try {

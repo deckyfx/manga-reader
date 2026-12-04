@@ -25,46 +25,57 @@ export interface TranslationContext {
   page: string[];
   /** The last lines of the page before it, in reading order; empty when there is none, or nobody has read it. */
   previous: string[];
+  /**
+   * Where in `page` each of the texts being translated stands, in the order they were given. Their own words can't
+   * say: a page has more than one はい on it. A text that is not among the lines stands where it would have been, which
+   * is the index of the line after it.
+   */
+  at: number[];
 }
 
 /**
- * What these blocks say, in reading order.
+ * The blocks the page is taken to say something with, in reading order.
  *
- * Only what the page is taken to say counts: a block left out of cleaning is a page number, a speck or something
- * somebody decided against, and `……` tells a translator nothing. Sorted rather than taken as stored, because a
- * region drawn in the Studio is numbered after the detector's whatever its place on the page.
+ * A block left out of cleaning is a page number, a speck or something somebody decided against, so it says nothing
+ * here either. Sorted rather than taken as stored, because a region drawn in the Studio is numbered after the
+ * detector's whatever its place on the page.
  */
-function spokenLines(blocks: readonly PageBlock[]): string[] {
-  return blocks
-    .filter((b) => b.kind === "text" && b.include && !readsAsNothing(b.source_text))
-    .sort(readingOrder)
-    .map((b) => (b.source_text ?? "").trim());
-}
+const inOrder = (blocks: readonly PageBlock[]): PageBlock[] => blocks.filter((b) => b.kind === "text" && b.include).sort(readingOrder);
 
-/** The context every request of a page carries, whichever of its blocks are being translated. */
-export function pageContext(blocks: readonly PageBlock[], previousBlocks: readonly PageBlock[] = []): TranslationContext {
-  return { page: spokenLines(blocks), previous: spokenLines(previousBlocks).slice(-PREVIOUS_LINES) };
+/** What ordered blocks say, a line each; `……` tells a translator nothing, and is no line. */
+const spokenLines = (ordered: readonly PageBlock[]): string[] =>
+  ordered.filter((b) => !readsAsNothing(b.source_text)).map((b) => (b.source_text ?? "").trim());
+
+/** The context of a page's requests: always the whole page, and for each batch of its blocks, where they stand in it. */
+export function pageContext(blocks: readonly PageBlock[], previousBlocks: readonly PageBlock[] = []): (batch: readonly PageBlock[]) => TranslationContext {
+  const ordered = inOrder(blocks);
+  const page = spokenLines(ordered);
+  const previous = spokenLines(inOrder(previousBlocks)).slice(-PREVIOUS_LINES);
+  const positions = new Map<number, number>();
+  let line = 0;
+  for (const b of ordered) {
+    positions.set(b.id, line);
+    if (!readsAsNothing(b.source_text)) line++;
+  }
+  return (batch) => ({ page, previous, at: batch.map((b) => positions.get(b.id) ?? 0) });
 }
 
 /**
  * The context as one text of at most `limit` characters, a line each, for an engine that takes it that way.
  *
- * An ordinary page fits whole. A webtoon strip may not, and then it is the lines nearest the texts being translated
- * that are kept: cutting from either end would leave a bubble at the other with none of its neighbours.
+ * An ordinary page fits whole. A webtoon strip may not, and then it is the lines nearest any of the texts being
+ * translated that are kept: cutting from either end would leave a bubble at the other with none of its neighbours.
  */
-export function contextAround(context: TranslationContext, texts: readonly string[], limit: number): string {
+export function contextAround(context: TranslationContext, limit: number): string {
   const lines = [...context.previous, ...context.page];
-  const asked = new Set(texts.map((text) => text.trim()));
-  const positions = lines.flatMap((line, i) => (i >= context.previous.length && asked.has(line) ? [i] : []));
-  const first = positions[0] ?? 0;
-  const last = positions.at(-1) ?? lines.length - 1;
-  const distance = (i: number): number => Math.max(first - i, i - last, 0);
+  const positions = context.at.map((at) => context.previous.length + at);
+  const distances = lines.map((_, i) => Math.min(...positions.map((at) => Math.abs(at - i))));
 
-  // Outwards from the texts. The sort is stable, so of two lines equally far away the earlier one goes first: what
-  // was said before explains a line more often than what comes after
+  // Outwards from each text at once. The sort is stable, so of two lines equally far away the earlier one goes first:
+  // what was said before explains a line more often than what comes after
   const kept = new Set<number>();
   let length = 0;
-  for (const i of lines.map((_, index) => index).sort((a, b) => distance(a) - distance(b))) {
+  for (const i of lines.map((_, index) => index).sort((a, b) => distances[a]! - distances[b]!)) {
     length += lines[i]!.length + (kept.size > 0 ? 1 : 0);
     if (length > limit) break;
     kept.add(i);

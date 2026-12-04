@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { inferenceQueue } from "@/queue/inference-queue";
 import { pageEngines } from "@/services/page-engines";
 import { PagePipeline, type PageBlock, type PageJob } from "@/services/page-pipeline";
-import { registerTranslateHandler, type TranslateInput, type TranslateOutput } from "@/services/translate-service";
+import { registerTranslateHandler, type TranslateInput, type TranslateManyInput, type TranslateManyOutput, type TranslateOutput } from "@/services/translate-service";
 import { contextAround } from "@/services/translation-context";
 import { ChapterStore, SeriesStore } from "@/stores/library-store";
 import { PageStore } from "@/stores/page-store";
@@ -213,11 +213,11 @@ describe("the page before", () => {
 });
 
 describe("a page that says too much", () => {
+  /** 50 characters, told apart by number. */
+  const line = (n: number) => `${String(n).padStart(3, "0")}${"あ".repeat(47)}`;
+
   test("keeps the lines around the block being translated", async () => {
-    // 300 lines of 50 characters: far past what is sent, as a webtoon strip can be
-    const line = (n: number) => `${String(n).padStart(3, "0")}${"あ".repeat(47)}`;
-    const page = await loosePage(Array.from({ length: 300 }, (_, i) => block(i + 1, line(i + 1))));
-    await translate(page, [250]);
+    await translate(await strip(), [250]);
     const context = asked[0]!.context!;
     expect(context.length).toBeLessThanOrEqual(4000);
     // Full, or nearly: the cap is what stopped it
@@ -231,11 +231,72 @@ describe("a page that says too much", () => {
   });
 
   test("the page before is the first to go when the block is far from it", () => {
-    const context = { previous: ["前"], page: ["一一", "二二", "三三"] };
-    expect(contextAround(context, ["三三"], 100)).toBe("前\n一一\n二二\n三三");
-    expect(contextAround(context, ["三三"], 8)).toBe("一一\n二二\n三三");
-    expect(contextAround(context, ["三三"], 7)).toBe("二二\n三三");
-    expect(contextAround(context, ["一一"], 4)).toBe("前\n一一");
+    const around = (at: number, limit: number) => contextAround({ previous: ["前"], page: ["一一", "二二", "三三"], at: [at] }, limit);
+    expect(around(2, 100)).toBe("前\n一一\n二二\n三三");
+    expect(around(2, 8)).toBe("一一\n二二\n三三");
+    expect(around(2, 7)).toBe("二二\n三三");
+    expect(around(0, 4)).toBe("前\n一一");
+  });
+
+  /** 300 blocks, far past what is sent; `said` replaces what some of them say. */
+  const strip = (said: Record<number, string> = {}) => loosePage(Array.from({ length: 300 }, (_, i) => block(i + 1, said[i + 1] ?? line(i + 1))));
+
+  test("of two blocks saying the same, the one asked for is the one it is about", async () => {
+    const page = await strip({ 10: "はい", 250: "はい" });
+    await translate(page, [250]);
+    await translate(page, [10]);
+    expect(asked.map((body) => body.text)).toEqual([["はい"], ["はい"]]);
+    const [late, early] = asked.map((body) => body.context!.split("\n"));
+    expect(late).toContain(line(249));
+    expect(late).toContain(line(251));
+    expect(late).not.toContain(line(11));
+    expect(early).toContain(line(9));
+    expect(early).toContain(line(11));
+    expect(early).not.toContain(line(251));
+  });
+
+  test("a block that says nothing still brings its neighbours", async () => {
+    await translate(await strip({ 5: "……", 250: "……" }), [250]);
+    const sent = asked[0]!.context!.split("\n");
+    expect(sent).toContain(line(249));
+    expect(sent).toContain(line(251));
+    expect(sent).not.toContain("……");
+  });
+
+  test("blocks far apart each keep their own neighbours", async () => {
+    await translate(await strip(), [1, 250]);
+    const sent = asked[0]!.context!.split("\n");
+    for (const n of [1, 2, 20, 230, 249, 250, 251, 270]) expect(sent).toContain(line(n));
+    expect(sent).not.toContain(line(125));
+    // Still as the page is read
+    expect(sent).toEqual([...sent].sort());
+  });
+
+  test("more texts than one request takes keep their places in the page", async () => {
+    // Handed over in one go, so the cutting into fifties is the translator's: 1–50, then 251–260
+    const numbers = [...Array.from({ length: 50 }, (_, i) => i + 1), ...Array.from({ length: 10 }, (_, i) => i + 251)];
+    const page = Array.from({ length: 300 }, (_, i) => line(i + 1));
+    await inferenceQueue.enqueue<TranslateManyInput, TranslateManyOutput>("translate", {
+      texts: numbers.map(line), context: { page, previous: [], at: numbers.map((n) => n - 1) },
+    });
+    expect(asked.map((body) => body.text.length)).toEqual([50, 10]);
+    const [first, second] = asked.map((body) => body.context!.split("\n"));
+    expect(first).toContain(line(1));
+    expect(first).not.toContain(line(255));
+    expect(second).toContain(line(255));
+    expect(second).not.toContain(line(1));
+  });
+
+  test("context only takes the room the texts leave", async () => {
+    // A full batch, fifty texts of three-byte characters: 830 each leave room for a line of context but not for the
+    // usual 4000 characters, and 865 each, which fit on their own, leave none
+    for (const [length, lines] of [[830, 1], [865, 0]] as const) {
+      asked = [];
+      await translate(await loosePage(Array.from({ length: 50 }, (_, i) => block(i + 1, "長".repeat(length)))));
+      expect(asked.map((body) => body.text.length)).toEqual([50]);
+      expect(Buffer.byteLength(JSON.stringify(asked[0]!))).toBeLessThanOrEqual(128 * 1024);
+      expect(asked[0]!.context?.split("\n").length ?? 0).toBe(lines);
+    }
   });
 });
 
