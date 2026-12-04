@@ -65,7 +65,14 @@ process.env.OCR_DEBUG = "false";
 const folder = (engine: OcrEngineName): string => `${env.DATA_DIR}/models/${OCR_ENGINES[engine].folder}`;
 const known = Object.keys(OCR_ENGINES) as OcrEngineName[];
 const named = Bun.env.ENGINES?.split(",");
-const engines = known.filter((engine) => (named ? named.includes(engine) : existsSync(folder(engine))));
+/** Whether an engine's model is all there. One that is only partly there, as an interrupted download leaves it, is mentioned. */
+function downloaded(engine: OcrEngineName): boolean {
+  if (!existsSync(folder(engine))) return false;
+  const missing = OCR_ENGINES[engine].files.map((file) => basename(file)).filter((name) => !existsSync(join(folder(engine), name)));
+  if (missing.length > 0) console.error(`skip: ${engine}, whose model lacks ${missing.join(", ")}`);
+  return missing.length === 0;
+}
+const engines = known.filter((engine) => (named ? named.includes(engine) : downloaded(engine)));
 if (engines.length === 0) {
   console.error(`No engine to compare: name some of ${known.join(", ")} in ENGINES, or download their models first`);
   process.exit(1);
