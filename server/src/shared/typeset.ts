@@ -4,8 +4,9 @@
  * sharp. Finding a block's text area needs the cleaned page and the bubble detector, so that stays on the server; the
  * area is stored with the block and reused here.
  */
-import { parse, type Font } from "opentype.js";
+import { parse } from "opentype.js";
 import { hyphenateSync } from "hyphen/en";
+import { LetteringFace, letterForms, type FaceTraits } from "./lettering-face";
 
 export interface Box {
   x: number;
@@ -60,7 +61,10 @@ export interface StoredArea {
 }
 
 export interface LayoutLine {
+  /** What the line says. */
   text: string;
+  /** The same, as the characters whose glyphs draw it (see {@link letterForms}). */
+  forms: string;
   /** Left edge and baseline, local to the area's bound. */
   x: number;
   baseline: number;
@@ -94,6 +98,10 @@ export interface TextPatch {
 }
 
 const DEFAULT_FONT: FontVariant = "bold";
+/** In all three Anime Ace files `I` has crossbars and `i` is the plain capital. */
+const ANIME_ACE: FaceTraits = { plainI: "i" };
+/** A font added here says for itself whether its I works that way. */
+export const FACE_TRAITS: Record<FontVariant, FaceTraits> = { regular: ANIME_ACE, bold: ANIME_ACE, italic: ANIME_ACE };
 const LINE_HEIGHT = 1.1;
 const MIN_FONT_SIZE = 10;
 const STROKE_RATIO = 0.14;
@@ -133,9 +141,14 @@ const GLYPH_FALLBACKS: Record<string, string> = {
   "　": " ",
 };
 
+/** Part of a word: its letters, and the forms that draw them. */
+type Piece = Pick<Token, "text" | "forms">;
+
 /** A wrappable piece of text; `glue` pieces join the previous piece without a space (e.g. after "/"). */
 interface Token {
   text: string;
+  /** The characters whose glyphs draw it; as long as `text`, so a hyphen cuts both at the same place. */
+  forms: string;
   glue: boolean;
   /** A line break was typed before this piece: it has to start a line, whatever is left of the one before. */
   startsLine: boolean;
@@ -153,7 +166,7 @@ interface AreaGeometry {
 
 /** Everything one layout pass needs, resolved from the style. */
 interface LayoutContext {
-  font: Font;
+  face: LetteringFace;
   tokens: Token[];
   widths: number[];
   geometry: AreaGeometry;
@@ -257,7 +270,7 @@ export function areaFromStored(stored: StoredArea): TextArea {
  * The text as wrappable pieces. Line breaks typed into the text are kept: the first word after one starts a new line.
  * Several breaks in a row count as one — a blank line inside a bubble is wasted space, not a paragraph.
  */
-function tokenize(text: string, uppercase: boolean): Token[] {
+function tokenize(text: string, uppercase: boolean, traits: FaceTraits): Token[] {
   const tokens: Token[] = [];
   let broken = false;
   for (const [row, line] of (uppercase ? text.toUpperCase() : text).split(/\r\n|[\r\n]/).entries()) {
@@ -267,21 +280,23 @@ function tokenize(text: string, uppercase: boolean): Token[] {
       continue;
     }
     for (const [index, word] of words.entries()) {
-      word.split(/(?<=\/)/).forEach((part, i) => tokens.push({
-        text: part,
-        glue: i > 0,
-        startsLine: broken && index === 0 && i === 0,
-      }));
+      // The forms are decided on the whole word: a piece of it no longer shows which I is the pronoun
+      const forms = letterForms(word, traits);
+      let at = 0;
+      word.split(/(?<=\/)/).forEach((part, i) => {
+        tokens.push({
+          text: part,
+          forms: forms.slice(at, at + part.length),
+          glue: i > 0,
+          startsLine: broken && index === 0 && i === 0,
+        });
+        at += part.length;
+      });
       broken = false;
     }
     broken = true;
   }
   return tokens;
-}
-
-function capHeightRatio(font: Font): number {
-  const os2 = font.tables.os2 as { sCapHeight?: number } | undefined;
-  return (os2?.sCapHeight || font.ascender * 0.7) / font.unitsPerEm;
 }
 
 function areaGeometry(area: TextArea): AreaGeometry | null {
@@ -323,15 +338,16 @@ function lineX(align: TextAlign, l: number, r: number, width: number): number {
 const safeColor = (value: string | undefined, fallback: string): string => (value && HEX_COLOR.test(value) ? value : fallback);
 
 export class Typesetter {
-  constructor(private readonly fonts: Record<FontVariant, Font>) {}
+  constructor(private readonly faces: Record<FontVariant, LetteringFace>) {}
 
   /** Parses the three Anime Ace variants (regular, bold, italic). */
   static fromBuffers(buffers: Record<FontVariant, ArrayBuffer>): Typesetter {
-    return new Typesetter({ regular: parse(buffers.regular), bold: parse(buffers.bold), italic: parse(buffers.italic) });
+    const face = (variant: FontVariant): LetteringFace => new LetteringFace(parse(buffers[variant]), FACE_TRAITS[variant]);
+    return new Typesetter({ regular: face("regular"), bold: face("bold"), italic: face("italic") });
   }
 
-  private fontFor(style: TextStyle): Font {
-    return this.fonts[style.font ?? DEFAULT_FONT] ?? this.fonts[DEFAULT_FONT];
+  private faceFor(style: TextStyle): LetteringFace {
+    return this.faces[style.font ?? DEFAULT_FONT] ?? this.faces[DEFAULT_FONT];
   }
 
   /**
@@ -339,11 +355,11 @@ export class Typesetter {
    * typographic punctuation (DeepL's em dash, curly quotes) that comic fonts like Anime Ace lack, which
    * would otherwise render as empty boxes.
    */
-  private withAvailableGlyphs(font: Font, text: string): string {
+  private withAvailableGlyphs(face: LetteringFace, text: string): string {
     let result = "";
     for (const ch of text) {
       const fallback = GLYPH_FALLBACKS[ch];
-      result += fallback !== undefined && font.charToGlyphIndex(ch) === 0 ? fallback : ch;
+      result += fallback !== undefined && !face.has(ch) ? fallback : ch;
     }
     return result;
   }
@@ -355,15 +371,15 @@ export class Typesetter {
    * when it buys a clearly larger font (or is needed at a fixed size). A line break typed into `text` is kept.
    */
   layout(text: string, area: TextArea, maxFontSize: number, style: TextStyle = {}): TextLayout {
-    const font = this.fontFor(style);
-    const tokens = tokenize(this.withAvailableGlyphs(font, text), style.uppercase ?? true);
+    const face = this.faceFor(style);
+    const tokens = tokenize(this.withAvailableGlyphs(face, text), style.uppercase ?? true, face.traits);
     const geometry = areaGeometry(area);
     if (tokens.length === 0 || !geometry) return { fontSize: 0, lines: [], fits: tokens.length === 0 };
 
     const ctx: LayoutContext = {
-      font,
+      face,
       tokens,
-      widths: tokens.map((t) => font.getAdvanceWidth(t.text, MEASURE_SIZE)),
+      widths: tokens.map((t) => face.advance(t.forms, MEASURE_SIZE)),
       geometry,
       lineHeight: style.line_height ?? LINE_HEIGHT,
       align: style.align ?? "center",
@@ -391,26 +407,28 @@ export class Typesetter {
 
   /** Text that doesn't fit the shape: wrapped to the area's full width and centred vertically, spilling over. */
   private overflowLines(ctx: LayoutContext, size: number): LayoutLine[] {
-    const { font, tokens, widths, geometry, align } = ctx;
+    const { face, tokens, widths, geometry, align } = ctx;
     const scale = size / MEASURE_SIZE;
-    const space = font.getAdvanceWidth(" ", size);
-    const rows: { text: string; width: number }[] = [];
+    const space = face.advance(" ", size);
+    const rows: { text: string; forms: string; width: number }[] = [];
     for (const [i, token] of tokens.entries()) {
       const width = widths[i] * scale;
       const last = rows.at(-1);
       const gap = token.glue ? 0 : space;
       if (last && !token.startsLine && last.width + gap + width <= geometry.width) {
         last.text += (gap ? " " : "") + token.text;
+        last.forms += (gap ? " " : "") + token.forms;
         last.width += gap + width;
       } else {
-        rows.push({ text: token.text, width });
+        rows.push({ text: token.text, forms: token.forms, width });
       }
     }
     const lineHeight = Math.round(size * ctx.lineHeight);
-    const capPx = capHeightRatio(font) * size;
+    const capPx = face.capHeight * size;
     const top = geometry.cy - (rows.length * lineHeight) / 2;
     return rows.map((row, i) => ({
       text: row.text,
+      forms: row.forms,
       width: row.width,
       x: lineX(align, 0, geometry.width, row.width),
       baseline: top + i * lineHeight + (lineHeight + capPx) / 2,
@@ -418,11 +436,11 @@ export class Typesetter {
   }
 
   private fitAtSize(ctx: LayoutContext, size: number, hyphenate: boolean): LayoutLine[] | null {
-    const { font, tokens, widths, geometry: g, align } = ctx;
+    const { face, tokens, widths, geometry: g, align } = ctx;
     const scale = size / MEASURE_SIZE;
-    const space = font.getAdvanceWidth(" ", size);
+    const space = face.advance(" ", size);
     const lineHeight = Math.max(1, Math.round(size * ctx.lineHeight));
-    const capPx = capHeightRatio(font) * size;
+    const capPx = face.capHeight * size;
     const maxLines = Math.floor(g.height / lineHeight);
 
     for (let lineCount = 1; lineCount <= maxLines; lineCount++) {
@@ -431,7 +449,7 @@ export class Typesetter {
 
       const lines: LayoutLine[] = [];
       let next = 0;
-      let carry: string | null = null; // remainder of a hyphenated word
+      let carry: Piece | null = null; // remainder of a hyphenated word
       let failed = false;
 
       for (let i = 0; i < lineCount && (next < tokens.length || carry !== null); i++) {
@@ -446,16 +464,17 @@ export class Typesetter {
           break;
         }
 
-        let text = "", width = 0;
+        let text = "", forms = "", width = 0;
         while (next < tokens.length || carry !== null) {
           const fromCarry = carry !== null;
           // A break typed into the text ends the line here, however much room is left
           if (!fromCarry && text !== "" && tokens[next].startsLine) break;
-          const piece: string = carry ?? tokens[next].text;
-          const pieceWidth = fromCarry ? font.getAdvanceWidth(piece, size) : widths[next] * scale;
+          const piece: Piece = carry ?? tokens[next];
+          const pieceWidth = fromCarry ? face.advance(piece.forms, size) : widths[next] * scale;
           const gap = text === "" || (!fromCarry && tokens[next].glue) ? 0 : space;
           if (width + gap + pieceWidth <= available) {
-            text += (gap ? " " : "") + piece;
+            text += (gap ? " " : "") + piece.text;
+            forms += (gap ? " " : "") + piece.forms;
             width += gap + pieceWidth;
             if (fromCarry) carry = null;
             else next++;
@@ -463,19 +482,19 @@ export class Typesetter {
           }
           if (text !== "") break;
           // The piece alone is wider than the line: hyphenate or give up on this size
-          const split: { head: string; tail: string; width: number } | null = hyphenate ? this.hyphenate(font, piece, available, size) : null;
+          const split: { head: Piece; tail: Piece; width: number } | null = hyphenate ? this.hyphenate(face, piece, available, size) : null;
           if (!split) {
             failed = true;
             break;
           }
-          text = split.head;
+          ({ text, forms } = split.head);
           width = split.width;
           carry = split.tail;
           if (!fromCarry) next++;
           break;
         }
         if (failed) break;
-        lines.push({ text, width, x: lineX(align, l, r, width), baseline: top + i * lineHeight + (lineHeight + capPx) / 2 });
+        lines.push({ text, forms, width, x: lineX(align, l, r, width), baseline: top + i * lineHeight + (lineHeight + capPx) / 2 });
       }
       if (!failed && next === tokens.length && carry === null && lines.length === lineCount) return lines;
     }
@@ -486,7 +505,8 @@ export class Typesetter {
    * Split at the rightmost English hyphenation point (Knuth–Liang patterns) whose "PREFIX-" fits
    * `available`, keeping HYPHEN_MIN_PART letters on each side. Null when no legal break fits.
    */
-  private hyphenate(font: Font, word: string, available: number, size: number): { head: string; tail: string; width: number } | null {
+  private hyphenate(face: LetteringFace, piece: Piece, available: number, size: number): { head: Piece; tail: Piece; width: number } | null {
+    const { text: word, forms } = piece;
     if (word.length < HYPHEN_MIN_WORD) return null;
     const breaks: number[] = [];
     let index = 0;
@@ -496,9 +516,9 @@ export class Typesetter {
     }
     for (const k of breaks.reverse()) {
       if (k < HYPHEN_MIN_PART || word.length - k < HYPHEN_MIN_PART) continue;
-      const head = `${word.slice(0, k)}-`;
-      const width = font.getAdvanceWidth(head, size);
-      if (width <= available) return { head, tail: word.slice(k), width };
+      const head = { text: `${word.slice(0, k)}-`, forms: `${forms.slice(0, k)}-` };
+      const width = face.advance(head.forms, size);
+      if (width <= available) return { head, tail: { text: word.slice(k), forms: forms.slice(k) }, width };
     }
     return null;
   }
@@ -506,10 +526,10 @@ export class Typesetter {
   /** The layout's glyph outlines and resolved colours, or null when there is nothing to draw. */
   paths(layout: TextLayout, area: TextArea, style: TextStyle = {}): LetteringPaths | null {
     if (layout.lines.length === 0 || layout.fontSize <= 0) return null;
-    const font = this.fontFor(style);
+    const face = this.faceFor(style);
     const bounds = { x1: Infinity, y1: Infinity, x2: -Infinity, y2: -Infinity };
     const d = layout.lines.map((line) => {
-      const path = font.getPath(line.text, line.x, line.baseline, layout.fontSize);
+      const path = face.path(line.forms, line.x, line.baseline, layout.fontSize);
       const box = path.getBoundingBox();
       if (!box.isEmpty()) {
         bounds.x1 = Math.min(bounds.x1, box.x1);
