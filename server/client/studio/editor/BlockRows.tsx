@@ -159,10 +159,10 @@ export function BlockNeeds({ block }: { block: StudioBlock }) {
 /** Marks a text block holding text a person wrote, which reading or translating the whole page leaves alone. */
 function ByHand({ block }: { block: StudioBlock }) {
   if (!block.source_edited && !block.translation_edited) return null;
-  const what = block.source_edited && block.translation_edited ? "source text and translation" : block.source_edited ? "source text" : "translation";
+  const label = block.source_edited && block.translation_edited ? "by hand" : block.source_edited ? "source by hand" : "translation by hand";
   return (
-    <span role="img" className="text-gray-500" title={`Its ${what} was written by hand: only running this block again replaces it`} aria-label={`${what} written by hand`}>
-      <PencilLine size={12} />
+    <span className="flex items-center gap-1 text-gray-500" title="Kept until this block is run again, or the page starts over">
+      <PencilLine size={12} aria-hidden /> {label}
     </span>
   );
 }
