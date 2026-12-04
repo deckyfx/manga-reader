@@ -65,7 +65,11 @@ export interface PageBlock extends Box {
   translation_edited?: boolean;
 }
 
-/** Whether this block's text still has to be read: never read, or its region moved since. Never one a person wrote. */
+/**
+ * Whether this block's text still has to be read: never read, or its region moved since. Never one a person wrote — nor
+ * one that may be: a region moved before that was recorded has no `needs_ocr`, so it keeps the text it has until its
+ * block is read by id.
+ */
 export function awaitsReading(b: PageBlock): boolean {
   return b.kind === "text" && !b.source_edited && (b.source_text === null || b.needs_ocr === true);
 }
