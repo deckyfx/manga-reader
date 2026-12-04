@@ -62,12 +62,12 @@ export function applySettings(settings: Settings): void {
 }
 
 /** A cancelled question cancels the lot: nothing is written. */
-function keep<T>(value: T | symbol): T {
+function keep<T>(value: T): Exclude<T, symbol> {
   if (p.isCancel(value)) {
     p.cancel("Nothing was written. Run it again when you are ready, or start it as it is to use the defaults.");
     process.exit(0);
   }
-  return value as T;
+  return value as Exclude<T, symbol>;
 }
 
 /**
@@ -125,7 +125,7 @@ export async function runSetup(dir = process.cwd(), thenStarting = true): Promis
     settings.DEEPL_API_KEY = keep(await p.text({
       message: "DeepL API key",
       placeholder: "…:fx for a free key",
-      validate: (value) => (value.trim().length === 0 ? "A key is needed to use DeepL." : undefined),
+      validate: (value) => (!value?.trim() ? "A key is needed to use DeepL." : undefined),
     })).trim();
     settings.PREFERRED_TRANSLATION_ENGINE = "deepl";
   } else if (translator === "sugoi") {
@@ -134,7 +134,7 @@ export async function runSetup(dir = process.cwd(), thenStarting = true): Promis
       initialValue: "http://127.0.0.1:14366",
       validate: (value) => {
         try {
-          new URL(value);
+          new URL(value ?? "");
           return undefined;
         } catch {
           return "That isn't an address — try something like http://127.0.0.1:14366";
