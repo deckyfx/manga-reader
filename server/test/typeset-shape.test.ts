@@ -426,6 +426,21 @@ describe("recognising a name", () => {
     expect(names("SHIRAYUKI IS UNBELIEVABLE")).toContain("SHIRAYUKI");
   });
 
+  test("romanised Japanese is told whatever the length of its vowels, and wherever its lone n's are", () => {
+    for (const name of ["Shinya", "Kenya", "Jun'ichi", "Shin'ō", "Shinnosuke", "Nyanko", "Kon'nichiwa", "Ryūnosuke"]) expect([name, names(`${name}!`)]).toEqual([name, [`${name}!`]]);
+  });
+
+  test("a long run of any syllable is given up on at once, not in every way it might divide", () => {
+    const onsets = ["", ..."kgmrnpbtdszhjyw", "ts", "f", "sh", "ch", "kk", "pp", "tt", "ss", "ssh", "tch", ...[..."kgnhbpmr"].map((c) => `${c}y`)];
+    const started = performance.now();
+    // Twenty-two of them took a third of a second when nya was also an n and a ya, and twice that for each one more
+    for (const onset of onsets) for (const vowel of "aiueoāīūēō") {
+      const word = `${`${onset}${vowel}`.repeat(22)}x`.toUpperCase();
+      expect(isName([word], 0, word)).toBe(false);
+    }
+    expect(performance.now() - started).toBeLessThan(150);
+  });
+
   test("a title doesn't end the sentence its name is in", () => {
     expect(names("ask Dr. Elizabeth about it")).toContain("Elizabeth");
     expect(names("ask (Mrs. Elizabeth) about it")).toContain("Elizabeth)");

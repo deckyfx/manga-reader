@@ -7,10 +7,14 @@ import { endsSentence } from "./line-breaks";
 /**
  * Japanese romanised (Hepburn): syllables of a consonant and a vowel, or an n. Which vowels follow which consonants is
  * what keeps out English words of the same shape: there is no ti, si or hu in it, so `intimidation` isn't one.
+ *
+ * A word divides into these in one way only, so one that isn't Japanese is given up on at once: were `nya` also an n and
+ * a ya, a long run of them would be tried in every combination. Hence what the lone n may not stand before — any vowel,
+ * long ones too, and the y.
  */
 const ROMAJI = new RegExp(`^(?:${[
   "(?:[kgmrnpb]|kk|pp)[aiueoāīūēō]", "(?:[tds]|ss|tt)[aeoāēō]", "(?:s|ss|z|ts|f)[uū]", "z[aeoāēō]", "h[aieoāīēō]", "j[aiuoāīūō]",
-  "(?:sh|ch|ssh|tch)[aiuoāīūō]", "(?:[kgnhbpmr]|kk|pp)?y[auoāūō]", "wa", "[aiueoāīūēō]", "n(?![aiueo])",
+  "(?:sh|ch|ssh|tch)[aiuoāīūō]", "(?:[kgnhbpmr]|kk|pp)?y[auoāūō]", "wa", "[aiueoāīūēō]", "n(?![aiueoāīūēōy])",
 ].join("|")})+$`);
 const CAPITALISED = /^\p{Lu}[\p{L}'’]*\p{Ll}/u;
 const HONORIFIC = /[-‐‑](?:san|kun|chan|sama|dono|senpai|sempai|sensei|tan)(?!\p{L})/iu;
