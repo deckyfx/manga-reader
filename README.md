@@ -78,6 +78,22 @@ The server binds to `127.0.0.1` by default. Set `HOST=0.0.0.0` to reach it from 
 
 `data/secret.key` appears on first start and encrypts the authenticator secrets. Back it up with the database: without it, enrolled authenticator apps stop working and have to be set up again.
 
+### Which version of a model
+
+The default models are pinned to the version this server was checked with, so two installs read a page the same way.
+When an update of the server raises a pin, the next start moves an existing install to it: what changed is downloaded
+beside the old files, checked against the hashes Hugging Face publishes, and swapped in as a set. Without a network, or
+when a download fails, the old files stay and the log says so. `--doctor` shows which version each model is at.
+
+| Variable in `server/.env` | What it does |
+|---|---|
+| `OCR_MODEL_REVISION`, `TRANSLATE_MODEL_REVISION`, `INPAINT_MODEL_REVISION`, `BUBBLE_MODEL_REVISION` | Another commit, tag or branch of that model's repo. `OCR_MODEL_REVISION=v1.0` keeps Baberu where it was before v1.2. |
+| `TEXT_SEG_MODEL_URL`, `TEXT_SEG_MODEL_SHA256` | The text detector's address, and the hash it must have. |
+| `HF_ENDPOINT` | A Hugging Face mirror. |
+
+A repo of your own (`OCR_MODEL_REPO` and so on) follows `main` when it is first fetched, unless you name a revision, and
+is never replaced afterwards; nor are files you put in a model folder yourself.
+
 ### Choosing a translator
 
 Three engines, picked in **Settings → Translation** by an admin and remembered across restarts:
