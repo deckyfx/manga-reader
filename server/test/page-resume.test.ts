@@ -576,6 +576,77 @@ describe("pages waiting for a forced run", () => {
     expect([detections, (await block(id, 1)).translated_text]).toEqual([0, "By hand"]);
   });
 
+  test("an edit noted before the run was asked for, but not over yet, is kept", async () => {
+    const id = await finishedPage();
+    const noted = Promise.withResolvers<void>();
+    const go = Promise.withResolvers<void>();
+    // As a painted mask is: noted first, then written
+    const editing = withPageLock(id, async () => {
+      await PageStore.noteHandEdit(id);
+      noted.resolve();
+      await go.promise;
+      await Bun.write(join(pageDir(id), "mask-add.png"), "painted");
+    });
+    await noted.promise;
+    const held = await heldRun([id]);
+    await held.started;
+    go.resolve();
+    await editing;
+    expect(await held.finish()).toMatchObject({ done: 0, failed: 1 });
+    expect([detections, existsSync(join(pageDir(id), "mask-add.png"))]).toEqual([0, true]);
+
+    // Over now, so it is part of what the next run is asked to start over; so is one nobody locked the page for
+    await PageStore.noteHandEdit(id);
+    expect(await run(id, { force: true })).toMatchObject({ done: 1, failed: 0 });
+    expect(detections).toBe(1);
+  });
+
+  test("a chapter page a draft is being published over when the run is asked for keeps the draft's work", async () => {
+    const [origin, draft] = [await finishedPage(), await finishedPage()];
+    await PageStore.update(draft, { originPageId: origin });
+    await edit(draft, 1, { translated_text: "By hand" });
+    await PageStore.setStage(draft, "render", "fresh");
+    const copy = PageStore.copyStagesAndBlocks;
+    let forced: ReturnType<typeof run> | undefined;
+    spyOn(PageStore, "copyStagesAndBlocks").mockImplementation(async (from, to) => {
+      forced = run(origin, { force: true });
+      // The run has claimed the page and is waiting for it before the copy goes on
+      while (!awaitsStartOver(origin)) await Bun.sleep(1);
+      await copy.call(PageStore, from, to);
+    });
+    expect((await call("POST", `/studio/api/pages/${draft}/publish`, undefined, { cookie })).status).toBe(200);
+    expect(await forced).toMatchObject({ done: 0, failed: 1 });
+    expect([detections, (await block(origin, 1)).translated_text]).toEqual([0, "By hand"]);
+  });
+
+  test("a page finalized or deleted before its turn is left out, forced or not", async () => {
+    for (const force of [true, false]) {
+      for (const [change, error] of [
+        [(id: string) => PageStore.markFinalized(id, false), "a page was finalized before its turn came"],
+        [(id: string) => PageStore.deletePage(id), "a page was deleted before its turn came"],
+      ] as const) {
+        const id = await finishedPage();
+        await PageStore.setStage(id, "render", "stale");
+        const go = Promise.withResolvers<void>();
+        // Let in before the run had its list, and done after
+        const changing = withPageLock(id, async () => {
+          await go.promise;
+          await change(id);
+        });
+        const running = run(id, { force });
+        await Bun.sleep(20);
+        go.resolve();
+        await changing;
+        const state = await running;
+        expect(state).toMatchObject({ done: 0, failed: 1 });
+        expect(state.error).toContain(error);
+        expect([detections, awaitsStartOver(id)]).toEqual([0, false]);
+        const left = await PageStore.findById(id);
+        if (left) expect(left).toMatchObject({ status: "done", finalizedAt: expect.any(String) });
+      }
+    }
+  });
+
   test("a draft isn't published over a chapter page that is waiting", async () => {
     const [first, origin, draft] = [await finishedPage(), await finishedPage(), await finishedPage()];
     await PageStore.update(draft, { originPageId: origin });

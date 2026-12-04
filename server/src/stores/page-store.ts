@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { db } from "@/db/index";
 import { env } from "@/env";
 import { childLogger } from "@/lib/logger";
+import { noteEditUnderLock, pagesBeingEdited } from "@/queue/page-queue";
 import { pageBlocks, pages, pageStages, type NewPage, type Page, type PageStageRow } from "@/db/schema";
 import type { BlockShape, JobRepository, PageBlock, PageJob } from "@/services/page-pipeline";
 import type { StoredArea, TextStyle } from "@/shared/typeset";
@@ -65,6 +66,7 @@ const handEditListeners = new Set<(pageId: string) => void>();
 
 /** Records that a person worked on the page, in the transaction that stores what they did. */
 function noteHandEditIn(tx: Tx, pageId: string): void {
+  noteEditUnderLock(pageId);
   for (const listener of handEditListeners) listener(pageId);
   tx.update(pages).set({ handEdited: true }).where(eq(pages.id, pageId)).run();
 }
@@ -373,9 +375,13 @@ export class PageStore {
     db.transaction((tx) => noteHandEditIn(tx, pageId));
   }
 
-  /** Calls `listener` with the page of every edit made by hand from now on. Returns how to stop. */
+  /**
+   * Calls `listener` with the page of every edit made by hand from now on, starting with those noted already whose maker
+   * still holds the page: they end after now, whatever came first. Returns how to stop.
+   */
   static onHandEdit(listener: (pageId: string) => void): () => void {
     handEditListeners.add(listener);
+    for (const pageId of pagesBeingEdited()) listener(pageId);
     return () => void handEditListeners.delete(listener);
   }
 

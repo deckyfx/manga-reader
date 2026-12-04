@@ -161,7 +161,12 @@ export async function startBatchRun(
     try {
       // Admission under the page's lock (the run itself queues behind it), so it can't land mid-publish
       const result = await withPageLock(page.id, async () => {
-        // Asked under the lock, so an edit that held it has been noted by now; later ones were refused
+        // Read again under the lock: it may have been finalized or deleted while it waited its turn. Running a finalized
+        // page is a deliberate "Redo job", never part of a batch
+        const current = await PageStore.findById(page.id);
+        if (!current) return { ok: false as const, error: "a page was deleted before its turn came" };
+        if (current.finalizedAt !== null) return { ok: false as const, error: "a page was finalized before its turn came, so it was left as it is" };
+        // Asked under the lock too, so an edit that held it has been noted by now; later ones were refused
         if (editedSince.has(page.id)) return { ok: false as const, error: "a page was edited after this run was asked for, so it was left as it is" };
         return runStoredPage(page.id, { source: page.source, cleanSfx: options.cleanSfx, force: options.force ?? false });
       });
