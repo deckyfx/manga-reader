@@ -66,6 +66,42 @@ export interface LocalProgress {
   readAt: Date;
 }
 
+/**
+ * Where a save stands among one browser tab's saves: the tab, and how many it had made before. A save older than the
+ * last one applied from the same tab is not applied (see `ProgressStore.save`).
+ */
+export interface SaveOrder {
+  tab: string;
+  seq: number;
+}
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/**
+ * Puts one reading into the history: it extends the chapter's newest sitting when that ended less than
+ * {@link SITTING_GAP_MS} before, keeping when the sitting started, and starts a new one otherwise.
+ */
+function recordSitting(tx: Tx, userId: number, chapterId: number, page: number, reachedEnd: boolean, at: Date): void {
+  const when = storedTime(at);
+  const sitting = tx
+    .select()
+    .from(readingHistory)
+    .where(and(eq(readingHistory.userId, userId), eq(readingHistory.chapterId, chapterId)))
+    .orderBy(desc(readingHistory.readAt), desc(readingHistory.id))
+    .limit(1)
+    .get();
+  // A reading from before the newest sitting ended (a merged one) starts its own rather than moving that one back
+  const since = sitting ? at.getTime() - parseStoredTime(sitting.readAt).getTime() : -1;
+  if (sitting && since >= 0 && since < SITTING_GAP_MS) {
+    tx.update(readingHistory)
+      .set({ page, finished: sitting.finished || reachedEnd, readAt: when })
+      .where(eq(readingHistory.id, sitting.id))
+      .run();
+  } else {
+    tx.insert(readingHistory).values({ userId, chapterId, page, finished: reachedEnd, startedAt: when, readAt: when }).run();
+  }
+}
+
 export class ProgressStore {
   /** This account's progress in one chapter, if it has any. */
   static async get(userId: number, chapterId: number): Promise<ReadingProgress | undefined> {
@@ -91,43 +127,47 @@ export class ProgressStore {
    * (latest wins); reaching the last page marks the chapter finished, and nothing here unmarks it. The newest
    * history entry for the chapter is extended if it is recent, otherwise a new one is started.
    *
-   * A page beyond the end — pages removed since the reader loaded the chapter — counts as the last.
+   * With `order`, a save that one tab made before the last one applied from that tab is left out, so a slow request
+   * can't put back a page the reader has already turned past. A later save to a lower page is still applied: it is
+   * newer, whatever its page. A save from another tab, or one that doesn't say, is always applied.
+   *
+   * A page beyond the end — pages removed since the reader loaded the chapter — counts as the last. Answers with the
+   * progress as it stands afterwards, applied or not.
    */
-  static async save(userId: number, chapterId: number, page: number, pages: number, at: Date = new Date()): Promise<ReadingProgress> {
+  static async save(
+    userId: number,
+    chapterId: number,
+    page: number,
+    pages: number,
+    at: Date = new Date(),
+    order?: SaveOrder,
+  ): Promise<ReadingProgress> {
     const clamped = Math.max(1, pages > 0 ? Math.min(page, pages) : page);
     const reachedEnd = pages > 0 && clamped >= pages;
     const now = storedTime(at);
     return db.transaction((tx) => {
       const before = tx
-        .select({ finished: readingProgress.finished })
+        .select()
         .from(readingProgress)
         .where(and(eq(readingProgress.userId, userId), eq(readingProgress.chapterId, chapterId)))
         .get();
+      if (before && order && before.clientTab === order.tab && before.clientSeq !== null && before.clientSeq >= order.seq) {
+        return before;
+      }
+      const set = {
+        page: clamped,
+        finished: reachedEnd || (before?.finished ?? false),
+        updatedAt: now,
+        clientTab: order?.tab ?? null,
+        clientSeq: order?.seq ?? null,
+      };
       const row = tx
         .insert(readingProgress)
-        .values({ userId, chapterId, page: clamped, finished: reachedEnd, updatedAt: now })
-        .onConflictDoUpdate({
-          target: [readingProgress.userId, readingProgress.chapterId],
-          set: { page: clamped, finished: reachedEnd || (before?.finished ?? false), updatedAt: now },
-        })
+        .values({ userId, chapterId, ...set })
+        .onConflictDoUpdate({ target: [readingProgress.userId, readingProgress.chapterId], set })
         .returning()
         .get();
-
-      const sitting = tx
-        .select()
-        .from(readingHistory)
-        .where(and(eq(readingHistory.userId, userId), eq(readingHistory.chapterId, chapterId)))
-        .orderBy(desc(readingHistory.readAt), desc(readingHistory.id))
-        .limit(1)
-        .get();
-      if (sitting && at.getTime() - parseStoredTime(sitting.readAt).getTime() < SITTING_GAP_MS) {
-        tx.update(readingHistory)
-          .set({ page: clamped, finished: sitting.finished || reachedEnd, readAt: now })
-          .where(eq(readingHistory.id, sitting.id))
-          .run();
-      } else {
-        tx.insert(readingHistory).values({ userId, chapterId, page: clamped, finished: reachedEnd, startedAt: now, readAt: now }).run();
-      }
+      recordSitting(tx, userId, chapterId, clamped, reachedEnd, at);
       return row;
     });
   }
@@ -158,8 +198,9 @@ export class ProgressStore {
   /**
    * Carries a browser's progress into the account, chapter by chapter, the latest winning: a chapter the account
    * has no place in takes the browser's, and one it has takes the browser's only when the browser read it more
-   * recently. Having read it through is kept from either side. Each entry taken also goes into the history, at the
-   * time the browser read it. A time in the future (a clock that runs fast) counts as now.
+   * recently. Having read it through is kept from either side. Each entry taken also goes into the history at the
+   * time the browser read it, under the same sitting rule as a save. A time in the future (a clock that runs fast)
+   * counts as now.
    *
    * `pages` is each chapter's page count; entries for chapters missing from it are skipped. Answers with how many
    * entries changed the account.
@@ -172,8 +213,10 @@ export class ProgressStore {
         const count = pages.get(entry.chapterId);
         if (count === undefined) continue;
         const page = Math.max(1, count > 0 ? Math.min(entry.page, count) : entry.page);
-        const finished = entry.finished || (count > 0 && page >= count);
-        const at = storedTime(new Date(Math.min(entry.readAt.getTime(), now)));
+        const reachedEnd = count > 0 && page >= count;
+        const finished = entry.finished || reachedEnd;
+        const readAt = new Date(Math.min(entry.readAt.getTime(), now));
+        const at = storedTime(readAt);
 
         const current = tx
           .select()
@@ -198,7 +241,7 @@ export class ProgressStore {
             set: { page, finished: finished || (current?.finished ?? false), updatedAt: at },
           })
           .run();
-        tx.insert(readingHistory).values({ userId, chapterId: entry.chapterId, page, finished, startedAt: at, readAt: at }).run();
+        recordSitting(tx, userId, entry.chapterId, page, reachedEnd, readAt);
         merged++;
       }
     });

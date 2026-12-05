@@ -98,6 +98,51 @@ export function clearLocalProgress(chapterIds: number[]): void {
 }
 
 /**
+ * Forgets these places, each only if this browser still holds exactly it. A place saved again since — a guest who
+ * read on after the list was taken — is newer than what was sent, and stays.
+ */
+export function clearLocalProgressIfUnchanged(places: LocalPlace[]): void {
+  for (const place of places) {
+    const now = localPlace(place.chapterId);
+    if (now && now.page === place.page && now.finished === place.finished && now.at === place.at) {
+      clearLocalProgress([place.chapterId]);
+    }
+  }
+}
+
+/** One browser place as the server's merge takes it. */
+export interface MergeEntry {
+  chapter_id: number;
+  page: number;
+  finished: boolean;
+  read_at: number;
+}
+
+/** The most places one merge request carries; the server takes no more. */
+export const MERGE_BATCH = 2000;
+
+/**
+ * Carries every place this browser holds into the signed-in account, in batches the server accepts, newest first.
+ * Each batch sent is then forgotten here (what is unchanged of it). Stops before a batch once `stillSameAccount`
+ * says no — the rest stays for whoever it belongs to. Answers whether everything was carried; a failed request
+ * rejects, leaving the batches not yet sent where they were.
+ */
+export async function carryLocalProgress(
+  merge: (entries: MergeEntry[]) => Promise<unknown>,
+  stillSameAccount: () => boolean,
+  batch = MERGE_BATCH,
+): Promise<boolean> {
+  const places = allLocalProgress();
+  for (let start = 0; start < places.length; start += batch) {
+    if (!stillSameAccount()) return false;
+    const chunk = places.slice(start, start + batch);
+    await merge(chunk.map((place) => ({ chapter_id: place.chapterId, page: place.page, finished: place.finished, read_at: place.at })));
+    clearLocalProgressIfUnchanged(chunk);
+  }
+  return true;
+}
+
+/**
  * The page to open a chapter at: where it was left, clamped to the pages it has now, or the first page when nothing
  * is saved or the last reading got to the end (so a finished chapter opens to be read again, not on its last page).
  */

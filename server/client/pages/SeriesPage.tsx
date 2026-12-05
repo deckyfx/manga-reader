@@ -1,10 +1,10 @@
 import { Link, useParams } from "react-router";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, BookOpen, Check, CircleDashed, Loader2, Settings2 } from "lucide-react";
+import { ArrowLeft, BookOpen, Check, CircleDashed, Loader2, RotateCw, Settings2 } from "lucide-react";
 import { RatingBadge, Reviews } from "../components/Reviews";
 import { getSeries, seriesCoverUrl, type ChapterSummary } from "../api";
 import { useToast } from "../components/Toast";
-import { useChapterPlaces } from "../hooks/useReadingProgress";
+import { useChapterPlaces, type PlacesState } from "../hooks/useReadingProgress";
 import { chapterLink, resumePage, type Place } from "../lib/read-progress";
 import { libraryUrl } from "./ReadPage";
 
@@ -15,7 +15,7 @@ export function SeriesPage() {
   const { id = "" } = useParams();
   const seriesId = Number(id);
   const seriesQ = useQuery({ queryKey: ["series", seriesId], queryFn: () => getSeries(seriesId), enabled: Number.isFinite(seriesId) });
-  const { placeOf, setFinished } = useChapterPlaces(seriesId);
+  const { placeOf, state: placesState, retry: retryPlaces, setFinished } = useChapterPlaces(seriesId);
 
   if (seriesQ.isLoading) return <Loader2 className="m-4 animate-spin text-gray-500" />;
   if (!seriesQ.data) return <p className="m-4 text-sm text-red-400">{seriesQ.error?.message ?? "Series not found"}</p>;
@@ -75,20 +75,36 @@ export function SeriesPage() {
         </div>
 
         <div className="p-4 space-y-5">
+          {/* Chapters open once your places are known: opened before, they would start at page 1 and save over them */}
+          {placesState === "loading" && (volumes.length > 0 || unsorted.length > 0) && (
+            <p className="flex items-center gap-2 text-xs text-gray-500" role="status">
+              <Loader2 size={12} className="animate-spin" />
+              Finding where you left off…
+            </p>
+          )}
+          {placesState === "error" && (
+            <p className="flex items-center gap-2 text-xs text-red-400" role="alert">
+              Couldn't load where you left off, so chapters can't be opened yet.
+              <button onClick={retryPlaces} className="flex items-center gap-1 rounded-md px-2 py-0.5 text-gray-300 hover:bg-gray-800">
+                <RotateCw size={12} />
+                Retry
+              </button>
+            </p>
+          )}
           {volumes.map((volume) => (
             <section key={volume.id} className="space-y-2">
               <h2 className="text-sm font-semibold text-gray-300">
                 {volume.number ? `Volume ${volume.number} · ` : ""}
                 {volume.title}
               </h2>
-              <ChapterList chapters={volume.chapters} placeOf={placeOf} setFinished={setFinished} />
+              <ChapterList chapters={volume.chapters} placeOf={placeOf} placesState={placesState} setFinished={setFinished} />
             </section>
           ))}
 
           {unsorted.length > 0 && (
             <section className="space-y-2">
               {volumes.length > 0 && <h2 className="text-sm font-semibold text-gray-300">Chapters</h2>}
-              <ChapterList chapters={unsorted} placeOf={placeOf} setFinished={setFinished} />
+              <ChapterList chapters={unsorted} placeOf={placeOf} placesState={placesState} setFinished={setFinished} />
             </section>
           )}
 
@@ -108,10 +124,12 @@ export function SeriesPage() {
 interface ChapterListProps {
   chapters: ChapterSummary[];
   placeOf: (chapterId: number) => Place | undefined;
+  /** Until it is "ready", chapters with pages aren't opened: their link wouldn't know where to resume. */
+  placesState: PlacesState;
   setFinished: (chapterId: number, finished: boolean, pages: number) => Promise<void>;
 }
 
-function ChapterList({ chapters, placeOf, setFinished }: ChapterListProps) {
+function ChapterList({ chapters, placeOf, placesState, setFinished }: ChapterListProps) {
   const toast = useToast();
   if (chapters.length === 0) return <p className="text-xs text-gray-600">No chapters in this volume yet.</p>;
   return (
@@ -130,9 +148,9 @@ function ChapterList({ chapters, placeOf, setFinished }: ChapterListProps) {
             key={chapter.id}
             className="flex items-center bg-gray-900 border border-gray-800 rounded-lg hover:border-indigo-500/60 transition-colors"
           >
-            <Link
+            <ChapterOpener
               to={chapter.pages > 0 ? chapterLink(chapter.id, resumeAt) : `/manage/chapters/${chapter.id}`}
-              className="flex min-w-0 flex-1 items-center gap-2 py-2 pl-3"
+              waiting={chapter.pages > 0 && placesState !== "ready"}
             >
               <span className={`min-w-0 text-sm truncate ${finished ? "text-gray-500" : ""}`} title={chapter.title}>
                 {chapter.number ? `${chapter.number}. ` : ""}
@@ -144,15 +162,16 @@ function ChapterList({ chapters, placeOf, setFinished }: ChapterListProps) {
                 </span>
               )}
               <span className="ml-auto shrink-0 text-xs text-gray-500">{chapter.pages} pg</span>
-            </Link>
+            </ChapterOpener>
             {chapter.pages > 0 && (
               <button
                 type="button"
                 onClick={toggle}
+                disabled={placesState !== "ready"}
                 aria-pressed={finished}
                 aria-label={finished ? `Mark “${chapter.title}” as unread` : `Mark “${chapter.title}” as read`}
                 title={finished ? "Read · click to mark as unread" : "Mark as read"}
-                className={`shrink-0 rounded-md p-2 ${finished ? "text-emerald-400 hover:text-emerald-300" : "text-gray-600 hover:text-gray-300"}`}
+                className={`shrink-0 rounded-md p-2 disabled:opacity-40 ${finished ? "text-emerald-400 hover:text-emerald-300" : "text-gray-600 hover:text-gray-300"}`}
               >
                 {finished ? <Check size={15} /> : <CircleDashed size={15} />}
               </button>
@@ -162,4 +181,13 @@ function ChapterList({ chapters, placeOf, setFinished }: ChapterListProps) {
       })}
     </div>
   );
+}
+
+/** A chapter card's link, or the same content not yet clickable while the places it resumes from are loading. */
+function ChapterOpener({ to, waiting, children }: { to: string; waiting: boolean; children: React.ReactNode }) {
+  const className = "flex min-w-0 flex-1 items-center gap-2 py-2 pl-3";
+  if (waiting) {
+    return <span className={`${className} cursor-wait opacity-60`} aria-disabled="true">{children}</span>;
+  }
+  return <Link to={to} className={className}>{children}</Link>;
 }

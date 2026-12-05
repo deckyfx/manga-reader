@@ -6,7 +6,7 @@
  * GET  /read/api/progress/continue             per series, the chapter read last, when it stopped short of the end
  * GET  /read/api/progress/history              when what was read, newest first
  * GET  /read/api/progress/series/:id           the account's progress in each chapter of one series
- * PUT  /read/api/progress/chapters/:id         { page }: the reader is at this page now (latest wins)
+ * PUT  /read/api/progress/chapters/:id         { page, tab?, seq? }: the reader is at this page now (latest wins)
  * PUT  /read/api/progress/chapters/:id/finished  { finished }: mark a chapter read or unread by hand
  * POST /read/api/progress/merge                a browser's progress, carried into the account on sign-in
  *
@@ -134,11 +134,20 @@ export const progressPlugin = new Elysia({ prefix: "/read/api/progress" })
       if (!(await visibleChapter(params.id, principal))) return status(404, { error: "chapter not found" });
       const pages = await pagesOf(params.id);
       if (pages === 0) return status(409, { error: "this chapter has no pages to be at" });
-      return toProgress(await ProgressStore.save(principal.user.id, params.id, body.page, pages));
+      const order = body.tab !== undefined && body.seq !== undefined ? { tab: body.tab, seq: body.seq } : undefined;
+      return toProgress(await ProgressStore.save(principal.user.id, params.id, body.page, pages, new Date(), order));
     },
     {
       params: t.Object({ id: IdParam }),
-      body: t.Object({ page: t.Integer({ minimum: 1, maximum: 100_000 }) }),
+      body: t.Object({
+        page: t.Integer({ minimum: 1, maximum: 100_000 }),
+        /**
+         * The browser tab saving, and how many saves it had sent before this one. Given together, a save older than
+         * the last one applied from the same tab is not applied: it answers with the progress as it stands.
+         */
+        tab: t.Optional(t.String({ minLength: 1, maxLength: 64 })),
+        seq: t.Optional(t.Integer({ minimum: 0 })),
+      }),
       response: { 200: ChapterProgressSchema, 401: ErrBody, 404: ErrBody, 409: ErrBody },
     },
   )
@@ -168,9 +177,17 @@ export const progressPlugin = new Elysia({ prefix: "/read/api/progress" })
       // browser's storage outlives chapters deleted since
       const pages = new Map<number, number>();
       for (const [id, fact] of facts) if (fact.pages > 0 && (showAdult || !fact.adult)) pages.set(id, fact.pages);
+      // Clamped to now before it becomes a Date: a number past what a Date can hold would make an invalid one, and
+      // the whole batch would fail on it
+      const now = Date.now();
       const merged = await ProgressStore.merge(
         principal.user.id,
-        body.entries.map((entry) => ({ chapterId: entry.chapter_id, page: entry.page, finished: entry.finished, readAt: new Date(entry.read_at) })),
+        body.entries.map((entry) => ({
+          chapterId: entry.chapter_id,
+          page: entry.page,
+          finished: entry.finished,
+          readAt: new Date(Math.min(entry.read_at, now)),
+        })),
         pages,
       );
       return { merged, skipped: body.entries.filter((entry) => !pages.has(entry.chapter_id)).length };

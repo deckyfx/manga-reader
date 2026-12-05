@@ -2,6 +2,7 @@ import { treaty } from "@elysiajs/eden";
 import type { FontName, TextStyle } from "../../src/shared/typeset";
 import type { App } from "../../src/app";
 import type { SfxLevel } from "../../src/shared/sfx-level";
+import { newSession } from "../lib/session-epoch";
 
 /** Type-safe API client via Eden Treaty; request and response shapes come from the server's route schemas. */
 export const api = treaty<App>(
@@ -64,35 +65,46 @@ export type UserRole = "admin" | "contributor" | "reader";
 export type RegistrationRole = Exclude<UserRole, "admin">;
 export type SecondFactor = "totp" | "passkey";
 
+/**
+ * Every request that can start or end a session goes through this, which marks the session as changing before the
+ * request is sent: anything made for the session before (a reading-progress save still waiting) is then dropped
+ * rather than sent with the new session's cookie. See `lib/session-epoch.ts`.
+ */
+function changingSession<T>(call: () => Promise<T>): Promise<T> {
+  newSession();
+  return call();
+}
+
 /** Who is signed in, what guards the account, and whether the server is still waiting to be set up. */
 export const getMe = () => unwrap(api.auth.api.me.get());
 
 /** Creates the first admin on an empty server; the route closes behind itself. */
 export const setupFirstAdmin = (body: { username: string; password: string; display_name?: string | null }) =>
-  unwrap(api.auth.api.setup.post(body));
+  changingSession(() => unwrap(api.auth.api.setup.post(body)));
 
 /** Creates your own account, when an admin has switched registration on. */
 export const register = (body: { username: string; password: string; display_name?: string | null }) =>
-  unwrap(api.auth.api.register.post(body));
+  changingSession(() => unwrap(api.auth.api.register.post(body)));
 
 /**
  * Signs in. An account with a second factor gets no session yet: the answer carries `mfa_required`, the methods it
  * accepts and a short-lived challenge to finish with.
  */
-export const login = (body: { username: string; password: string }) => unwrap(api.auth.api.login.post(body));
+export const login = (body: { username: string; password: string }) => changingSession(() => unwrap(api.auth.api.login.post(body)));
 
-export const loginWithTotp = (body: { challenge: string; code: string }) => unwrap(api.auth.api.login.totp.post(body));
+export const loginWithTotp = (body: { challenge: string; code: string }) =>
+  changingSession(() => unwrap(api.auth.api.login.totp.post(body)));
 
 export const loginWithRecoveryCode = (body: { challenge: string; code: string }) =>
-  unwrap(api.auth.api.login.recovery.post(body));
+  changingSession(() => unwrap(api.auth.api.login.recovery.post(body)));
 
 /** The WebAuthn request for a sign-in waiting on a passkey. */
 export const passkeyLoginOptions = (challenge: string) => unwrap(api.auth.api.login.passkey.options.post({ challenge }));
 
 export const loginWithPasskey = (body: { challenge: string; response: unknown }) =>
-  unwrap(api.auth.api.login.passkey.post(body));
+  changingSession(() => unwrap(api.auth.api.login.passkey.post(body)));
 
-export const logout = () => unwrap(api.auth.api.logout.post());
+export const logout = () => changingSession(() => unwrap(api.auth.api.logout.post()));
 
 /** Whether the reader shows this account adult series. */
 export const setShowAdult = (show: boolean) => unwrap(api.auth.api.me.patch({ show_adult: show }));
@@ -443,10 +455,14 @@ export const getSeriesProgress = (seriesId: number) => unwrap(api.read.api.progr
 
 /**
  * Saves the page the reader is at. `keepalive` lets the request finish after the tab is closed or hidden, which is
- * the last chance to save a place the debounce hadn't sent yet.
+ * the last chance to save a place the debounce hadn't sent yet. `tab` and `seq` put it in order among this tab's
+ * saves, so the server can tell an older one that arrives late (see `lib/progress-saver.ts`).
  */
-export const saveChapterProgress = (chapterId: number, page: number, keepalive = false) =>
-  unwrap(api.read.api.progress.chapters({ id: chapterId }).put({ page }, keepalive ? { fetch: { keepalive: true } } : undefined));
+export const saveChapterProgress = (save: { chapterId: number; page: number; keepalive: boolean; tab: string; seq: number }) =>
+  unwrap(api.read.api.progress.chapters({ id: save.chapterId }).put(
+    { page: save.page, tab: save.tab, seq: save.seq },
+    save.keepalive ? { fetch: { keepalive: true } } : undefined,
+  ));
 
 /** Marks a chapter read (its place moves to the end) or unread (its place is forgotten). */
 export const setChapterFinished = (chapterId: number, finished: boolean) =>

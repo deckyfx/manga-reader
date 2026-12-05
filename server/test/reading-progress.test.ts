@@ -137,6 +137,46 @@ describe("marking by hand", () => {
   });
 });
 
+describe("saves out of order", () => {
+  const put = (cookie: string, chapterId: number, body: { page: number; tab?: string; seq?: number }) =>
+    call<Progress>("PUT", `/read/api/progress/chapters/${chapterId}`, body, { cookie });
+
+  test("a save from a tab older than the last one applied from it is left out, and says where things stand", async () => {
+    const owner = await signedIn("contributor");
+    const reader = await signedIn("reader");
+    const chapterId = await aChapter(owner.cookie, await aSeries(owner.cookie), 5);
+
+    // Page 4 was sent as the tab closed and got there first; page 3, sent before it, arrives late
+    expect((await put(reader.cookie, chapterId, { page: 4, tab: "tab-a", seq: 8 })).body.page).toBe(4);
+    const late = await put(reader.cookie, chapterId, { page: 3, tab: "tab-a", seq: 7 });
+    expect(late.status).toBe(200);
+    expect(late.body.page).toBe(4);
+    // The same number again is no newer either
+    expect((await put(reader.cookie, chapterId, { page: 1, tab: "tab-a", seq: 8 })).body.page).toBe(4);
+    expect((await historyOf(reader.cookie, chapterId)).map((entry) => entry.page)).toEqual([4]);
+  });
+
+  test("going back to a lower page later still counts, and so does another tab or a save that doesn't say", async () => {
+    const owner = await signedIn("contributor");
+    const reader = await signedIn("reader");
+    const chapterId = await aChapter(owner.cookie, await aSeries(owner.cookie), 5);
+
+    await put(reader.cookie, chapterId, { page: 4, tab: "tab-a", seq: 1 });
+    expect((await put(reader.cookie, chapterId, { page: 2, tab: "tab-a", seq: 2 })).body.page).toBe(2);
+    expect((await put(reader.cookie, chapterId, { page: 1, tab: "tab-b", seq: 0 })).body.page).toBe(1);
+    expect((await put(reader.cookie, chapterId, { page: 3 })).body.page).toBe(3);
+  });
+
+  test("a tab or count given badly is refused", async () => {
+    const owner = await signedIn("contributor");
+    const reader = await signedIn("reader");
+    const chapterId = await aChapter(owner.cookie, await aSeries(owner.cookie), 2);
+    for (const body of [{ page: 1, tab: "", seq: 1 }, { page: 1, tab: "x".repeat(65), seq: 1 }, { page: 1, tab: "t", seq: -1 }, { page: 1, tab: "t", seq: 0.5 }]) {
+      expect((await call("PUT", `/read/api/progress/chapters/${chapterId}`, body, { cookie: reader.cookie })).status).toBe(422);
+    }
+  });
+});
+
 describe("history", () => {
   test("saves close together are one sitting; a save after a long gap starts another", async () => {
     const owner = await signedIn("contributor");
@@ -286,6 +326,50 @@ describe("carrying a browser's progress into the account", () => {
     expect(new Date(byChapter.get(onlyBrowser)!.updated_at).getTime()).toBeLessThanOrEqual(Date.now());
     expect((await historyOf(reader.cookie, onlyBrowser)).length).toBe(1);
     expect(await db.select().from(readingProgress).where(and(eq(readingProgress.userId, reader.id), eq(readingProgress.chapterId, hidden)))).toEqual([]);
+  });
+});
+
+describe("carrying a browser's progress: times and sittings", () => {
+  test("a time past what a date can hold counts as now, rather than failing the whole batch", async () => {
+    const owner = await signedIn("contributor");
+    const reader = await signedIn("reader");
+    const seriesId = await aSeries(owner.cookie);
+    const one = await aChapter(owner.cookie, seriesId, 3);
+    const two = await aChapter(owner.cookie, seriesId, 3);
+
+    const merged = await call<{ merged: number; skipped: number }>("POST", "/read/api/progress/merge", {
+      entries: [
+        { chapter_id: one, page: 2, finished: false, read_at: 8_640_000_000_000_001 },
+        { chapter_id: two, page: 1, finished: false, read_at: Number.MAX_SAFE_INTEGER },
+      ],
+    }, { cookie: reader.cookie });
+    expect(merged.status).toBe(200);
+    expect(merged.body).toEqual({ merged: 2, skipped: 0 });
+    const places = (await call<Progress[]>("GET", `/read/api/progress/series/${seriesId}`, undefined, { cookie: reader.cookie })).body;
+    for (const place of places) expect(new Date(place.updated_at).getTime()).toBeLessThanOrEqual(Date.now());
+  });
+
+  test("a merged reading close after the last sitting extends it, keeping when it started; a later one starts another", async () => {
+    const owner = await signedIn("contributor");
+    const reader = await signedIn("reader");
+    const chapterId = await aChapter(owner.cookie, await aSeries(owner.cookie), 5);
+    const start = Date.now() - 3 * SITTING_GAP_MS;
+    await ProgressStore.save(reader.id, chapterId, 1, 5, new Date(start));
+
+    const merge = (page: number, readAt: number) => call("POST", "/read/api/progress/merge", {
+      entries: [{ chapter_id: chapterId, page, finished: false, read_at: readAt }],
+    }, { cookie: reader.cookie });
+
+    await merge(3, start + 60_000);
+    let entries = await historyOf(reader.cookie, chapterId);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ page: 3 });
+    expect(new Date(entries[0]!.started_at).getTime()).toBe(start);
+    expect(new Date(entries[0]!.read_at).getTime()).toBe(start + 60_000);
+
+    await merge(4, start + 60_000 + SITTING_GAP_MS + 1);
+    entries = await historyOf(reader.cookie, chapterId);
+    expect(entries.map((entry) => entry.page)).toEqual([4, 3]);
   });
 });
 

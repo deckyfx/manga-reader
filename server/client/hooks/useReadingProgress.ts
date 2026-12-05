@@ -8,19 +8,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "../auth/AuthProvider";
 import { getContinueReading, getSeriesProgress, mergeProgress, saveChapterProgress, setChapterFinished } from "../api";
 import { ProgressSaver } from "../lib/progress-saver";
-import {
-  allLocalProgress,
-  clearLocalProgress,
-  localPlace,
-  markLocalFinished,
-  saveLocalProgress,
-  type Place,
-} from "../lib/read-progress";
+import { carryLocalProgress, localPlace, markLocalFinished, saveLocalProgress, type Place } from "../lib/read-progress";
+import { sessionEpoch } from "../lib/session-epoch";
 
 /** How long the reader stays on a page before it is saved. Short, since closing the tab also saves (see below). */
 const SAVE_DELAY_MS = 1500;
-/** The most places one sign-in carries over; the server takes no more in one request. */
-const MERGE_LIMIT = 2000;
 
 /** Every progress query starts with this, so one invalidation refreshes them all. */
 export const PROGRESS_KEY = "progress";
@@ -36,11 +28,11 @@ export function useSaveReadingProgress(chapterId: number, pageNumber: number, pa
   const { account, loading } = useAuth();
   const qc = useQueryClient();
   const saver = useMemo(
-    () => new ProgressSaver(
-      (chapter, page, keepalive) => saveChapterProgress(chapter, page, keepalive),
-      SAVE_DELAY_MS,
-      () => void qc.invalidateQueries({ queryKey: [PROGRESS_KEY] }),
-    ),
+    () => new ProgressSaver(saveChapterProgress, SAVE_DELAY_MS, {
+      // A save made for one session is dropped if it would go out with another's cookie
+      session: sessionEpoch,
+      onSaved: () => void qc.invalidateQueries({ queryKey: [PROGRESS_KEY] }),
+    }),
     [qc],
   );
   const accountId = account?.id ?? null;
@@ -74,12 +66,20 @@ export function useSaveReadingProgress(chapterId: number, pageNumber: number, pa
   }, [saver]);
 }
 
+/** Whether the places to show are known yet. A guest's always are; an account's come from the server. */
+export type PlacesState = "ready" | "loading" | "error";
+
 /**
  * Where the reader is in each chapter of a series, and a way to mark one read or unread by hand. From the account
  * when signed in, else from this browser.
+ *
+ * `state` says whether `placeOf` can be trusted yet. Until the account's places have loaded, a chapter's link would
+ * open it at page 1 — and the reader would save page 1 over the place the account really has — so links wait for it.
  */
 export function useChapterPlaces(seriesId: number): {
   placeOf: (chapterId: number) => Place | undefined;
+  state: PlacesState;
+  retry: () => void;
   setFinished: (chapterId: number, finished: boolean, pages: number) => Promise<void>;
 } {
   const { account, loading } = useAuth();
@@ -92,6 +92,8 @@ export function useChapterPlaces(seriesId: number): {
   });
   // A guest's marks live in storage, which React doesn't watch: this re-reads it after a change
   const [localVersion, setLocalVersion] = useState(0);
+
+  const state: PlacesState = loading ? "loading" : !signedIn ? "ready" : progressQ.isError ? "error" : progressQ.isSuccess ? "ready" : "loading";
 
   const placeOf = useMemo(() => {
     if (loading) return () => undefined;
@@ -113,7 +115,10 @@ export function useChapterPlaces(seriesId: number): {
     }
   }, [signedIn, qc]);
 
-  return { placeOf, setFinished };
+  const { refetch } = progressQ;
+  const retry = useCallback(() => void refetch(), [refetch]);
+
+  return { placeOf, state, retry, setFinished };
 }
 
 /** The continue-reading row: empty for a guest. */
@@ -130,6 +135,10 @@ export function useContinueReading() {
  * Carries what this browser read as a guest into the account, once it is signed in: the latest reading wins per
  * chapter, on the server. Cleared here afterwards, so it isn't carried into the next account to sign in on this
  * browser, and a guest afterwards starts with nothing of theirs.
+ *
+ * Once per sign-in: signing out makes the next sign-in carry again, so a guest's reading between two sign-ins of the
+ * same account isn't left behind. It stops between batches if the session changes, so nothing carried for one account
+ * goes to the next.
  */
 export function useCarryLocalProgress(): void {
   const { account } = useAuth();
@@ -138,18 +147,19 @@ export function useCarryLocalProgress(): void {
   const accountId = account?.id ?? null;
 
   useEffect(() => {
-    if (accountId === null || carried.current === accountId) return;
+    if (accountId === null) {
+      carried.current = null;
+      return;
+    }
+    if (carried.current === accountId) return;
     carried.current = accountId;
-    const places = allLocalProgress().slice(0, MERGE_LIMIT);
-    if (places.length === 0) return;
-    mergeProgress(places.map((place) => ({ chapter_id: place.chapterId, page: place.page, finished: place.finished, read_at: place.at })))
-      .then(() => {
-        clearLocalProgress(places.map((place) => place.chapterId));
-        void qc.invalidateQueries({ queryKey: [PROGRESS_KEY] });
-      })
-      // Kept for the next try (the next page load signed in) rather than lost
+    const session = sessionEpoch();
+    const sameSession = () => sessionEpoch() === session;
+    carryLocalProgress(mergeProgress, sameSession)
+      .then(() => void qc.invalidateQueries({ queryKey: [PROGRESS_KEY] }))
+      // What wasn't carried stays in the browser for the next sign-in
       .catch(() => {
-        carried.current = null;
+        if (sameSession()) carried.current = null;
       });
   }, [accountId, qc]);
 }

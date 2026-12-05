@@ -183,6 +183,14 @@ export const readingProgress = sqliteTable("reading_progress", {
   finished: integer("finished", { mode: "boolean" }).notNull().default(false),
   /** When the latest reading was saved: what "latest wins" and the continue-reading order go by. */
   updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+  /**
+   * Which browser tab made the last save, and that tab's count of saves at the time. A tab numbers its saves in the
+   * order it made them, so a save that arrives after a later one from the same tab — a request slower than the next,
+   * or a keepalive save sent as the tab closed — is recognised as older and not applied. Null for a save that didn't
+   * say (a hand mark, a merge, another API).
+   */
+  clientTab: text("client_tab"),
+  clientSeq: integer("client_seq"),
 }, (table) => ({
   progressOnceIdx: uniqueIndex("reading_progress_user_chapter_idx").on(table.userId, table.chapterId),
   // An account's chapters, most recent first, for continue reading

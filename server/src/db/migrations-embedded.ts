@@ -28,6 +28,7 @@ import m0023 from "./migrations/0023_cool_toxin.sql" with { type: "text" };
 import m0024 from "./migrations/0024_mean_proemial_gods.sql" with { type: "text" };
 import m0025 from "./migrations/0025_same_agent_zero.sql" with { type: "text" };
 import m0026 from "./migrations/0026_calm_human_torch.sql" with { type: "text" };
+import m0027 from "./migrations/0027_late_thor.sql" with { type: "text" };
 
 const files: Record<string, string> = {
   "0000_tidy_namor.sql": m0000,
@@ -57,6 +58,7 @@ const files: Record<string, string> = {
   "0024_mean_proemial_gods.sql": m0024,
   "0025_same_agent_zero.sql": m0025,
   "0026_calm_human_torch.sql": m0026,
+  "0027_late_thor.sql": m0027,
 };
 
 /** Embedded migration SQL keyed by filename, plus the raw journal JSON. */

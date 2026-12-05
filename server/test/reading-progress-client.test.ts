@@ -6,6 +6,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { ProgressSaver } from "../client/lib/progress-saver";
 import {
   allLocalProgress,
+  carryLocalProgress,
   clearLocalProgress,
   localPlace,
   markLocalFinished,
@@ -85,12 +86,15 @@ describe("a guest's places in this browser", () => {
 describe("sending a signed-in reader's place", () => {
   const DELAY = 20;
 
+  /** A saver that records what it sends (chapter, page, keepalive, seq), with its own session marker and count. */
   function recorder() {
-    const sent: [number, number, boolean][] = [];
-    const saver = new ProgressSaver(async (chapterId, page, keepalive) => {
-      sent.push([chapterId, page, keepalive]);
-    }, DELAY);
-    return { sent, saver };
+    const sent: [number, number, boolean, number][] = [];
+    const session = { epoch: 0 };
+    const order = { tab: "tab-a", seq: 0 };
+    const saver = new ProgressSaver(async (save) => {
+      sent.push([save.chapterId, save.page, save.keepalive, save.seq]);
+    }, DELAY, { session: () => session.epoch, order });
+    return { sent, saver, session, order };
   }
 
   test("turns close together send only the page reached", async () => {
@@ -100,10 +104,10 @@ describe("sending a signed-in reader's place", () => {
     saver.at(1, 3);
     expect(sent).toEqual([]);
     await Bun.sleep(DELAY * 3);
-    expect(sent).toEqual([[1, 3, false]]);
+    expect(sent).toEqual([[1, 3, false, 0]]);
   });
 
-  test("the same page again is not sent twice, but going back to an earlier one is", async () => {
+  test("the same page again is not sent twice, but going back to an earlier one is, numbered after it", async () => {
     const { sent, saver } = recorder();
     saver.at(1, 5);
     saver.flush();
@@ -111,17 +115,16 @@ describe("sending a signed-in reader's place", () => {
     await Bun.sleep(DELAY * 3);
     saver.at(1, 2);
     await Bun.sleep(DELAY * 3);
-    expect(sent).toEqual([[1, 5, false], [1, 2, false]]);
+    expect(sent).toEqual([[1, 5, false, 0], [1, 2, false, 1]]);
   });
 
   test("a page of another chapter sends the one waiting at once", async () => {
     const { sent, saver } = recorder();
     saver.at(1, 9);
     saver.at(2, 1);
-    await Bun.sleep(0);
-    expect(sent).toEqual([[1, 9, false]]);
+    expect(sent).toEqual([[1, 9, false, 0]]);
     await Bun.sleep(DELAY * 3);
-    expect(sent).toEqual([[1, 9, false], [2, 1, false]]);
+    expect(sent).toEqual([[1, 9, false, 0], [2, 1, false, 1]]);
   });
 
   test("hiding the page sends what is waiting with keepalive; nothing waiting sends nothing", async () => {
@@ -130,26 +133,46 @@ describe("sending a signed-in reader's place", () => {
     saver.at(1, 4);
     saver.flush(true);
     await Bun.sleep(DELAY * 3);
-    expect(sent).toEqual([[1, 4, true]]);
+    expect(sent).toEqual([[1, 4, true, 0]]);
   });
 
-  test("saves go out one after another, so an older page can't land after a newer one", async () => {
-    const landed: number[] = [];
-    let release: () => void = () => undefined;
-    const slow = new Promise<void>((resolve) => { release = resolve; });
-    const saver = new ProgressSaver(async (_chapterId, page) => {
-      if (page === 1) await slow;
-      landed.push(page);
-    }, DELAY);
-    saver.at(1, 1);
+  test("nothing waits behind a slow save: closing the tab sends the newest page at once, numbered after it", async () => {
+    const sent: [number, boolean, number][] = [];
+    const saver = new ProgressSaver(async (save) => {
+      sent.push([save.page, save.keepalive, save.seq]);
+      // Never answers, like a request still in flight
+      await new Promise(() => undefined);
+    }, DELAY, { order: { tab: "t", seq: 0 } });
+    saver.at(1, 3);
     saver.flush();
-    saver.at(1, 2);
+    saver.at(1, 4);
+    saver.flush(true);
+    expect(sent).toEqual([[3, false, 0], [4, true, 1]]);
+  });
+
+  test("every saver in a tab counts on from the same number", () => {
+    const order = { tab: "t", seq: 0 };
+    const seqs: number[] = [];
+    const send = async (save: { seq: number }) => void seqs.push(save.seq);
+    const first = new ProgressSaver(send, DELAY, { order });
+    first.at(1, 2);
+    first.flush();
+    // The reader left and came back: a new saver, the same tab
+    const second = new ProgressSaver(send, DELAY, { order });
+    second.at(1, 3);
+    second.flush();
+    expect(seqs).toEqual([0, 1]);
+  });
+
+  test("a save made in one session is not sent in another, even after its reader has gone", async () => {
+    const { sent, saver, session } = recorder();
+    saver.at(1, 4);
+    // Signed out and in as somebody else before the pause ran out; the reader's last act is the flush on leaving
+    session.epoch++;
     saver.flush();
-    await Bun.sleep(DELAY);
-    expect(landed).toEqual([]);
-    release();
-    await Bun.sleep(DELAY);
-    expect(landed).toEqual([1, 2]);
+    saver.flush(true);
+    await Bun.sleep(DELAY * 3);
+    expect(sent).toEqual([]);
   });
 
   test("cancel drops what is waiting (the account changed)", async () => {
@@ -158,5 +181,46 @@ describe("sending a signed-in reader's place", () => {
     saver.cancel();
     await Bun.sleep(DELAY * 3);
     expect(sent).toEqual([]);
+  });
+});
+
+describe("carrying a guest's places into an account", () => {
+  const placed = (chapterId: number, page: number, at: number) =>
+    storage.setItem(`read-progress-${chapterId}`, JSON.stringify({ page, finished: false, at }));
+
+  test("goes in batches until every place is carried, newest first, and forgets them here", async () => {
+    for (let id = 1; id <= 5; id++) placed(id, 2, id * 100);
+    const batches: number[][] = [];
+    const done = await carryLocalProgress(async (entries) => void batches.push(entries.map((entry) => entry.chapter_id)), () => true, 2);
+    expect(done).toBe(true);
+    expect(batches).toEqual([[5, 4], [3, 2], [1]]);
+    expect(allLocalProgress()).toEqual([]);
+  });
+
+  test("stops before the next batch once the account has changed, leaving the rest here", async () => {
+    for (let id = 1; id <= 4; id++) placed(id, 2, id * 100);
+    let same = true;
+    const done = await carryLocalProgress(async () => {
+      same = false;
+    }, () => same, 2);
+    expect(done).toBe(false);
+    expect(allLocalProgress().map((place) => place.chapterId)).toEqual([2, 1]);
+  });
+
+  test("a place read again while its batch was on the way is newer, and stays", async () => {
+    placed(7, 3, 100);
+    await carryLocalProgress(async () => {
+      // Signed out meanwhile and read on as a guest
+      saveLocalProgress(7, 8, 20);
+    }, () => true);
+    expect(localPlace(7)).toMatchObject({ page: 8 });
+  });
+
+  test("a failed request rejects and forgets nothing", async () => {
+    placed(1, 2, 100);
+    await expect(carryLocalProgress(async () => {
+      throw new Error("offline");
+    }, () => true)).rejects.toThrow("offline");
+    expect(localPlace(1)).toMatchObject({ page: 2 });
   });
 });
