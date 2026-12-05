@@ -1,6 +1,6 @@
 import { treaty } from "@elysiajs/eden";
 import type { FontName, TextStyle } from "../../src/shared/typeset";
-import type { App } from "../../src/index";
+import type { App } from "../../src/app";
 
 /** Type-safe API client via Eden Treaty; request and response shapes come from the server's route schemas. */
 export const api = treaty<App>(
