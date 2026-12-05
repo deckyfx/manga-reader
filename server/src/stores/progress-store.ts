@@ -10,9 +10,9 @@
  * API alike call these with the caller's own id, and none of them says whether the chapter is visible to that
  * account — that is the caller's check (adult series, see `plugins/read/progress.ts`).
  */
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, lt } from "drizzle-orm";
 import { db } from "@/db/index";
-import { chapters, readingHistory, readingProgress, series, type ReadingHistoryEntry, type ReadingProgress } from "@/db/schema";
+import { chapters, readingHistory, readingProgress, readingTabOrder, series, type ReadingHistoryEntry, type ReadingProgress } from "@/db/schema";
 import { PageStore } from "@/stores/page-store";
 
 /**
@@ -75,6 +75,15 @@ export interface SaveOrder {
   seq: number;
 }
 
+/** What a save did: the progress afterwards, and whether this save's page was the one applied. */
+export interface SaveResult {
+  row: ReadingProgress | undefined;
+  applied: boolean;
+}
+
+/** How long a tab's place in the order is kept: far longer than any request stays in flight. */
+export const TAB_ORDER_TTL_MS = 24 * 60 * 60 * 1000;
+
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /**
@@ -127,12 +136,15 @@ export class ProgressStore {
    * (latest wins); reaching the last page marks the chapter finished, and nothing here unmarks it. The newest
    * history entry for the chapter is extended if it is recent, otherwise a new one is started.
    *
-   * With `order`, a save that one tab made before the last one applied from that tab is left out, so a slow request
-   * can't put back a page the reader has already turned past. A later save to a lower page is still applied: it is
-   * newer, whatever its page. A save from another tab, or one that doesn't say, is always applied.
+   * With `order`, a save that one tab made before the last one applied from that tab is late: its page isn't applied,
+   * so a slow request can't put back a page the reader has already turned past. A later save to a lower page is still
+   * applied — it is newer, whatever its page — and so is a save from another tab, or one that doesn't say. A late save
+   * that reached the last page still marks the chapter read, since that reading did happen; unless the chapter was
+   * marked unread by hand after it, which stays as it was. Tabs whose last save is over a day old are forgotten.
    *
    * A page beyond the end — pages removed since the reader loaded the chapter — counts as the last. Answers with the
-   * progress as it stands afterwards, applied or not.
+   * progress as it stands afterwards (none, when a late save finds the chapter marked unread) and whether this save's
+   * page was applied.
    */
   static async save(
     userId: number,
@@ -141,7 +153,7 @@ export class ProgressStore {
     pages: number,
     at: Date = new Date(),
     order?: SaveOrder,
-  ): Promise<ReadingProgress> {
+  ): Promise<SaveResult> {
     const clamped = Math.max(1, pages > 0 ? Math.min(page, pages) : page);
     const reachedEnd = pages > 0 && clamped >= pages;
     const now = storedTime(at);
@@ -151,16 +163,41 @@ export class ProgressStore {
         .from(readingProgress)
         .where(and(eq(readingProgress.userId, userId), eq(readingProgress.chapterId, chapterId)))
         .get();
-      if (before && order && before.clientTab === order.tab && before.clientSeq !== null && before.clientSeq >= order.seq) {
-        return before;
+
+      if (order) {
+        tx.delete(readingTabOrder)
+          .where(and(eq(readingTabOrder.userId, userId), lt(readingTabOrder.updatedAt, storedTime(new Date(at.getTime() - TAB_ORDER_TTL_MS)))))
+          .run();
+        const tab = tx
+          .select()
+          .from(readingTabOrder)
+          .where(and(eq(readingTabOrder.userId, userId), eq(readingTabOrder.chapterId, chapterId), eq(readingTabOrder.tab, order.tab)))
+          .get();
+        if (tab && tab.seq >= order.seq) {
+          // Late. Its page is old news, but if it finished the chapter, that still happened — unless the chapter was
+          // marked unread after it (the mark noted how far this tab had got), and then the mark stands
+          const outranked = tab.unreadFloor !== null && tab.unreadFloor >= order.seq;
+          if (reachedEnd && before && !before.finished && !outranked) {
+            const row = tx
+              .update(readingProgress)
+              .set({ finished: true })
+              .where(and(eq(readingProgress.userId, userId), eq(readingProgress.chapterId, chapterId)))
+              .returning()
+              .get();
+            return { row, applied: false };
+          }
+          return { row: before, applied: false };
+        }
+        tx.insert(readingTabOrder)
+          .values({ userId, chapterId, tab: order.tab, seq: order.seq, updatedAt: now })
+          .onConflictDoUpdate({
+            target: [readingTabOrder.userId, readingTabOrder.chapterId, readingTabOrder.tab],
+            set: { seq: order.seq, updatedAt: now },
+          })
+          .run();
       }
-      const set = {
-        page: clamped,
-        finished: reachedEnd || (before?.finished ?? false),
-        updatedAt: now,
-        clientTab: order?.tab ?? null,
-        clientSeq: order?.seq ?? null,
-      };
+
+      const set = { page: clamped, finished: reachedEnd || (before?.finished ?? false), updatedAt: now };
       const row = tx
         .insert(readingProgress)
         .values({ userId, chapterId, ...set })
@@ -168,18 +205,25 @@ export class ProgressStore {
         .returning()
         .get();
       recordSitting(tx, userId, chapterId, clamped, reachedEnd, at);
-      return row;
+      return { row, applied: true };
     });
   }
 
   /**
    * Marks a chapter read or unread by hand. Read puts the place at the last page, so the chapter leaves the
-   * continue-reading row and opens from the start next time; unread forgets the place altogether. Neither is a
-   * reading, so neither touches the history. Answers with the progress now (none, after unread).
+   * continue-reading row and opens from the start next time; unread forgets the place altogether, and notes how far
+   * each tab's saves had got, so a save made before the mark and arriving after it can't mark the chapter read again.
+   * Neither is a reading, so neither touches the history. Answers with the progress now (none, after unread).
    */
   static async setFinished(userId: number, chapterId: number, finished: boolean, pages: number): Promise<ReadingProgress | undefined> {
     if (!finished) {
-      await db.delete(readingProgress).where(and(eq(readingProgress.userId, userId), eq(readingProgress.chapterId, chapterId)));
+      db.transaction((tx) => {
+        tx.delete(readingProgress).where(and(eq(readingProgress.userId, userId), eq(readingProgress.chapterId, chapterId))).run();
+        tx.update(readingTabOrder)
+          .set({ unreadFloor: readingTabOrder.seq })
+          .where(and(eq(readingTabOrder.userId, userId), eq(readingTabOrder.chapterId, chapterId)))
+          .run();
+      });
       return undefined;
     }
     const now = storedTime(new Date());

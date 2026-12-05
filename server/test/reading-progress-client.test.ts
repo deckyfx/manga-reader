@@ -12,6 +12,7 @@ import {
   markLocalFinished,
   resumePage,
   saveLocalProgress,
+  type MergeEntry,
 } from "../client/lib/read-progress";
 
 /** A Storage that is a Map, so the code under test runs as in a browser. */
@@ -195,11 +196,16 @@ describe("sending a signed-in reader's place", () => {
 describe("carrying a guest's places into an account", () => {
   const placed = (chapterId: number, page: number, at: number) =>
     storage.setItem(`read-progress-${chapterId}`, JSON.stringify({ page, finished: false, at }));
+  /** A server that takes every chapter it is sent. */
+  const takesAll = (entries: MergeEntry[]) => ({ accepted: entries.map((entry) => entry.chapter_id), gone: [] });
 
   test("goes in batches until every place is carried, newest first, and forgets them here", async () => {
     for (let id = 1; id <= 5; id++) placed(id, 2, id * 100);
     const batches: number[][] = [];
-    const done = await carryLocalProgress(async (entries) => void batches.push(entries.map((entry) => entry.chapter_id)), () => true, 2);
+    const done = await carryLocalProgress(async (entries) => {
+      batches.push(entries.map((entry) => entry.chapter_id));
+      return takesAll(entries);
+    }, () => true, 2);
     expect(done).toBe(true);
     expect(batches).toEqual([[5, 4], [3, 2], [1]]);
     expect(allLocalProgress()).toEqual([]);
@@ -208,8 +214,9 @@ describe("carrying a guest's places into an account", () => {
   test("stops before the next batch once the account has changed, leaving the rest here", async () => {
     for (let id = 1; id <= 4; id++) placed(id, 2, id * 100);
     let same = true;
-    const done = await carryLocalProgress(async () => {
+    const done = await carryLocalProgress(async (entries) => {
       same = false;
+      return takesAll(entries);
     }, () => same, 2);
     expect(done).toBe(false);
     expect(allLocalProgress().map((place) => place.chapterId)).toEqual([2, 1]);
@@ -217,18 +224,30 @@ describe("carrying a guest's places into an account", () => {
 
   test("a place read again while its batch was on the way is newer, and stays", async () => {
     placed(7, 3, 100);
-    await carryLocalProgress(async () => {
+    await carryLocalProgress(async (entries) => {
       // Signed out meanwhile and read on as a guest
       saveLocalProgress(7, 8, 20);
+      return takesAll(entries);
     }, () => true);
     expect(localPlace(7)).toMatchObject({ page: 8 });
   });
 
-  test("a failed request rejects and forgets nothing", async () => {
-    placed(1, 2, 100);
-    await expect(carryLocalProgress(async () => {
-      throw new Error("offline");
-    }, () => true)).rejects.toThrow("offline");
-    expect(localPlace(1)).toMatchObject({ page: 2 });
+  test("only what the server took, or whose chapter is gone, is forgotten; what it skipped stays for later", async () => {
+    for (const id of [1, 2, 3]) placed(id, 2, id * 100);
+    // 1 is taken, 2 is a chapter that no longer exists, 3 is hidden from this account for now
+    await carryLocalProgress(async () => ({ accepted: [1], gone: [2] }), () => true);
+    expect(allLocalProgress().map((place) => place.chapterId)).toEqual([3]);
+  });
+
+  test("a refused or failed request rejects, stops, and forgets nothing it didn't finish", async () => {
+    for (let id = 1; id <= 4; id++) placed(id, 2, id * 100);
+    let calls = 0;
+    await expect(carryLocalProgress(async (entries) => {
+      // The second batch is refused: another tab signed this browser in as somebody else
+      if (++calls === 2) throw new Error("this save was made for another account than the one signed in");
+      return takesAll(entries);
+    }, () => true, 2)).rejects.toThrow("another account");
+    expect(calls).toBe(2);
+    expect(allLocalProgress().map((place) => place.chapterId)).toEqual([2, 1]);
   });
 });

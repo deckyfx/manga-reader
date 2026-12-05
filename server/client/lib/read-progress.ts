@@ -121,14 +121,21 @@ export interface MergeEntry {
 /** The most places one merge request carries; the server takes no more. */
 export const MERGE_BATCH = 2000;
 
+/** What the server says it did with a batch: which chapters it took, and which no longer exist. */
+export interface MergeAnswer {
+  accepted: number[];
+  gone: number[];
+}
+
 /**
  * Carries every place this browser holds into the signed-in account, in batches the server accepts, newest first.
- * Each batch sent is then forgotten here (what is unchanged of it). Stops before a batch once `stillSameAccount`
- * says no — the rest stays for whoever it belongs to. Answers whether everything was carried; a failed request
- * rejects, leaving the batches not yet sent where they were.
+ * After each batch, a place is forgotten here only if the server took it (or its chapter is gone for good) and it is
+ * still what was sent; one the server skipped — a chapter this account can't see now — stays for later. Stops before
+ * a batch once `stillSameAccount` says no, and on a failed request (which rejects), leaving what wasn't sent where it
+ * was. Answers whether every batch was sent.
  */
 export async function carryLocalProgress(
-  merge: (entries: MergeEntry[]) => Promise<unknown>,
+  merge: (entries: MergeEntry[]) => Promise<MergeAnswer>,
   stillSameAccount: () => boolean,
   batch = MERGE_BATCH,
 ): Promise<boolean> {
@@ -136,8 +143,9 @@ export async function carryLocalProgress(
   for (let start = 0; start < places.length; start += batch) {
     if (!stillSameAccount()) return false;
     const chunk = places.slice(start, start + batch);
-    await merge(chunk.map((place) => ({ chapter_id: place.chapterId, page: place.page, finished: place.finished, read_at: place.at })));
-    clearLocalProgressIfUnchanged(chunk);
+    const answer = await merge(chunk.map((place) => ({ chapter_id: place.chapterId, page: place.page, finished: place.finished, read_at: place.at })));
+    const done = new Set([...answer.accepted, ...answer.gone]);
+    clearLocalProgressIfUnchanged(chunk.filter((place) => done.has(place.chapterId)));
   }
   return true;
 }

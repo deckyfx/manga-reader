@@ -9,8 +9,8 @@
 import { describe, expect, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db/index";
-import { readingHistory, readingProgress } from "@/db/schema";
-import { ProgressStore, SITTING_GAP_MS } from "@/stores/progress-store";
+import { readingHistory, readingProgress, readingTabOrder } from "@/db/schema";
+import { ProgressStore, SITTING_GAP_MS, TAB_ORDER_TTL_MS } from "@/stores/progress-store";
 import { call, png, signedIn } from "./harness";
 
 interface Progress {
@@ -53,8 +53,18 @@ async function aChapter(cookie: string, seriesId: number, pages = 3): Promise<nu
   return chapterId;
 }
 
-const save = (cookie: string, chapterId: number, page: number) =>
-  call<Progress>("PUT", `/read/api/progress/chapters/${chapterId}`, { page }, { cookie });
+interface SaveAnswer {
+  progress: Progress | null;
+  applied: boolean;
+}
+
+/** A save through the route, with the progress it answers as `body` (and whether its page was applied). */
+async function putProgress(cookie: string, chapterId: number, body: { page: number; account_id?: number; tab?: string; seq?: number }) {
+  const reply = await call<SaveAnswer>("PUT", `/read/api/progress/chapters/${chapterId}`, body, { cookie });
+  return { status: reply.status, body: (reply.body?.progress ?? null) as Progress, applied: reply.body?.applied };
+}
+
+const save = (cookie: string, chapterId: number, page: number) => putProgress(cookie, chapterId, { page });
 
 const continueOf = async (cookie: string) => (await call<ContinueItem[]>("GET", "/read/api/progress/continue", undefined, { cookie })).body;
 
@@ -138,8 +148,7 @@ describe("marking by hand", () => {
 });
 
 describe("saves out of order", () => {
-  const put = (cookie: string, chapterId: number, body: { page: number; account_id?: number; tab?: string; seq?: number }) =>
-    call<Progress>("PUT", `/read/api/progress/chapters/${chapterId}`, body, { cookie });
+  const put = putProgress;
 
   test("a save from a tab older than the last one applied from it is left out, and says where things stand", async () => {
     const owner = await signedIn("contributor");
@@ -184,6 +193,64 @@ describe("saves out of order", () => {
     // Named as itself, it is saved
     expect((await put(theirs.cookie, chapterId, { page: 3, account_id: theirs.id } as { page: number })).body.page).toBe(3);
     expect((await call("PUT", `/read/api/progress/chapters/${chapterId}`, { page: 1, account_id: 0 }, { cookie: theirs.cookie })).status).toBe(422);
+  });
+
+  test("each tab's order is its own: another tab saving in between doesn't let a late save through", async () => {
+    const owner = await signedIn("contributor");
+    const reader = await signedIn("reader");
+    const chapterId = await aChapter(owner.cookie, await aSeries(owner.cookie), 5);
+
+    await put(reader.cookie, chapterId, { page: 4, tab: "tab-a", seq: 8 });
+    expect((await put(reader.cookie, chapterId, { page: 1, tab: "tab-b", seq: 0 })).applied).toBe(true);
+    const late = await put(reader.cookie, chapterId, { page: 3, tab: "tab-a", seq: 7 });
+    expect(late.applied).toBe(false);
+    expect(late.body.page).toBe(1);
+    // Later saves from either tab still count, a lower page included
+    expect((await put(reader.cookie, chapterId, { page: 2, tab: "tab-a", seq: 9 })).body.page).toBe(2);
+    expect((await put(reader.cookie, chapterId, { page: 1, tab: "tab-b", seq: 1 })).body.page).toBe(1);
+  });
+
+  test("tabs not heard from for a day are forgotten", async () => {
+    const owner = await signedIn("contributor");
+    const reader = await signedIn("reader");
+    const chapterId = await aChapter(owner.cookie, await aSeries(owner.cookie), 5);
+    const tabs = async () => (await db.select().from(readingTabOrder).where(eq(readingTabOrder.userId, reader.id))).map((row) => row.tab).sort();
+
+    await ProgressStore.save(reader.id, chapterId, 2, 5, new Date(Date.now() - TAB_ORDER_TTL_MS - 120_000), { tab: "old", seq: 5 });
+    await ProgressStore.save(reader.id, chapterId, 3, 5, new Date(Date.now() - 60_000), { tab: "recent", seq: 1 });
+    expect(await tabs()).toEqual(["recent"]);
+  });
+
+  test("a late save that finished the chapter still marks it read, keeping the newer page", async () => {
+    const owner = await signedIn("contributor");
+    const reader = await signedIn("reader");
+    const chapterId = await aChapter(owner.cookie, await aSeries(owner.cookie), 5);
+
+    // Read to the end (seq 7), then turned back to page 3 (seq 8); the end arrives last
+    await put(reader.cookie, chapterId, { page: 3, tab: "tab-a", seq: 8 });
+    const late = await put(reader.cookie, chapterId, { page: 5, tab: "tab-a", seq: 7 });
+    expect(late.applied).toBe(false);
+    expect(late.body).toMatchObject({ page: 3, finished: true });
+  });
+
+  test("but not when the chapter was marked unread after it", async () => {
+    const owner = await signedIn("contributor");
+    const reader = await signedIn("reader");
+    const seriesId = await aSeries(owner.cookie);
+    const chapterId = await aChapter(owner.cookie, seriesId, 5);
+    const unread = () => call("PUT", `/read/api/progress/chapters/${chapterId}/finished`, { finished: false }, { cookie: reader.cookie });
+
+    await put(reader.cookie, chapterId, { page: 3, tab: "tab-a", seq: 8 });
+    expect((await unread()).status).toBe(200);
+    // Nothing to put back: the mark removed the place, and the late save doesn't bring it back
+    const afterMark = await put(reader.cookie, chapterId, { page: 5, tab: "tab-a", seq: 7 });
+    expect(afterMark.applied).toBe(false);
+    expect(afterMark.body).toBeNull();
+
+    // Read on after the mark (seq 9), then another late save from before it arrives
+    await put(reader.cookie, chapterId, { page: 2, tab: "tab-a", seq: 9 });
+    const later = await put(reader.cookie, chapterId, { page: 5, tab: "tab-a", seq: 6 });
+    expect(later.body).toMatchObject({ page: 2, finished: false });
   });
 
   test("a tab or count given badly is refused", async () => {
@@ -325,7 +392,7 @@ describe("carrying a browser's progress into the account", () => {
     await ProgressStore.save(reader.id, accountNewer, 2, 4, new Date(now - 1_000));
     await ProgressStore.save(reader.id, browserNewer, 3, 4, new Date(now - 60_000));
 
-    const merged = await call<{ merged: number; skipped: number }>("POST", "/read/api/progress/merge", {
+    const merged = await call<{ merged: number; skipped: number; accepted: number[]; gone: number[] }>("POST", "/read/api/progress/merge", {
       entries: [
         // Older than the account's place, but read through: only the mark carries over
         { chapter_id: accountNewer, page: 4, finished: true, read_at: now - 30_000 },
@@ -336,7 +403,7 @@ describe("carrying a browser's progress into the account", () => {
         { chapter_id: 999_999, page: 2, finished: false, read_at: now },
       ],
     }, { cookie: reader.cookie });
-    expect(merged.body).toEqual({ merged: 3, skipped: 2 });
+    expect(merged.body).toEqual({ merged: 3, skipped: 2, accepted: [accountNewer, browserNewer, onlyBrowser], gone: [999_999] });
 
     const byChapter = new Map((await call<Progress[]>("GET", `/read/api/progress/series/${seriesId}`, undefined, { cookie: reader.cookie })).body.map((p) => [p.chapter_id, p]));
     expect(byChapter.get(accountNewer)).toMatchObject({ page: 2, finished: true });
@@ -356,14 +423,14 @@ describe("carrying a browser's progress: times and sittings", () => {
     const one = await aChapter(owner.cookie, seriesId, 3);
     const two = await aChapter(owner.cookie, seriesId, 3);
 
-    const merged = await call<{ merged: number; skipped: number }>("POST", "/read/api/progress/merge", {
+    const merged = await call<{ merged: number; skipped: number; accepted: number[]; gone: number[] }>("POST", "/read/api/progress/merge", {
       entries: [
         { chapter_id: one, page: 2, finished: false, read_at: 8_640_000_000_000_001 },
         { chapter_id: two, page: 1, finished: false, read_at: Number.MAX_SAFE_INTEGER },
       ],
     }, { cookie: reader.cookie });
     expect(merged.status).toBe(200);
-    expect(merged.body).toEqual({ merged: 2, skipped: 0 });
+    expect(merged.body).toMatchObject({ merged: 2, skipped: 0 });
     const places = (await call<Progress[]>("GET", `/read/api/progress/series/${seriesId}`, undefined, { cookie: reader.cookie })).body;
     for (const place of places) expect(new Date(place.updated_at).getTime()).toBeLessThanOrEqual(Date.now());
   });
@@ -389,6 +456,25 @@ describe("carrying a browser's progress: times and sittings", () => {
     await merge(4, start + 60_000 + SITTING_GAP_MS + 1);
     entries = await historyOf(reader.cookie, chapterId);
     expect(entries.map((entry) => entry.page)).toEqual([4, 3]);
+  });
+});
+
+describe("carrying a browser's progress: whose", () => {
+  test("a merge started for another account than the session's is refused with 409, and writes nothing", async () => {
+    const owner = await signedIn("contributor");
+    const mine = await signedIn("reader");
+    const theirs = await signedIn("reader");
+    const seriesId = await aSeries(owner.cookie);
+    const chapterId = await aChapter(owner.cookie, seriesId, 3);
+    const entries = [{ chapter_id: chapterId, page: 2, finished: false, read_at: Date.now() }];
+
+    const refused = await call("POST", "/read/api/progress/merge", { account_id: mine.id, entries }, { cookie: theirs.cookie });
+    expect(refused.status).toBe(409);
+    for (const who of [mine, theirs]) {
+      expect((await call<Progress[]>("GET", `/read/api/progress/series/${seriesId}`, undefined, { cookie: who.cookie })).body).toEqual([]);
+    }
+    const taken = await call<{ accepted: number[] }>("POST", "/read/api/progress/merge", { account_id: theirs.id, entries }, { cookie: theirs.cookie });
+    expect(taken.body.accepted).toEqual([chapterId]);
   });
 });
 

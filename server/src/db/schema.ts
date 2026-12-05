@@ -183,20 +183,40 @@ export const readingProgress = sqliteTable("reading_progress", {
   finished: integer("finished", { mode: "boolean" }).notNull().default(false),
   /** When the latest reading was saved: what "latest wins" and the continue-reading order go by. */
   updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
-  /**
-   * Which browser tab made the last save, and that tab's count of saves at the time. A tab numbers its saves in the
-   * order it made them, so a save that arrives after a later one from the same tab — a request slower than the next,
-   * or a keepalive save sent as the tab closed — is recognised as older and not applied. Null for a save that didn't
-   * say (a hand mark, a merge, another API).
-   */
-  clientTab: text("client_tab"),
-  clientSeq: integer("client_seq"),
 }, (table) => ({
   progressOnceIdx: uniqueIndex("reading_progress_user_chapter_idx").on(table.userId, table.chapterId),
   // An account's chapters, most recent first, for continue reading
   progressRecentIdx: index("reading_progress_user_updated_idx").on(table.userId, table.updatedAt),
   // Deleting a chapter finds its rows without a scan
   progressChapterIdx: index("reading_progress_chapter_idx").on(table.chapterId),
+}));
+
+/**
+ * How far each browser tab's saves to a chapter have got, per account. A tab numbers its saves in the order it made
+ * them, so a save that arrives after a later one from the same tab — a request slower than the next, or a keepalive
+ * save sent as the tab closes — is recognised as older and its page isn't applied. Kept apart from the progress row,
+ * so a save from another tab in between doesn't wipe what this tab had got to.
+ *
+ * Tabs are per page load and only matter while their requests can still be in flight, so rows not touched for a day
+ * are removed (see `ProgressStore.save`).
+ */
+export const readingTabOrder = sqliteTable("reading_tab_order", {
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  chapterId: integer("chapter_id").notNull().references(() => chapters.id, { onDelete: "cascade" }),
+  tab: text("tab").notNull(),
+  /** The highest number applied from this tab. */
+  seq: integer("seq").notNull(),
+  /**
+   * `seq` as it stood when the chapter was last marked unread by hand: this tab's saves numbered up to here were made
+   * before that, so the mark outranks them — an older one arriving late doesn't mark the chapter read again.
+   */
+  unreadFloor: integer("unread_floor"),
+  updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+}, (table) => ({
+  tabOrderIdx: uniqueIndex("reading_tab_order_user_chapter_tab_idx").on(table.userId, table.chapterId, table.tab),
+  // Pruning an account's old tabs
+  tabOrderAgeIdx: index("reading_tab_order_user_updated_idx").on(table.userId, table.updatedAt),
+  tabOrderChapterIdx: index("reading_tab_order_chapter_idx").on(table.chapterId),
 }));
 
 /**

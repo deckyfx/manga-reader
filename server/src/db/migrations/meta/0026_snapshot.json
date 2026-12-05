@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "2b8590e0-fe06-40bb-9ce1-35d55ff48580",
+  "id": "cea92315-7c32-4b2a-9e98-126a13fb57bc",
   "prevId": "62d69f3c-3829-4425-a47a-e0628c9ae24e",
   "tables": {
     "api_keys": {
@@ -1454,20 +1454,6 @@
           "notNull": true,
           "autoincrement": false,
           "default": "(datetime('now'))"
-        },
-        "client_tab": {
-          "name": "client_tab",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "client_seq": {
-          "name": "client_seq",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         }
       },
       "indexes": {
@@ -1512,6 +1498,111 @@
         "reading_progress_chapter_id_chapters_id_fk": {
           "name": "reading_progress_chapter_id_chapters_id_fk",
           "tableFrom": "reading_progress",
+          "tableTo": "chapters",
+          "columnsFrom": [
+            "chapter_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "reading_tab_order": {
+      "name": "reading_tab_order",
+      "columns": {
+        "user_id": {
+          "name": "user_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "chapter_id": {
+          "name": "chapter_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "tab": {
+          "name": "tab",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "seq": {
+          "name": "seq",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "unread_floor": {
+          "name": "unread_floor",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(datetime('now'))"
+        }
+      },
+      "indexes": {
+        "reading_tab_order_user_chapter_tab_idx": {
+          "name": "reading_tab_order_user_chapter_tab_idx",
+          "columns": [
+            "user_id",
+            "chapter_id",
+            "tab"
+          ],
+          "isUnique": true
+        },
+        "reading_tab_order_user_updated_idx": {
+          "name": "reading_tab_order_user_updated_idx",
+          "columns": [
+            "user_id",
+            "updated_at"
+          ],
+          "isUnique": false
+        },
+        "reading_tab_order_chapter_idx": {
+          "name": "reading_tab_order_chapter_idx",
+          "columns": [
+            "chapter_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "reading_tab_order_user_id_users_id_fk": {
+          "name": "reading_tab_order_user_id_users_id_fk",
+          "tableFrom": "reading_tab_order",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "reading_tab_order_chapter_id_chapters_id_fk": {
+          "name": "reading_tab_order_chapter_id_chapters_id_fk",
+          "tableFrom": "reading_tab_order",
           "tableTo": "chapters",
           "columnsFrom": [
             "chapter_id"

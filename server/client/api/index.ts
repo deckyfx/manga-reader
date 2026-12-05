@@ -469,9 +469,12 @@ export const saveChapterProgress = (save: { chapterId: number; page: number; acc
 export const setChapterFinished = (chapterId: number, finished: boolean) =>
   unwrap(api.read.api.progress.chapters({ id: chapterId }).finished.put({ finished }));
 
-/** Carries this browser's progress into the account. */
-export const mergeProgress = (entries: { chapter_id: number; page: number; finished: boolean; read_at: number }[]) =>
-  unwrap(api.read.api.progress.merge.post({ entries }));
+/**
+ * Carries this browser's progress into the account it was started for. The server refuses it (409) when the session
+ * has become somebody else's since.
+ */
+export const mergeProgress = (accountId: number, entries: { chapter_id: number; page: number; finished: boolean; read_at: number }[]) =>
+  unwrap(api.read.api.progress.merge.post({ account_id: accountId, entries }));
 
 // ── Manage (library editing) ──────────────────────────────────────────────────
 

@@ -164,7 +164,8 @@ export function useCarryLocalProgress(): void {
     carried.current = accountId;
     const session = sessionEpoch();
     const sameSession = () => sessionEpoch() === session;
-    carryLocalProgress(mergeProgress, sameSession)
+    // Each batch names the account it is for, so a switch made in another tab partway through stops it (409)
+    carryLocalProgress((entries) => mergeProgress(accountId, entries), sameSession)
       .then(() => void qc.invalidateQueries({ queryKey: [PROGRESS_KEY] }))
       // What wasn't carried stays in the browser for the next sign-in
       .catch(() => {

@@ -39,6 +39,9 @@ export const ChapterProgressSchema = t.Object({
 
 const ProgressAnswer = t.Object({ progress: t.Nullable(ChapterProgressSchema) });
 
+/** A save's answer: the progress as it stands (none if a late save finds the chapter marked unread), and whether this save's page was applied. */
+const SaveAnswer = t.Object({ progress: t.Nullable(ChapterProgressSchema), applied: t.Boolean() });
+
 const ChapterRef = t.Object({
   id: t.Integer(),
   title: t.String(),
@@ -143,7 +146,8 @@ export const progressPlugin = new Elysia({ prefix: "/read/api/progress" })
       const pages = await pagesOf(params.id);
       if (pages === 0) return status(409, { error: "this chapter has no pages to be at" });
       const order = body.tab !== undefined && body.seq !== undefined ? { tab: body.tab, seq: body.seq } : undefined;
-      return toProgress(await ProgressStore.save(principal.user.id, params.id, body.page, pages, new Date(), order));
+      const { row, applied } = await ProgressStore.save(principal.user.id, params.id, body.page, pages, new Date(), order);
+      return { progress: row ? toProgress(row) : null, applied };
     },
     {
       params: t.Object({ id: IdParam }),
@@ -156,12 +160,14 @@ export const progressPlugin = new Elysia({ prefix: "/read/api/progress" })
         account_id: t.Optional(IdParam),
         /**
          * The browser tab saving, and how many saves it had sent before this one. Given together, a save older than
-         * the last one applied from the same tab is not applied: it answers with the progress as it stands.
+         * the last one applied from the same tab is late: its page isn't applied (`applied: false`), and the answer is
+         * the progress as it stands. A late save that finished the chapter still marks it read, unless the chapter
+         * was marked unread after it.
          */
         tab: t.Optional(t.String({ minLength: 1, maxLength: 64 })),
         seq: t.Optional(t.Integer({ minimum: 0 })),
       }),
-      response: { 200: ChapterProgressSchema, 401: ErrBody, 404: ErrBody, 409: ErrBody },
+      response: { 200: SaveAnswer, 401: ErrBody, 404: ErrBody, 409: ErrBody },
     },
   )
 
@@ -184,6 +190,10 @@ export const progressPlugin = new Elysia({ prefix: "/read/api/progress" })
     "/merge",
     async ({ body, principal, status }) => {
       if (!principal) return status(401, { error: "sign in to keep your place" });
+      // As for a save: a merge started for one account, arriving with another's cookie, is for neither
+      if (body.account_id !== undefined && body.account_id !== principal.user.id) {
+        return status(409, { error: ACCOUNT_CHANGED });
+      }
       const facts = await ProgressStore.chapterFacts([...new Set(body.entries.map((entry) => entry.chapter_id))]);
       const showAdult = seesAdult(principal);
       // Only chapters that exist, have pages and this account may see: the rest are skipped, not refused, since a
@@ -203,10 +213,16 @@ export const progressPlugin = new Elysia({ prefix: "/read/api/progress" })
         })),
         pages,
       );
-      return { merged, skipped: body.entries.filter((entry) => !pages.has(entry.chapter_id)).length };
+      // Taken: the account now accounts for these, so the browser may forget them. Gone: deleted chapters, which
+      // can't come back. The rest (hidden from this account for now, or without pages yet) stay in the browser
+      const accepted = [...new Set(body.entries.map((entry) => entry.chapter_id))].filter((id) => pages.has(id));
+      const gone = [...new Set(body.entries.map((entry) => entry.chapter_id))].filter((id) => !facts.has(id));
+      return { merged, skipped: body.entries.filter((entry) => !pages.has(entry.chapter_id)).length, accepted, gone };
     },
     {
       body: t.Object({
+        /** The account the merge was started for; another session's cookie gets 409 and nothing is written. */
+        account_id: t.Optional(IdParam),
         entries: t.Array(
           t.Object({
             chapter_id: IdParam,
@@ -218,6 +234,17 @@ export const progressPlugin = new Elysia({ prefix: "/read/api/progress" })
           { maxItems: MERGE_LIMIT },
         ),
       }),
-      response: { 200: t.Object({ merged: t.Integer(), skipped: t.Integer() }), 401: ErrBody },
+      response: {
+        200: t.Object({
+          merged: t.Integer(),
+          skipped: t.Integer(),
+          /** Chapters the account took into account, whether or not they changed it: the browser may forget these. */
+          accepted: t.Array(t.Integer()),
+          /** Chapters that no longer exist: the browser may forget these too. */
+          gone: t.Array(t.Integer()),
+        }),
+        401: ErrBody,
+        409: ErrBody,
+      },
     },
   );

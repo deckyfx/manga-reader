@@ -69,7 +69,7 @@ describe("reading progress, served", () => {
     const headers = { cookie: `${SESSION_COOKIE}=${reader.cookie}`, accept: "application/json", "content-type": "application/json" };
     const saved = await fetch(`${base}/read/api/progress/chapters/${chapterId}`, { method: "PUT", headers, body: JSON.stringify({ page: 1 }), keepalive: true });
     expect(saved.status).toBe(200);
-    expect(await saved.json()).toMatchObject({ chapter_id: chapterId, page: 1, finished: false });
+    expect(await saved.json()).toMatchObject({ progress: { chapter_id: chapterId, page: 1, finished: false }, applied: true });
 
     const places = await get(`/read/api/progress/series/${series.body.series.id}`, reader.cookie);
     expect(await places.json()).toMatchObject([{ chapter_id: chapterId, page: 1 }]);
@@ -77,7 +77,7 @@ describe("reading progress, served", () => {
     const merged = await fetch(`${base}/read/api/progress/merge`, {
       method: "POST", headers, body: JSON.stringify({ entries: [{ chapter_id: chapterId, page: 2, finished: true, read_at: Date.now() }] }),
     });
-    expect(await merged.json()).toEqual({ merged: 1, skipped: 0 });
+    expect(await merged.json()).toEqual({ merged: 1, skipped: 0, accepted: [chapterId], gone: [] });
     expect((await get("/read/api/progress/continue", reader.cookie)).status).toBe(200);
   });
 });
