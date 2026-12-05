@@ -331,6 +331,38 @@ Library: Fabric.js 7.4.0 (D7 confirmed: manga-reader's studio is Fabric).
 - **Include toggles:** a "clean" checkbox on each text block card and on a new sound-effects list. Excluded regions are drawn dashed and unfilled.
 - **Editor actions:** Clean text / Clean SFX buttons (amber while stale). "Detected text mask" is added to the image pickers.
 
+### S5: retouch brushes (2026-12-06, branch `feat/studio-brushes`)
+
+Item S5 of `PLAN_translation_quality.md`. A **Retouch** tool beside the mask brush, sharing its size: Remove (J),
+Clone (S), Restore (Y).
+
+**Server**
+- `retouch.png`: an RGBA layer the size of the page, transparent where nobody painted, drawn over the latest cleaned
+  page (`clean-sfx.png`, else `clean-text.png`) by the render before it finds text areas and letters. Stored as pixels,
+  not strokes: a clone copies the page as it looked when painted, and replaying a stroke over a page cleaned again
+  since would copy something else. Cleaning again leaves it; detecting again deletes it with the mask layers; it counts
+  as a hand edit.
+- `PUT …/retouch { x, y, image }`: the layer's pixels in the patch's box are replaced by the patch (transparency
+  included, so undo is the same call with the old pixels). Patch inside the page (422), page cleaned (409). Marks only
+  `render` stale. A layer left empty is deleted.
+- `POST …/reclean` takes `mask` (a page-size PNG): inside the areas, only the painted pixels are cleaned, not the
+  text mask. It answers with `patch` (the changed box, its pixels before and after) or null.
+- `PUT …/cleaned { x, y, image, expect }` puts one side of that patch into the latest cleaned page, refused (409) when
+  the page doesn't hold the other side there any more (cleaned again since). Marks `render` stale.
+
+**Client** (`client/studio/canvas/retouch-layer.ts`, `brush.ts`)
+- The layer is a page-size canvas shown just above the background while the background is a cleaned page. Picking
+  the tool switches to the cleaned page and loads the original and the latest cleaned page, which the brushes copy from.
+- **Remove** paints a tint; letting go re-cleans those pixels in the stroke's box and takes clone or restore strokes off
+  the spot (they would hide it). Undo/redo go through `PUT …/cleaned` and the layer together.
+- **Clone**: Alt+click picks a source; the first stroke fixes the distance ("aligned"), later strokes keep it until
+  another Alt+click. It copies the page as it shows when the stroke starts (cleaned page plus layer). A dashed circle
+  marks the source.
+- **Restore** copies `original.png`.
+- Clone and restore strokes are undoable like mask strokes: before/after pixels of the stroke's box, saved as a patch.
+  The Re-clean button's result is undoable too, through its patch.
+- Not here: a pencil, soft or feathered brushes, and showing the layer in the Compare view.
+
 ### Phase 4 design (2026-09-17, branch `feat/studio-text-overlays`)
 
 Decided (user): **shared layout** for the preview (D3), all of phase 4 in one PR.
