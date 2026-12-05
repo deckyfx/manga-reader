@@ -1,0 +1,122 @@
+/**
+ * The script view's walk through a chapter (client/studio/script/lines.ts): which line the keys go to, which
+ * translation a line is offered, and how an answer from the server is folded back into the script.
+ */
+import { describe, expect, test } from "bun:test";
+import type { ScriptLine, ScriptPage, StudioPageDetail } from "../client/api";
+import {
+  cropView, flattenScript, nextAwaiting, offeredTranslation, scriptProgress, stepLine, stepPage, withLine, withPageDetail,
+} from "../client/studio/script/lines";
+
+const line = (id: number, ja: string | null, en: string | null, extra: Partial<ScriptLine> = {}): ScriptLine => ({
+  id, x: 0, y: id * 10, w: 40, h: 30, include: true, source_text: ja, translated_text: en,
+  needs_translate: false, source_edited: false, translation_edited: false, confirmed: false, ...extra,
+});
+
+const page = (id: string, number: number, lines: ScriptLine[], extra: Partial<ScriptPage> = {}): ScriptPage => ({
+  id, number, name: null, width: 400, height: 600, status: "done", finalized: false, has_original: true, read_only: null, lines, ...extra,
+});
+
+/** Two pages: p1 has a confirmed line, an excluded one and an open one; p2 is read-only; p3 has two open lines. */
+const script = {
+  pages: [
+    page("p1", 1, [line(1, "はい", "Yes", { confirmed: true }), line(2, "……", null, { include: false }), line(3, "いいえ", "No")]),
+    page("p2", 2, [line(1, "待て", "Wait")], { read_only: "page is still being translated" }),
+    page("p3", 3, [line(4, "はい", "Yeah"), line(2, "誰？", null)]),
+  ],
+};
+const lines = flattenScript(script);
+const keys = (indices: (number | null)[]) => indices.map((i) => (i === null ? null : lines[i]!.key));
+
+describe("walking the lines", () => {
+  test("the script reads as one list, page after page, keyed by page and block", () => {
+    expect(lines.map((entry) => entry.key)).toEqual(["p1:1", "p1:2", "p1:3", "p2:1", "p3:4", "p3:2"]);
+  });
+
+  test("line by line passes over excluded lines only when asked, and stops at either end", () => {
+    const skip = { skipExcluded: true };
+    const all = { skipExcluded: false };
+    expect(keys([stepLine(lines, 0, 1, skip), stepLine(lines, 0, 1, all)])).toEqual(["p1:3", "p1:2"]);
+    expect(keys([stepLine(lines, 2, -1, skip), stepLine(lines, 5, 1, skip), stepLine(lines, 0, -1, skip)])).toEqual(["p1:1", "p3:2", "p1:1"]);
+    expect(keys([stepLine(lines, -1, 1, skip)])).toEqual(["p1:1"]);
+  });
+
+  test("the next line to confirm skips confirmed, excluded and read-only lines, and goes round", () => {
+    expect(keys([nextAwaiting(lines, -1), nextAwaiting(lines, 2), nextAwaiting(lines, 4), nextAwaiting(lines, 5)]))
+      .toEqual(["p1:3", "p3:4", "p3:2", "p1:3"]);
+    expect(keys([nextAwaiting(lines, 4, -1)])).toEqual(["p1:3"]);
+    // Only the line just dealt with is left: there is nowhere to go
+    const one = flattenScript({ pages: [page("p", 1, [line(1, "あ", "Ah"), line(2, "い", "Eh", { confirmed: true })])] });
+    expect(nextAwaiting(one, 0)).toBeNull();
+    expect(nextAwaiting([], -1)).toBeNull();
+  });
+
+  test("page by page lands on a page's first line, and stays put at either end", () => {
+    const skip = { skipExcluded: true };
+    expect(keys([stepPage(lines, 0, 1, skip), stepPage(lines, 3, 1, skip), stepPage(lines, 5, 1, skip)])).toEqual(["p2:1", "p3:4", "p3:2"]);
+    expect(keys([stepPage(lines, 5, -1, skip), stepPage(lines, 3, -1, skip), stepPage(lines, 2, -1, skip)])).toEqual(["p2:1", "p1:1", "p1:3"]);
+    // A page whose first line is excluded starts at the first one kept in
+    const excludedFirst = flattenScript({ pages: [page("a", 1, [line(1, "x", "x")]), page("b", 2, [line(1, "……", null, { include: false }), line(2, "y", null)])] });
+    expect(excludedFirst[stepPage(excludedFirst, 0, 1, skip)]!.key).toBe("b:2");
+    expect(excludedFirst[stepPage(excludedFirst, 2, -1, skip)]!.key).toBe("a:1");
+  });
+});
+
+describe("offering a translation", () => {
+  const remembered = [{ key: "誰?", en: "Who?", confirmed: true, count: 2 }, { key: "いいえ", en: "Nope", confirmed: false, count: 1 }];
+
+  test("takes a confirmed line of the chapter over the series, and says which page it is on", () => {
+    expect(offeredTranslation(lines, 4, remembered)).toEqual({ en: "Yes", confirmed: true, page: 1 });
+  });
+
+  test("offers nothing the line already says", () => {
+    const same = flattenScript({ pages: [page("p", 1, [line(1, "はい", "Yes", { confirmed: true }), line(2, "は い", "Yes")])] });
+    expect(offeredTranslation(same, 1, [])).toBeNull();
+    expect(offeredTranslation(lines, 0, remembered)).toEqual({ en: "Yeah", confirmed: false, page: 3 });
+  });
+
+  test("falls back to the series, matching the Japanese however it is spaced or written", () => {
+    expect(offeredTranslation(lines, 5, remembered)).toEqual({ en: "Who?", confirmed: true, page: null });
+    expect(offeredTranslation(lines, 2, remembered)).toEqual({ en: "Nope", confirmed: false, page: null });
+    expect(offeredTranslation(lines, 1, remembered)).toBeNull();
+  });
+
+  test("among the chapter's own unconfirmed lines, an earlier one before a later one, then the nearest", () => {
+    const chapter = flattenScript({ pages: [page("p", 1, [
+      line(1, "よし", "Far before"), line(2, "よし", "Just before"), line(3, "よし", null), line(4, "よし", "Just after"),
+    ])] });
+    expect(offeredTranslation(chapter, 2, [])?.en).toBe("Just before");
+    expect(offeredTranslation(chapter, 0, [])?.en).toBe("Just before");
+  });
+});
+
+describe("folding answers back in", () => {
+  test("the page editor's answer updates that page's lines in place, drops a deleted one, and adds nothing", () => {
+    const detail = {
+      blocks: [
+        { id: 3, kind: "text", x: 1, y: 2, w: 3, h: 4, include: true, source_text: "いいえ", translated_text: "No way", needs_translate: false, source_edited: false, translation_edited: true, confirmed: true },
+        { id: 9, kind: "sfx", x: 0, y: 0, w: 5, h: 5, include: true, source_text: null, translated_text: null, needs_translate: false, source_edited: false, translation_edited: false, confirmed: false },
+      ],
+    } as unknown as Pick<StudioPageDetail, "blocks">;
+    const next = withPageDetail(script, "p1", detail);
+    expect(next.pages[0]!.lines).toEqual([line(3, "いいえ", "No way", { x: 1, y: 2, w: 3, h: 4, translation_edited: true, confirmed: true })]);
+    expect(next.pages[1]).toBe(script.pages[1]);
+  });
+
+  test("one line can be changed ahead of the answer", () => {
+    const next = withLine(script, "p3", 2, { translated_text: "Who?", confirmed: true });
+    expect(next.pages[2]!.lines[1]).toMatchObject({ translated_text: "Who?", confirmed: true });
+    expect(next.pages[2]!.lines[0]).toBe(script.pages[2]!.lines[0]);
+  });
+
+  test("progress counts the lines there is something to do about", () => {
+    expect(scriptProgress(lines)).toEqual({ open: 4, confirmed: 1, untranslated: 1 });
+  });
+});
+
+test("a line's picture keeps its proportions within the limits, never enlarged past twice", () => {
+  expect(cropView({ x: 100, y: 50, w: 200, h: 100 }, { width: 1000, height: 1500 }, 160, 120))
+    .toEqual({ width: 160, height: 80, imageWidth: 800, imageHeight: 1200, left: -80, top: -40 });
+  expect(cropView({ x: 10, y: 10, w: 20, h: 20 }, { width: 100, height: 100 }, 160, 120))
+    .toEqual({ width: 40, height: 40, imageWidth: 200, imageHeight: 200, left: -20, top: -20 });
+});

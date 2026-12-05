@@ -235,6 +235,20 @@ describe("confirming a line", () => {
     expect(blockOf(run.body, 2).translated_text).toBe("machine い");
   });
 
+  test("is taken back when the text is read again as something else, and kept when it reads the same", async () => {
+    const { pageIds } = await workspace(1);
+    const pageId = pageIds[0]!;
+    await finishedPage(pageId, [text(1, 20, 20, "あ", "Ah")]);
+    await edit(pageId, 1, { confirmed: true });
+    const read = (reading: string) => {
+      spyOn(pageEngines, "ocr").mockImplementation(async () => reading);
+      return call<Detail>("POST", `/studio/api/pages/${pageId}/run`, { stage: "ocr", block_ids: [1] }, { cookie });
+    };
+    expect(blockOf((await read("あ")).body, 1).confirmed).toBe(true);
+    const changed = await read("お");
+    expect(blockOf(changed.body, 1)).toMatchObject({ source_text: "お", confirmed: false });
+  });
+
   test("survives the page's blocks being written back whole, as every stage does", async () => {
     const { pageIds } = await workspace(1);
     const pageId = pageIds[0]!;

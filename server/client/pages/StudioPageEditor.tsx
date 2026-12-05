@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
@@ -15,6 +15,7 @@ import {
   PanelRightOpen,
   RefreshCw,
   RotateCcw,
+  ScrollText,
   Send,
   Trash2,
   TriangleAlert,
@@ -147,6 +148,16 @@ export function StudioPageEditor() {
     if (thisEditor()) setSelectedBlock(blockId);
   };
   const canvasHandle = useRef<PageCanvasHandle>(null);
+
+  // Opened from the script on one of its lines (`?block=`): that block starts selected, once the page has it
+  const [searchParams] = useSearchParams();
+  const askedBlock = Number(searchParams.get("block"));
+  const selectedAsked = useRef(false);
+  useEffect(() => {
+    if (selectedAsked.current || !pageQ.data || !Number.isInteger(askedBlock) || askedBlock < 1) return;
+    selectedAsked.current = true;
+    if (pageQ.data.blocks.some((b) => b.id === askedBlock)) selectBlock(askedBlock);
+  }, [pageQ.data, askedBlock]);
 
   const [published, setPublished] = useState<{ revision: number; notified: number } | null>(null);
   const onPublished = (result: { revision: number; notified: number }) => {
@@ -553,6 +564,15 @@ export function StudioPageEditor() {
           </>
         ) : (
           <h1 className="max-w-[min(36rem,60vw)] truncate text-base font-semibold" title={page.name ?? undefined}>{page.name ?? `Page ${page.id.slice(-8)}`}</h1>
+        )}
+        {(workspaceId !== null || chapterId !== null) && (
+          <Link
+            to={`${workspaceId !== null ? `/studio/w/${workspaceId}` : `/studio/chapters/${chapterId}`}/script${selectedBlock !== null ? `?line=${id}:${selectedBlock}` : ""}`}
+            title={`Every line of the ${workspaceId !== null ? "workspace" : "chapter"} in reading order, to read through and confirm`}
+            className="flex items-center gap-1 text-xs text-gray-400 hover:text-gray-50"
+          >
+            <ScrollText size={14} aria-hidden /> Script
+          </Link>
         )}
         <StatusBadge status={pageStatus(page)} />
         {page.has_edits ? (
