@@ -44,6 +44,7 @@ describe("what a text alone says", () => {
     expect(doubledWords("The\nthe end")).toEqual(["The the"]);
     // A stutter, a repeat with a comma, a word said three times, and the words people do say twice
     expect(doubledWords("I-I said no, no. Ha ha ha! No no, wait wait. It had had enough. 1 1")).toEqual([]);
+    expect(doubledWords("Kill kill kill!")).toEqual([]);
     expect(doubledWords("Wait, the the and and")).toEqual(["the the", "and and"]);
   });
 
@@ -131,8 +132,10 @@ describe("each check on a page", () => {
     const small = block(4, { x: 0, y: 400, w: 140, h: 70, translated_text: "Wait for me, friend!" });
     expect(raised([...usual, small])).toEqual(["4:odd_size"]);
     expect(raised([usual[0]!, small])).toEqual([]);
+    const big = block(4, { x: 0, y: 400, w: 900, h: 600, translated_text: "BIG", style: { font_size: 120 } });
+    expect(raised([usual[0]!, big])).toEqual([]);
     // Set by hand far above the page's size
-    expect(raised([...usual, block(4, { x: 0, y: 400, w: 900, h: 600, translated_text: "BIG", style: { font_size: 120 } })])).toEqual(["4:odd_size"]);
+    expect(raised([...usual, big])).toEqual(["4:odd_size"]);
   });
 
   test("two blocks' lettering on top of each other, said once", () => {
