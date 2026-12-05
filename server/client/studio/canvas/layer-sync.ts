@@ -22,19 +22,35 @@ interface ViewState {
   mode: EditMode;
   disabled: boolean;
   selectedId: number | null;
+  /** Hidden boxes are neither drawn nor there to be picked, except the selected block's: somebody chose that one. */
+  showBoxes: boolean;
 }
+
+/** How many of these blocks' boxes are out of sight while the boxes are hidden: all but the one chosen in the list. */
+export const hiddenBoxCount = (blocks: readonly { id: number }[], selectedId: number | null): number =>
+  blocks.filter((block) => block.id !== selectedId).length;
+
+/** What the hide-boxes button says while they are hidden, and is called. Zero is said too: it is a change to hear. */
+export const hiddenBoxesLabel = (hidden: number): string =>
+  `${hidden === 0 ? "No" : hidden} ${hidden === 1 ? "box" : "boxes"} hidden`;
+
+/** What a screen reader hears when the boxes are shown, hidden, or one is chosen while they are hidden. */
+export const boxesStatus = (showBoxes: boolean, hidden: number): string =>
+  showBoxes ? "Region boxes shown" : hiddenBoxesLabel(hidden);
 
 /** Lettering layer: one floating object per lettered block, interactive in Lettering mode. */
 export function syncLettering(
   canvas: Canvas,
   objects: Map<number, LetteringObject>,
   lettering: LetteringItem[],
-  { mode, disabled, showTextLayer, selectedId }: ViewState & { showTextLayer: boolean },
+  { mode, disabled, showTextLayer, selectedId, showBoxes }: ViewState & { showTextLayer: boolean },
 ): void {
-  const interactive = mode === "lettering" && !disabled;
   const seen = new Set<number>();
   for (const item of lettering) {
     seen.add(item.id);
+    // Its frame is larger than the words in it, and unseen while the boxes are hidden: a drag meant to pan would move it
+    const framed = mode === "lettering" && (showBoxes || item.id === selectedId);
+    const interactive = framed && !disabled;
     let obj = objects.get(item.id);
     if (!obj) {
       obj = new LetteringObject(item.id, {
@@ -66,7 +82,7 @@ export function syncLettering(
       // Not placed yet: previewed in the region box until the server finds the bubble area
       opacity: item.placed ? 1 : 0.6,
     });
-    obj.showFrame = mode === "lettering";
+    obj.showFrame = framed;
     obj.overflow = !item.fits;
     obj.setPaths(item.paths);
     obj.setCoords();
@@ -97,7 +113,7 @@ export function syncRegions(
   canvas: Canvas,
   entries: Map<number, Entry>,
   blocks: StudioBlock[],
-  { mode, disabled, selectedId }: ViewState,
+  { mode, disabled, selectedId, showBoxes }: ViewState,
   letteringObjects: Map<number, LetteringObject>,
 ): void {
   const seen = new Set<number>();
@@ -118,8 +134,9 @@ export function syncRegions(
     entries.delete(id);
   }
   const regionsInteractive = !disabled && mode === "regions";
-  for (const { obj } of entries.values()) {
-    obj.set({ selectable: regionsInteractive, evented: regionsInteractive, opacity: mode === "lettering" ? 0.35 : 1 });
+  for (const [id, { obj }] of entries) {
+    const visible = showBoxes || id === selectedId;
+    obj.set({ visible, selectable: visible && regionsInteractive, evented: visible && regionsInteractive, opacity: mode === "lettering" ? 0.35 : 1 });
   }
 
   if (mode === "regions") {
