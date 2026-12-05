@@ -453,11 +453,15 @@
           </div>
           <hr />
           <div class="field">
-            <label for="pageCleanSfx">
-              <input type="checkbox" id="pageCleanSfx" />
-              Remove sound effects when translating pages
-            </label>
-            <p class="hint">Page translation always clears speech bubbles and captions. Sound effects are kept by default because removing them can soften detailed artwork.</p>
+            <label for="pageSfxLevel">Sound effects when translating pages</label>
+            <select id="pageSfxLevel">
+              <option value="">As the server is set</option>
+              <option value="off">Leave them</option>
+              <option value="mild">Mild: only on a plain background</option>
+              <option value="moderate">Moderate: also over the art</option>
+              <option value="aggressive">Aggressive: everything found</option>
+            </select>
+            <p class="hint">Speech bubbles and captions are always cleared. Removing a sound effect over the art means redrawing what is under it, and the more is taken, the likelier something that isn't one goes too.</p>
           </div>
         </div>
 

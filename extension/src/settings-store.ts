@@ -20,9 +20,11 @@ const isLocal = (key: string): key is LocalKey => (LOCAL_KEYS as readonly string
 /**
  * Settings this build no longer has, dropped wherever an older one left them. The server decides how things are
  * translated now, so the DeepL key the extension used to keep is not a setting any more — it is somebody's
- * credential lying about, and it goes.
+ * credential lying about, and it goes. So does the yes or no about sound effects: it was saved as no along with
+ * everything else, whether or not anybody had looked at it, and would keep them from ever being cleaned.
  */
-const RETIRED_KEYS = ["deeplApiKey", "deeplTargetLang", "clientTranslation", "serverTranslation"] as const;
+const TRANSLATION_KEYS = ["deeplApiKey", "deeplTargetLang", "clientTranslation", "serverTranslation"] as const;
+const RETIRED_KEYS = [...TRANSLATION_KEYS, "pageCleanSfx"] as const;
 
 /** Every setting, with anything an older build left in sync pulled across. */
 export async function loadSettings(): Promise<Settings> {
@@ -64,7 +66,7 @@ async function retire(synced: Partial<Settings>): Promise<void> {
       chrome.storage.local.get([...RETIRED_KEYS]) as Promise<Record<string, string | undefined>>,
     ]);
     const old = { ...fromLocal, ...fromSync };
-    if (!Object.hasOwn(synced, "translate") && Object.keys(old).length > 0) {
+    if (!Object.hasOwn(synced, "translate") && TRANSLATION_KEYS.some((key) => Object.hasOwn(old, key))) {
       // Each of the two only ever applied to one engine — serverTranslation in server mode, clientTranslation in
       // Tesseract mode — and both were saved whatever the engine. Reading both would turn translation on for every
       // Tesseract user who never touched the server tab, since serverTranslation defaulted to "auto".
@@ -98,12 +100,12 @@ export async function saveSettings(settings: Settings): Promise<void> {
 }
 
 /** Just the pieces the content script needs to talk to the server. */
-export async function loadServerAccess(): Promise<{ serverUrl: string; apiKey: string; cleanSfx: boolean }> {
+export async function loadServerAccess(): Promise<{ serverUrl: string; apiKey: string; sfxLevel: Settings["pageSfxLevel"] }> {
   const settings = await loadSettings();
   return {
     serverUrl: settings.serverUrl.replace(/\/$/, ""),
     apiKey: usableApiKey(settings),
-    cleanSfx: settings.pageCleanSfx,
+    sfxLevel: settings.pageSfxLevel,
   };
 }
 

@@ -24,7 +24,7 @@ const serverApiKeyInput          = document.getElementById("serverApiKey")      
 const allowInsecureInput         = document.getElementById("allowInsecureServer")     as HTMLInputElement;
 const insecureField              = document.getElementById("insecureField")           as HTMLElement;
 const dictModeSelect             = document.getElementById("dictMode")                as HTMLSelectElement;
-const pageCleanSfxInput          = document.getElementById("pageCleanSfx")            as HTMLInputElement;
+const pageSfxLevelSelect         = document.getElementById("pageSfxLevel")            as HTMLSelectElement;
 const testBtn                    = document.getElementById("testBtn")                 as HTMLButtonElement;
 const testBtnStatus              = document.getElementById("testBtnStatus")!;
 
@@ -242,7 +242,7 @@ loadSettings()
     allowInsecureInput.checked  = s.allowInsecureServer;
     updateInsecureVisibility();
     dictModeSelect.value        = s.dictMode;
-    pageCleanSfxInput.checked   = s.pageCleanSfx;
+    pageSfxLevelSelect.value    = s.pageSfxLevel;
 
     const dHint = dictHints[s.dictMode];
     for (const [k, el] of Object.entries(dictHints)) {
@@ -283,7 +283,7 @@ async function saveSettings(): Promise<void> {
     serverApiKey:      serverApiKeyInput.value.trim(),
     allowInsecureServer: allowInsecureInput.checked,
     dictMode:          dictModeSelect.value as DictMode,
-    pageCleanSfx:      pageCleanSfxInput.checked,
+    pageSfxLevel:      pageSfxLevelSelect.value as Settings["pageSfxLevel"],
     tesseractLang:     tesseractLangInput.value,
     tesseractQuality:  tesseractQualitySel.value as TesseractQuality,
     translate:         activeEngine === "server" ? translateServerInput.checked : translateInput.checked,
