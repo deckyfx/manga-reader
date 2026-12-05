@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Canvas, Circle, Ellipse, FabricImage, Line, Point, Polyline, Rect, util, type FabricObject } from "fabric";
 import {
   createBlock,
@@ -74,10 +74,12 @@ interface PolygonDraft {
  * redraws from the returned blocks.
  */
 export function PageCanvas({
-  pageId, imageUrl, originalUrl, page, blocks, disabled, selectedId, onSelect, picked, onPick, onPickArea, onDetail, onReload, toolbarStart, onImagesChanged,
+  pageId, imageUrl, originalUrl, page, blocks, disabled, selectedId, onSelect, picked: pickedIds, onPick, onPickArea, onDetail, onReload, toolbarStart, onImagesChanged,
   lettering, textPreviewAvailable, onStylePreview, relayout, onTurnPage, onModeChange, renderLetteringPanel, initialToolset, onToolsetChange, ref,
 }: PageCanvasProps) {
   const hostRef = useRef<HTMLDivElement>(null);
+  // Only blocks the page still has: one chosen may have been deleted, or the page reloaded, since
+  const picked = useMemo(() => pickedIds.filter((id) => blocks.some((b) => b.id === id)), [pickedIds, blocks]);
   const canvasRef = useRef<Canvas | null>(null);
   const entriesRef = useRef(new Map<number, Entry>());
   const actionsRef = useRef<CanvasActions | null>(null);
