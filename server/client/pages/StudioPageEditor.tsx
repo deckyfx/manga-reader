@@ -29,6 +29,8 @@ import {
   publishPage,
   rerunPage,
   runStage,
+  listFonts,
+  updateBlock,
   type TextStyle,
   type PageImage,
   type StudioPageDetail,
@@ -45,7 +47,10 @@ import { isTyping } from "../studio/canvas/config";
 import { pageTurner } from "../studio/canvas/page-turner";
 import { PageCanvas, type PageCanvasHandle } from "../studio/canvas/PageCanvas";
 import { ResourceHud } from "../studio/ResourceHud";
-import { buildLettering, relayoutBlock, useTypesetter } from "../studio/text/typesetter";
+import { buildLettering, relayoutBlock, useInstalledFonts, useTypesetter } from "../studio/text/typesetter";
+import { placementOf } from "../../src/shared/text-styles";
+import { LetteringContext, type LetteringContextValue } from "../studio/editor/lettering-context";
+import { StylesPanel } from "../studio/editor/StylesPanel";
 import { readToolset, saveToolset, toolsetScope } from "../studio/toolset";
 import { useEditorPage, useEditorStore } from "../stores/editor";
 import { ProcessingView, StageCompare, FinalizedView } from "../studio/editor/views";
@@ -273,13 +278,61 @@ export function StudioPageEditor() {
       current && { ...current, blocks: current.blocks.map((b) => (b.id === blockId ? { ...b, translated_text: text } : b)) });
   }, [qc, id]);
 
+  /**
+   * Letters a block in a named style (null: none). The style's look replaces the look the block had; where its text
+   * sits stays. Shown at once, and saved right away: it is one choice, not typing.
+   */
+  const applyStyle = useCallback((blockId: number, styleId: number | null) => {
+    const block = qc.getQueryData<StudioPageDetail>(["studio-page", id])?.blocks.find((b) => b.id === blockId);
+    if (!block) return;
+    const style = placementOf(block.style as TextStyle | null);
+    // Already in it, with nothing over it
+    if (block.style_id === styleId && JSON.stringify(style) === JSON.stringify(block.style)) return;
+    qc.setQueryData<StudioPageDetail>(["studio-page", id], (current) =>
+      current && { ...current, blocks: current.blocks.map((b) => (b.id === blockId ? { ...b, style_id: styleId, style } : b)) });
+    const save = updateBlock(id, blockId, { style_id: styleId, style }).then(
+      (next) => {
+        if (useEditorStore.getState().pageId === id) qc.setQueryData(["studio-page", id], next);
+      },
+      (err: unknown) => {
+        void qc.invalidateQueries({ queryKey: ["studio-page", id] });
+        throw err;
+      },
+    );
+    trackSave(save);
+  }, [qc, id, trackSave]);
+
   // Lettering as the burn would draw it, from the same shared typesetter the server uses
   const { typesetter, error: typesetterError } = useTypesetter();
   const previewDetail = pageQ.data;
+  const fontArrivals = useInstalledFonts(typesetter, previewDetail);
   const letteringPlan = useMemo(
     () => (typesetter && previewDetail ? buildLettering(previewDetail, typesetter) : { items: [], pageFontSize: 0 }),
-    [typesetter, previewDetail],
+    // A font that arrived since letters differently with the same page
+    [typesetter, previewDetail, fontArrivals],
   );
+  const fontsQ = useQuery({ queryKey: ["studio-fonts"], queryFn: listFonts, staleTime: 60_000 });
+  const pageStyles = previewDetail?.styles;
+  const lettering = useMemo<LetteringContextValue>(() => ({
+    styles: pageStyles ?? [],
+    workspaceId,
+    installedFonts: (fontsQ.data?.installed ?? []).map((font) => font.file as LetteringContextValue["installedFonts"][number]),
+    applyStyle,
+  }), [pageStyles, workspaceId, fontsQ.data, applyStyle]);
+
+  // The keys 1–9 letter the selected block in the workspace's first nine styles
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isTyping(e.target) || e.ctrlKey || e.metaKey || e.altKey || e.key < "1" || e.key > "9" || e.key.length !== 1) return;
+      const selected = useEditorStore.getState().selectedBlock;
+      const style = lettering.styles.filter((s) => s.workspace_id === workspaceId)[Number(e.key) - 1];
+      if (selected === null || !style || isBusy(pageQ.data?.page.status) || pageQ.data?.page.finalized) return;
+      e.preventDefault();
+      lettering.applyStyle(selected, style.id);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [lettering, workspaceId, pageQ.data]);
   const relayout = useCallback(
     (blockId: number, box: { x: number; y: number; w: number; h: number }) =>
       typesetter && previewDetail ? relayoutBlock(typesetter, previewDetail, blockId, box, letteringPlan) : null,
@@ -480,6 +533,7 @@ export function StudioPageEditor() {
     : pageActions;
 
   return (
+    <LetteringContext.Provider value={lettering}>
     <div className="flex flex-col h-full">
       <div className="flex flex-wrap items-center gap-3 px-4 py-3 border-b border-gray-800">
         <Link
@@ -725,6 +779,7 @@ export function StudioPageEditor() {
               ))}
             </div>
           )}
+          <StylesPanel pageId={page.id} selectedBlock={selectedBlock} disabled={busy} trackSave={trackSave} />
           {/* Not while an action waits for saves: an edit made then would miss the wait already under way */}
           <TuningPanel pageId={page.id} tuning={detail.tuning} disabled={busy || queued.size > 0} onChanged={setDetail} trackSave={trackSave} registerFlush={registerFlush} />
           <HistoryPanel pageId={page.id} currentRevision={page.revision} disabled={busy} onRolledBack={onPublished} />
@@ -777,5 +832,6 @@ export function StudioPageEditor() {
       )}
       <ResourceHud />
     </div>
+    </LetteringContext.Provider>
   );
 }

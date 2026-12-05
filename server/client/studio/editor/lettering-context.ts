@@ -1,0 +1,27 @@
+/**
+ * What every lettering control in the page editor needs besides its block: the named styles the page can use, the
+ * installed fonts, and how to put a block in a style. Given once by the editor rather than passed through the block
+ * list, the sound-effect rows and the floating panel.
+ */
+import { createContext, useContext } from "react";
+import type { InstalledFont, NamedStyle } from "../../api";
+
+export interface LetteringContextValue {
+  /** The page's workspace's styles, and any its blocks use from elsewhere. */
+  styles: NamedStyle[];
+  /** The page's workspace; null for a loose page, which has no styles of its own. */
+  workspaceId: number | null;
+  /** Fonts in the server's fonts folder. */
+  installedFonts: InstalledFont[];
+  /** Letters the block in this style (null: none); its look overrides go, where its text sits stays. */
+  applyStyle: (blockId: number, styleId: number | null) => void;
+}
+
+export const LetteringContext = createContext<LetteringContextValue>({
+  styles: [],
+  workspaceId: null,
+  installedFonts: [],
+  applyStyle: () => {},
+});
+
+export const useLettering = (): LetteringContextValue => useContext(LetteringContext);

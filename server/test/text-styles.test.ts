@@ -15,6 +15,8 @@ import { bakeStyle, overriddenFields, resolveStyle } from "@/shared/text-styles"
 import { pageMaxFontSize, rectArea, typesetBlock, typesetPage, type FontChoice, type InstalledFont, type TypesetEntry } from "@/shared/typeset";
 import { pageDir, PageStore } from "@/stores/page-store";
 import { SESSION_COOKIE } from "@/services/auth";
+import type { StudioPageDetail } from "../client/api";
+import { buildLettering } from "../client/studio/text/typesetter";
 import { app, call, png, signedIn } from "./harness";
 
 interface Style {
@@ -278,6 +280,32 @@ describe("a block in a style", () => {
     // Without a named style a block letters exactly as it always did
     expect(resolveStyle(null, own)).toEqual(own);
     expect(resolveStyle(undefined, null)).toEqual({});
+  });
+});
+
+describe("the Studio's preview", () => {
+  test("letters a block in its named style with its own fields over it, as the burn does", async () => {
+    const typesetter = await getTypesetter();
+    const detail = (styleId: number | null, styles: { id: number; style: Record<string, unknown> }[]) => ({
+      page: { width: 400, height: 600 },
+      blocks: [{
+        id: 1, kind: "sfx", include: true, x: 20, y: 20, w: 200, h: 100, source_text: null, translated_text: "BOOM",
+        style: { stroke: "#00ff00" }, style_id: styleId, area: null,
+      }],
+      styles,
+    }) as unknown as StudioPageDetail;
+    const look = { fill: "#ff0000", stroke: "#0000ff", font: "italic" as const };
+    const plan = buildLettering(detail(5, [{ id: 5, style: look }]), typesetter);
+    const styled = plan.items[0]!.paths!;
+    expect([styled.fill, styled.stroke]).toEqual(["#ff0000", "#00ff00"]);
+    // The same glyphs the burn's resolution gives
+    const page = typesetPage(typesetter, [{
+      id: 1, text: "BOOM", area: rectArea({ x: 20, y: 20, w: 200, h: 100 }, false), style: resolveStyle(look, { stroke: "#00ff00" }),
+    }], { width: 400, height: 600 });
+    expect(styled.d).toBe(page.blocks[0]!.paths!.d);
+    // Without the style, its own fields alone
+    const plain = buildLettering(detail(null, []), typesetter).items[0]!.paths!;
+    expect([plain.fill, plain.stroke]).toEqual(["#000000", "#00ff00"]);
   });
 });
 

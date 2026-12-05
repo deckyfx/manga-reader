@@ -4,9 +4,22 @@
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlignCenter, AlignLeft, AlignRight, Loader2, Trash2 } from "lucide-react";
-import { updateBlock, type FontVariant, type TextAlign, type TextStyle, type StudioBlock, type StudioPageDetail } from "../../api";
+import { AlignCenter, AlignLeft, AlignRight, Loader2, Trash2, X } from "lucide-react";
+import {
+  updateBlock,
+  type FontChoice,
+  type InstalledFont,
+  type LookField,
+  type StyleLook,
+  type TextAlign,
+  type TextStyle,
+  type StudioBlock,
+  type StudioPageDetail,
+} from "../../api";
 import { Toggle } from "../../components/Toggle";
+import { LOOK_FIELDS, overriddenFields, resolveStyle } from "../../../src/shared/text-styles";
+import { isInstalledFont } from "../../../src/shared/typeset";
+import { useLettering } from "./lettering-context";
 
 /**
  * Saves the latest value after `delay` ms without changes. The save is registered with `trackSave` as soon as it's
@@ -100,9 +113,111 @@ export function compactStyle(style: TextStyle): TextStyle | null {
   return Object.keys(next).length > 0 ? (next as TextStyle) : null;
 }
 
+/** What a look field is when nothing sets it: the automatic lettering. */
+const AUTOMATIC: StyleLook = { font: "bold", align: "center", uppercase: true };
+
+/** How each overridable field is named where the overrides are listed. */
+const FIELD_LABELS: Record<LookField, string> = {
+  font: "font",
+  font_size: "size",
+  scale: "scale",
+  fill: "fill",
+  stroke: "outline",
+  stroke_width: "outline width",
+  align: "alignment",
+  line_height: "line height",
+  uppercase: "capitals",
+};
+
+/** An installed font's name as shown: its file name without the extension. */
+export const fontLabel = (file: string): string => file.replace(/\.(ttf|otf)$/i, "");
+
 /**
- * Lettering overrides for one block. Changes show in the canvas preview at once and are saved after a short pause
- * (page actions wait for the save); a save still pending when the panel goes away is sent right then.
+ * The controls for how lettering looks, shared by a block's style and a named style's. `shown` is what is drawn now and
+ * `base` what an unset field falls back to — the block's named style, or nothing for a named style itself — so a value
+ * chosen equal to it is left unset rather than stored again.
+ */
+export function LookFields({ shown, base, onChange, disabled, installedFonts }: {
+  shown: StyleLook;
+  base: StyleLook;
+  onChange: (patch: Partial<StyleLook>) => void;
+  disabled: boolean;
+  installedFonts: readonly InstalledFont[];
+}) {
+  const pick = <K extends LookField>(key: K, value: StyleLook[K]) =>
+    onChange({ [key]: value === (base[key] ?? AUTOMATIC[key]) ? undefined : value } as Partial<StyleLook>);
+  const font = shown.font ?? "bold";
+  // A font a style names that the folder no longer has is still shown, so it can be seen and changed
+  const fonts = installedFonts.includes(font as InstalledFont) || !isInstalledFont(font) ? installedFonts : [...installedFonts, font as InstalledFont];
+  return (
+    <>
+      <label className="flex items-center justify-between gap-2">
+        Font
+        <select
+          value={font}
+          disabled={disabled}
+          onChange={(e) => pick("font", e.target.value as FontChoice)}
+          className="min-w-0 max-w-28 bg-gray-900 border border-gray-700 rounded px-1 py-0.5 text-gray-200"
+        >
+          <optgroup label="Anime Ace">
+            <option value="regular">Regular</option>
+            <option value="bold">Bold</option>
+            <option value="italic">Italic</option>
+          </optgroup>
+          {fonts.length > 0 && (
+            <optgroup label="Installed">
+              {fonts.map((file) => (
+                <option key={file} value={file}>{fontLabel(file)}{installedFonts.includes(file) ? "" : " (missing)"}</option>
+              ))}
+            </optgroup>
+          )}
+        </select>
+      </label>
+      <NumberField label="Size" value={shown.font_size} min={6} max={400} step={1} placeholder="auto" disabled={disabled}
+        onChange={(v) => pick("font_size", v === undefined ? undefined : Math.round(v))} />
+      <NumberField label="Scale" value={shown.scale} min={0.3} max={3} step={0.05} placeholder="1" disabled={disabled || shown.font_size !== undefined}
+        onChange={(v) => pick("scale", v)} />
+      <NumberField label="Line height" value={shown.line_height} min={0.6} max={3} step={0.05} placeholder="1.1" disabled={disabled}
+        onChange={(v) => pick("line_height", v)} />
+      <ColorField label="Fill" value={shown.fill} fallback="#000000" disabled={disabled} onChange={(v) => pick("fill", v)} />
+      <ColorField label="Outline" value={shown.stroke} fallback="#ffffff" disabled={disabled} onChange={(v) => pick("stroke", v)} />
+      <NumberField label="Outline px" value={shown.stroke_width} min={0} max={60} step={0.5} placeholder="auto" disabled={disabled}
+        onChange={(v) => pick("stroke_width", v)} />
+      <div className="flex items-center justify-between gap-2">
+        Align
+        <span className="flex rounded border border-gray-700 overflow-hidden" role="group" aria-label="Alignment">
+          {([["left", <AlignLeft size={12} />], ["center", <AlignCenter size={12} />], ["right", <AlignRight size={12} />]] as [TextAlign, ReactNode][]).map(([value, icon]) => (
+            <button
+              key={value}
+              type="button"
+              disabled={disabled}
+              aria-pressed={(shown.align ?? "center") === value}
+              aria-label={`Align ${value}`}
+              onClick={() => pick("align", value)}
+              className={`px-1.5 py-1 ${(shown.align ?? "center") === value ? "bg-gray-700 text-gray-50" : "hover:bg-gray-800"}`}
+            >
+              {icon}
+            </button>
+          ))}
+        </span>
+      </div>
+      <Toggle
+        size="sm"
+        checked={shown.uppercase ?? true}
+        disabled={disabled}
+        onChange={(on) => pick("uppercase", on)}
+        className="gap-1.5"
+      >
+        Capitals
+      </Toggle>
+    </>
+  );
+}
+
+/**
+ * Lettering for one block: the named style it is in, and its own fields over that style. Changes show in the canvas
+ * preview at once and are saved after a short pause (page actions wait for the save); a save still pending when the
+ * panel goes away is sent right then.
  */
 export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, setBlockStyle, open = false }: {
   pageId: string;
@@ -114,6 +229,7 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
   /** Starts expanded (the floating lettering panel). */
   open?: boolean;
 }) {
+  const { styles, workspaceId, installedFonts, applyStyle } = useLettering();
   /**
    * The latest style scheduled for saving: later edits build on it (not on `block.style`, which a page refresh can
    * reset before the save lands), so quick successive changes can't drop each other. Cleared once that save is done.
@@ -121,7 +237,7 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
   const draft = useRef<{ style: TextStyle | null } | null>(null);
   const qc = useQueryClient();
   const style = (draft.current ? draft.current.style ?? {} : block.style ?? {}) as TextStyle;
-  const { schedule, saving, error } = useDebouncedSave<TextStyle | null>(
+  const { schedule, flush, saving, error } = useDebouncedSave<TextStyle | null>(
     400,
     (next) => updateBlock(pageId, block.id, { style: next }).then(onChanged).finally(() => {
       if (draft.current?.style === next) draft.current = null;
@@ -138,68 +254,68 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
     schedule(next);
   };
 
-  const custom = block.style !== null && Object.keys(style).length > 0;
+  const named = block.style_id === null ? undefined : styles.find((s) => s.id === block.style_id);
+  const base = named?.style ?? {};
+  const shown = resolveStyle(base, style);
+  const overrides = named ? overriddenFields(style) : [];
+  const custom = Object.keys(style).length > 0;
   const previewable = !!style.box || !!block.area || block.kind === "sfx";
+  // The workspace's own styles are offered; one from elsewhere (a page copied from another workspace) only as current
+  const choices = styles.filter((s) => s.workspace_id === workspaceId || s.id === block.style_id);
 
   return (
     <details open={open || undefined} className="rounded-md border border-gray-800 bg-gray-950/40">
       <summary className="cursor-pointer select-none px-2 py-1 text-xs text-gray-400 flex items-center gap-2">
         Lettering
-        {custom && <span className="text-violet-300">custom</span>}
+        {named && <span className="text-sky-300">{named.name}</span>}
+        {(named ? overrides.length > 0 : custom) && <span className="text-violet-300">custom</span>}
         {!previewable && <span className="text-gray-600">· placing…</span>}
         {saving && <Loader2 size={11} className="animate-spin" />}
       </summary>
       <div className="grid grid-cols-2 gap-x-3 gap-y-2 px-2 pb-2 pt-1 text-xs text-gray-400">
-        <label className="flex items-center justify-between gap-2">
-          Font
+        <label className="col-span-2 flex items-center justify-between gap-2">
+          Style
           <select
-            value={style.font ?? "bold"}
-            disabled={disabled}
-            onChange={(e) => change({ font: e.target.value === "bold" ? undefined : (e.target.value as FontVariant) })}
-            className="bg-gray-900 border border-gray-700 rounded px-1 py-0.5 text-gray-200"
+            value={block.style_id ?? ""}
+            disabled={disabled || choices.length === 0}
+            onChange={(e) => {
+              // Whatever was being saved goes first, so this choice isn't undone by it
+              flush();
+              draft.current = null;
+              applyStyle(block.id, e.target.value === "" ? null : Number(e.target.value));
+            }}
+            title={workspaceId === null ? "Styles belong to a workspace; this page isn't in one" : "The keys 1–9 apply the first nine to the selected block"}
+            className="min-w-0 flex-1 bg-gray-900 border border-gray-700 rounded px-1 py-0.5 text-gray-200"
           >
-            <option value="regular">Regular</option>
-            <option value="bold">Bold</option>
-            <option value="italic">Italic</option>
+            <option value="">{choices.length === 0 ? (workspaceId === null ? "No styles outside a workspace" : "No styles yet") : "None"}</option>
+            {choices.map((s, i) => (
+              <option key={s.id} value={s.id}>
+                {s.workspace_id === workspaceId && i < 9 ? `${i + 1} · ` : ""}{s.name}{s.workspace_id === workspaceId ? "" : " (another workspace)"}
+              </option>
+            ))}
           </select>
         </label>
-        <NumberField label="Size" value={style.font_size} min={6} max={400} step={1} placeholder="auto" disabled={disabled}
-          onChange={(v) => change({ font_size: v === undefined ? undefined : Math.round(v) })} />
-        <ColorField label="Fill" value={style.fill} fallback="#000000" disabled={disabled} onChange={(v) => change({ fill: v })} />
-        <ColorField label="Outline" value={style.stroke} fallback="#ffffff" disabled={disabled} onChange={(v) => change({ stroke: v })} />
-        <NumberField label="Outline px" value={style.stroke_width} min={0} max={60} step={0.5} placeholder="auto" disabled={disabled}
-          onChange={(v) => change({ stroke_width: v })} />
-        <NumberField label="Line height" value={style.line_height} min={0.6} max={3} step={0.05} placeholder="1.1" disabled={disabled}
-          onChange={(v) => change({ line_height: v })} />
-        <div className="flex items-center justify-between gap-2">
-          Align
-          <span className="flex rounded border border-gray-700 overflow-hidden" role="group" aria-label="Alignment">
-            {([["left", <AlignLeft size={12} />], ["center", <AlignCenter size={12} />], ["right", <AlignRight size={12} />]] as [TextAlign, ReactNode][]).map(([value, icon]) => (
+        {overrides.length > 0 && (
+          <div className="col-span-2 flex flex-wrap items-center gap-1" aria-label="Fields set on this block over its style">
+            <span className="text-gray-500">Over {named?.name}:</span>
+            {overrides.map((field) => (
               <button
-                key={value}
+                key={field}
                 type="button"
                 disabled={disabled}
-                aria-pressed={(style.align ?? "center") === value}
-                aria-label={`Align ${value}`}
-                onClick={() => change({ align: value === "center" ? undefined : value })}
-                className={`px-1.5 py-1 ${(style.align ?? "center") === value ? "bg-gray-700 text-gray-50" : "hover:bg-gray-800"}`}
+                onClick={() => change({ [field]: undefined })}
+                title={`Clear: use the style's ${FIELD_LABELS[field]}`}
+                className="flex items-center gap-0.5 rounded bg-violet-900/40 px-1.5 py-0.5 text-violet-200 hover:bg-violet-800/60 disabled:opacity-40"
               >
-                {icon}
+                {FIELD_LABELS[field]}
+                <X size={10} aria-hidden />
               </button>
             ))}
-          </span>
-        </div>
+          </div>
+        )}
+        <LookFields shown={shown} base={base} onChange={change} disabled={disabled} installedFonts={installedFonts} />
         <NumberField label="Rotation °" value={style.rotation} min={-180} max={180} step={1} placeholder="0" disabled={disabled}
           onChange={(v) => change({ rotation: v === 0 ? undefined : v })} />
-        <Toggle
-          size="sm"
-          checked={style.uppercase ?? true}
-          disabled={disabled}
-          onChange={(on) => change({ uppercase: on ? undefined : false })}
-          className="gap-1.5"
-        >
-          Capitals
-        </Toggle>
         <div className="flex items-center justify-end">
           {style.box || style.offset ? (
             <button type="button" disabled={disabled} onClick={() => change({ box: undefined, offset: undefined })} className="text-violet-300 hover:text-violet-200 disabled:opacity-40">
@@ -209,14 +325,25 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
             <span className="text-gray-600" title="In Lettering mode (L), drag the lettering to move it or its handles to resize and rotate">In bubble</span>
           )}
         </div>
-        <button
-          type="button"
-          disabled={disabled || !custom}
-          onClick={() => change({ font: undefined, font_size: undefined, fill: undefined, stroke: undefined, stroke_width: undefined, align: undefined, line_height: undefined, uppercase: undefined, rotation: undefined, box: undefined, offset: undefined })}
-          className="col-span-2 justify-self-start text-gray-400 hover:text-gray-50 disabled:opacity-40"
-        >
-          Reset to automatic
-        </button>
+        {named ? (
+          <button
+            type="button"
+            disabled={disabled || overrides.length === 0}
+            onClick={() => change(Object.fromEntries(LOOK_FIELDS.map((field) => [field, undefined])))}
+            className="col-span-2 justify-self-start text-gray-400 hover:text-gray-50 disabled:opacity-40"
+          >
+            Clear overrides: letter as {named.name}
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={disabled || !custom}
+            onClick={() => change({ ...Object.fromEntries(LOOK_FIELDS.map((field) => [field, undefined])), rotation: undefined, box: undefined, offset: undefined })}
+            className="col-span-2 justify-self-start text-gray-400 hover:text-gray-50 disabled:opacity-40"
+          >
+            Reset to automatic
+          </button>
+        )}
       </div>
       {error && <p className="px-2 pb-2 text-xs text-red-400">{error}</p>}
     </details>

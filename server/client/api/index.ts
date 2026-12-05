@@ -1,5 +1,6 @@
 import { treaty } from "@elysiajs/eden";
-import type { FontName, TextStyle } from "../../src/shared/typeset";
+import type { FontName, InstalledFont, TextStyle } from "../../src/shared/typeset";
+import type { StyleLook } from "../../src/shared/text-styles";
 import type { App } from "../../src/app";
 import type { SfxLevel } from "../../src/shared/sfx-level";
 
@@ -292,17 +293,45 @@ export const fileWorkspace = (id: number, chapterId: number) =>
 export type StudioWorkspace = Awaited<ReturnType<typeof listWorkspaces>>[number];
 export type WorkspaceRunState = Awaited<ReturnType<typeof getWorkspaceRun>>;
 
-export type { FontVariant, LetteringPaths, TextAlign, TextPatch, TextStyle } from "../../src/shared/typeset";
+export type { FontChoice, FontVariant, InstalledFont, LetteringPaths, TextAlign, TextPatch, TextStyle } from "../../src/shared/typeset";
+export type { LookField, StyleLook } from "../../src/shared/text-styles";
 
 /**
- * Edits a block's text, whether the clean pass removes its lettering (`include`), or its lettering style (`style`
- * replaces the stored overrides; null or {} resets to automatic).
+ * Edits a block's text, whether the clean pass removes its lettering (`include`), its lettering style (`style`
+ * replaces the stored overrides; null or {} resets to automatic), or the named style it is lettered in (`style_id`;
+ * null for none).
  */
 export const updateBlock = (
   id: string,
   idx: number,
-  fields: { source_text?: string; translated_text?: string; include?: boolean; style?: TextStyle | null },
+  fields: { source_text?: string; translated_text?: string; include?: boolean; style?: TextStyle | null; style_id?: number | null },
 ) => unwrap(api.studio.api.pages({ id }).blocks({ idx }).patch(fields));
+
+/** A workspace's named lettering styles, in order. */
+export const listStyles = (workspaceId: number) => unwrap(api.studio.api.workspaces({ id: workspaceId }).styles.get());
+
+/** A new named style at the end of the workspace's list. */
+export const createStyle = (workspaceId: number, name: string, style: StyleLook = {}) =>
+  unwrap(api.studio.api.workspaces({ id: workspaceId }).styles.post({ name, style }));
+
+/** Adds the usual six (dialogue, shout, whisper, thought, narration, SFX) the workspace has no style of that name for. */
+export const addPresetStyles = (workspaceId: number) => unwrap(api.studio.api.workspaces({ id: workspaceId }).styles.presets.post());
+
+/** Renames, reorders or changes the look of a style; a new look marks render stale on every page that uses it. */
+export const updateStyle = (workspaceId: number, styleId: number, fields: { name?: string; style?: StyleLook; sort_order?: number }) =>
+  unwrap(api.studio.api.workspaces({ id: workspaceId }).styles({ styleId }).patch(fields));
+
+/** Deletes a style; the blocks lettered in it keep its look as their own style. */
+export const deleteStyle = (workspaceId: number, styleId: number) =>
+  unwrap(api.studio.api.workspaces({ id: workspaceId }).styles({ styleId }).delete());
+
+export type NamedStyle = Awaited<ReturnType<typeof listStyles>>[number];
+
+/** The fonts installed in the server's fonts folder, which a style can use besides Anime Ace. */
+export const listFonts = () => unwrap(api.studio.api.fonts.get());
+
+/** An installed font's file, loaded by the live preview when a style uses it. */
+export const installedFontUrl = (file: InstalledFont) => `/studio/api/fonts/installed/${encodeURIComponent(file)}`;
 
 /**
  * Sets the page's threshold overrides: a number sets one, null puts it back to the default, a key left out is kept.
@@ -354,6 +383,8 @@ export interface BlockContent {
   source_edited?: boolean;
   translation_edited?: boolean;
   style?: TextStyle | null;
+  /** The named style it was lettered in. */
+  style_id?: number | null;
 }
 
 /** Adds a region drawn on the canvas; returns the page detail with the new block. */
