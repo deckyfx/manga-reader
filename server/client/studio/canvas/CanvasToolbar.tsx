@@ -196,6 +196,8 @@ const toolButton = (value: Tool, icon: ReactNode, label: string, shortcut: strin
         <SquareDashed size={15} />
         {!showBoxes && <span>{hiddenBoxesLabel(hiddenBoxes)}</span>}
       </button>
+      {/* Always there, so a change is heard wherever focus is: hiding or showing them, or choosing one in the side list */}
+      <span role="status" aria-live="polite" className="sr-only">{showBoxes ? "" : hiddenBoxesLabel(hiddenBoxes)}</span>
       <div className="flex items-center gap-0.5">
         <button
           onClick={() => enqueue(() => history.undo())}
