@@ -90,7 +90,7 @@ export function PageCanvas({
     opened.current = true;
     useCanvasStore.getState().open(startingToolset);
   }, [startingToolset]);
-  const { tool, kind, brushLayer, brushSize, showMask, showText, mode, paintedAreas, recleaning, zoom, busyCount, error } = useCanvasStore();
+  const { tool, kind, brushLayer, brushSize, showMask, showText, showBoxes, mode, paintedAreas, recleaning, zoom, busyCount, error } = useCanvasStore();
   /**
    * The page these rendered values belong to. The first render of a new canvas reads the store before the layout
    * effect above opens it, so it holds the *previous* page's tools — and an effect from that render runs all the
@@ -518,7 +518,8 @@ export function PageCanvas({
       // Lettering mode: pressing a region that has no lettering yet selects it (so its lettering can be typed)
       if (canvasState().mode === "lettering" && !opt.target && !spaceRef.current && e.button !== 1) {
         const p = opt.scenePoint;
-        const hit = live.current.blocks
+        // Not while the boxes are hidden: nothing is picked that can't be seen
+        const hit = !canvasState().showBoxes ? undefined : live.current.blocks
           .filter((b) => (b.kind === "text" || b.kind === "sfx") && p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h)
           .sort((a, b) => a.w * a.h - b.w * b.h)[0];
         live.current.onSelect(hit ? hit.id : null);
@@ -777,9 +778,9 @@ export function PageCanvas({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    syncLettering(canvas, letteringRef.current, lettering, { mode, disabled, showTextLayer, selectedId });
+    syncLettering(canvas, letteringRef.current, lettering, { mode, disabled, showTextLayer, selectedId, showBoxes });
     updatePanelRef.current();
-  }, [lettering, mode, showTextLayer, disabled, selectedId, createRegion, deleteRegion, reshapeRegion, paintStroke, restyle]);
+  }, [lettering, mode, showTextLayer, showBoxes, disabled, selectedId, createRegion, deleteRegion, reshapeRegion, paintStroke, restyle]);
 
   // The overlay shows while painting, or when asked for, and only in Regions mode
   useEffect(() => {
@@ -791,8 +792,15 @@ export function PageCanvas({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    syncRegions(canvas, entriesRef.current, blocks, { mode, disabled, selectedId }, letteringRef.current);
-  }, [blocks, disabled, selectedId, mode, createRegion, deleteRegion, reshapeRegion, paintStroke, restyle]);
+    syncRegions(canvas, entriesRef.current, blocks, { mode, disabled, selectedId, showBoxes }, letteringRef.current);
+  }, [blocks, disabled, selectedId, showBoxes, mode, createRegion, deleteRegion, reshapeRegion, paintStroke, restyle]);
+
+  // Hiding the boxes lets go of the selected region too: its box and handles would be the one thing left in the way
+  const boxesShown = useRef(showBoxes);
+  useEffect(() => {
+    if (boxesShown.current && !showBoxes) live.current.onSelect(null);
+    boxesShown.current = showBoxes;
+  }, [showBoxes]);
 
   // Switching tools abandons a half-drawn region; the brush paints over regions instead of picking them
   useEffect(() => {
@@ -907,6 +915,7 @@ export function PageCanvas({
         history={history}
         actionsRef={actionsRef}
         selectedId={selectedId}
+        regionCount={blocks.length}
       />
       <div ref={panelHostRef} className="relative flex-1 min-h-0 overflow-hidden">
         <div ref={hostRef} className="absolute inset-0" />

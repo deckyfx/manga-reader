@@ -2,9 +2,12 @@ import { create } from "zustand";
 import type { MaskLayerName } from "../api";
 import {
   DEFAULT_BRUSH,
+  drawsRegions,
   MAX_BRUSH,
   MIN_BRUSH,
+  readShowBoxes,
   readWheelMode,
+  SHOW_BOXES_KEY,
   WHEEL_MODE_KEY,
   type EditMode,
   type Tool,
@@ -25,6 +28,11 @@ interface CanvasState {
   brushSize: number;
   showMask: boolean;
   showText: boolean;
+  /**
+   * Whether the regions' boxes (and the frames round lettering) are drawn. Hidden ones can't be picked or moved either;
+   * a region chosen in the list still shows its own.
+   */
+  showBoxes: boolean;
   wheelMode: WheelMode;
   zoom: number;
   /** Spots painted into the add layer that haven't been re-cleaned yet, in page pixels. */
@@ -36,6 +44,7 @@ interface CanvasState {
   /** Counts page openings. A request that outlives the page it was started on is recognised by this. */
   session: number;
 
+  /** Choosing a tool that draws regions brings hidden boxes back: drawing blind puts a second box over the first. */
   setTool: (tool: Tool) => void;
   setMode: (mode: EditMode | ((current: EditMode) => EditMode)) => void;
   setKind: (kind: RegionKind) => void;
@@ -43,6 +52,8 @@ interface CanvasState {
   setBrushSize: (size: number | ((current: number) => number)) => void;
   setShowMask: (shown: boolean | ((current: boolean) => boolean)) => void;
   setShowText: (shown: boolean | ((current: boolean) => boolean)) => void;
+  /** Remembered per browser like the wheel mode. Hiding them puts a drawing tool down. */
+  setShowBoxes: (shown: boolean | ((current: boolean) => boolean)) => void;
   /** Also remembered per browser: it is a habit, not a page's property. */
   setWheelMode: (mode: WheelMode) => void;
   setZoom: (zoom: number) => void;
@@ -67,6 +78,15 @@ export const ifCurrent = (session: number, report: () => void): void => {
 
 const apply = <T>(next: T | ((current: T) => T), current: T): T => (typeof next === "function" ? (next as (c: T) => T)(current) : next);
 
+/** Keeps a habit for the next visit; storage can be unavailable (private mode), and then it lasts for this one. */
+const remember = (key: string, value: string): void => {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Not persisted; the choice still applies for this visit
+  }
+};
+
 /**
  * What the page canvas is set to: the tools, what is shown, the zoom, and how a change in flight is going.
  *
@@ -82,6 +102,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   brushSize: DEFAULT_BRUSH,
   showMask: false,
   showText: true,
+  showBoxes: readShowBoxes(),
   wheelMode: readWheelMode(),
   zoom: 1,
   paintedAreas: [],
@@ -90,19 +111,23 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   error: null,
   session: 0,
 
-  setTool: (tool) => set({ tool }),
+  setTool: (tool) => {
+    if (drawsRegions(tool) && !get().showBoxes) get().setShowBoxes(true);
+    set({ tool });
+  },
   setMode: (mode) => set({ mode: apply(mode, get().mode) }),
   setKind: (kind) => set({ kind }),
   setBrushLayer: (layer) => set({ brushLayer: apply(layer, get().brushLayer) }),
   setBrushSize: (size) => set({ brushSize: Math.min(MAX_BRUSH, Math.max(MIN_BRUSH, Math.round(apply(size, get().brushSize)))) }),
   setShowMask: (shown) => set({ showMask: apply(shown, get().showMask) }),
   setShowText: (shown) => set({ showText: apply(shown, get().showText) }),
+  setShowBoxes: (shown) => {
+    const showBoxes = apply(shown, get().showBoxes);
+    remember(SHOW_BOXES_KEY, showBoxes ? "1" : "0");
+    set({ showBoxes, ...(!showBoxes && drawsRegions(get().tool) ? { tool: "select" } : {}) });
+  },
   setWheelMode: (wheelMode) => {
-    try {
-      localStorage.setItem(WHEEL_MODE_KEY, wheelMode);
-    } catch {
-      // Not persisted; the choice still applies for this visit
-    }
+    remember(WHEEL_MODE_KEY, wheelMode);
     set({ wheelMode });
   },
   setZoom: (zoom) => set({ zoom }),
@@ -111,7 +136,8 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   addBusy: (delta) => set({ busyCount: Math.max(0, get().busyCount + delta) }),
   setError: (error) => set({ error }),
   open: (toolset) => set({
-    tool: toolset.tool ?? "select",
+    // The boxes are this browser's habit and the tool is the workspace's: hidden boxes win, as they do in setShowBoxes
+    tool: toolset.tool && (get().showBoxes || !drawsRegions(toolset.tool)) ? toolset.tool : "select",
     mode: toolset.mode ?? "regions",
     kind: toolset.kind ?? "text",
     brushLayer: toolset.brushLayer ?? "add",

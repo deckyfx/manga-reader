@@ -1,6 +1,6 @@
 /**
  * The page canvas's keyboard: tool keys, undo / redo, delete, polygon finish / cancel, fit and zoom, the brush keys,
- * and Space to pan. Split out of PageCanvas.tsx; registered once per history, reading the latest state through `live`.
+ * hiding the boxes, and Space to pan. Split out of PageCanvas.tsx; registered once per history, reading the latest state through `live`.
  */
 import { useEffect, type MutableRefObject, type RefObject } from "react";
 import type { Canvas } from "fabric";
@@ -23,7 +23,7 @@ interface ShortcutDeps {
 
 export function useCanvasShortcuts({ enqueue, history, canvasRef, spaceRef, actionsRef, live, focusLetteringText }: ShortcutDeps): void {
   useEffect(() => {
-    const { setMode, setTool, setBrushLayer, setBrushSize, setShowMask } = useCanvasStore.getState();
+    const { setMode, setTool, setBrushLayer, setBrushSize, setShowMask, setShowBoxes } = useCanvasStore.getState();
     const undo = () => enqueue(() => history.undo());
     const redo = () => enqueue(() => history.redo());
     const onKeyDown = (e: KeyboardEvent) => {
@@ -71,6 +71,7 @@ export function useCanvasShortcuts({ enqueue, history, canvasRef, spaceRef, acti
       else if (key === "[") setBrushSize((size) => size / 1.25);
       else if (key === "]") setBrushSize((size) => size * 1.25);
       else if (key === "m") setShowMask((shown) => !shown);
+      else if (key === "h") setShowBoxes((shown) => !shown);
       else if (key === "enter") actionsRef.current?.finishPolygon();
       else if (key === "escape") {
         actionsRef.current?.cancelDrawing();

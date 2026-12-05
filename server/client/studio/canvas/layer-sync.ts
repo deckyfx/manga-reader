@@ -22,6 +22,8 @@ interface ViewState {
   mode: EditMode;
   disabled: boolean;
   selectedId: number | null;
+  /** Hidden boxes are neither drawn nor there to be picked, except the selected block's: somebody chose that one. */
+  showBoxes: boolean;
 }
 
 /** Lettering layer: one floating object per lettered block, interactive in Lettering mode. */
@@ -29,7 +31,7 @@ export function syncLettering(
   canvas: Canvas,
   objects: Map<number, LetteringObject>,
   lettering: LetteringItem[],
-  { mode, disabled, showTextLayer, selectedId }: ViewState & { showTextLayer: boolean },
+  { mode, disabled, showTextLayer, selectedId, showBoxes }: ViewState & { showTextLayer: boolean },
 ): void {
   const interactive = mode === "lettering" && !disabled;
   const seen = new Set<number>();
@@ -66,7 +68,7 @@ export function syncLettering(
       // Not placed yet: previewed in the region box until the server finds the bubble area
       opacity: item.placed ? 1 : 0.6,
     });
-    obj.showFrame = mode === "lettering";
+    obj.showFrame = mode === "lettering" && (showBoxes || item.id === selectedId);
     obj.overflow = !item.fits;
     obj.setPaths(item.paths);
     obj.setCoords();
@@ -97,7 +99,7 @@ export function syncRegions(
   canvas: Canvas,
   entries: Map<number, Entry>,
   blocks: StudioBlock[],
-  { mode, disabled, selectedId }: ViewState,
+  { mode, disabled, selectedId, showBoxes }: ViewState,
   letteringObjects: Map<number, LetteringObject>,
 ): void {
   const seen = new Set<number>();
@@ -118,8 +120,9 @@ export function syncRegions(
     entries.delete(id);
   }
   const regionsInteractive = !disabled && mode === "regions";
-  for (const { obj } of entries.values()) {
-    obj.set({ selectable: regionsInteractive, evented: regionsInteractive, opacity: mode === "lettering" ? 0.35 : 1 });
+  for (const [id, { obj }] of entries) {
+    const visible = showBoxes || id === selectedId;
+    obj.set({ visible, selectable: visible && regionsInteractive, evented: visible && regionsInteractive, opacity: mode === "lettering" ? 0.35 : 1 });
   }
 
   if (mode === "regions") {
