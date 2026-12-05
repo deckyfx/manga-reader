@@ -7,7 +7,8 @@
  *
  * It is gathered here, once, and not by an engine: the context is the page's own text, as plain lines in reading
  * order, and what becomes of it is the engine's business. DeepL takes it as one string (see {@link contextAround}),
- * Sugoi and the built-in model have nowhere to put it and ignore it.
+ * Sugoi and the built-in model have nowhere to put it and ignore it. A language model is told more: what was already
+ * translated, on this page and the ones before it, and how (services/llm-translate.ts).
  */
 import { readingOrder } from "@/lib/mask";
 import { readsAsNothing } from "@/services/block-filter";
@@ -19,7 +20,25 @@ export const PAGE_LANGUAGE = "ja";
 /** How much of the page before comes along: enough to carry a conversation over the turn, not to retell the page. */
 const PREVIOUS_LINES = 5;
 
-/** The source text around what is being translated, never the translations of it. */
+/** A line that has its translation: what it says, and the English it ended up with, whoever wrote that. */
+export interface TranslatedLine {
+  /** Where it stands among the page's blocks in reading order, from 1. */
+  place: number;
+  ja: string;
+  en: string;
+}
+
+/** What has been translated already, for an engine that goes on from it rather than starting over with every page. */
+export interface TranslatedStory {
+  /** The place of each text being translated, in the order they were given, counted as a {@link TranslatedLine}'s is. */
+  places: number[];
+  /** The page's other lines that are translated already and stay as they are. */
+  settled: TranslatedLine[];
+  /** The translated lines of the pages before this one, first page first. Read only when an engine asks. */
+  earlier: () => Promise<TranslatedLine[][]>;
+}
+
+/** What the page says around the texts being translated. */
 export interface TranslationContext {
   /** Everything the page says, in reading order, the texts being translated included. */
   page: string[];
@@ -31,6 +50,7 @@ export interface TranslationContext {
    * is the index of the line after it.
    */
   at: number[];
+  story?: TranslatedStory;
 }
 
 /**
@@ -46,8 +66,31 @@ const inOrder = (blocks: readonly PageBlock[]): PageBlock[] => blocks.filter((b)
 const spokenLines = (ordered: readonly PageBlock[]): string[] =>
   ordered.filter((b) => !readsAsNothing(b.source_text)).map((b) => (b.source_text ?? "").trim());
 
-/** The context of a page's requests: always the whole page, and for each batch of its blocks, where they stand in it. */
-export function pageContext(blocks: readonly PageBlock[], previousBlocks: readonly PageBlock[] = []): (batch: readonly PageBlock[]) => TranslationContext {
+/**
+ * The lines of ordered blocks that are translated, as they stand now. One whose source text changed since isn't: its
+ * English is of something the page no longer says.
+ */
+const translatedLines = (ordered: readonly PageBlock[]): TranslatedLine[] =>
+  ordered.flatMap((b, i) => {
+    const ja = b.source_text?.trim();
+    const en = b.translated_text?.trim();
+    return ja && en && !b.needs_translate ? [{ place: i + 1, ja, en }] : [];
+  });
+
+/** What a page's translated lines are, for the pages after it. */
+export const pageLines = (blocks: readonly PageBlock[]): TranslatedLine[] => translatedLines(inOrder(blocks));
+
+/**
+ * The context of a page's requests: always the whole page, and for each batch of its blocks, where they stand in it.
+ *
+ * `later` are the blocks the same run has yet to translate: the English they have now is on its way out, so it settles
+ * nothing. Blocks are read when a batch is asked about, which is how the second batch finds what the first one wrote.
+ */
+export function pageContext(
+  blocks: readonly PageBlock[],
+  previousBlocks: readonly PageBlock[] = [],
+  earlier: () => Promise<TranslatedLine[][]> = async () => [],
+): (batch: readonly PageBlock[], later?: readonly PageBlock[]) => TranslationContext {
   const ordered = inOrder(blocks);
   const page = spokenLines(ordered);
   const previous = spokenLines(inOrder(previousBlocks)).slice(-PREVIOUS_LINES);
@@ -57,7 +100,20 @@ export function pageContext(blocks: readonly PageBlock[], previousBlocks: readon
     positions.set(b.id, line);
     if (!readsAsNothing(b.source_text)) line++;
   }
-  return (batch) => ({ page, previous, at: batch.map((b) => positions.get(b.id) ?? 0) });
+  const places = new Map(ordered.map((b, i) => [b.id, i + 1]));
+  return (batch, later = []) => {
+    const work = new Set([...batch, ...later].map((b) => b.id));
+    return {
+      page,
+      previous,
+      at: batch.map((b) => positions.get(b.id) ?? 0),
+      story: {
+        places: batch.map((b) => places.get(b.id) ?? ordered.length + 1),
+        settled: translatedLines(ordered.map((b) => (work.has(b.id) ? { ...b, translated_text: null } : b))),
+        earlier,
+      },
+    };
+  };
 }
 
 /**

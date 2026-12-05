@@ -11,7 +11,7 @@
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { env } from "@/env";
-import { PINNED_MODELS, TEXT_SEG_RELEASE } from "@/lib/model-pins";
+import { defaultRevision, LLM_MODEL, PINNED_MODELS, TEXT_SEG_RELEASE } from "@/lib/model-pins";
 
 /** A model the server may download, and where its files go. */
 export interface ModelSource {
@@ -44,6 +44,13 @@ function hubModel(label: string, repo: string, revision: string, dir: string, fi
   const pin = PINNED_MODELS[repo];
   return { label, origin: repo, revision, direct: false, knownRevisions: pin && [pin.revision, ...pin.supersedes], dir, files };
 }
+
+/**
+ * The language model of the `llm` translator. Not among {@link configuredModels}: those a start-up waits for, and this one
+ * is gigabytes that only arrive when somebody asks for them (services/llm-install.ts).
+ */
+export const llmModelSource = (): ModelSource =>
+  hubModel("LLM", LLM_MODEL.repo, defaultRevision(LLM_MODEL.repo), env.LLM_MODELS_DIR, [LLM_MODEL.file]);
 
 /** Every model the settings name, switched on or not. */
 export function configuredModels(): ConfiguredModel[] {

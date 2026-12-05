@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
 import { randomUUIDv7 } from "bun";
 import { existsSync } from "node:fs";
 import { readdir, rename, rm } from "node:fs/promises";
@@ -9,6 +9,7 @@ import { childLogger } from "@/lib/logger";
 import { noteEditUnderLock, pagesBeingEdited } from "@/queue/page-queue";
 import { pageBlocks, pages, pageStages, type NewPage, type Page, type PageStageRow } from "@/db/schema";
 import type { BlockShape, JobRepository, PageBlock, PageJob } from "@/services/page-pipeline";
+import { pageLines, type TranslatedLine } from "@/services/translation-context";
 import type { StoredArea, TextStyle } from "@/shared/typeset";
 import type { PageTuning } from "@/shared/page-tuning";
 
@@ -186,19 +187,28 @@ export class PageStore {
    * The chapter decides when a page is in both, because filing a workspace's page gives it the chapter's numbering.
    */
   static async previousPage(id: string): Promise<Page | undefined> {
+    const before = await PageStore.readBefore(id);
+    return before && db.select().from(pages).where(before)
+      .orderBy(desc(pages.sortOrder), desc(pages.createdAt), desc(pages.id))
+      .limit(1)
+      .get();
+  }
+
+  /** Every page read before this one, by the same order and with the same exceptions as {@link previousPage}: first page first. */
+  static async earlierPages(id: string): Promise<Page[]> {
+    const before = await PageStore.readBefore(id);
+    return before ? db.select().from(pages).where(before).orderBy(pages.sortOrder, pages.createdAt, pages.id) : [];
+  }
+
+  /** What picks the pages read before this one; undefined for a page in no order. */
+  private static async readBefore(id: string): Promise<SQL | undefined> {
     const page = await PageStore.findById(id);
     if (!page) return undefined;
     const siblings = page.chapterId !== null ? eq(pages.chapterId, page.chapterId)
       : page.workspaceId !== null ? eq(pages.workspaceId, page.workspaceId)
       : null;
     if (!siblings) return undefined;
-    return db
-      .select()
-      .from(pages)
-      .where(and(siblings, sql`(${pages.sortOrder}, ${pages.createdAt}, ${pages.id}) < (${page.sortOrder}, ${page.createdAt}, ${page.id})`))
-      .orderBy(desc(pages.sortOrder), desc(pages.createdAt), desc(pages.id))
-      .limit(1)
-      .get();
+    return and(siblings, sql`(${pages.sortOrder}, ${pages.createdAt}, ${pages.id}) < (${page.sortOrder}, ${page.createdAt}, ${page.id})`);
   }
 
   /**
@@ -631,6 +641,11 @@ export class PageStore {
       previousBlocks: async () => {
         const previous = await PageStore.previousPage(pageId);
         return (previous && (await PageStore.readJob(previous.id))?.blocks) ?? [];
+      },
+      earlierLines: async () => {
+        const lines: TranslatedLine[][] = [];
+        for (const page of await PageStore.earlierPages(pageId)) lines.push(pageLines((await PageStore.readJob(page.id))?.blocks ?? []));
+        return lines;
       },
     };
   }

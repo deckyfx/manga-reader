@@ -4,7 +4,7 @@ import { serverSettings } from "@/db/schema";
 import { env } from "@/env";
 
 /** The engines a request may ask for, and the ones an admin may choose between. */
-export const TRANSLATION_ENGINES = ["auto", "local", "deepl", "sugoi"] as const;
+export const TRANSLATION_ENGINES = ["auto", "local", "deepl", "sugoi", "llm"] as const;
 export const INPAINT_ENGINES = ["auto", "lama", "flood_fill"] as const;
 
 /**

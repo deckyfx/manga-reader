@@ -9,6 +9,7 @@ import { ErrBody } from "@/lib/schemas";
 import { join } from "path";
 import { env } from "@/env";
 import { resolveTranslationEngine } from "@/services/translation-engine";
+import { translateTexts, translatorNotReady } from "@/services/translator";
 import { PAGE_JOBS_DIR } from "@/stores/page-store";
 import { authContext } from "@/plugins/auth/index";
 
@@ -51,8 +52,8 @@ export const routeOcr = new Elysia()
       // named engine now means yes, please — with the engine this server chose.
       const wantsTranslation = body.translate ?? (body.translate_engine?.toLowerCase() ?? "none") !== "none";
       const engine = wantsTranslation ? resolveTranslationEngine() : "none";
-      if (engine === "local" && !bootState.translateReady)
-        return error(503, { error: "Translate model not ready" });
+      const notReady = engine === "none" ? null : translatorNotReady(engine);
+      if (notReady) return error(503, { error: notReady });
 
       const ocrResult = await inferenceQueue.enqueue<
         { imageBuffer: Buffer },
@@ -62,11 +63,7 @@ export const routeOcr = new Elysia()
       let translation: string | null = null;
       if (engine !== "none" && ocrResult.text) {
         try {
-          const tr = await inferenceQueue.enqueue<
-            { text: string; engine: string },
-            { translatedText: string; processingTimeMs: number }
-          >("translate", { text: ocrResult.text, engine });
-          translation = tr.translatedText;
+          translation = (await translateTexts({ texts: [ocrResult.text], engine })).translations[0] ?? null;
         } catch (err) {
           // The reading succeeded and is worth having: a translator that is down or refusing costs the
           // translation, not the text. The caller gets null, which is what "no translation" has always looked like.

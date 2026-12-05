@@ -104,6 +104,9 @@ class EnvConfig {
   get INPAINT_MODELS_DIR(): string { return Bun.env.INPAINT_MODELS_DIR ?? `${this.DATA_DIR}/models/inpaint`; }
   get BUBBLE_MODELS_DIR(): string { return Bun.env.BUBBLE_MODELS_DIR ?? `${this.DATA_DIR}/models/bubble`; }
   get TEXT_SEG_MODELS_DIR(): string { return Bun.env.TEXT_SEG_MODELS_DIR ?? `${this.DATA_DIR}/models/textseg`; }
+  get LLM_MODELS_DIR(): string { return Bun.env.LLM_MODELS_DIR ?? `${this.DATA_DIR}/models/llm`; }
+  /** Holds a folder per llama.cpp build. A program rather than a model, so it isn't among them. */
+  get LLAMA_DIR(): string { return Bun.env.LLAMA_DIR ?? `${this.DATA_DIR}/llama`; }
   get DICT_DIR(): string { return Bun.env.DICT_DIR ?? `${this.DATA_DIR}/models/jdict`; }
   /** Official jitendex.org download link — always redirects to the newest build. */
   get JITENDEX_ZIP_URL(): string {
@@ -184,9 +187,9 @@ class EnvConfig {
 
   get DEEPL_API_KEY(): string | undefined { return Bun.env.DEEPL_API_KEY || undefined; }
 
-  get PREFERRED_TRANSLATION_ENGINE(): "auto" | "local" | "deepl" | "sugoi" {
+  get PREFERRED_TRANSLATION_ENGINE(): "auto" | "local" | "deepl" | "sugoi" | "llm" {
     const v = Bun.env.PREFERRED_TRANSLATION_ENGINE ?? "auto";
-    return (["auto", "local", "deepl", "sugoi"].includes(v) ? v : "auto") as "auto" | "local" | "deepl" | "sugoi";
+    return (["auto", "local", "deepl", "sugoi", "llm"].includes(v) ? v : "auto") as "auto" | "local" | "deepl" | "sugoi" | "llm";
   }
 
   /**
@@ -199,6 +202,26 @@ class EnvConfig {
     // A timeout that isn't a positive number would abort every request the moment it starts
     const ms = Number(Bun.env.SUGOI_TIMEOUT_MS);
     return Number.isFinite(ms) && ms > 0 ? ms : 30_000;
+  }
+
+  /**
+   * A language model somebody else runs, for the `llm` translator: the base address of an OpenAI-compatible API, the part
+   * before `/chat/completions` (http://127.0.0.1:11434/v1 for Ollama). Empty means the server runs its own, which is
+   * then downloaded (see services/llm-install.ts).
+   */
+  get LLM_URL(): string { return (Bun.env.LLM_URL?.trim() ?? "").replace(/\/+$/, ""); }
+  /** Which model to ask for there. Most servers need it; one that has a single model doesn't. */
+  get LLM_MODEL(): string { return Bun.env.LLM_MODEL?.trim() ?? ""; }
+  get LLM_API_KEY(): string { return Bun.env.LLM_API_KEY?.trim() ?? ""; }
+  /** How long one page may take. Long by default: without a GPU the model writes a few words a second. */
+  get LLM_TIMEOUT_MS(): number {
+    const ms = Number(Bun.env.LLM_TIMEOUT_MS);
+    return Number.isFinite(ms) && ms > 0 ? ms : 300_000;
+  }
+  /** How long the server's own model stays in memory with nothing to translate. */
+  get LLM_IDLE_MINUTES(): number {
+    const minutes = Number(Bun.env.LLM_IDLE_MINUTES);
+    return Number.isFinite(minutes) && minutes > 0 ? minutes : 10;
   }
 
   get INPAINT_ENGINE(): "auto" | "lama" | "flood_fill" {

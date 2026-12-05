@@ -13,6 +13,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { arch, cpus, freemem, platform, release, totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import { env } from "@/env";
+import { archive, llamaServerPath, missingBytes } from "@/services/llm-files";
 import { configuredModels, fileNames, modelState, readRecord, type ModelSource } from "@/services/model-record";
 
 type State = "ok" | "warn" | "bad";
@@ -134,6 +135,34 @@ function models(): Check[] {
   });
 }
 
+/**
+ * The language model, when it is what this server translates with. Going by the settings file: a choice made in Settings is
+ * in the database, which a question about the machine doesn't open.
+ */
+function languageModel(): Check[] {
+  const area = "language model";
+  const chosen = env.PREFERRED_TRANSLATION_ENGINE === "llm";
+  if (env.LLM_URL) return [{ area, state: "ok", detail: `at ${env.LLM_URL}${env.LLM_MODEL ? `, ${env.LLM_MODEL}` : ""}` }];
+  if (!archive()) return [{ area, state: chosen ? "warn" : "ok", detail: `no llama.cpp build for ${platform()} ${arch()}; LLM_URL can name one elsewhere` }];
+  const missing = missingBytes();
+  if (missing > 0) {
+    return [chosen
+      ? { area, state: "warn", detail: `${gb(missing)} still to download — it does in the background after the next start` }
+      : { area, state: "ok", detail: "not installed; it can be, in Settings" }];
+  }
+  // It brings its own libraries and needs a few of the system's, and a missing one only shows when it is run
+  let program: ReturnType<typeof Bun.spawnSync>;
+  try {
+    program = Bun.spawnSync([llamaServerPath(), "--version"], { stdout: "ignore", stderr: "pipe" });
+  } catch (err) {
+    // One that can't be launched at all (not executable, built for another machine) throws rather than failing
+    return [{ area, state: "warn", detail: `llama.cpp can't be run here: ${err instanceof Error ? err.message : String(err)}` }];
+  }
+  return [program.success
+    ? { area, state: "ok", detail: `${mb(sizeOf(env.LLM_MODELS_DIR))} in ${env.LLM_MODELS_DIR}, and llama.cpp runs here` }
+    : { area, state: "warn", detail: `llama.cpp doesn't run here: ${program.stderr?.toString().trim().split("\n")[0] || "it said nothing"}` }];
+}
+
 /** Where everything is kept, and whether it can be written to. */
 async function storage(): Promise<Check[]> {
   const checks: Check[] = [];
@@ -180,7 +209,7 @@ export async function runDoctor(): Promise<never> {
     ["Machine", environment()],
     ["Native parts", await natives()],
     ["Fonts", await fonts()],
-    ["Models", models()],
+    ["Models", [...models(), ...languageModel()]],
     ["Storage", await storage()],
   ];
 

@@ -1,0 +1,416 @@
+/**
+ * Translating with a language model: what it is told, and what is made of its answer.
+ *
+ * The model here is a server in this process that answers from a script, at LLM_URL. The process the server would run for
+ * itself is in llama-server.test.ts, and nothing here needs one.
+ */
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { bootState } from "@/boot-state";
+import { inferenceHandlers, inferenceQueue } from "@/queue/inference-queue";
+import { LLM_BATCH, storyStart } from "@/services/llm-translate";
+import { enginesNotReady, pageEngines } from "@/services/page-engines";
+import { PagePipeline, type PageBlock, type PageJob } from "@/services/page-pipeline";
+import { translationBatchSize } from "@/services/translate-service";
+import { resolveTranslationEngine } from "@/services/translation-engine";
+import { translateTexts } from "@/services/translator";
+import { ChapterStore, SeriesStore } from "@/stores/library-store";
+import { PageStore } from "@/stores/page-store";
+import { runtimeSettings } from "@/stores/settings-store";
+import { call, signedIn } from "./harness";
+
+// ── The model ────────────────────────────────────────────────────────────────
+
+interface Message { role: "system" | "user" | "assistant"; content: string }
+interface Body {
+  model?: string;
+  temperature: number;
+  messages: Message[];
+  response_format: { json_schema: { schema: { properties: Record<string, object>; required: string[] } } };
+}
+
+/** Every request, in order, with the keys the answer had to have as they were written out. */
+let asked: { body: Body; keys: string[]; authorization: string | null }[] = [];
+/** Answers the next requests instead of {@link translated}. */
+let script: ((keys: string[]) => Response | Promise<Response>)[] = [];
+
+/** A well-behaved answer: each key's Japanese, in brackets and in Latin letters. */
+const english = (key: string): string => `EN ${[...key.slice(key.indexOf(" ") + 1)].map((c) => c.codePointAt(0)!.toString(16)).join("")}`;
+const answer = (entries: [string, string][]): Response =>
+  Response.json({ choices: [{ message: { content: `{${entries.map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(", ")}}` }, finish_reason: "stop" }] });
+const translated = (keys: string[]): Response => answer(keys.map((key) => [key, english(key)]));
+
+const model = Bun.serve({
+  port: 0,
+  async fetch(request) {
+    if (new URL(request.url).pathname !== "/v1/chat/completions") return new Response("no", { status: 404 });
+    const body = (await request.json()) as Body;
+    const keys = body.response_format.json_schema.schema.required;
+    asked.push({ body, keys, authorization: request.headers.get("authorization") });
+    return (script.shift() ?? translated)(keys);
+  },
+});
+
+const NAMES = ["LLM_URL", "LLM_MODEL", "LLM_API_KEY", "LLM_TIMEOUT_MS", "LLM_MODELS_DIR", "LLAMA_DIR", "SUGOI_URL", "DEEPL_API_KEY"] as const;
+// Nothing installed, whatever this machine has in its own data folder: without LLM_URL, that is where the model is looked for
+const empty = mkdtempSync(join(tmpdir(), "llm-translate-"));
+const before = { env: NAMES.map((name) => [name, Bun.env[name]] as const), preferred: runtimeSettings.preferredTranslationEngine, ocr: bootState.ocrReady, handler: inferenceHandlers.ocr };
+const reset = (): void => {
+  for (const name of NAMES) delete Bun.env[name];
+};
+beforeEach(() => {
+  reset();
+  asked = [];
+  script = [];
+  Bun.env.LLM_URL = `http://127.0.0.1:${model.port}/v1/`;
+  Bun.env.LLM_MODELS_DIR = join(empty, "models");
+  Bun.env.LLAMA_DIR = join(empty, "llama");
+  runtimeSettings.preferredTranslationEngine = "llm";
+});
+afterEach(() => {
+  bootState.ocrReady = before.ocr;
+  inferenceHandlers.ocr = before.handler;
+});
+afterAll(async () => {
+  reset();
+  for (const [name, value] of before.env) if (value !== undefined) Bun.env[name] = value;
+  runtimeSettings.preferredTranslationEngine = before.preferred;
+  await model.stop(true);
+  rmSync(empty, { recursive: true, force: true });
+});
+
+// ── Pages ────────────────────────────────────────────────────────────────────
+
+/** A text block, one row of the page per id unless told otherwise. */
+const block = (id: number, source_text: string, rest: Partial<PageBlock> = {}): PageBlock => ({
+  id, kind: "text", x: 100, y: id * 100, w: 80, h: 80, include: true, source_text, translated_text: null, ...rest,
+});
+const jobOf = (blocks: PageBlock[]): PageJob => ({ source: "test", width: 1200, height: 100_000, blocks });
+
+async function newChapter(): Promise<number> {
+  const series = await SeriesStore.insert({ title: `Story ${crypto.randomUUID()}` });
+  return (await ChapterStore.insert({ seriesId: series.id, title: "One" })).id;
+}
+async function chapterPage(chapterId: number, sortOrder: number, blocks: PageBlock[]): Promise<string> {
+  const page = await PageStore.createInChapter(crypto.randomUUID(), "test", chapterId, sortOrder, null);
+  PageStore.writeJob(page.id, jobOf(blocks));
+  return page.id;
+}
+async function loosePage(blocks: PageBlock[]): Promise<string> {
+  const { page } = await PageStore.findOrCreate(crypto.randomUUID(), "test");
+  PageStore.writeJob(page.id, jobOf(blocks));
+  return page.id;
+}
+
+/** Runs the translate stage over a stored page, as the server does, and gives back what is stored of it then. */
+async function translate(pageId: string, blockIds?: number[]): Promise<Map<number, string | null>> {
+  const pipeline = new PagePipeline(join(Bun.env.DATA_DIR!, "unused"), () => {}, PageStore.repository(pageId));
+  await pipeline.translate((await pipeline.readJob())!, pageEngines, blockIds);
+  return stored(pageId);
+}
+const stored = async (pageId: string): Promise<Map<number, string | null>> =>
+  new Map((await PageStore.readJob(pageId))!.blocks.map((b) => [b.id, b.translated_text]));
+
+/** A message's object as it was written: pairs, since an object would put its keys in an order of its own. */
+const pairs = (message: Message | undefined): [string, string][] =>
+  [...(message?.content ?? "").matchAll(/^ ("(?:[^"\\]|\\.)*"): ("(?:[^"\\]|\\.)*"),?$/gm)].map(([, key, value]) => [JSON.parse(key!) as string, JSON.parse(value!) as string]);
+const roles = (index = 0): string[] => asked[index]!.body.messages.map((m) => m.role);
+
+// ── Tests ────────────────────────────────────────────────────────────────────
+
+describe("a page", () => {
+  test("is one request, in the order it is read, whatever order it is stored in", async () => {
+    // Two bubbles side by side are read from the right, and the last block was drawn by hand at the top
+    const page = await loosePage([block(1, "左", { x: 100, y: 500 }), block(2, "右", { x: 600, y: 500 }), block(3, "上", { y: 10 })]);
+    const result = await translate(page);
+    expect(asked).toHaveLength(1);
+    expect(roles()).toEqual(["system", "user"]);
+    expect(pairs(asked[0]!.body.messages[1])).toEqual([["01", "上"], ["02", "右"], ["03", "左"]]);
+    expect(asked[0]!.keys).toEqual(["01 上", "02 右", "03 左"]);
+    expect(result).toEqual(new Map([[1, english("03 左")], [2, english("02 右")], [3, english("01 上")]]));
+  });
+
+  test("with ten lines or more keeps their order: a 10 doesn't come before a 1", async () => {
+    const lines = Array.from({ length: 12 }, (_, i) => `台詞${i + 1}`);
+    await translate(await loosePage(lines.map((line, i) => block(i + 1, line))));
+    expect(pairs(asked[0]!.body.messages[1]).map(([, ja]) => ja)).toEqual(lines);
+    expect(asked[0]!.keys.map((key) => key.slice(3))).toEqual(lines);
+  });
+
+  test("says which model and shows its key, where there is one", async () => {
+    await translate(await loosePage([block(1, "一")]));
+    expect(asked[0]!.body.model).toBeUndefined();
+    expect(asked[0]!.authorization).toBeNull();
+    Bun.env.LLM_MODEL = "some-model";
+    Bun.env.LLM_API_KEY = "a-key";
+    await translate(await loosePage([block(1, "一")]));
+    expect(asked[1]!.body.model).toBe("some-model");
+    expect(asked[1]!.authorization).toBe("Bearer a-key");
+  });
+
+  test("too long for one request is cut, and the second part knows what became of the first", async () => {
+    // Translated before, all of it, and now being translated again
+    const blocks = Array.from({ length: LLM_BATCH + 2 }, (_, i) => block(i + 1, `台詞${i + 1}`, { translated_text: "old", translation_edited: false }));
+    expect(translationBatchSize()).toBe(LLM_BATCH);
+    await translate(await loosePage(blocks));
+    expect(asked.map(({ keys }) => keys.length)).toEqual([LLM_BATCH, 2]);
+    // The first part has nothing to go by: what the rest says now is on its way out
+    expect(roles(0)).toEqual(["system", "user"]);
+    expect(roles(1)).toEqual(["system", "user", "assistant", "user"]);
+    const settled = pairs(asked[1]!.body.messages[2]);
+    expect(settled).toHaveLength(LLM_BATCH);
+    expect(settled[0]).toEqual(["01 台詞1", english("01 台詞1")]);
+  });
+});
+
+describe("the story so far", () => {
+  test("is the pages before, first page first, with the English they ended up with", async () => {
+    const chapter = await newChapter();
+    await chapterPage(chapter, 1, [block(1, "九郎", { translated_text: "Kuro", translation_edited: true }), block(2, "はい", { translated_text: "Yes." })]);
+    await chapterPage(chapter, 2, [block(1, "まだ")]);
+    await chapterPage(chapter, 3, [
+      block(1, "外", { translated_text: "Outside", include: false }),
+      block(2, "読み直した", { translated_text: "Of what it said before", needs_translate: true }),
+      block(3, "行こう", { translated_text: "Let's go." }),
+    ]);
+    const page = await chapterPage(chapter, 4, [block(1, "九郎だ")]);
+    await chapterPage(chapter, 5, [block(1, "後", { translated_text: "Later" })]);
+    await translate(page);
+    expect(roles()).toEqual(["system", "user", "assistant", "user", "assistant", "user"]);
+    const { messages } = asked[0]!.body;
+    expect(pairs(messages[1])).toEqual([["01", "九郎"], ["02", "はい"]]);
+    expect(pairs(messages[2])).toEqual([["01 九郎", "Kuro"], ["02 はい", "Yes."]]);
+    // Page 2 has no English yet, and of page 3 only one line has any that counts
+    expect(pairs(messages[4])).toEqual([["02 行こう", "Let's go."]]);
+    expect(pairs(messages[5])).toEqual([["01", "九郎だ"]]);
+  });
+
+  test("is cut by halves, so that it begins the same way for pages on end", () => {
+    const starts = Array.from({ length: 60 }, (_, page) => storyStart(Array<number>(page).fill(600), 6_000));
+    for (const [page, start] of starts.entries()) expect((page - start) * 600).toBeLessThanOrEqual(6_000);
+    // Ten fit. Every time they don't, it begins again further on; dropping them one by one it would on every page
+    const changes = starts.filter((start, page) => page > 0 && start !== starts[page - 1]).length;
+    expect(changes).toBeLessThanOrEqual(Math.ceil(50 / 5));
+    // …and the latest pages are always there
+    for (const [page, start] of starts.entries()) if (page >= 5) expect(page - start).toBeGreaterThanOrEqual(5);
+  });
+
+  test("of one page too big to bring is left behind whole", () => {
+    expect(storyStart([100, 9_000], 6_000)).toBe(2);
+    expect(storyStart([100, 9_000, 100], 6_000)).toBe(2);
+    expect(storyStart([], 6_000)).toBe(0);
+  });
+
+  test("gives way when the model finds it too long", async () => {
+    const chapter = await newChapter();
+    for (let n = 1; n <= 4; n++) await chapterPage(chapter, n, [block(1, `頁${n}`, { translated_text: `Page ${n}` })]);
+    const page = await chapterPage(chapter, 5, [block(1, "終わり")]);
+    script = [() => Response.json({ error: { message: "the request exceeds the available context size" } }, { status: 400 })];
+    const result = await translate(page);
+    expect(asked.map(({ body }) => body.messages.length)).toEqual([1 + 4 * 2 + 1, 1 + 2 * 2 + 1]);
+    expect(pairs(asked[1]!.body.messages[2])).toEqual([["01 頁3", "Page 3"]]);
+    expect(result.get(1)).toBe(english("01 終わり"));
+  });
+});
+
+describe("a part of a page", () => {
+  test("goes with the lines that are translated already, which stay as they are", async () => {
+    const page = await loosePage([
+      block(1, "誰だ", { translated_text: "Who's there?", translation_edited: true }),
+      block(2, "俺だ", { translated_text: "It's her.", translation_edited: false }),
+      block(3, "まだ"),
+      block(4, "帰れ", { translated_text: "Go home." }),
+    ]);
+    const result = await translate(page, [2]);
+    const { messages } = asked[0]!.body;
+    expect(roles()).toEqual(["system", "user", "assistant", "user"]);
+    // Numbered as the page is read, so it can tell that the line it is asked for comes between them
+    expect(pairs(messages[2])).toEqual([["01 誰だ", "Who's there?"], ["04 帰れ", "Go home."]]);
+    expect(pairs(messages[3])).toEqual([["02", "俺だ"]]);
+    expect(result).toEqual(new Map([[1, "Who's there?"], [2, english("02 俺だ")], [3, null], [4, "Go home."]]));
+  });
+
+  test("leaves a line somebody wrote to them when the whole page is translated", async () => {
+    const page = await loosePage([block(1, "誰だ", { translated_text: "Who goes there?", translation_edited: true }), block(2, "俺だ")]);
+    const result = await translate(page);
+    expect(asked[0]!.keys).toEqual(["02 俺だ"]);
+    expect(result.get(1)).toBe("Who goes there?");
+  });
+});
+
+describe("an answer", () => {
+  const three = () => loosePage([block(1, "一つ"), block(2, "二つ"), block(3, "三つ")]);
+
+  test("is matched by its keys, so a line it skipped moves none of the others", async () => {
+    script = [(keys) => answer([[keys[2]!, "Three"], [keys[0]!, "One"]])];
+    const result = await translate(await three());
+    // What was missing is asked for by itself, after what there is
+    expect(asked).toHaveLength(2);
+    expect(asked[1]!.keys).toEqual(["02 二つ"]);
+    expect(pairs(asked[1]!.body.messages[2])).toEqual([["01 一つ", "One"], ["03 三つ", "Three"]]);
+    expect(asked[1]!.body.temperature).toBeGreaterThan(asked[0]!.body.temperature);
+    expect(result).toEqual(new Map([[1, "One"], [2, english("02 二つ")], [3, "Three"]]));
+  });
+
+  test("still in Japanese, or empty, is no answer", async () => {
+    script = [(keys) => answer([[keys[0]!, "One"], [keys[1]!, "ふたつ"], [keys[2]!, " "]])];
+    await translate(await three());
+    expect(asked[1]!.keys).toEqual(["02 二つ", "03 三つ"]);
+  });
+
+  test("in Chinese is written in Han characters too: only kana gives a line away as left in Japanese", async () => {
+    script = [(keys) => answer([[keys[0]!, "你好"], [keys[1]!, "ふたつ"]]), (keys) => answer([[keys[0]!, "两个"]])];
+    expect((await translateTexts({ texts: ["一つ", "二つ"], targetLang: "zh" })).translations).toEqual(["你好", "两个"]);
+    expect(asked[1]!.keys).toEqual(["02 二つ"]);
+  });
+
+  test("in Japanese is an answer, however the language is written", async () => {
+    for (const targetLang of ["ja", "JA", "ja-JP"]) {
+      script = [(keys) => answer([[keys[0]!, "こんにちは"]])];
+      expect((await translateTexts({ texts: ["一つ"], targetLang })).translations).toEqual(["こんにちは"]);
+    }
+    expect(asked).toHaveLength(3);
+  });
+
+  test("with lines missing twice is an error that names one, and the page keeps what it had", async () => {
+    const page = await loosePage([block(1, "一つ", { translated_text: "before", translation_edited: false }), block(2, "二つ")]);
+    script = [(keys) => answer([[keys[0]!, "One"]]), () => answer([])];
+    await expect(translate(page)).rejects.toThrow(/1 of 2 texts untranslated.*二つ/);
+    expect(asked).toHaveLength(2);
+    expect(await stored(page)).toEqual(new Map([[1, "before"], [2, null]]));
+  });
+
+  test("that breaks off is asked for again whole", async () => {
+    script = [() => Response.json({ choices: [{ message: { content: '{"01 一つ": "One", "02' }, finish_reason: "length" }] })];
+    const result = await translate(await three());
+    expect(asked[1]!.keys).toHaveLength(3);
+    expect(result.get(2)).toBe(english("02 二つ"));
+  });
+
+  test("in a fence, from a server that takes no schema, is still an answer", async () => {
+    script = [() => Response.json({ choices: [{ message: { content: '```json\n{"01 一つ": "One", "02 二つ": "Two", "03 三つ": "Three"}\n```' } }] })];
+    expect([...(await translate(await three())).values()]).toEqual(["One", "Two", "Three"]);
+    expect(asked).toHaveLength(1);
+  });
+});
+
+describe("a model having a bad moment", () => {
+  test("is asked again; one that refuses isn't", async () => {
+    script = [() => new Response("busy", { status: 503, headers: { "retry-after": "0" } })];
+    expect((await translate(await loosePage([block(1, "一")]))).get(1)).toBe(english("01 一"));
+    expect(asked).toHaveLength(2);
+    script = [() => new Response("no such model", { status: 404 })];
+    await expect(translate(await loosePage([block(1, "一")]))).rejects.toThrow(/404: no such model/);
+    expect(asked).toHaveLength(3);
+  });
+
+  test("that says nothing is given up on once, after the time it has", async () => {
+    Bun.env.LLM_TIMEOUT_MS = "60";
+    script = [() => new Promise<Response>(() => {})];
+    await expect(translate(await loosePage([block(1, "一")]))).rejects.toThrow(/LLM_TIMEOUT_MS/);
+    expect(asked).toHaveLength(1);
+  });
+
+  test("holds nobody else up: a bubble can be read while a page is being translated", async () => {
+    inferenceHandlers.ocr = async () => ({ text: "読めた" });
+    let finish = (_: Response): void => {};
+    script = [() => new Promise<Response>((resolve) => { finish = resolve; })];
+    const page = translateTexts({ texts: ["長い"] });
+    while (asked.length === 0) await Bun.sleep(1);
+    await expect(inferenceQueue.enqueue<{ imageBuffer: Buffer }, { text: string }>("ocr", { imageBuffer: Buffer.alloc(0) })).resolves.toEqual({ text: "読めた" });
+    // A second page does wait: there is one model
+    const next = translateTexts({ texts: ["次"] });
+    await Bun.sleep(20);
+    expect(asked).toHaveLength(1);
+    finish(answer([["01 長い", "Long"]]));
+    expect((await page).translations).toEqual(["Long"]);
+    expect((await next).engine).toBe("llm");
+  });
+});
+
+describe("choosing it", () => {
+  test("is the setting's to do: auto doesn't, and a request can't", () => {
+    runtimeSettings.preferredTranslationEngine = "auto";
+    expect(resolveTranslationEngine()).toBe("local");
+    expect(resolveTranslationEngine("llm")).toBe("local");
+    Bun.env.DEEPL_API_KEY = "key:fx";
+    expect(resolveTranslationEngine("llm")).toBe("deepl");
+    // The request says nothing then, so it is the setting's engine and not whatever auto would have made of it
+    runtimeSettings.preferredTranslationEngine = "local";
+    expect(resolveTranslationEngine("llm")).toBe("local");
+    runtimeSettings.preferredTranslationEngine = "llm";
+    expect(resolveTranslationEngine()).toBe("llm");
+    // Asked for by name, another engine still answers, if it is there
+    expect(resolveTranslationEngine("deepl")).toBe("deepl");
+    expect(resolveTranslationEngine("sugoi")).toBe("llm");
+  });
+
+  test("before it is installed means pages wait for it, and are not translated by something else", async () => {
+    delete Bun.env.LLM_URL;
+    Bun.env.DEEPL_API_KEY = "key:fx";
+    bootState.ocrReady = true;
+    expect(resolveTranslationEngine()).toBe("llm");
+    expect(enginesNotReady()).toMatch(/isn't installed.*Settings/);
+    await expect(translate(await loosePage([block(1, "一")]))).rejects.toThrow(/isn't installed/);
+  });
+
+  test("with a model elsewhere is ready at once, and translates a text by itself too", async () => {
+    bootState.ocrReady = true;
+    expect(enginesNotReady()).toBeNull();
+    expect((await translateTexts({ texts: ["一", "", "二"] })).translations).toEqual([english("01 一"), "", english("03 二")]);
+  });
+});
+
+describe("another engine chosen", () => {
+  test("while a page waits its turn means the page isn't sent to the model, and says why", async () => {
+    let finish = (_: Response): void => {};
+    script = [() => new Promise<Response>((resolve) => { finish = resolve; })];
+    const first = translateTexts({ texts: ["長い"] });
+    while (asked.length === 0) await Bun.sleep(1);
+    const waiting = translateTexts({ texts: ["次"] });
+    Bun.env.DEEPL_API_KEY = "key:fx";
+    runtimeSettings.preferredTranslationEngine = "deepl";
+    finish(answer([["01 長い", "Long"]]));
+    expect((await first).translations).toEqual(["Long"]);
+    await expect(waiting).rejects.toThrow(/changed in Settings while this waited/);
+    expect(asked).toHaveLength(1);
+  });
+
+  test("to be the model while a page waits in the shared queue fails it with the reason, not on another engine", async () => {
+    // What a page queued under DeepL meets when its turn comes after the model was chosen
+    await expect(inferenceHandlers.translate({ texts: ["一"] }, new AbortController().signal)).rejects.toThrow(/changed in Settings while this waited/);
+    expect(asked).toHaveLength(0);
+  });
+});
+
+describe("any engine", () => {
+  test("answering with more or fewer translations than texts is an error, so a route never takes the wrong one", async () => {
+    const was = inferenceHandlers.translate;
+    runtimeSettings.preferredTranslationEngine = "deepl";
+    Bun.env.DEEPL_API_KEY = "key:fx";
+    try {
+      for (const translations of [[], ["one", "two"]]) {
+        inferenceHandlers.translate = async () => ({ translations, engine: "deepl", processingTimeMs: 0 });
+        await expect(translateTexts({ texts: ["一"] })).rejects.toThrow(/deepl translator answered with \d translations for 1 texts/);
+      }
+    } finally {
+      inferenceHandlers.translate = was;
+    }
+  });
+});
+
+describe("Settings", () => {
+  test("says what there is of it, and offers to download only its own", async () => {
+    const { cookie } = await signedIn("admin");
+    const remote = await call<{ llm: { ready: boolean; url: string; download_bytes: number } }>("GET", "/api/settings", undefined, { cookie });
+    expect(remote.body.llm).toMatchObject({ ready: true, url: `http://127.0.0.1:${model.port}/v1`, download_bytes: 0 });
+    expect((await call("POST", "/api/settings/llm/download", undefined, { cookie })).status).toBe(409);
+  });
+
+  test("leaves downloading to an admin", async () => {
+    const { cookie } = await signedIn("contributor");
+    expect((await call("POST", "/api/settings/llm/download", undefined, { cookie })).status).toBe(403);
+  });
+});

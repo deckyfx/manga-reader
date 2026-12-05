@@ -65,6 +65,8 @@ const POLICY: { prefix: string; needs: UserRole | "public"; sessionOnly?: boolea
   // browser. Listed before the general rule below, which would be too weak. Reading the settings stays open to a
   // contributor — the extension asks what this server can do before it imports.
   { prefix: "/api/settings/engine", needs: "admin", sessionOnly: true },
+  // Gigabytes onto the server's disk
+  { prefix: "/api/settings/llm", needs: "admin", sessionOnly: true },
   { prefix: "/api/settings/inpaint-engine", needs: "admin", sessionOnly: true },
   { prefix: "/api/settings", needs: "contributor" },
   // What the machine is doing, for the Studio's own display: a person working on pages, in a browser. Not an API

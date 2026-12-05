@@ -37,7 +37,7 @@ import { childLogger } from "@/lib/logger";
 import { ErrBody, optionalEnum } from "@/lib/schemas";
 import { runExclusiveResult, withPageLock } from "@/queue/page-queue";
 import { fetchImage } from "@/services/image-fetch";
-import { enginesNotReady, pageEngines } from "@/services/page-engines";
+import { enginesNotReady, ocrNotReady, pageEngines } from "@/services/page-engines";
 import { historyFile, listHistory, restoreResult } from "@/services/page-history";
 import { awaitsStartOver, STARTS_OVER_SOON } from "@/services/page-batch";
 import { finalizePage, planFinalize } from "@/services/page-finalize";
@@ -528,7 +528,8 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       if ("code" in check) return status(check.code, { error: check.error });
       const stage: RunnableStage = body.stage;
       if (stage === "ocr" || stage === "translate") {
-        const notReady = enginesNotReady();
+        // Reading a block again needs only the reader: a translator not installed yet is no reason to refuse it
+        const notReady = stage === "ocr" ? ocrNotReady() : enginesNotReady();
         if (notReady) return status(503, { error: notReady });
       }
       // The sound-effect pass reads clean-text.png: running it on an outdated text pass would bake that image in

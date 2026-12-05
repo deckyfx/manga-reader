@@ -1,8 +1,27 @@
 import Elysia, { t } from "elysia";
 import { env } from "@/env";
 import { bootState } from "@/boot-state";
-import { ModelInfoSchema } from "@/lib/schemas";
+import { ErrBody, ModelInfoSchema } from "@/lib/schemas";
+import { llamaServer } from "@/services/llama-server";
+import { installLlm, llmStatus } from "@/services/llm-install";
 import { INPAINT_ENGINES, runtimeSettings, setRuntimeEngine, TRANSLATION_ENGINES } from "@/stores/settings-store";
+
+const LlmSchema = t.Object({
+  /** Whether pages can be translated with it. */
+  ready: t.Boolean(),
+  /** The address it is at when somebody else runs it (LLM_URL); empty for the server's own. */
+  url: t.String(),
+  model: t.String(),
+  /** Whether the server's own can run on this kind of machine at all. */
+  supported: t.Boolean(),
+  /** Bytes still to download before it can be used. */
+  download_bytes: t.Integer(),
+  installing: t.Boolean(),
+  /** 0–100 while it downloads, null otherwise. */
+  progress: t.Nullable(t.Integer()),
+  /** Why the last attempt to install it failed. */
+  error: t.Nullable(t.String()),
+});
 
 const SettingsSchema = t.Object({
   ocr: ModelInfoSchema,
@@ -13,6 +32,8 @@ const SettingsSchema = t.Object({
   preferred_translation_engine: t.String(),
   sugoi_configured: t.Boolean(),
   sugoi_url: t.String(),
+  /** The language model of the `llm` engine, which is only there once somebody asked for it. */
+  llm: LlmSchema,
   inpaint_engine: t.String(),
   deepl_configured: t.Boolean(),
   /**
@@ -22,6 +43,11 @@ const SettingsSchema = t.Object({
    */
   capabilities: t.Object({ workspaces: t.Boolean() }),
 });
+
+function llm() {
+  const { downloadBytes, ...status } = llmStatus();
+  return { ...status, download_bytes: downloadBytes };
+}
 
 function currentSettings() {
   return {
@@ -66,6 +92,7 @@ function currentSettings() {
     /** A self-hosted Sugoi server is configured (SUGOI_URL); its address, for the settings page to show. */
     sugoi_configured: !!env.SUGOI_URL,
     sugoi_url: env.SUGOI_URL,
+    llm: llm(),
     capabilities: { workspaces: true },
   };
 }
@@ -78,6 +105,8 @@ export const routeSettings = new Elysia({ prefix: "/api/settings" })
       if (!TRANSLATION_ENGINES.includes(body.engine as (typeof TRANSLATION_ENGINES)[number]))
         return error(400, { error: `engine must be one of: ${TRANSLATION_ENGINES.join(", ")}` });
       await setRuntimeEngine("translation", body.engine);
+      // Another engine was chosen: the language model gives its memory back now rather than in ten minutes
+      if (body.engine !== "llm") llamaServer.release();
       return { preferred_translation_engine: body.engine };
     },
     { body: t.Object({ engine: t.String() }) },
@@ -91,4 +120,17 @@ export const routeSettings = new Elysia({ prefix: "/api/settings" })
       return { inpaint_engine: body.engine };
     },
     { body: t.Object({ engine: t.String() }) },
+  )
+  // Starts the download and answers at once: it takes minutes, and GET /api/settings says how it goes
+  .post(
+    "/llm/download",
+    ({ status: error }) => {
+      const before = llmStatus();
+      if (before.url) return error(409, { error: "LLM_URL names a language model somewhere else, so there is none to download" });
+      if (!before.supported) return error(409, { error: `There is no llama.cpp build for ${process.platform} ${process.arch}; set LLM_URL instead` });
+      // What goes wrong is in the log, and in the settings this answers with from then on
+      if (!before.ready) installLlm().catch(() => {});
+      return llm();
+    },
+    { response: { 200: LlmSchema, 409: ErrBody } },
   );
