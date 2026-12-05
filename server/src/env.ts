@@ -96,6 +96,13 @@ class EnvConfig {
     return Bun.env.DATABASE_URL ?? `${this.DATA_DIR}/ocr.db`;
   }
 
+  // ── Lettering ────────────────────────────────────────────────────────────
+
+  /** Installed fonts: TrueType or OpenType files put here can be chosen for a lettering style, beside Anime Ace. */
+  get FONTS_DIR(): string {
+    return Bun.env.FONTS_DIR ?? `${this.DATA_DIR}/fonts`;
+  }
+
   // ── Model directories ────────────────────────────────────────────────────
 
   get OCR_MODELS_DIR(): string {

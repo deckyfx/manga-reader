@@ -1,0 +1,454 @@
+/**
+ * Named lettering styles: a workspace's dialogue, shout, thought and so on. A block lettered in one draws with its look
+ * and its own fields on top; changing the style outdates the render of every page using it (without burning it), and
+ * deleting it leaves its blocks looking as they did.
+ */
+import { describe, expect, test } from "bun:test";
+import { copyFile, mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import sharp from "sharp";
+import { env } from "@/env";
+import { withPageLock } from "@/queue/page-queue";
+import { PagePipeline } from "@/services/page-pipeline";
+import { FONT_FILES, getTypesetter } from "@/services/typeset-service";
+import { bakeStyle, overriddenFields, resolveStyle } from "@/shared/text-styles";
+import { pageMaxFontSize, rectArea, typesetBlock, typesetPage, type FontChoice, type InstalledFont, type TypesetEntry } from "@/shared/typeset";
+import { pageDir, PageStore } from "@/stores/page-store";
+import { SESSION_COOKIE } from "@/services/auth";
+import type { StudioPageDetail } from "../client/api";
+import { buildLettering } from "../client/studio/text/typesetter";
+import { app, call, png, signedIn } from "./harness";
+
+interface Style {
+  id: number;
+  workspace_id: number;
+  name: string;
+  style: Record<string, unknown>;
+  sort_order: number;
+  blocks: number;
+  pages: number;
+}
+
+interface Detail {
+  blocks: { id: number; style: Record<string, unknown> | null; style_id: number | null; needs_render: boolean }[];
+  styles: Style[];
+}
+
+/** Pages made here so far: each gets an image of its own (see below). */
+let pagesMade = 0;
+
+/**
+ * A workspace with one 200×300 near-white page holding one sound-effect block with lettering; its render marked fresh.
+ * Each page's image is a colour no other test file uses: closing a workspace here leaves its pages loose, and a loose
+ * page with the same image as another file's would be handed back to that file by the extension's image lookup.
+ */
+async function workspacePage(cookie: string): Promise<{ workspaceId: number; pageId: string }> {
+  const workspace = await call<{ id: number }>("POST", "/studio/api/workspaces", { name: `Styles ${crypto.randomUUID()}` }, { cookie });
+  const form = new FormData();
+  const colour = `#f0${(++pagesMade).toString(16).padStart(2, "0")}f7`;
+  form.append("files", new File([await png(colour, 200, 300)], "1.png", { type: "image/png" }));
+  form.append("start_index", "0");
+  const upload = await call<{ pages: { id: string }[] }>("POST", `/studio/api/workspaces/${workspace.body.id}/pages`, form, { cookie });
+  const pageId = upload.body.pages[0]!.id;
+  const made = await call("POST", `/studio/api/pages/${pageId}/blocks`, {
+    kind: "sfx", x: 20, y: 20, w: 160, h: 100, translated_text: "BOOM",
+  }, { cookie });
+  expect(made.status).toBe(200);
+  await PageStore.setStage(pageId, "render", "fresh");
+  await settle(pageId);
+  return { workspaceId: workspace.body.id, pageId };
+}
+
+/** Clears the blocks' render flags, as a render would. */
+async function settle(pageId: string): Promise<void> {
+  const job = await PageStore.readJob(pageId);
+  for (const b of job!.blocks) b.needs_render = false;
+  PageStore.writeJob(pageId, job!);
+}
+
+const renderStatus = async (pageId: string) => (await PageStore.listStages(pageId)).find((s) => s.stage === "render")?.status;
+const detail = async (pageId: string, cookie: string) => (await call<Detail>("GET", `/studio/api/pages/${pageId}`, undefined, { cookie })).body;
+const newStyle = async (workspaceId: number, cookie: string, name: string, style: Record<string, unknown> = {}) =>
+  call<Style>("POST", `/studio/api/workspaces/${workspaceId}/styles`, { name, style }, { cookie });
+
+describe("a workspace's styles", () => {
+  test("are made, listed in order, renamed, given a new look and deleted", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { workspaceId } = await workspacePage(cookie);
+    const shout = await newStyle(workspaceId, cookie, "Shout", { font: "bold", scale: 1.3 });
+    expect(shout.status).toBe(201);
+    expect(shout.body).toMatchObject({ name: "Shout", style: { font: "bold", scale: 1.3 }, blocks: 0, pages: 0 });
+    // A field nobody sent stays absent: no alignment turns up from the enum's first value
+    expect(Object.keys(shout.body.style).sort()).toEqual(["font", "scale"]);
+    const thought = await newStyle(workspaceId, cookie, " Thought ", { font: "italic" });
+    expect(thought.body.name).toBe("Thought");
+
+    const listed = await call<Style[]>("GET", `/studio/api/workspaces/${workspaceId}/styles`, undefined, { cookie });
+    expect(listed.body.map((s) => s.name)).toEqual(["Shout", "Thought"]);
+
+    const renamed = await call<{ style: Style }>("PATCH", `/studio/api/workspaces/${workspaceId}/styles/${thought.body.id}`, { name: "Thinking", sort_order: 0 }, { cookie });
+    expect(renamed.status).toBe(200);
+    expect(renamed.body.style).toMatchObject({ name: "Thinking", style: { font: "italic" } });
+    expect((await call<Style[]>("GET", `/studio/api/workspaces/${workspaceId}/styles`, undefined, { cookie })).body.map((s) => s.name)).toEqual(["Thinking", "Shout"]);
+
+    const deleted = await call("DELETE", `/studio/api/workspaces/${workspaceId}/styles/${shout.body.id}`, undefined, { cookie });
+    expect(deleted.body).toEqual({ deleted: shout.body.id, blocks_detached: 0 });
+    expect((await call<Style[]>("GET", `/studio/api/workspaces/${workspaceId}/styles`, undefined, { cookie })).body.map((s) => s.name)).toEqual(["Thinking"]);
+  });
+
+  test("names are unique within a workspace, not across them", async () => {
+    const { cookie } = await signedIn("contributor");
+    const a = await workspacePage(cookie);
+    const b = await workspacePage(cookie);
+    const first = await newStyle(a.workspaceId, cookie, "Dialogue");
+    expect((await newStyle(a.workspaceId, cookie, "Dialogue")).status).toBe(409);
+    expect((await newStyle(b.workspaceId, cookie, "Dialogue")).status).toBe(201);
+    const other = await newStyle(a.workspaceId, cookie, "Other");
+    expect((await call("PATCH", `/studio/api/workspaces/${a.workspaceId}/styles/${other.body.id}`, { name: "Dialogue" }, { cookie })).status).toBe(409);
+    // Another workspace's style is not found through this one
+    expect((await call("PATCH", `/studio/api/workspaces/${b.workspaceId}/styles/${first.body.id}`, { name: "Mine" }, { cookie })).status).toBe(404);
+    expect((await call("DELETE", `/studio/api/workspaces/${b.workspaceId}/styles/${first.body.id}`, undefined, { cookie })).status).toBe(404);
+    expect((await call("GET", "/studio/api/workspaces/999999/styles", undefined, { cookie })).status).toBe(404);
+  });
+
+  test("the usual six are added once, beside styles of other names", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { workspaceId } = await workspacePage(cookie);
+    await newStyle(workspaceId, cookie, "shout", { font: "italic" });
+    const first = await call<{ added: number; styles: Style[] }>("POST", `/studio/api/workspaces/${workspaceId}/styles/presets`, undefined, { cookie });
+    expect(first.body.added).toBe(5);
+    expect(first.body.styles.map((s) => s.name)).toEqual(["shout", "Dialogue", "Whisper", "Thought", "Narration", "SFX"]);
+    // The one already there is left as it was
+    expect(first.body.styles[0]!.style).toEqual({ font: "italic" });
+    const again = await call<{ added: number }>("POST", `/studio/api/workspaces/${workspaceId}/styles/presets`, undefined, { cookie });
+    expect(again.body.added).toBe(0);
+  });
+
+  test("need a contributor: nobody gets a 401, a reader a 403", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { workspaceId } = await workspacePage(cookie);
+    const style = await newStyle(workspaceId, cookie, "Dialogue");
+    const reader = await signedIn("reader");
+    const routes: [string, string, unknown?][] = [
+      ["GET", `/studio/api/workspaces/${workspaceId}/styles`],
+      ["POST", `/studio/api/workspaces/${workspaceId}/styles`, { name: "Mine" }],
+      ["POST", `/studio/api/workspaces/${workspaceId}/styles/presets`],
+      ["PATCH", `/studio/api/workspaces/${workspaceId}/styles/${style.body.id}`, { name: "Mine" }],
+      ["DELETE", `/studio/api/workspaces/${workspaceId}/styles/${style.body.id}`],
+      ["GET", "/studio/api/fonts"],
+    ];
+    for (const [method, path, body] of routes) {
+      expect([method, path, (await call(method, path, body)).status]).toEqual([method, path, 401]);
+      expect([method, path, (await call(method, path, body, { cookie: reader.cookie })).status]).toEqual([method, path, 403]);
+    }
+    expect((await call<Style[]>("GET", `/studio/api/workspaces/${workspaceId}/styles`, undefined, { cookie })).body.map((s) => s.name)).toEqual(["Dialogue"]);
+  });
+
+  test("a bad body is a 422", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { workspaceId, pageId } = await workspacePage(cookie);
+    const style = await newStyle(workspaceId, cookie, "Dialogue");
+    const base = `/studio/api/workspaces/${workspaceId}/styles`;
+    const refused: [string, string, unknown][] = [
+      ["POST", base, {}],
+      ["POST", base, { name: "" }],
+      ["POST", base, { name: "   " }],
+      ["POST", base, { name: "x".repeat(61) }],
+      ["POST", base, { name: "Bad font", style: { font: "comic-sans" } }],
+      ["POST", base, { name: "Bad path", style: { font: "../secret.ttf" } }],
+      ["POST", base, { name: "Bad align", style: { align: "justify" } }],
+      ["POST", base, { name: "Bad colour", style: { fill: "red" } }],
+      ["POST", base, { name: "Bad scale", style: { scale: 9 } }],
+      ["PATCH", `${base}/${style.body.id}`, {}],
+      ["PATCH", `${base}/${style.body.id}`, { name: " " }],
+      ["PATCH", `${base}/${style.body.id}`, { style: { uppercase: "yes" } }],
+      ["PATCH", `/studio/api/pages/${pageId}/blocks/1`, { style_id: 0 }],
+      ["PATCH", `/studio/api/pages/${pageId}/blocks/1`, { style_id: "Dialogue" }],
+      ["PATCH", `/studio/api/pages/${pageId}/blocks/1`, { style_id: 999999 }],
+      ["PATCH", `/studio/api/pages/${pageId}/blocks/1`, { style: { font: "nope" } }],
+    ];
+    for (const [method, path, body] of refused) {
+      expect([method, path, body, (await call(method, path, body, { cookie })).status]).toEqual([method, path, body, 422]);
+    }
+    // A style can't be stored with placement: a box belongs to a block
+    const placed = await call<Style>("POST", base, { name: "Placed", style: { font: "italic", box: { x: 0, y: 0, w: 10, h: 10 } } }, { cookie });
+    expect(placed.status === 201 ? Object.keys(placed.body.style) : placed.status).not.toContain("box");
+  });
+});
+
+describe("a block in a style", () => {
+  test("is lettered in it, with its own fields over it, and the burn draws exactly that", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { workspaceId, pageId } = await workspacePage(cookie);
+    const red = await newStyle(workspaceId, cookie, "Red", { fill: "#ff0000", stroke_width: 0, font_size: 40 });
+    const applied = await call<Detail>("PATCH", `/studio/api/pages/${pageId}/blocks/1`, { style_id: red.body.id }, { cookie });
+    expect(applied.status).toBe(200);
+    expect(applied.body.blocks[0]).toMatchObject({ style_id: red.body.id, style: null, needs_render: true });
+    expect(applied.body.styles.find((s) => s.id === red.body.id)).toMatchObject({ blocks: 1, pages: 1 });
+    expect(await renderStatus(pageId)).toBe("stale");
+
+    // The burn, on a white cleaned page
+    await sharp({ create: { width: 200, height: 300, channels: 3, background: "#ffffff" } }).png().toFile(join(pageDir(pageId), "clean-text.png"));
+    const burn = async () => {
+      const job = await PageStore.readJob(pageId);
+      await new PagePipeline(pageDir(pageId), () => {}, PageStore.repository(pageId)).render(job!);
+      return inkColours(join(pageDir(pageId), "result.png"));
+    };
+    expect(await burn()).toEqual({ red: true, blue: false });
+
+    // Changing the style changes the block: the render goes stale, and the next burn is in the new look
+    await settle(pageId);
+    await PageStore.setStage(pageId, "render", "fresh");
+    const changed = await call<{ pages_marked: number }>("PATCH", `/studio/api/workspaces/${workspaceId}/styles/${red.body.id}`, {
+      style: { fill: "#0000ff", stroke_width: 0, font_size: 40 },
+    }, { cookie });
+    expect(changed.body.pages_marked).toBe(1);
+    expect(await renderStatus(pageId)).toBe("stale");
+    expect((await detail(pageId, cookie)).blocks[0]!.needs_render).toBe(true);
+    expect(await burn()).toEqual({ red: false, blue: true });
+
+    // The block's own colour wins over the style's
+    await call("PATCH", `/studio/api/pages/${pageId}/blocks/1`, { style: { fill: "#ff0000" } }, { cookie });
+    expect(await burn()).toEqual({ red: true, blue: false });
+  });
+
+  test("a page being burned while its style changes is stale once the burn is done", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { workspaceId, pageId } = await workspacePage(cookie);
+    const style = await newStyle(workspaceId, cookie, "Calm", { font: "regular" });
+    await call("PATCH", `/studio/api/pages/${pageId}/blocks/1`, { style_id: style.body.id }, { cookie });
+    // A run holds the page: it read the old look, and will mark its render fresh when it is done
+    let finish = (): void => {};
+    const run = withPageLock(pageId, () => new Promise<void>((resolve) => {
+      finish = resolve;
+    }));
+    await call("PATCH", `/studio/api/workspaces/${workspaceId}/styles/${style.body.id}`, { style: { font: "italic" } }, { cookie });
+    await settle(pageId);
+    await PageStore.setStage(pageId, "render", "fresh");
+    finish();
+    await run;
+    await withPageLock(pageId, async () => {});
+    expect(await renderStatus(pageId)).toBe("stale");
+    expect((await detail(pageId, cookie)).blocks[0]!.needs_render).toBe(true);
+  });
+
+  test("a style's new name, or the same look again, outdates nothing", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { workspaceId, pageId } = await workspacePage(cookie);
+    const style = await newStyle(workspaceId, cookie, "Calm", { font: "regular", fill: "#333333" });
+    await call("PATCH", `/studio/api/pages/${pageId}/blocks/1`, { style_id: style.body.id }, { cookie });
+    await settle(pageId);
+    await PageStore.setStage(pageId, "render", "fresh");
+    const renamed = await call<{ pages_marked: number }>("PATCH", `/studio/api/workspaces/${workspaceId}/styles/${style.body.id}`, {
+      name: "Quiet", style: { fill: "#333333", font: "regular" },
+    }, { cookie });
+    expect(renamed.body.pages_marked).toBe(0);
+    expect(await renderStatus(pageId)).toBe("fresh");
+    expect((await detail(pageId, cookie)).blocks[0]!.needs_render).toBe(false);
+  });
+
+  test("a style that letters the block the same as before outdates nothing; one that doesn't, does", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { workspaceId, pageId } = await workspacePage(cookie);
+    const plain = await newStyle(workspaceId, cookie, "Dialogue", {});
+    await call("PATCH", `/studio/api/pages/${pageId}/blocks/1`, { style_id: plain.body.id }, { cookie });
+    expect(await renderStatus(pageId)).toBe("fresh");
+    const italic = await newStyle(workspaceId, cookie, "Thought", { font: "italic" });
+    await call("PATCH", `/studio/api/pages/${pageId}/blocks/1`, { style_id: italic.body.id }, { cookie });
+    expect(await renderStatus(pageId)).toBe("stale");
+  });
+
+  test("can only be in its own workspace's styles", async () => {
+    const { cookie } = await signedIn("contributor");
+    const here = await workspacePage(cookie);
+    const there = await workspacePage(cookie);
+    const theirs = await newStyle(there.workspaceId, cookie, "Theirs");
+    const refused = await call<{ error: string }>("PATCH", `/studio/api/pages/${here.pageId}/blocks/1`, { style_id: theirs.body.id }, { cookie });
+    expect(refused.status).toBe(422);
+    expect(refused.body.error).toContain("another workspace");
+    const drawn = await call("POST", `/studio/api/pages/${here.pageId}/blocks`, { kind: "sfx", x: 0, y: 0, w: 10, h: 10, style_id: theirs.body.id }, { cookie });
+    expect(drawn.status).toBe(422);
+  });
+
+  test("a region restored by undo comes back in its style", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { workspaceId, pageId } = await workspacePage(cookie);
+    const style = await newStyle(workspaceId, cookie, "Thought", { font: "italic" });
+    const made = await call<Detail>("POST", `/studio/api/pages/${pageId}/blocks`, {
+      kind: "sfx", x: 30, y: 150, w: 100, h: 60, translated_text: "HM", style_id: style.body.id, style: { fill: "#00ff00" },
+    }, { cookie });
+    expect(made.body.blocks.at(-1)).toMatchObject({ style_id: style.body.id, style: { fill: "#00ff00" } });
+  });
+
+  test("shows which of its fields override the style, and those can be cleared", () => {
+    const named = { font: "italic" as const, fill: "#ff0000", scale: 1.3 };
+    const own = { fill: "#0000ff", offset: { x: 4, y: 0 } };
+    expect(resolveStyle(named, own)).toEqual({ font: "italic", fill: "#0000ff", scale: 1.3, offset: { x: 4, y: 0 } });
+    expect(overriddenFields(own)).toEqual(["fill"]);
+    // Without a named style a block letters exactly as it always did
+    expect(resolveStyle(null, own)).toEqual(own);
+    expect(resolveStyle(undefined, null)).toEqual({});
+  });
+});
+
+describe("the Studio's preview", () => {
+  test("letters a block in its named style with its own fields over it, as the burn does", async () => {
+    const typesetter = await getTypesetter();
+    const detail = (styleId: number | null, styles: { id: number; style: Record<string, unknown> }[]) => ({
+      page: { width: 400, height: 600 },
+      blocks: [{
+        id: 1, kind: "sfx", include: true, x: 20, y: 20, w: 200, h: 100, source_text: null, translated_text: "BOOM",
+        style: { stroke: "#00ff00" }, style_id: styleId, area: null,
+      }],
+      styles,
+    }) as unknown as StudioPageDetail;
+    const look = { fill: "#ff0000", stroke: "#0000ff", font: "italic" as const };
+    const plan = buildLettering(detail(5, [{ id: 5, style: look }]), typesetter);
+    const styled = plan.items[0]!.paths!;
+    expect([styled.fill, styled.stroke]).toEqual(["#ff0000", "#00ff00"]);
+    // The same glyphs the burn's resolution gives
+    const page = typesetPage(typesetter, [{
+      id: 1, text: "BOOM", area: rectArea({ x: 20, y: 20, w: 200, h: 100 }, false), style: resolveStyle(look, { stroke: "#00ff00" }),
+    }], { width: 400, height: 600 });
+    expect(styled.d).toBe(page.blocks[0]!.paths!.d);
+    // Without the style, its own fields alone
+    const plain = buildLettering(detail(null, []), typesetter).items[0]!.paths!;
+    expect([plain.fill, plain.stroke]).toEqual(["#000000", "#00ff00"]);
+  });
+});
+
+describe("deleting a style in use", () => {
+  test("leaves its blocks looking as they did: its look becomes theirs, under their own fields", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { workspaceId, pageId } = await workspacePage(cookie);
+    const style = await newStyle(workspaceId, cookie, "Shout", { font: "bold", scale: 1.3, fill: "#ff0000" });
+    await call("PATCH", `/studio/api/pages/${pageId}/blocks/1`, { style_id: style.body.id, style: { fill: "#0000ff", rotation: 10 } }, { cookie });
+    await settle(pageId);
+    await PageStore.setStage(pageId, "render", "fresh");
+
+    const deleted = await call("DELETE", `/studio/api/workspaces/${workspaceId}/styles/${style.body.id}`, undefined, { cookie });
+    expect(deleted.body).toEqual({ deleted: style.body.id, blocks_detached: 1 });
+    const after = await detail(pageId, cookie);
+    expect(after.blocks[0]).toMatchObject({ style_id: null, style: { font: "bold", scale: 1.3, fill: "#0000ff", rotation: 10 } });
+    expect(after.styles).toEqual([]);
+    // The same lettering, so nothing to burn again
+    expect(await renderStatus(pageId)).toBe("fresh");
+  });
+
+  test("while a run holds the page, the run's write keeps the look too", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { workspaceId, pageId } = await workspacePage(cookie);
+    const style = await newStyle(workspaceId, cookie, "Thought", { font: "italic" });
+    await call("PATCH", `/studio/api/pages/${pageId}/blocks/1`, { style_id: style.body.id }, { cookie });
+    // A run read the page before the style went, and writes it back after
+    const job = await PageStore.readJob(pageId);
+    await call("DELETE", `/studio/api/workspaces/${workspaceId}/styles/${style.body.id}`, undefined, { cookie });
+    PageStore.writeJob(pageId, job!);
+    expect((await detail(pageId, cookie)).blocks[0]).toMatchObject({ style_id: null, style: { font: "italic" } });
+  });
+
+  test("closing the workspace keeps the look of the pages it leaves behind", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { workspaceId, pageId } = await workspacePage(cookie);
+    const style = await newStyle(workspaceId, cookie, "Thought", { font: "italic" });
+    await call("PATCH", `/studio/api/pages/${pageId}/blocks/1`, { style_id: style.body.id }, { cookie });
+    const closed = await call("DELETE", `/studio/api/workspaces/${workspaceId}?keep_pages=true`, undefined, { cookie });
+    expect(closed.status).toBe(200);
+    expect((await detail(pageId, cookie)).blocks[0]).toMatchObject({ style_id: null, style: { font: "italic" } });
+  });
+
+  test("bakes nothing it doesn't need to", () => {
+    expect(bakeStyle({}, null)).toBeNull();
+    expect(bakeStyle({ font: "italic" }, null)).toEqual({ font: "italic" });
+  });
+});
+
+describe("size against the page", () => {
+  test("a style's scale letters a block larger or smaller than the page's shared size, which it leaves alone", async () => {
+    const typesetter = await getTypesetter();
+    const page = { width: 2000, height: 3000 };
+    const entry = (id: number, scale?: number): TypesetEntry => ({
+      id, text: "Is that so", area: rectArea({ x: 0, y: 0, w: 600, h: 400 }, false), style: scale === undefined ? {} : { scale },
+    });
+    const plain = typesetPage(typesetter, [entry(1), entry(2), entry(3)], page);
+    const styled = typesetPage(typesetter, [entry(1), entry(2, 1.3), entry(3, 0.8)], page);
+    expect(styled.pageFontSize).toBe(plain.pageFontSize);
+    const size = (id: number) => styled.blocks.find((b) => b.id === id)!.layout.fontSize;
+    expect(size(1)).toBe(plain.pageFontSize);
+    expect(size(2)).toBe(Math.round(plain.pageFontSize * 1.3));
+    expect(size(3)).toBe(Math.round(plain.pageFontSize * 0.8));
+    expect(plain.pageFontSize).toBeLessThanOrEqual(pageMaxFontSize(page.height));
+    // A fixed size is still somebody's decision
+    const fixed = typesetPage(typesetter, [entry(1), { ...entry(2), style: { scale: 1.3, font_size: 30 } }], page);
+    expect(fixed.blocks.find((b) => b.id === 2)!.layout.fontSize).toBe(30);
+  });
+});
+
+describe("installed fonts", () => {
+  test("are listed, served and lettered in; a name outside the folder is refused", async () => {
+    const { cookie } = await signedIn("contributor");
+    await mkdir(env.FONTS_DIR, { recursive: true });
+    // Anime Ace's italic under another name stands in for a font somebody installed
+    await copyFile(FONT_FILES.italic, join(env.FONTS_DIR, "Test Face.ttf"));
+    await Bun.write(join(env.FONTS_DIR, "notes.txt"), "not a font");
+
+    const listed = await call<{ installed: { file: string; bytes: number }[] }>("GET", "/studio/api/fonts", undefined, { cookie });
+    expect(listed.body.installed.map((f) => f.file)).toContain("Test Face.ttf");
+    expect(listed.body.installed.map((f) => f.file)).not.toContain("notes.txt");
+
+    const raw = (path: string) => app.handle(new Request(`http://localhost${path}`, { headers: { cookie: `${SESSION_COOKIE}=${cookie}` } }));
+    const served = await raw("/studio/api/fonts/installed/Test%20Face.ttf");
+    expect(served.status).toBe(200);
+    expect(served.headers.get("content-type")).toBe("font/ttf");
+    expect((await raw("/studio/api/fonts/installed/Missing.ttf")).status).toBe(404);
+    for (const name of ["..%2Fsecret.key", "..%2F..%2Fx.ttf", ".hidden.ttf", "notes.txt"]) {
+      expect([name, (await raw(`/studio/api/fonts/installed/${name}`)).status === 200]).toEqual([name, false]);
+    }
+
+    const { workspaceId } = await workspacePage(cookie);
+    expect((await newStyle(workspaceId, cookie, "Installed", { font: "Test Face.ttf" })).status).toBe(201);
+
+    // Lettered in the installed font once it is added; until then (or if it can't be read) in the default
+    const area = rectArea({ x: 0, y: 0, w: 400, h: 200 }, false);
+    const draw = async (font: FontChoice | undefined, installed: InstalledFont[] = []) => {
+      const typesetter = await getTypesetter(installed);
+      const entry: TypesetEntry = { id: 1, text: "WHAT", area, style: font ? { font } : {} };
+      return typesetBlock(typesetter, entry, { width: 1000, height: 1000 }, 40)!.paths!.d;
+    };
+    expect(await draw("Gone.ttf", ["Gone.ttf"])).toBe(await draw(undefined));
+    expect(await draw("Test Face.ttf", ["Test Face.ttf"])).toBe(await draw("italic"));
+    expect(await draw("Test Face.ttf")).not.toBe(await draw(undefined));
+  });
+});
+
+describe("the doctor", () => {
+  test("says which installed fonts load, and which letter as Anime Ace because they can't be read", async () => {
+    const { fonts } = await import("@/commands/doctor");
+    const previous = Bun.env.FONTS_DIR;
+    const dir = join(env.DATA_DIR, `fonts-${crypto.randomUUID()}`);
+    try {
+      Bun.env.FONTS_DIR = dir;
+      expect((await fonts()).at(-1)).toMatchObject({ state: "ok", detail: expect.stringContaining("none installed") });
+      await mkdir(dir, { recursive: true });
+      await copyFile(FONT_FILES.regular, join(dir, "Good.ttf"));
+      expect((await fonts()).at(-1)).toMatchObject({ state: "ok", detail: expect.stringContaining("1 installed") });
+      await Bun.write(join(dir, "Broken.otf"), "not a font at all");
+      expect((await fonts()).at(-1)).toMatchObject({ state: "warn", detail: expect.stringContaining("Broken.otf") });
+    } finally {
+      if (previous === undefined) delete Bun.env.FONTS_DIR;
+      else Bun.env.FONTS_DIR = previous;
+    }
+  });
+});
+
+/** Whether the image holds clearly red and clearly blue pixels. */
+async function inkColours(path: string): Promise<{ red: boolean; blue: boolean }> {
+  const { data } = await sharp(path).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  let red = false, blue = false;
+  for (let p = 0; p < data.length; p += 3) {
+    const [r, g, b] = [data[p]!, data[p + 1]!, data[p + 2]!];
+    if (r > 200 && g < 60 && b < 60) red = true;
+    if (b > 200 && r < 60 && g < 60) blue = true;
+  }
+  return { red, blue };
+}

@@ -218,8 +218,9 @@ export function PageCanvas({
         source_edited: block.source_edited,
         translation_edited: block.translation_edited,
         // Its lettering style (font, colours, rotation, offset, text box) comes back too, including a canvas change
-        // that hasn't reached `blocks` yet
+        // that hasn't reached `blocks` yet, and the named style under it
         style: currentStyle(id),
+        style_id: block.style_id,
       },
     };
     // The deletion belongs to this page: queued work must not delete or recreate a block on a page opened meanwhile

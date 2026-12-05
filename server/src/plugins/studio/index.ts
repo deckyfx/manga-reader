@@ -9,8 +9,10 @@
  * POST  /studio/api/pages/:id/blocks             add a region drawn in the Studio (rect / ellipse / polygon)
  * PUT   /studio/api/pages/:id/blocks/:idx        move / resize / reshape a region
  * DELETE /studio/api/pages/:id/blocks/:idx       remove a region
- * PATCH /studio/api/pages/:id/blocks/:idx        edit source text / translation / include-in-cleaning / lettering style (marks later stages stale)
+ * PATCH /studio/api/pages/:id/blocks/:idx        edit source text / translation / include-in-cleaning / lettering style / named style (marks later stages stale)
+ * GET   /studio/api/fonts                        the installed fonts a style can use besides Anime Ace
  * GET   /studio/api/fonts/:name                  a lettering font (regular / bold / italic / symbols), for the Studio's live preview
+ * GET   /studio/api/fonts/installed/:file        an installed font, for the Studio's live preview
  * GET   /studio/api/fonts/symbols/OFL.txt        the licence the symbol font comes under
  * POST  /studio/api/pages/:id/place              find and store each block's text area (no burn), for the live preview
  * PUT   /studio/api/pages/:id/mask/:layer        save a painted mask layer (add / erase) as a PNG
@@ -24,7 +26,7 @@
  * GET   /studio/api/pages/:id/history/:revision  a snapshot image
  * POST  /studio/api/pages/:id/rollback           publish an earlier snapshot again
  *
- * Workspaces live in ./workspaces.ts.
+ * Workspaces live in ./workspaces.ts, and their lettering styles in ./styles.ts.
  *
  * Mutations of one page (edit, run, publish, rollback) run under a per-page lock so their steps never interleave.
  */
@@ -48,9 +50,13 @@ import { publishPage } from "@/services/page-publish";
 import { decodeBase64Image, runStoredPage, submitPageJob } from "@/services/page-jobs";
 import { MASK_LAYER_FILES, PagePipeline, sfxChosen, type BlockShape, type PageBlock } from "@/services/page-pipeline";
 import { runPageStage, sfxLevelFor, type RunnableStage } from "@/services/page-stages";
-import { FONT_FILES } from "@/services/typeset-service";
+import { FONT_FILES, installedFontFile, listInstalledFonts } from "@/services/typeset-service";
 import { applyTuning, staleStagesFor, tuningError, type TuningKey } from "@/shared/page-tuning";
-import { FONT_NAMES, FONT_VARIANTS, TEXT_ALIGNS, type TextStyle } from "@/shared/typeset";
+import { resolveStyle } from "@/shared/text-styles";
+import { FONT_NAMES, INSTALLED_FONT_PATTERN, type TextStyle } from "@/shared/typeset";
+import { NamedStyleSchema, StyleSchema, toNamedStyle } from "@/plugins/studio/style-schemas";
+import { stylesPlugin } from "@/plugins/studio/styles";
+import { TextStyleStore, type NamedStyle } from "@/stores/text-style-store";
 import { SYMBOL_FONT_LICENCE } from "@/lib/licences";
 import { imageSize, maskFromImage, maskToPng } from "@/lib/mask";
 import { pageDir, PageStore, type StageName } from "@/stores/page-store";
@@ -89,31 +95,6 @@ const IdParam = t.String({ pattern: "^[A-Za-z0-9-]+$" });
 const IdParams = t.Object({ id: IdParam });
 
 const BoxSchema = t.Object({ x: t.Number(), y: t.Number(), w: t.Number(), h: t.Number() });
-
-const HexColor = t.String({ pattern: "^#[0-9a-fA-F]{6}$" });
-
-/** Lettering overrides; see TextStyle in @/shared/typeset. */
-const StyleSchema = t.Object({
-  font: optionalEnum(FONT_VARIANTS),
-  font_size: t.Optional(t.Integer({ minimum: 6, maximum: 400 })),
-  fill: t.Optional(HexColor),
-  stroke: t.Optional(HexColor),
-  stroke_width: t.Optional(t.Number({ minimum: 0, maximum: 60 })),
-  align: optionalEnum(TEXT_ALIGNS),
-  line_height: t.Optional(t.Number({ minimum: 0.6, maximum: 3 })),
-  uppercase: t.Optional(t.Boolean()),
-  rotation: t.Optional(t.Number({ minimum: -180, maximum: 180 })),
-  box: t.Optional(t.Object({
-    x: t.Integer({ minimum: 0 }),
-    y: t.Integer({ minimum: 0 }),
-    w: t.Integer({ minimum: 4 }),
-    h: t.Integer({ minimum: 4 }),
-  })),
-  offset: t.Optional(t.Object({
-    x: t.Integer({ minimum: -20000, maximum: 20000 }),
-    y: t.Integer({ minimum: -20000, maximum: 20000 }),
-  })),
-}, { additionalProperties: false });
 
 const StoredAreaSchema = t.Object({ bound: BoxSchema, dark: t.Boolean(), mask: t.Array(t.Integer()) });
 
@@ -183,8 +164,10 @@ const BlockSchema = t.Object({
   render: t.Nullable(t.Object({ font_size: t.Number(), lines: t.Array(t.String()), area: BoxSchema, fits: t.Boolean() })),
   /** Region outline; null for plain rectangles. */
   shape: t.Nullable(ShapeSchema),
-  /** Lettering overrides; null means automatic. */
+  /** Lettering overrides (over its named style, if it has one); null means automatic, or just the named style. */
   style: t.Nullable(StyleSchema),
+  /** The named style it is lettered in (one of the detail's `styles`); null for none. */
+  style_id: t.Nullable(t.Integer()),
   /** Where the last render placed the text (run-length mask), for the live preview; null before a render. */
   area: t.Nullable(StoredAreaSchema),
   /**
@@ -208,7 +191,17 @@ const TuningSchema = t.Object({
   detect_confidence: t.Optional(t.Number()),
 });
 
-const PageDetail = t.Object({ page: PageSummary, stages: t.Array(StageSchema), blocks: t.Array(BlockSchema), tuning: TuningSchema });
+const PageDetail = t.Object({
+  page: PageSummary,
+  stages: t.Array(StageSchema),
+  blocks: t.Array(BlockSchema),
+  tuning: TuningSchema,
+  /**
+   * The named styles this page can use — its workspace's — and any its blocks use from elsewhere (a page copied from
+   * another workspace keeps that one's). Empty for a loose page with none.
+   */
+  styles: t.Array(NamedStyleSchema),
+});
 
 const PublishResult = t.Object({ revision: t.Integer(), notified: t.Integer() });
 
@@ -230,12 +223,13 @@ function toStage(row: PageStageRow) {
   return { stage: row.stage, status: row.status, file: row.file, error: row.errorMessage, updated_at: row.updatedAt };
 }
 
-function toBlock(block: PageBlock, page: { width: number; height: number }) {
+function toBlock({ named_style: _look, ...block }: PageBlock, page: { width: number; height: number }) {
   return {
     ...block,
     render: block.render ?? null,
     shape: block.shape ?? null,
     style: block.style ?? null,
+    style_id: block.style_id ?? null,
     area: block.area ?? null,
     clean: block.clean ?? null,
     include_edited: block.kind === "sfx" ? sfxChosen(block, page) : block.include_edited ?? false,
@@ -256,7 +250,31 @@ async function pageDetail(id: string) {
     stages: stages.map(toStage),
     blocks: job ? job.blocks.map((block) => toBlock(block, job)) : [],
     tuning: PageStore.tuningOf(page),
+    styles: await stylesFor(page.workspaceId, job?.blocks ?? []),
   };
+}
+
+/** The workspace's styles, then any of the blocks' from elsewhere, each with how much it letters. */
+async function stylesFor(workspaceId: number | null, blocks: readonly PageBlock[]) {
+  const own = workspaceId === null ? [] : await TextStyleStore.list(workspaceId);
+  const known = new Set(own.map((style) => style.id));
+  const elsewhere = await TextStyleStore.byIds([...new Set(blocks.flatMap((b) => (b.style_id === undefined || known.has(b.style_id) ? [] : [b.style_id])))]);
+  const styles: NamedStyle[] = [...own, ...elsewhere];
+  const usage = await TextStyleStore.usage(styles.map((style) => style.id));
+  return styles.map((style) => toNamedStyle(style, usage.get(style.id)));
+}
+
+/**
+ * The named style a block on this page may be given — the page's workspace's, or the one the block already has (kept by
+ * a page copied from elsewhere) — or why it may not.
+ */
+async function styleForBlock(page: Page, styleId: number, current?: number): Promise<{ error: string } | { style: NamedStyle }> {
+  const style = await TextStyleStore.findById(styleId);
+  if (!style) return { error: "there is no such style" };
+  if (style.id !== current && style.workspaceId !== page.workspaceId) {
+    return { error: page.workspaceId === null ? "this page isn't in a workspace, so it has no styles" : "that style belongs to another workspace" };
+  }
+  return { style };
 }
 
 /**
@@ -279,6 +297,7 @@ async function editablePage(id: string, { redo = false } = {}): Promise<{ page: 
 
 export const studioPlugin = new Elysia({ prefix: "/studio/api" })
   .use(workspacesPlugin)
+  .use(stylesPlugin)
 
   .get(
     "/pages",
@@ -366,6 +385,31 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
   )
 
   .get(
+    "/fonts",
+    async () => ({ installed: await listInstalledFonts() }),
+    {
+      response: {
+        200: t.Object({
+          /** Fonts in the server's fonts folder, by file name: what a style's `font` names. */
+          installed: t.Array(t.Object({ file: t.String(), bytes: t.Integer() })),
+        }),
+      },
+    },
+  )
+
+  .get(
+    "/fonts/installed/:file",
+    async ({ params, status }) => {
+      const file = await installedFontFile(params.file);
+      if (!file) return status(404, { error: "no such font" });
+      return new Response(file, {
+        headers: { "content-type": params.file.toLowerCase().endsWith(".otf") ? "font/otf" : "font/ttf", "cache-control": "no-cache" },
+      });
+    },
+    { params: t.Object({ file: t.String({ pattern: INSTALLED_FONT_PATTERN }) }), response: { 404: ErrBody } },
+  )
+
+  .get(
     "/fonts/:name",
     ({ params }) => new Response(Bun.file(FONT_FILES[params.name]), {
       headers: {
@@ -398,7 +442,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
     ({ params, body, status }) => withPageLock(params.id, async () => {
       const check = await editablePage(params.id);
       if ("code" in check) return status(check.code, { error: check.error });
-      if (body.source_text === undefined && body.translated_text === undefined && body.include === undefined && body.style === undefined) {
+      if (body.source_text === undefined && body.translated_text === undefined && body.include === undefined && body.style === undefined && body.style_id === undefined) {
         return status(422, { error: "nothing to update" });
       }
       const box = body.style?.box;
@@ -407,6 +451,12 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       }
       const block = (await PageStore.readJob(params.id))?.blocks.find((b) => b.id === params.idx);
       if (!block) return status(404, { error: "block not found" });
+      let named = block.named_style;
+      if (body.style_id !== undefined && body.style_id !== null) {
+        const found = await styleForBlock(check.page, body.style_id, block.style_id);
+        if ("error" in found) return status(422, { error: found.error });
+        named = found.style.look;
+      } else if (body.style_id === null) named = undefined;
       // A new source text makes its translation stale too; a new translation only needs typesetting again; toggling
       // whether a block is cleaned affects its clean pass (text cleaning also feeds the sfx pass) and the result.
       // The edit and the stale marking commit together.
@@ -427,15 +477,17 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
         : newSource !== undefined && block.translation_edited === undefined ? false : undefined;
       // An empty style is the automatic layout: stored as none
       const style = body.style === undefined ? undefined : body.style && Object.keys(body.style).length > 0 ? body.style : null;
-      // Lettering changes only need the text burned again
-      if (style !== undefined && !sameStyle(style, block.style ?? null)) stale.add("render");
+      // Lettering changes only need the text burned again: what the block is lettered with, its named style's look under
+      // its own fields, compared before and after
+      const lettering = resolveStyle(named, style === undefined ? block.style : style);
+      if (!sameStyle(lettering, resolveStyle(block.named_style, block.style))) stale.add("render");
       // `include` is sent when a person decides, and nothing else sends it: keeping a block in is as much their choice as
       // taking it out, and a level then leaves it either way. Only a change outdates anything
       const includeEdited = body.include !== undefined ? true : undefined;
       if (body.include !== undefined && body.include !== block.include) {
         for (const s of block.kind === "sfx" ? (["clean_sfx", "render"] as const) : (["clean_text", "clean_sfx", "render"] as const)) stale.add(s);
       }
-      const fields = { sourceText: body.source_text, translatedText: body.translated_text, include: body.include, includeEdited, style, sourceEdited, translationEdited };
+      const fields = { sourceText: body.source_text, translatedText: body.translated_text, include: body.include, includeEdited, style, styleId: body.style_id, sourceEdited, translationEdited };
       if (!(await PageStore.updateBlock(params.id, params.idx, fields, [...stale]))) return status(404, { error: "block not found" });
       return (await pageDetail(params.id)) ?? status(404, { error: "page not found" });
     }),
@@ -449,8 +501,13 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
          * their choice (`include_edited`), which no sound-effect level changes. Leave it out of any other save.
          */
         include: t.Optional(t.Boolean()),
-        /** Lettering overrides, replacing the stored ones; null or {} resets to automatic. */
+        /** Lettering overrides, replacing the stored ones; null or {} resets to automatic (or to just the named style). */
         style: t.Optional(t.Nullable(StyleSchema)),
+        /**
+         * The workspace's named style to letter it in, under its own style; null for none. Its overrides are left as
+         * they are: send `style` with it to clear them.
+         */
+        style_id: t.Optional(t.Nullable(t.Integer({ minimum: 1 }))),
       }),
       response: { 200: PageDetail, 404: ErrBody, 409: ErrBody, 422: ErrBody },
     },
@@ -461,16 +518,20 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
     ({ params, body, status }) => withPageLock(params.id, async () => {
       const check = await editablePage(params.id);
       if ("code" in check) return status(check.code, { error: check.error });
-      const { kind, include, include_edited, source_text, translated_text, source_edited, translation_edited, style, ...geometry } = body;
+      const { kind, include, include_edited, source_text, translated_text, source_edited, translation_edited, style, style_id, ...geometry } = body;
       const invalid = geometryError(check.page, geometry);
       if (invalid) return status(422, { error: invalid });
+      if (style_id !== undefined && style_id !== null) {
+        const found = await styleForBlock(check.page, style_id);
+        if ("error" in found) return status(422, { error: found.error });
+      }
       if (style?.box && (style.box.x + style.box.w > check.page.width || style.box.y + style.box.h > check.page.height)) {
         return status(422, { error: "text box extends outside the page" });
       }
       // Text and lettering style are stored in the same insert, so restoring a deleted region (undo) is one atomic request
       await PageStore.insertBlock(
         params.id, kind, geometry, include ?? true,
-        { includeEdited: include_edited, sourceText: source_text, translatedText: translated_text, style, sourceEdited: source_edited, translationEdited: translation_edited },
+        { includeEdited: include_edited, sourceText: source_text, translatedText: translated_text, style, styleId: style_id, sourceEdited: source_edited, translationEdited: translation_edited },
         stagesAffectedBy(kind),
       );
       return (await pageDetail(params.id)) ?? status(404, { error: "page not found" });
@@ -489,6 +550,8 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
         source_edited: t.Optional(t.Boolean()),
         translation_edited: t.Optional(t.Boolean()),
         style: t.Optional(t.Nullable(StyleSchema)),
+        /** The named style it is lettered in (restored with the region); the page's workspace's. */
+        style_id: t.Optional(t.Nullable(t.Integer({ minimum: 1 }))),
         ...GeometryBody,
       }),
       response: { 200: PageDetail, 404: ErrBody, 409: ErrBody, 422: ErrBody },

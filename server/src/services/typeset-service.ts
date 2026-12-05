@@ -10,13 +10,55 @@ import animeAceItalic from "../../assets/fonts/anime-ace/animeace_i.ttf" with { 
 // To add one: pyftsubset DelaGothicOne-Regular.ttf --text='♥♡♪…' --layout-features='' --no-hinting --name-IDs='*'
 //   --notdef-outline --drop-tables+=GSUB,GPOS,GDEF,BASE,vhea,vmtx,DSIG,gasp
 import symbols from "../../assets/fonts/dela-gothic-one/dela-gothic-symbols.ttf" with { type: "file" };
+import { readdir, stat } from "node:fs/promises";
+import { join } from "node:path";
+import { env } from "@/env";
+import { childLogger } from "@/lib/logger";
 import { dilateMask, type Box } from "@/lib/mask";
-import { loadFonts, rectArea, Typesetter, type FontName, type TextArea } from "@/shared/typeset";
+import { isInstalledFont, loadFonts, rectArea, Typesetter, type FontName, type InstalledFont, type TextArea } from "@/shared/typeset";
 
 export type { TextArea } from "@/shared/typeset";
 
+const log = childLogger("typeset");
+
 /** Bundled font files (embedded in the single-file build). */
 export const FONT_FILES: Record<FontName, string> = { regular: animeAce, bold: animeAceBold, italic: animeAceItalic, symbols };
+
+/**
+ * Where installed fonts are: any TrueType or OpenType file put here can be chosen for a style. Read when asked, so a
+ * font added while the server runs is offered at once; one replaced under the same name is read again after a restart.
+ */
+export const fontsDir = (): string => env.FONTS_DIR;
+
+/** An installed font as the Studio lists it. */
+export interface InstalledFontFile {
+  file: InstalledFont;
+  bytes: number;
+}
+
+/** The fonts in the fonts folder, by name; none when there is no such folder. Files named otherwise are left out. */
+export async function listInstalledFonts(): Promise<InstalledFontFile[]> {
+  let names: string[];
+  try {
+    names = await readdir(fontsDir());
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw err;
+  }
+  const fonts: InstalledFontFile[] = [];
+  for (const name of names.filter(isInstalledFont).sort((a, b) => a.localeCompare(b))) {
+    const info = await stat(join(fontsDir(), name)).catch(() => null);
+    if (info?.isFile()) fonts.push({ file: name, bytes: info.size });
+  }
+  return fonts;
+}
+
+/** An installed font's file, or null when there is no such font. The name is checked, so it can't reach elsewhere. */
+export async function installedFontFile(name: string): Promise<ReturnType<typeof Bun.file> | null> {
+  if (!isInstalledFont(name)) return null;
+  const file = Bun.file(join(fontsDir(), name));
+  return (await file.exists()) ? file : null;
+}
 
 /** Grey levels from the bubble background still counted as background when flood-filling the interior. */
 const BACKGROUND_TOLERANCE = 40;
@@ -156,8 +198,26 @@ export function isDarkBackground(rgb: Buffer, width: number, height: number, box
 
 let sharedTypesetter: Promise<Typesetter> | null = null;
 
-/** Process-wide typesetter (every font parsed), loaded on first use. */
-export function getTypesetter(): Promise<Typesetter> {
+/** Installed fonts that couldn't be read, so each is reported once rather than on every burn. */
+const unreadable = new Set<string>();
+
+/**
+ * Process-wide typesetter (every bundled font parsed), loaded on first use, with these installed fonts added. A font
+ * that is missing or isn't one is logged and letters as the default, as it does in the Studio.
+ */
+export async function getTypesetter(installed: readonly InstalledFont[] = []): Promise<Typesetter> {
   sharedTypesetter ??= loadFonts((name) => Bun.file(FONT_FILES[name]).arrayBuffer()).then((buffers) => Typesetter.fromBuffers(buffers));
-  return sharedTypesetter;
+  const typesetter = await sharedTypesetter;
+  for (const name of installed) {
+    if (typesetter.hasFont(name) || unreadable.has(name)) continue;
+    try {
+      const file = await installedFontFile(name);
+      if (!file) throw new Error("no such file in the fonts folder");
+      typesetter.addFont(name, await file.arrayBuffer());
+    } catch (err) {
+      unreadable.add(name);
+      log.warn({ font: name, err: err instanceof Error ? err.message : String(err) }, "An installed font couldn't be read; lettering in the default instead");
+    }
+  }
+  return typesetter;
 }
