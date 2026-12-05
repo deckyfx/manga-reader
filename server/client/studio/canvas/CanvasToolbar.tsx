@@ -22,6 +22,7 @@ import {
   WandSparkles,
 } from "lucide-react";
 import { showsTextLayer, useCanvasStore } from "../../stores/canvas";
+import { hiddenBoxesLabel } from "./layer-sync";
 import { HIDDEN_BOXES_HINT, KIND_HINTS, LETTERING_HINT, MAX_BRUSH, MIN_BRUSH, TOOL_HINTS, WHEEL_HINTS, type CanvasActions, type Tool } from "./config";
 import { REGION_COLORS } from "./geometry";
 import type { CommandHistory } from "./history";
@@ -43,11 +44,12 @@ interface CanvasToolbarProps {
   actionsRef: RefObject<CanvasActions | null>;
   selectedId: number | null;
   /** How many regions the page has, so hidden ones are seen to still be there. */
-  regionCount: number;
+  /** Boxes out of sight while they are hidden: the one chosen in the list shows. */
+  hiddenBoxes: number;
 }
 
 export function CanvasToolbar({
-  toolbarStart, disabled, textPreviewAvailable, reclean, recleanTargets, recleanTitle, enqueue, history, actionsRef, selectedId, regionCount,
+  toolbarStart, disabled, textPreviewAvailable, reclean, recleanTargets, recleanTitle, enqueue, history, actionsRef, selectedId, hiddenBoxes,
 }: CanvasToolbarProps) {
   // What the canvas is set to: the store, so the canvas doesn't have to hand it all down
   const { tool, mode, kind, brushLayer, brushSize, showMask, showBoxes, wheelMode, zoom, paintedAreas, recleaning, busyCount, error } = useCanvasStore();
@@ -184,14 +186,15 @@ const toolButton = (value: Tool, icon: ReactNode, label: string, shortcut: strin
       <button
         onClick={() => setShowBoxes((shown) => !shown)}
         aria-pressed={showBoxes}
-        aria-label="Show the region boxes"
+        // The words beside the icon are its name while they show, so the count is heard too
+        aria-label={showBoxes ? "Show the region boxes" : `Show the region boxes: ${hiddenBoxesLabel(hiddenBoxes).toLowerCase()}`}
         title={showBoxes
           ? "Hide the region boxes (H) to see the page itself; the Detection and Typeset areas images have theirs drawn in"
           : "Show the region boxes (H). While hidden they can't be picked or moved; choosing a region in the list shows its own"}
         className={`flex items-center gap-1 rounded-md p-1.5 text-xs ${showBoxes ? "text-gray-300 hover:bg-gray-800" : "bg-amber-900/60 text-amber-200 hover:bg-amber-900"}`}
       >
         <SquareDashed size={15} />
-        {!showBoxes && <span>{regionCount} {regionCount === 1 ? "box" : "boxes"} hidden</span>}
+        {!showBoxes && <span>{hiddenBoxesLabel(hiddenBoxes)}</span>}
       </button>
       <div className="flex items-center gap-0.5">
         <button

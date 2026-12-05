@@ -26,6 +26,14 @@ interface ViewState {
   showBoxes: boolean;
 }
 
+/** How many of these blocks' boxes are out of sight while the boxes are hidden: all but the one chosen in the list. */
+export const hiddenBoxCount = (blocks: readonly { id: number }[], selectedId: number | null): number =>
+  blocks.filter((block) => block.id !== selectedId).length;
+
+/** What the hide-boxes button says while they are hidden, and is called. */
+export const hiddenBoxesLabel = (hidden: number): string =>
+  hidden === 0 ? "Boxes hidden" : `${hidden} ${hidden === 1 ? "box" : "boxes"} hidden`;
+
 /** Lettering layer: one floating object per lettered block, interactive in Lettering mode. */
 export function syncLettering(
   canvas: Canvas,

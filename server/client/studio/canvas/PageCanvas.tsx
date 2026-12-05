@@ -49,7 +49,7 @@ import {
 
 import { CanvasToolbar } from "./CanvasToolbar";
 import { LetteringPanelFrame } from "./LetteringPanelFrame";
-import { recleanPlan, syncLettering, syncRegions, type Entry } from "./layer-sync";
+import { hiddenBoxCount, recleanPlan, syncLettering, syncRegions, type Entry } from "./layer-sync";
 import type { PageCanvasHandle, PageCanvasProps } from "./props";
 import { useCanvasShortcuts } from "./useCanvasShortcuts";
 
@@ -928,7 +928,7 @@ export function PageCanvas({
         history={history}
         actionsRef={actionsRef}
         selectedId={selectedId}
-        regionCount={blocks.length}
+        hiddenBoxes={hiddenBoxCount(blocks, selectedId)}
       />
       <div ref={panelHostRef} className="relative flex-1 min-h-0 overflow-hidden">
         <div ref={hostRef} className="absolute inset-0" />
