@@ -265,10 +265,10 @@ async function stylesFor(workspaceId: number | null, blocks: readonly PageBlock[
 }
 
 /**
- * Why a block can't be given this named style, or null when it can: the style is the page's workspace's, or the one
- * the block already has (kept by a page copied from elsewhere).
+ * The named style a block on this page may be given — the page's workspace's, or the one the block already has (kept by
+ * a page copied from elsewhere) — or why it may not.
  */
-async function namedStyleError(page: Page, styleId: number, current?: number): Promise<{ error: string } | { style: NamedStyle }> {
+async function styleForBlock(page: Page, styleId: number, current?: number): Promise<{ error: string } | { style: NamedStyle }> {
   const style = await TextStyleStore.findById(styleId);
   if (!style) return { error: "there is no such style" };
   if (style.id !== current && style.workspaceId !== page.workspaceId) {
@@ -453,7 +453,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       if (!block) return status(404, { error: "block not found" });
       let named = block.named_style;
       if (body.style_id !== undefined && body.style_id !== null) {
-        const found = await namedStyleError(check.page, body.style_id, block.style_id);
+        const found = await styleForBlock(check.page, body.style_id, block.style_id);
         if ("error" in found) return status(422, { error: found.error });
         named = found.style.look;
       } else if (body.style_id === null) named = undefined;
@@ -522,7 +522,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       const invalid = geometryError(check.page, geometry);
       if (invalid) return status(422, { error: invalid });
       if (style_id !== undefined && style_id !== null) {
-        const found = await namedStyleError(check.page, style_id);
+        const found = await styleForBlock(check.page, style_id);
         if ("error" in found) return status(422, { error: found.error });
       }
       if (style?.box && (style.box.x + style.box.w > check.page.width || style.box.y + style.box.h > check.page.height)) {
