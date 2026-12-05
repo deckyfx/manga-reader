@@ -3,7 +3,7 @@
  * one, and two things the detector takes for lettering that are part of the drawing. LaMa is stood in for.
  */
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "@/lib/sharp";
@@ -290,4 +290,24 @@ test("mild plans again when it leaves one out: what that one's ink does to a fil
     [effect(1, { x: 100, y: 100, w: 60, h: 60 }), effect(2, { x: 138, y: 98, w: 8, h: 94 })], "sfx", "mild");
   expect(job.blocks[1]!.include).toBe(false);
   for (const block of job.blocks.filter((b) => b.include)) expect(block.clean?.method).toBe("flat");
+});
+
+test("a pass that fails leaves no image of its own, and the one before it as it was", async () => {
+  // Its image is how a page from before the levels shows its effects were cleaned: one a failed pass left would vouch
+  // for a clean that never finished
+  const dir = await mkdtemp(join(tmpdir(), "sfx-failed-"));
+  const page = sharp(Buffer.alloc(40 * 30 * 3, 255), { raw: { width: 40, height: 30, channels: 3 } }).png();
+  await page.clone().toFile(join(dir, "clean-text.png"));
+  await Bun.write(join(dir, "mask.png"), await maskToPng(new Uint8Array(40 * 30), 40, 30));
+  const failing = { ...fileJobRepository(dir), write: async () => { throw new Error("disk full"); } };
+  const pass = () => new PagePipeline(dir, () => {}, failing).clean({ source: "test", width: 40, height: 30, blocks: [] }, "sfx", "aggressive");
+  const output = join(dir, "clean-sfx.png");
+
+  await expect(pass()).rejects.toThrow("disk full");
+  expect(await Bun.file(output).exists()).toBe(false);
+
+  await Bun.write(output, "the pass before");
+  await expect(pass()).rejects.toThrow("disk full");
+  expect(await Bun.file(output).text()).toBe("the pass before");
+  expect((await readdir(dir)).sort()).toEqual(["clean-sfx.png", "clean-text.png", "mask.png"]);
 });

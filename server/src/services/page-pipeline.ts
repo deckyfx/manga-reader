@@ -13,7 +13,7 @@ import sharp from "@/lib/sharp";
 // Types only, erased at build: the value has to come through the shim (see lib/sharp.ts)
 import type { OverlayOptions, Sharp } from "sharp";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
-import { copyFile } from "node:fs/promises";
+import { copyFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { blockOwnerMask, labelComponents, maskFromImage, maskToPng, selectBlockMask, type BlockKind, type Box } from "@/lib/mask";
 import { getTextSegmenter, textSegModelPath } from "@/services/text-seg-service";
@@ -461,8 +461,25 @@ export class PagePipeline {
    *
    * A `level` decides first which sound effects are included, but for those a person decided. Without one they are taken
    * as they are.
+   *
+   * The image is written aside and put in place only once the pass has recorded its self-check, so a pass that fails
+   * leaves the one before it as it was: an output that is there is one a pass finished, which is how a page from before
+   * the levels shows its sound effects were cleaned.
    */
   async clean(job: PageJob, kind: BlockKind, level?: SfxLevel): Promise<CleanResult | null> {
+    const output = kind === "text" ? "clean-text.png" : "clean-sfx.png";
+    const staged = this.path(`.incoming-${output}`);
+    try {
+      const result = await this.cleanInto(job, kind, staged, level);
+      await rename(staged, this.path(output));
+      return result;
+    } finally {
+      rmSync(staged, { force: true });
+    }
+  }
+
+  /** {@link clean}'s pass, writing its image to `staged`. */
+  private async cleanInto(job: PageJob, kind: BlockKind, staged: string, level?: SfxLevel): Promise<CleanResult | null> {
     const input = kind === "text" ? "original.png" : "clean-text.png";
     const output = kind === "text" ? "clean-text.png" : "clean-sfx.png";
     const label = kind === "text" ? "bubbles and captions" : "sound effects";
@@ -485,8 +502,8 @@ export class PagePipeline {
     const hasPainted = kind === "text" && existsSync(this.path(MASK_LAYER_FILES.add));
     if (regions.length === 0 && !hasPainted) {
       // Still write the output: later stages choose their input by file existence. The text pass is a PNG of ours already
-      if (kind === "sfx") await copyFile(this.path(input), this.path(output));
-      else await sharp(this.path(input)).png().toFile(this.path(output));
+      if (kind === "sfx") await copyFile(this.path(input), staged);
+      else await sharp(this.path(input)).png().toFile(staged);
       dropStaleChecks();
       await this.writeJob(job);
       this.report({ stage: "cleaning", message: `No ${label} to clean`, fraction: 1 });
@@ -511,7 +528,7 @@ export class PagePipeline {
     const { rgb: cleaned, flat, lama, methods } = await inpainter.inpaintRgb(
       rgb, width, height, target, [...regions, ...paintedRegions], undefined, await this.cleanTuning(), { strokes, keep, blocks: regions.length },
     );
-    await sharp(cleaned, { raw: { width, height, channels: 3 } }).png().toFile(this.path(output));
+    await sharp(cleaned, { raw: { width, height, channels: 3 } }).png().toFile(staged);
 
     // The self-check: how each block was cleaned, and how much of its lettering still shows on the page just written.
     // Measured against the mask the clean actually removed, painted additions included
@@ -519,7 +536,7 @@ export class PagePipeline {
     // alone: painting a stroke between two blocks joins their lettering into one blob, which belongs to neither, and
     // measuring by the joined mask would quietly drop both blocks' strokes
     const measured = regions.map((block, i) => ({ ...block, method: methods[i] }));
-    const ink = await leftoverInk(this.path(output), await maskToPng(mask, width, height), measured, await this.strokeOwners(job, width, height));
+    const ink = await leftoverInk(staged, await maskToPng(mask, width, height), measured, await this.strokeOwners(job, width, height));
     dropStaleChecks();
     for (const [i, block] of regions.entries()) {
       block.clean = { method: methods[i] ?? "lama", ink: ink[i]?.ink ?? 0 };
