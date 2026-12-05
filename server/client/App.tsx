@@ -9,12 +9,14 @@ import { HomePage } from "./pages/HomePage";
 import { StudioPagesPage } from "./pages/StudioPagesPage";
 import { StudioWorkspacePage } from "./pages/StudioWorkspacePage";
 import { StudioPageEditor } from "./pages/StudioPageEditor";
+import { StudioReportsPage } from "./pages/StudioReportsPage";
 import { ReadPage } from "./pages/ReadPage";
 import { ManagePage } from "./pages/ManagePage";
 import { ManageSeriesPage } from "./pages/ManageSeriesPage";
 import { ManageChapterPage } from "./pages/ManageChapterPage";
 import { SeriesPage } from "./pages/SeriesPage";
 import { ReaderPage } from "./pages/ReaderPage";
+import { DialogueSearchPage } from "./pages/DialogueSearchPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { LoginPage } from "./pages/LoginPage";
 import { SetupPage } from "./pages/SetupPage";
@@ -62,8 +64,10 @@ export function App() {
             <Route path="studio" element={<StudioPagesPage />} />
             <Route path="studio/pages/:id" element={<StudioPageEditorRoute />} />
             <Route path="studio/w/:id" element={<StudioWorkspacePage />} />
+            <Route path="studio/reports" element={<StudioReportsPage />} />
             <Route path="read" element={<ReadPage />} />
             <Route path="read/series/:id" element={<SeriesPage />} />
+            <Route path="read/search" element={<DialogueSearchPage />} />
             <Route path="read/chapters/:id/pages/:n" element={<ReaderPage />} />
             <Route path="manage" element={<ManagePage />} />
             <Route path="manage/series/:id" element={<ManageSeriesPage />} />

@@ -244,6 +244,14 @@ export type { PageJobEvent } from "../../src/stores/translation-job-store";
 
 // ── Workspaces: folders of Studio pages ───────────────────────────────────────
 
+/** Readers' reports on lines: open ones by default, of one page or chapter when asked. */
+export const listReports = (query: { status?: "open" | "resolved" | "all"; page_id?: string; chapter_id?: number } = {}) =>
+  unwrap(api.studio.api.reports.get({ query }));
+
+export const setReportStatus = (id: number, status: "open" | "resolved") => unwrap(api.studio.api.reports({ id }).patch({ status }));
+
+export type LineReport = Awaited<ReturnType<typeof listReports>>["reports"][number];
+
 export const listWorkspaces = (query: { source_url?: string } = {}) => unwrap(api.studio.api.workspaces.get({ query }));
 
 export const getWorkspace = (id: number) => unwrap(api.studio.api.workspaces({ id }).get());
@@ -428,6 +436,20 @@ export const seriesCoverUrl = (id: number, version?: string | number, library = 
 /** Page image for the reader: the published result, else the original. */
 export const readPageImageUrl = (id: string, version?: string | number, library = false) =>
   withLibrary(`/read/api/pages/${id}/image${version !== undefined ? `?v=${encodeURIComponent(String(version))}` : ""}`, library);
+
+/** Each page's published bubbles (box, reading order, Japanese, English), for study mode. */
+export const getChapterBubbles = (id: number) => unwrap(api.read.api.chapters({ id }).bubbles.get());
+
+/** Published dialogue containing `q`, in Japanese or English, optionally in one series. */
+export const searchDialogue = (q: string, seriesId?: number) =>
+  unwrap(api.read.api.search.get({ query: { q, ...(seriesId !== undefined ? { series_id: seriesId } : {}) } }));
+
+/** "This line is wrong": any signed-in account, about one bubble of a published page. */
+export const reportLine = (body: { page_id: string; place: number; note?: string | null }) => unwrap(api.manage.api.reports.post(body));
+
+export type ChapterBubbles = Awaited<ReturnType<typeof getChapterBubbles>>;
+export type ReaderBubble = ChapterBubbles["pages"][number]["bubbles"][number];
+export type DialogueSearch = Awaited<ReturnType<typeof searchDialogue>>;
 
 // ── Manage (library editing) ──────────────────────────────────────────────────
 
