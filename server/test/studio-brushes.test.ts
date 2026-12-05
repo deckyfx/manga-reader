@@ -215,6 +215,14 @@ describe("the retouch layer (clone and restore brushes)", () => {
     expect(existsSync(file)).toBe(false);
   });
 
+  test("a layer left from before hand edits were recorded still counts as one, so starting over asks first", async () => {
+    const { cookie } = await signedIn("contributor");
+    const pageId = await studioPage(cookie);
+    expect(await holdsHandEdits((await PageStore.findById(pageId))!)).toBe(false);
+    await Bun.write(join(pageDir(pageId), RETOUCH_FILE), await rgbaPatch(W, H, { r: 255, g: 0, b: 0, alpha: 1 }).then((url) => Buffer.from(url.split(",")[1]!, "base64")));
+    expect(await holdsHandEdits((await PageStore.findById(pageId))!)).toBe(true);
+  });
+
   test("a patch outside the page, or not an image, or on a page not cleaned yet, is refused and changes nothing", async () => {
     const { cookie } = await signedIn("contributor");
     const pageId = await studioPage(cookie);
