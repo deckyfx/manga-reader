@@ -362,7 +362,8 @@ export function StudioPageEditor() {
   const textBlocks = blocks.filter((b) => b.kind === "text");
   const sfxBlocks = blocks.filter((b) => b.kind !== "text");
   const openChecks = checksQ.data?.open ?? 0;
-  const checkScope: CheckScope | null = workspaceId !== null ? { kind: "workspace", id: workspaceId } : chapterId !== null ? { kind: "chapter", id: chapterId } : null;
+  // The pages the server compares this one's lines with: its chapter's when it has one, as for translation context
+  const checkScope: CheckScope | null = chapterId !== null ? { kind: "chapter", id: chapterId } : workspaceId !== null ? { kind: "workspace", id: workspaceId } : null;
   /** A check's page, with its block selected: this page, or another read with it. */
   const openCheck = (pageId: string, blockId: number | null) => {
     if (pageId === id) {

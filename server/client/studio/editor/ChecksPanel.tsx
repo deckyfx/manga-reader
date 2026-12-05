@@ -1,6 +1,6 @@
 /**
  * Checks before publishing in the page editor: this page's list, and the list across the pages read with it (its
- * workspace, else its chapter). Clicking one selects its block; each can be dismissed, and comes back by itself once its
+ * chapter, else its workspace). Clicking one selects its block; each can be dismissed, and comes back by itself once its
  * block changes. The server works them out (services/page-checks.ts); this only shows them.
  */
 import { useState, type ReactNode } from "react";
@@ -155,7 +155,7 @@ export function ChecksPanel({ pageId, checks, loading, error, selectedBlock, onS
   );
 }
 
-/** The pages a page is read with: its workspace's, else its chapter's. */
+/** The pages a page is read with: its chapter's, else its workspace's. */
 export type CheckScope = { kind: "workspace" | "chapter"; id: number };
 
 /**
