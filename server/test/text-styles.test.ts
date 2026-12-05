@@ -34,11 +34,19 @@ interface Detail {
   styles: Style[];
 }
 
-/** A workspace with one 200×300 white page holding one sound-effect block with lettering; its render marked fresh. */
+/** Pages made here so far: each gets an image of its own (see below). */
+let pagesMade = 0;
+
+/**
+ * A workspace with one 200×300 near-white page holding one sound-effect block with lettering; its render marked fresh.
+ * Each page's image is a colour no other test file uses: closing a workspace here leaves its pages loose, and a loose
+ * page with the same image as another file's would be handed back to that file by the extension's image lookup.
+ */
 async function workspacePage(cookie: string): Promise<{ workspaceId: number; pageId: string }> {
   const workspace = await call<{ id: number }>("POST", "/studio/api/workspaces", { name: `Styles ${crypto.randomUUID()}` }, { cookie });
   const form = new FormData();
-  form.append("files", new File([await png("#ffffff", 200, 300)], "1.png", { type: "image/png" }));
+  const colour = `#f0${(++pagesMade).toString(16).padStart(2, "0")}f7`;
+  form.append("files", new File([await png(colour, 200, 300)], "1.png", { type: "image/png" }));
   form.append("start_index", "0");
   const upload = await call<{ pages: { id: string }[] }>("POST", `/studio/api/workspaces/${workspace.body.id}/pages`, form, { cookie });
   const pageId = upload.body.pages[0]!.id;
