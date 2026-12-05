@@ -30,9 +30,13 @@ interface ViewState {
 export const hiddenBoxCount = (blocks: readonly { id: number }[], selectedId: number | null): number =>
   blocks.filter((block) => block.id !== selectedId).length;
 
-/** What the hide-boxes button says while they are hidden, and is called. */
+/** What the hide-boxes button says while they are hidden, and is called. Zero is said too: it is a change to hear. */
 export const hiddenBoxesLabel = (hidden: number): string =>
-  hidden === 0 ? "Boxes hidden" : `${hidden} ${hidden === 1 ? "box" : "boxes"} hidden`;
+  `${hidden === 0 ? "No" : hidden} ${hidden === 1 ? "box" : "boxes"} hidden`;
+
+/** What a screen reader hears when the boxes are shown, hidden, or one is chosen while they are hidden. */
+export const boxesStatus = (showBoxes: boolean, hidden: number): string =>
+  showBoxes ? "Region boxes shown" : hiddenBoxesLabel(hidden);
 
 /** Lettering layer: one floating object per lettered block, interactive in Lettering mode. */
 export function syncLettering(

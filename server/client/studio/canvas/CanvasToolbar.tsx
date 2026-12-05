@@ -22,7 +22,7 @@ import {
   WandSparkles,
 } from "lucide-react";
 import { showsTextLayer, useCanvasStore } from "../../stores/canvas";
-import { hiddenBoxesLabel } from "./layer-sync";
+import { boxesStatus, hiddenBoxesLabel } from "./layer-sync";
 import { HIDDEN_BOXES_HINT, KIND_HINTS, LETTERING_HINT, MAX_BRUSH, MIN_BRUSH, TOOL_HINTS, WHEEL_HINTS, type CanvasActions, type Tool } from "./config";
 import { REGION_COLORS } from "./geometry";
 import type { CommandHistory } from "./history";
@@ -197,7 +197,7 @@ const toolButton = (value: Tool, icon: ReactNode, label: string, shortcut: strin
         {!showBoxes && <span>{hiddenBoxesLabel(hiddenBoxes)}</span>}
       </button>
       {/* Always there, so a change is heard wherever focus is: hiding or showing them, or choosing one in the side list */}
-      <span role="status" aria-live="polite" className="sr-only">{showBoxes ? "" : hiddenBoxesLabel(hiddenBoxes)}</span>
+      <span role="status" aria-live="polite" className="sr-only">{boxesStatus(showBoxes, hiddenBoxes)}</span>
       <div className="flex items-center gap-0.5">
         <button
           onClick={() => enqueue(() => history.undo())}

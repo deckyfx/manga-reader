@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Canvas, FabricObject } from "fabric";
 import type { StudioBlock } from "../client/api";
-import { hiddenBoxCount, hiddenBoxesLabel, syncLettering, syncRegions, type Entry } from "../client/studio/canvas/layer-sync";
+import { boxesStatus, hiddenBoxCount, hiddenBoxesLabel, syncLettering, syncRegions, type Entry } from "../client/studio/canvas/layer-sync";
 
 const block = (id: number, kind: "text" | "sfx"): StudioBlock =>
   ({ id, kind, x: id * 10, y: 0, w: 8, h: 8, include: true, shape: null }) as Partial<StudioBlock> as StudioBlock;
@@ -55,7 +55,9 @@ describe("region boxes", () => {
     expect(hiddenBoxCount(blocks, null)).toBe(3);
     expect(hiddenBoxCount(blocks, 2)).toBe(2);
     expect(hiddenBoxCount([blocks[0]!], 1)).toBe(0);
-    expect([3, 1, 0].map(hiddenBoxesLabel)).toEqual(["3 boxes hidden", "1 box hidden", "Boxes hidden"]);
+    expect([3, 1, 0].map(hiddenBoxesLabel)).toEqual(["3 boxes hidden", "1 box hidden", "No boxes hidden"]);
+    expect(boxesStatus(true, 3)).toBe("Region boxes shown");
+    expect(boxesStatus(false, 0)).toBe("No boxes hidden");
   });
 
   test("a region that arrives while they are hidden is hidden too", () => {
