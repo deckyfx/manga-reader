@@ -4,6 +4,7 @@ import { getSettings, patchEngine, patchInpaintEngine, patchSfxLevel } from "../
 import { useAuth } from "../../auth/AuthProvider";
 import { fieldClass } from "../../lib/styles";
 import { SFX_LEVEL_LABELS, SFX_LEVELS, type SfxLevel } from "../../../src/shared/sfx-level";
+import { LlmRow } from "./LlmRow";
 import { ReadyIcon } from "./ReadyIcon";
 
 /**
@@ -15,7 +16,12 @@ export function TranslationSection() {
   // The engine is the whole server's, and it is remembered: an admin chooses it. Everyone else can see what it is.
   const { can } = useAuth();
   const mayChange = can("admin");
-  const settingsQ = useQuery({ queryKey: ["settings"], queryFn: getSettings });
+  const settingsQ = useQuery({
+    queryKey: ["settings"],
+    queryFn: getSettings,
+    // Only while there is a download to follow
+    refetchInterval: (query) => (query.state.data?.llm.installing ? 2000 : false),
+  });
   const settings = settingsQ.data;
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["settings"] });
   const translationM = useMutation({ mutationFn: patchEngine, onSuccess: invalidate });
@@ -48,6 +54,7 @@ export function TranslationSection() {
     { value: "deepl", label: settings.deepl_configured ? "DeepL" : "DeepL — set DEEPL_API_KEY", ready: settings.deepl_configured },
     // Choosing it while it isn't loaded would set the server to an engine that answers 503
     { value: "local", label: localLabel, ready: localReady },
+    { value: "llm", label: settings.llm.ready ? "language model" : "language model — not downloaded yet, see below", ready: settings.llm.ready },
   ];
   const saving = translationM.isPending || inpaintM.isPending || sfxM.isPending || !mayChange;
 
@@ -76,6 +83,7 @@ export function TranslationSection() {
         </span>
         <ReadyIcon ready={settings.sugoi_configured} />
       </div>
+      <LlmRow llm={settings.llm} mayChange={mayChange} />
       <div className="flex items-center justify-between gap-3 rounded-lg bg-gray-800 px-3 py-2">
         <span className="text-gray-400">Inpaint engine</span>
         <select

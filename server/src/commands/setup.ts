@@ -40,7 +40,7 @@ export function renderEnv(settings: Settings): string {
     "# Which reader turns pictures into Japanese.",
     `OCR_ENGINE=${settings.OCR_ENGINE ?? DEFAULT_OCR_ENGINE}`,
     "",
-    "# Which translator turns it into English: auto | local | deepl | sugoi.",
+    "# Which translator turns it into English: auto | local | deepl | sugoi | llm.",
     `PREFERRED_TRANSLATION_ENGINE=${settings.PREFERRED_TRANSLATION_ENGINE ?? "auto"}`,
   ];
   if (settings.DEEPL_API_KEY) lines.push(`DEEPL_API_KEY=${settings.DEEPL_API_KEY}`);
@@ -121,6 +121,7 @@ export async function runSetup(dir = process.cwd(), thenStarting = true): Promis
       { value: "local", label: "The built-in model", hint: "downloaded on first run; nothing leaves this machine" },
       { value: "deepl", label: "DeepL", hint: "needs an API key; best general prose" },
       { value: "sugoi", label: "A Sugoi server of your own", hint: "needs its address; tuned for fiction, research use only" },
+      { value: "llm", label: "A language model on this machine", hint: "keeps to the story so far; about 6 GB to download, and 7 GB of memory while it works" },
     ],
   }));
   if (translator === "deepl") {
@@ -144,6 +145,8 @@ export async function runSetup(dir = process.cwd(), thenStarting = true): Promis
       },
     })).trim();
     settings.PREFERRED_TRANSLATION_ENGINE = "sugoi";
+  } else if (translator === "llm") {
+    settings.PREFERRED_TRANSLATION_ENGINE = "llm";
   } else {
     settings.PREFERRED_TRANSLATION_ENGINE = "local";
   }

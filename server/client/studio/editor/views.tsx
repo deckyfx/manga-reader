@@ -2,7 +2,7 @@
  * The page editor's whole-page views: the page while it is being translated, two stage images compared (zoomed and
  * moved like the editing canvas), and a finalized page. Split out of pages/StudioPageEditor.tsx.
  */
-import { useCallback, useEffect, useRef, useState, type PointerEvent, type SyntheticEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefObject, type SyntheticEvent } from "react";
 import { Loader2 } from "lucide-react";
 import { PAGE_IMAGES, pageFileUrl, type PageImage } from "../../api";
 import { JobProgress } from "../../components/JobProgress";
@@ -10,22 +10,53 @@ import { usePageJobEvents } from "../../hooks/usePageJobEvents";
 import { useCanvasStore } from "../../stores/canvas";
 import { MAX_ZOOM, MIN_ZOOM, WHEEL_HINTS } from "../canvas/config";
 import { WheelModeButtons, ZoomControls } from "../canvas/ViewControls";
+import { pageTurner } from "../canvas/page-turner";
 import { wheelIntent } from "../canvas/wheel";
 
+type TurnPage = (direction: -1 | 1) => void;
+
+/**
+ * Page turning for the views that can't be edited: without it the wheel would walk onto a finished or a running page
+ * and have no way off. They scroll where they are taller than the window, and that comes first.
+ */
+function useWheelTurns(ref: RefObject<HTMLElement | null>, onTurnPage: TurnPage): void {
+  const turnPage = useRef(onTurnPage);
+  turnPage.current = onTurnPage;
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      const intent = wheelIntent(e, useCanvasStore.getState().wheelMode, el.clientHeight);
+      if (!("turn" in intent)) return;
+      const scrolls = intent.turn > 0 ? el.scrollTop + el.clientHeight < el.scrollHeight - 1 : el.scrollTop > 0;
+      if (!scrolls) e.preventDefault();
+      // `complete` is also an image that failed: there is nothing more to wait for
+      const shown = el.querySelector("img")?.complete ?? true;
+      const turn = pageTurner.feed(intent.turn, e.timeStamp, shown && !scrolls);
+      if (turn !== 0) turnPage.current(turn);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [ref]);
+}
+
 /** Shown while the page runs in the pipeline (e.g. re-submitted from the extension): the original dimmed, with live progress. */
-export function ProcessingView({ pageId, status, version, job }: {
+export function ProcessingView({ pageId, status, version, job, onTurnPage }: {
   pageId: string;
   status: string;
   version: string;
   job: ReturnType<typeof usePageJobEvents>;
+  onTurnPage: TurnPage;
 }) {
+  const section = useRef<HTMLElement>(null);
+  useWheelTurns(section, onTurnPage);
   const [originalLoaded, setOriginalLoaded] = useState(true);
   // original.png may not exist yet when a run starts; try again for each new version instead of spinning forever
   useEffect(() => setOriginalLoaded(true), [version]);
 
   return (
     <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
-      <section className="flex-1 min-w-0 min-h-0 overflow-auto p-4 flex items-start justify-center">
+      <section ref={section} className="flex-1 min-w-0 min-h-0 overflow-auto p-4 flex items-start justify-center">
         {originalLoaded ? (
           <img
             src={pageFileUrl(pageId, "original.png", version)}
@@ -69,7 +100,7 @@ const FIT_MARGIN = 16;
  * Two stage images on top of each other with a slider revealing the left one. The wheel works as it does on the
  * editing canvas — the same wheel mode, Shift and Ctrl — and dragging the page moves it.
  */
-export function StageCompare({ pageId, version }: { pageId: string; version: string }) {
+export function StageCompare({ pageId, version, onTurnPage }: { pageId: string; version: string; onTurnPage: TurnPage }) {
   const [left, setLeft] = useState<PageImage>("original.png");
   const [right, setRight] = useState<PageImage>("result.png");
   const [split, setSplit] = useState(50);
@@ -147,6 +178,11 @@ export function StageCompare({ pageId, version }: { pageId: string; version: str
     if (el) zoomAt(factor, el.clientWidth / 2, el.clientHeight / 2);
   };
 
+  // What the wheel listener reads: the page is there to be seen, or neither of its images is; and where turning goes
+  const shown = useRef(false);
+  const turnPage = useRef(onTurnPage);
+  turnPage.current = onTurnPage;
+
   // A listener of our own rather than onWheel: React's is passive, and the page itself must not scroll
   useEffect(() => {
     const el = viewport.current;
@@ -157,6 +193,10 @@ export function StageCompare({ pageId, version }: { pageId: string; version: str
       if ("zoom" in intent) {
         const rect = el.getBoundingClientRect();
         zoomAt(intent.zoom, e.clientX - rect.left, e.clientY - rect.top);
+      } else if ("turn" in intent) {
+        if (e.buttons !== 0) return;
+        const turn = pageTurner.feed(intent.turn, e.timeStamp, shown.current);
+        if (turn !== 0) turnPage.current(turn);
       } else {
         const { dx, dy } = intent.pan;
         adjust((view) => ({ ...view, x: view.x - dx, y: view.y - dy }));
@@ -203,6 +243,7 @@ export function StageCompare({ pageId, version }: { pageId: string; version: str
   });
   const leftMissing = failed.has(leftUrl);
   const rightMissing = failed.has(rightUrl);
+  shown.current = size !== null || (leftMissing && rightMissing);
   const missing = [leftMissing && left, rightMissing && right].filter((file): file is PageImage => !!file);
 
   const select = (value: PageImage, onChange: (file: PageImage) => void, label: string) => (
@@ -303,9 +344,11 @@ export function StageCompare({ pageId, version }: { pageId: string; version: str
 const clampZoom = (zoom: number): number => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
 
 /** A finalized page: only its final image is left, and what can still be done with it. */
-export function FinalizedView({ pageId, rawKept, version }: { pageId: string; rawKept: boolean; version: string | number }) {
+export function FinalizedView({ pageId, rawKept, version, onTurnPage }: { pageId: string; rawKept: boolean; version: string | number; onTurnPage: TurnPage }) {
+  const container = useRef<HTMLDivElement>(null);
+  useWheelTurns(container, onTurnPage);
   return (
-    <div className="flex flex-1 min-h-0 flex-col items-center gap-3 overflow-y-auto p-6">
+    <div ref={container} className="flex flex-1 min-h-0 flex-col items-center gap-3 overflow-y-auto p-6">
       <p className="max-w-xl text-center text-sm text-gray-400">
         This page is finalized: its working files, regions and stages were removed, and this is its final image.{" "}
         {rawKept

@@ -40,6 +40,8 @@ export interface PageCanvasProps {
   onStylePreview: (id: number, style: TextStyle | null) => void;
   /** Lays one block out again in a new box, for live re-wrapping while it's resized. */
   relayout: (id: number, box: { x: number; y: number; w: number; h: number }) => LetteringPaths | null;
+  /** The wheel asked for the page before (-1) or after (1) this one; there may be none. */
+  onTurnPage: (direction: -1 | 1) => void;
   onModeChange?: (mode: EditMode) => void;
   /** Floating editor shown next to the selected block in Lettering mode. */
   renderLetteringPanel?: (id: number) => ReactNode;

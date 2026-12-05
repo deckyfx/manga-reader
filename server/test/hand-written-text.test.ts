@@ -3,6 +3,8 @@
  * that very block, and stays theirs through every copy of the page. And what a forced run would cost, said beforehand.
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { and, eq } from "drizzle-orm";
 import { bootState } from "@/boot-state";
@@ -10,6 +12,7 @@ import { db } from "@/db/index";
 import { pageBlocks, pages } from "@/db/schema";
 import { pageEngines } from "@/services/page-engines";
 import { pageDir, PageStore, STAGE_NAMES } from "@/stores/page-store";
+import { runtimeSettings } from "@/stores/settings-store";
 import { WorkspaceStore } from "@/stores/workspace-store";
 import { call, png, signedIn } from "./harness";
 
@@ -96,6 +99,26 @@ describe("whose text it is", () => {
 });
 
 describe("running one stage", () => {
+  test("of reading doesn't wait for a language model that isn't installed; translating does", async () => {
+    const { pageId } = await chapterPage();
+    const before = { engine: runtimeSettings.preferredTranslationEngine, env: (["LLM_URL", "LLM_MODELS_DIR", "LLAMA_DIR"] as const).map((name) => [name, Bun.env[name]] as const) };
+    const empty = mkdtempSync(join(tmpdir(), "no-llm-"));
+    runtimeSettings.preferredTranslationEngine = "llm";
+    delete Bun.env.LLM_URL;
+    Bun.env.LLM_MODELS_DIR = join(empty, "models");
+    Bun.env.LLAMA_DIR = join(empty, "llama");
+    try {
+      expect((await runStage(pageId, "ocr", [1])).status).toBe(200);
+      const translating = await runStage(pageId, "translate", [1]);
+      expect(translating.status).toBe(503);
+      expect(JSON.stringify(translating.body)).toMatch(/isn't installed/);
+    } finally {
+      runtimeSettings.preferredTranslationEngine = before.engine;
+      for (const [name, value] of before.env) if (value === undefined) delete Bun.env[name]; else Bun.env[name] = value;
+      rmSync(empty, { recursive: true, force: true });
+    }
+  });
+
   test("over the whole page leaves hand-written text alone, and still covers the page", async () => {
     const { pageId } = await chapterPage();
     await edit(pageId, 1, { source_text: "手書き" });

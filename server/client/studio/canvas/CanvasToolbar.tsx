@@ -15,13 +15,15 @@ import {
   Redo2,
   Shapes,
   Square,
+  SquareDashed,
   Trash2,
   Type,
   Undo2,
   WandSparkles,
 } from "lucide-react";
 import { showsTextLayer, useCanvasStore } from "../../stores/canvas";
-import { KIND_HINTS, LETTERING_HINT, MAX_BRUSH, MIN_BRUSH, TOOL_HINTS, WHEEL_HINTS, type CanvasActions, type Tool } from "./config";
+import { boxesStatus, hiddenBoxesLabel } from "./layer-sync";
+import { HIDDEN_BOXES_HINT, KIND_HINTS, LETTERING_HINT, MAX_BRUSH, MIN_BRUSH, TOOL_HINTS, WHEEL_HINTS, type CanvasActions, type Tool } from "./config";
 import { REGION_COLORS } from "./geometry";
 import type { CommandHistory } from "./history";
 import type { Area } from "./mask-layers";
@@ -41,14 +43,17 @@ interface CanvasToolbarProps {
   history: CommandHistory;
   actionsRef: RefObject<CanvasActions | null>;
   selectedId: number | null;
+  /** How many regions the page has, so hidden ones are seen to still be there. */
+  /** Boxes out of sight while they are hidden: the one chosen in the list shows. */
+  hiddenBoxes: number;
 }
 
 export function CanvasToolbar({
-  toolbarStart, disabled, textPreviewAvailable, reclean, recleanTargets, recleanTitle, enqueue, history, actionsRef, selectedId,
+  toolbarStart, disabled, textPreviewAvailable, reclean, recleanTargets, recleanTitle, enqueue, history, actionsRef, selectedId, hiddenBoxes,
 }: CanvasToolbarProps) {
   // What the canvas is set to: the store, so the canvas doesn't have to hand it all down
-  const { tool, mode, kind, brushLayer, brushSize, showMask, wheelMode, zoom, paintedAreas, recleaning, busyCount, error } = useCanvasStore();
-  const { setTool, setMode, setKind, setBrushLayer, setBrushSize, setShowMask, setShowText } = useCanvasStore.getState();
+  const { tool, mode, kind, brushLayer, brushSize, showMask, showBoxes, wheelMode, zoom, paintedAreas, recleaning, busyCount, error } = useCanvasStore();
+  const { setTool, setMode, setKind, setBrushLayer, setBrushSize, setShowMask, setShowText, setShowBoxes } = useCanvasStore.getState();
   const showTextLayer = showsTextLayer(useCanvasStore.getState(), textPreviewAvailable);
 const toolButton = (value: Tool, icon: ReactNode, label: string, shortcut: string) => (
   <button
@@ -177,6 +182,22 @@ const toolButton = (value: Tool, icon: ReactNode, label: string, shortcut: strin
       </div>
       </>
       )}
+      {/* Hidden, it says so in words: a page whose boxes are gone looks like a page nobody has detected */}
+      <button
+        onClick={() => setShowBoxes((shown) => !shown)}
+        aria-pressed={showBoxes}
+        // The words beside the icon are its name while they show, so the count is heard too
+        aria-label={showBoxes ? "Show the region boxes" : `Show the region boxes: ${hiddenBoxesLabel(hiddenBoxes).toLowerCase()}`}
+        title={showBoxes
+          ? "Hide the region boxes (H) to see the page itself; the Detection and Typeset areas images have theirs drawn in"
+          : "Show the region boxes (H). While hidden they can't be picked or moved; choosing a region in the list shows its own"}
+        className={`flex items-center gap-1 rounded-md p-1.5 text-xs ${showBoxes ? "text-gray-300 hover:bg-gray-800" : "bg-amber-900/60 text-amber-200 hover:bg-amber-900"}`}
+      >
+        <SquareDashed size={15} />
+        {!showBoxes && <span>{hiddenBoxesLabel(hiddenBoxes)}</span>}
+      </button>
+      {/* Always there, so a change is heard wherever focus is: hiding or showing them, or choosing one in the side list */}
+      <span role="status" aria-live="polite" className="sr-only">{boxesStatus(showBoxes, hiddenBoxes)}</span>
       <div className="flex items-center gap-0.5">
         <button
           onClick={() => enqueue(() => history.undo())}
@@ -213,7 +234,7 @@ const toolButton = (value: Tool, icon: ReactNode, label: string, shortcut: strin
         fitTitle="Fit page (F)"
       />
       <span className="ml-auto text-xs truncate max-w-full">
-        {error ? <span className="text-red-400">{error}</span> : busyCount > 0 ? <span className="text-gray-400">{recleaning ? "Re-cleaning…" : "Saving…"}</span> : <span className="text-gray-500">{mode === "lettering" ? LETTERING_HINT : TOOL_HINTS[tool]} · {WHEEL_HINTS[wheelMode]}, Ctrl+wheel zooms, Space-drag pans</span>}
+        {error ? <span className="text-red-400">{error}</span> : busyCount > 0 ? <span className="text-gray-400">{recleaning ? "Re-cleaning…" : "Saving…"}</span> : <span className="text-gray-500">{!showBoxes && (mode === "lettering" || tool === "select") ? HIDDEN_BOXES_HINT : mode === "lettering" ? LETTERING_HINT : TOOL_HINTS[tool]} · {WHEEL_HINTS[wheelMode]}, Ctrl+wheel zooms, Space-drag pans</span>}
       </span>
     </div>
   );

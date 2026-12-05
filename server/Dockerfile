@@ -23,9 +23,11 @@ RUN bun run build
 # Trixie, like the Bun image the executable was built on, so the two agree about glibc
 FROM debian:trixie-slim
 # libstdc++6 because libonnxruntime and libvips-cpp link against it (the slim image has it only for apt's sake);
-# ca-certificates for the model downloads (Hugging Face) and the remote translators; curl for the health check
+# ca-certificates for the model downloads (Hugging Face) and the remote translators; curl for the health check. The
+# last two are for the language model, should somebody choose it: llama.cpp is downloaded like a model, but it links
+# against these. It finds no GPU in here unless the container is given one, and the processor is slow at it
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends libstdc++6 ca-certificates curl \
+  && apt-get install -y --no-install-recommends libstdc++6 ca-certificates curl libgomp1 libssl3t64 \
   && rm -rf /var/lib/apt/lists/*
 
 # Not root. 1000 is the usual first user on a Linux desktop, so a bind-mounted data folder stays theirs. That folder

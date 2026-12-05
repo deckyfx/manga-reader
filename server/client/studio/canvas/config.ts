@@ -9,8 +9,23 @@ export type Tool = "select" | "rect" | "ellipse" | "polygon" | "brush";
 /** Regions: detection areas and the mask. Lettering: the translated text floating on the page. */
 export type EditMode = "regions" | "lettering";
 
-/** What the mouse wheel does without modifiers; Ctrl/Cmd + wheel always zooms, Shift switches direction. */
-export type WheelMode = "zoom" | "vertical" | "horizontal";
+/** What the mouse wheel does without modifiers; Ctrl/Cmd + wheel always zooms, Shift scrolls (or switches direction). */
+export const WHEEL_MODES = ["zoom", "vertical", "horizontal", "pages"] as const;
+export type WheelMode = (typeof WHEEL_MODES)[number];
+
+/** The tools that draw a new region: they need to see the ones already there. */
+export const drawsRegions = (tool: Tool): boolean => tool === "rect" || tool === "ellipse" || tool === "polygon";
+
+export const SHOW_BOXES_KEY = "studio-canvas-show-boxes";
+
+/** Whether the region boxes were left showing; they do unless somebody hid them. */
+export function readShowBoxes(): boolean {
+  try {
+    return localStorage.getItem(SHOW_BOXES_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
 
 export const WHEEL_MODE_KEY = "studio-canvas-wheel-mode";
 
@@ -18,7 +33,7 @@ export const WHEEL_MODE_KEY = "studio-canvas-wheel-mode";
 export function readWheelMode(): WheelMode {
   try {
     const saved = localStorage.getItem(WHEEL_MODE_KEY);
-    return saved === "zoom" || saved === "horizontal" ? saved : "vertical";
+    return WHEEL_MODES.find((mode) => mode === saved) ?? "vertical";
   } catch {
     return "vertical";
   }
@@ -47,6 +62,9 @@ export const TOOL_HINTS: Record<Tool, string> = {
   brush: "Add paints text the detector missed, Erase paints art it caught; X swaps, [ ] resize; then Re-clean",
 };
 
+/** Instead of the select tool's hint, or Lettering mode's, while the boxes are hidden: nothing on the page can be picked. */
+export const HIDDEN_BOXES_HINT = "Region boxes are hidden: H shows them again, choosing one in the list shows its own; drag to pan";
+
 export const LETTERING_HINT = "Drag lettering to move it, handles to resize, the top knob to rotate; double-click to edit the text";
 
 /** Lettering panel size: 300 wide; its content scrolls past 340, plus the grab bar and borders. */
@@ -66,6 +84,7 @@ export const WHEEL_HINTS: Record<WheelMode, string> = {
   zoom: "Wheel zooms, Shift+wheel scrolls",
   vertical: "Wheel scrolls up/down, Shift sideways",
   horizontal: "Wheel scrolls sideways, Shift up/down",
+  pages: "Wheel turns pages, Shift+wheel scrolls",
 };
 
 /** Actions the keyboard handler and toolbar call into the canvas closure. */

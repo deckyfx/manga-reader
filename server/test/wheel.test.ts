@@ -3,6 +3,8 @@
  * stage comparison both read their wheel events through this, so these are the rules for both.
  */
 import { describe, expect, test } from "bun:test";
+import { WHEEL_MODES } from "../client/studio/canvas/config";
+import { TURN_DISTANCE } from "../client/studio/canvas/page-turner";
 import { wheelIntent, type WheelInput } from "../client/studio/canvas/wheel";
 
 const wheel = (input: Partial<WheelInput>): WheelInput => ({
@@ -44,9 +46,35 @@ describe("in the scrolling modes", () => {
   });
 });
 
+describe("in pages mode", () => {
+  test("the wheel goes towards the next page, or the one before", () => {
+    expect(wheelIntent(wheel({ deltaY: 100 }), "pages", 800)).toEqual({ turn: 100 });
+    expect(wheelIntent(wheel({ deltaY: -12 }), "pages", 800)).toEqual({ turn: -12 });
+  });
+
+  test("Shift scrolls up and down, so a zoomed page can still be read, whichever axis the delta is on", () => {
+    expect(wheelIntent(wheel({ deltaY: 100, shiftKey: true }), "pages", 800)).toEqual({ pan: { dx: 0, dy: 100 } });
+    expect(wheelIntent(wheel({ deltaX: -100, shiftKey: true }), "pages", 800)).toEqual({ pan: { dx: 0, dy: -100 } });
+  });
+
+  test("a sideways swipe turns nothing", () => {
+    expect(wheelIntent(wheel({ deltaX: 200 }), "pages", 800)).toEqual({ turn: 0 });
+  });
+
+  test("a notch is worth a page however few lines the wheel is set to", () => {
+    const turn = (deltaY: number): number => {
+      const intent = wheelIntent(wheel({ deltaY, deltaMode: 1 }), "pages", 800);
+      return "turn" in intent ? intent.turn : Number.NaN;
+    };
+    expect(turn(1)).toBe(TURN_DISTANCE);
+    expect(turn(-1)).toBe(-TURN_DISTANCE);
+    expect(turn(3)).toBe(48);
+  });
+});
+
 describe("in every mode", () => {
   test("Ctrl or Cmd + wheel zooms, which is also how a trackpad pinch arrives", () => {
-    for (const mode of ["zoom", "vertical", "horizontal"] as const) {
+    for (const mode of WHEEL_MODES) {
       expect(zoomPercent(wheelIntent(wheel({ deltaY: -100, ctrlKey: true }), mode, 800))).toBe(10);
       expect(zoomPercent(wheelIntent(wheel({ deltaY: -100, metaKey: true }), mode, 800))).toBe(10);
     }

@@ -51,6 +51,8 @@ export const patchEngine = (engine: string) => unwrap(api.api.settings.engine.pa
 
 /** How sound effects are cleaned where neither the run nor the page says. Admin only. */
 export const patchSfxLevel = (level: SfxLevel) => unwrap(api.api.settings["sfx-level"].patch({ sfx_level: level }));
+/** Has the server fetch its language model; how that goes is in {@link getSettings}. */
+export const downloadLlm = () => unwrap(api.api.settings.llm.download.post());
 
 export const patchInpaintEngine = (engine: string) =>
   unwrap(api.api.settings["inpaint-engine"].patch({ engine }));

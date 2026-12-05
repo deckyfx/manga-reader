@@ -28,6 +28,7 @@ import {
 import { CommandHistory, type Command } from "./history";
 import { MaskLayers, type Area, type StrokeRecord } from "./mask-layers";
 import { LetteringObject, letteringIdOf } from "./lettering-object";
+import { pageTurner } from "./page-turner";
 import { wheelIntent } from "./wheel";
 import type { Toolset } from "../toolset";
 import { canvasSession, ifCurrent, showsTextLayer, useCanvasStore } from "../../stores/canvas";
@@ -48,7 +49,7 @@ import {
 
 import { CanvasToolbar } from "./CanvasToolbar";
 import { LetteringPanelFrame } from "./LetteringPanelFrame";
-import { recleanPlan, syncLettering, syncRegions, type Entry } from "./layer-sync";
+import { hiddenBoxCount, recleanPlan, syncLettering, syncRegions, type Entry } from "./layer-sync";
 import type { PageCanvasHandle, PageCanvasProps } from "./props";
 import { useCanvasShortcuts } from "./useCanvasShortcuts";
 
@@ -69,13 +70,15 @@ interface PolygonDraft {
  */
 export function PageCanvas({
   pageId, imageUrl, page, blocks, disabled, selectedId, onSelect, onDetail, onReload, toolbarStart, onImagesChanged,
-  lettering, textPreviewAvailable, onStylePreview, relayout, onModeChange, renderLetteringPanel, initialToolset, onToolsetChange, ref,
+  lettering, textPreviewAvailable, onStylePreview, relayout, onTurnPage, onModeChange, renderLetteringPanel, initialToolset, onToolsetChange, ref,
 }: PageCanvasProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<Canvas | null>(null);
   const entriesRef = useRef(new Map<number, Entry>());
   const actionsRef = useRef<CanvasActions | null>(null);
   const fittedRef = useRef(false);
+  /** The page's image is up, or couldn't be: until then the wheel doesn't turn on to the next. */
+  const shownRef = useRef(false);
   const spaceRef = useRef(false);
   const queueRef = useRef<Promise<void>>(Promise.resolve());
 
@@ -90,7 +93,7 @@ export function PageCanvas({
     opened.current = true;
     useCanvasStore.getState().open(startingToolset);
   }, [startingToolset]);
-  const { tool, kind, brushLayer, brushSize, showMask, showText, mode, paintedAreas, recleaning, zoom, busyCount, error } = useCanvasStore();
+  const { tool, kind, brushLayer, brushSize, showMask, showText, showBoxes, mode, paintedAreas, recleaning, zoom, busyCount, error } = useCanvasStore();
   /**
    * The page these rendered values belong to. The first render of a new canvas reads the store before the layout
    * effect above opens it, so it holds the *previous* page's tools — and an effect from that render runs all the
@@ -120,11 +123,11 @@ export function PageCanvas({
   const showTextLayer = showsTextLayer(useCanvasStore.getState(), textPreviewAvailable);
   const live = useRef({
     pageId, page, blocks, disabled, selectedId, lettering, textPreviewAvailable,
-    onSelect, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onModeChange, onToolsetChange,
+    onSelect, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onToolsetChange,
   });
   live.current = {
     pageId, page, blocks, disabled, selectedId, lettering, textPreviewAvailable,
-    onSelect, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onModeChange, onToolsetChange,
+    onSelect, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onToolsetChange,
   };
 
   // Every toolset change is handed on, so the workspace's next page opens with it
@@ -505,6 +508,11 @@ export function PageCanvas({
       const intent = wheelIntent(e, canvasState().wheelMode, canvas.getHeight());
       if ("zoom" in intent) {
         setZoomTo(canvas.getZoom() * intent.zoom, new Point(e.offsetX, e.offsetY));
+      } else if ("turn" in intent) {
+        // Not under a drag or a stroke, nor with a polygon half drawn: the page would leave with it
+        if (e.buttons !== 0 || panning || painting || draft || polygon) return;
+        const turn = pageTurner.feed(intent.turn, e.timeStamp, shownRef.current);
+        if (turn !== 0) live.current.onTurnPage(turn);
       } else {
         canvas.relativePan(new Point(-intent.pan.dx, -intent.pan.dy));
         canvas.requestRenderAll();
@@ -519,7 +527,8 @@ export function PageCanvas({
       // Lettering mode: pressing a region that has no lettering yet selects it (so its lettering can be typed)
       if (canvasState().mode === "lettering" && !opt.target && !spaceRef.current && e.button !== 1) {
         const p = opt.scenePoint;
-        const hit = live.current.blocks
+        // Not while the boxes are hidden: nothing is picked that can't be seen
+        const hit = !canvasState().showBoxes ? undefined : live.current.blocks
           .filter((b) => (b.kind === "text" || b.kind === "sfx") && p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h)
           .sort((a, b) => a.w * a.h - b.w * b.h)[0];
         live.current.onSelect(hit ? hit.id : null);
@@ -717,6 +726,7 @@ export function PageCanvas({
       letteringRef.current.clear();
       entriesRef.current.clear();
       fittedRef.current = false;
+      shownRef.current = false;
       void canvas.dispose();
       host.replaceChildren();
     };
@@ -738,10 +748,14 @@ export function PageCanvas({
           else actionsRef.current?.fit();
           fittedRef.current = true;
         }
+        shownRef.current = true;
         canvas.requestRenderAll();
       })
       .catch(() => {
-        if (!cancelled) setError("Could not load the page image");
+        if (cancelled) return;
+        // Nothing more is coming: the wheel may go past a page whose image is missing
+        shownRef.current = true;
+        setError("Could not load the page image");
       });
     return () => {
       cancelled = true;
@@ -778,9 +792,9 @@ export function PageCanvas({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    syncLettering(canvas, letteringRef.current, lettering, { mode, disabled, showTextLayer, selectedId });
+    syncLettering(canvas, letteringRef.current, lettering, { mode, disabled, showTextLayer, selectedId, showBoxes });
     updatePanelRef.current();
-  }, [lettering, mode, showTextLayer, disabled, selectedId, createRegion, deleteRegion, reshapeRegion, paintStroke, restyle]);
+  }, [lettering, mode, showTextLayer, showBoxes, disabled, selectedId, createRegion, deleteRegion, reshapeRegion, paintStroke, restyle]);
 
   // The overlay shows while painting, or when asked for, and only in Regions mode
   useEffect(() => {
@@ -792,8 +806,15 @@ export function PageCanvas({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    syncRegions(canvas, entriesRef.current, blocks, { mode, disabled, selectedId }, letteringRef.current);
-  }, [blocks, disabled, selectedId, mode, createRegion, deleteRegion, reshapeRegion, paintStroke, restyle]);
+    syncRegions(canvas, entriesRef.current, blocks, { mode, disabled, selectedId, showBoxes }, letteringRef.current);
+  }, [blocks, disabled, selectedId, showBoxes, mode, createRegion, deleteRegion, reshapeRegion, paintStroke, restyle]);
+
+  // Hiding the boxes lets go of the selected region too: its box and handles would be the one thing left in the way
+  const boxesShown = useRef(showBoxes);
+  useEffect(() => {
+    if (boxesShown.current && !showBoxes) live.current.onSelect(null);
+    boxesShown.current = showBoxes;
+  }, [showBoxes]);
 
   // Switching tools abandons a half-drawn region; the brush paints over regions instead of picking them
   useEffect(() => {
@@ -908,6 +929,7 @@ export function PageCanvas({
         history={history}
         actionsRef={actionsRef}
         selectedId={selectedId}
+        hiddenBoxes={hiddenBoxCount(blocks, selectedId)}
       />
       <div ref={panelHostRef} className="relative flex-1 min-h-0 overflow-hidden">
         <div ref={hostRef} className="absolute inset-0" />

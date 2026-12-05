@@ -34,6 +34,7 @@ export const PINNED_MODELS: Readonly<Record<string, PinnedModel>> = {
   "Xenova/opus-mt-ja-en": { revision: "1a906cfaaf7c8f4193f67f5885c082aa6dbd9d16", supersedes: [] },
   "ogkalu/lama-manga-onnx-dynamic": { revision: "ee4ed4a8447b6730fc41d34f90876b6c48af925a", supersedes: [] },
   "ogkalu/comic-text-and-bubble-detector": { revision: "16e8a622f91fabc6b5b65c96d32d1183f8843546", supersedes: [] },
+  "IndexTeam/Index-Translate-9B-GGUF": { revision: "645939fbab839a656f1bc39975a872bc8ad749f8", supersedes: [] },
 };
 
 /** The readers there are, and what each is made of unless the settings say otherwise. */
@@ -69,6 +70,41 @@ export const TEXT_SEG_RELEASE = {
   url: "https://github.com/zyddnys/manga-image-translator/releases/download/beta-0.3/comictextdetector.pt.onnx",
   sha256: "1a86ace74961413cbd650002e7bb4dcec4980ffa21b2f19b86933372071d718f",
 } as const;
+
+/**
+ * The language model behind the `llm` translator. Apache-2.0, and made for translating: it keeps track of who is who over
+ * a chapter. `bytes` is what there is to download, said before anybody agrees to it.
+ */
+export const LLM_MODEL = {
+  repo: "IndexTeam/Index-Translate-9B-GGUF",
+  file: "Index-Translate-9B.Q4_K_M.gguf",
+  bytes: 5_780_090_304,
+} as const;
+
+/** A build of llama.cpp for one kind of machine, as its release publishes it. */
+export interface LlamaArchive {
+  name: string;
+  sha256: string;
+  bytes: number;
+}
+
+/**
+ * The llama.cpp that runs it (MIT). The Vulkan builds use whatever GPU there is and the processor when there is none, so
+ * there is one per machine and nothing to choose.
+ */
+export const LLAMA_CPP: { build: string; url: string; archives: Readonly<Record<string, LlamaArchive>> } = {
+  build: "b13001",
+  url: "https://github.com/ggml-org/llama.cpp/releases/download/b13001",
+  // By `${process.platform}-${process.arch}`
+  archives: {
+    "linux-x64": { name: "llama-b13001-bin-ubuntu-vulkan-x64.tar.gz", sha256: "014e872a94c0b4e18c3fd9e3d89300cefda9f0c6183d84c281d87fc6116c4be0", bytes: 36_524_126 },
+    "linux-arm64": { name: "llama-b13001-bin-ubuntu-vulkan-arm64.tar.gz", sha256: "48c21a77e612f49e96610dea155ec13c875359158733bc974bd92d459a89d782", bytes: 29_320_088 },
+    "darwin-arm64": { name: "llama-b13001-bin-macos-arm64.tar.gz", sha256: "d2b4d9f8e07ed9580f3793102ceee9fda43a324dbfb5784f5280c0ae1230a478", bytes: 17_079_039 },
+    "darwin-x64": { name: "llama-b13001-bin-macos-x64.tar.gz", sha256: "3d99e1ac93ade3eb2b00c3a70e6798f2fdb044890cc9dd16f5afd7d9bea7a16d", bytes: 12_796_775 },
+    "win32-x64": { name: "llama-b13001-bin-win-vulkan-x64.zip", sha256: "272c4f4000381fdaf77dc79e5379c330132e8fe85314e4029bf93ca578d5b395", bytes: 38_612_536 },
+    "win32-arm64": { name: "llama-b13001-bin-win-vulkan-arm64.zip", sha256: "ff78e6fc27f5bc9666477f4e910b2af6f2c2e8f8cd07ff7d73ac7530bbf9bf5a", bytes: 26_106_148 },
+  },
+};
 
 /** The revision a repo is pinned to, or `main` for one the server doesn't know. */
 export function defaultRevision(repo: string): string {

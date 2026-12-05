@@ -3,11 +3,11 @@
  * stage comparison offers the same ones; the wheel mode is one setting for both views.
  */
 import { useRef, useState } from "react";
-import { Maximize, MoveHorizontal, MoveVertical, ZoomIn, ZoomOut } from "lucide-react";
+import { BookOpen, Maximize, MoveHorizontal, MoveVertical, ZoomIn, ZoomOut } from "lucide-react";
 import { useCanvasStore } from "../../stores/canvas";
 import { ZOOM_STEP } from "./config";
 
-/** The wheel's action without modifiers: zoom, scroll up/down, or scroll sideways. */
+/** The wheel's action without modifiers: zoom, scroll up/down, scroll sideways, or turn pages. */
 export function WheelModeButtons() {
   const wheelMode = useCanvasStore((state) => state.wheelMode);
   const { setWheelMode } = useCanvasStore.getState();
@@ -19,6 +19,7 @@ export function WheelModeButtons() {
           { mode: "zoom", icon: <ZoomIn size={14} />, label: "Wheel zooms (Shift+wheel scrolls up/down)" },
           { mode: "vertical", icon: <MoveVertical size={14} />, label: "Wheel scrolls up/down (Shift+wheel scrolls sideways)" },
           { mode: "horizontal", icon: <MoveHorizontal size={14} />, label: "Wheel scrolls sideways (Shift+wheel scrolls up/down)" },
+          { mode: "pages", icon: <BookOpen size={14} />, label: "Wheel turns pages: up for the previous, down for the next (Shift+wheel scrolls up/down)" },
         ] as const).map(({ mode, icon, label }) => (
           <button
             key={mode}
