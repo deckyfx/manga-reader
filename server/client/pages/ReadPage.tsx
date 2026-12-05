@@ -2,6 +2,7 @@ import { Link, useSearchParams } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import { BookOpen, Library, Loader2, Search, X } from "lucide-react";
 import { listSeries, listSeriesTags, seriesCoverUrl, type SeriesQuery, type SeriesStatus } from "../api";
+import { ContinueReading } from "../components/ContinueReading";
 
 const STATUS_LABEL: Record<string, string> = { ongoing: "Ongoing", completed: "Completed", hiatus: "Hiatus" };
 /** Tags shown on a library card; the rest are counted and live on the series page. */
@@ -145,6 +146,8 @@ export function ReadPage() {
       )}
 
       <div className="flex-1 min-h-0 overflow-y-auto p-4">
+        {/* Where you left off, above the library; a filtered library is a search, and it stays out of the way */}
+        {!filtered && <ContinueReading className="mb-5" />}
         {seriesQ.isLoading ? (
           <Loader2 className="animate-spin text-gray-500" />
         ) : series.length === 0 ? (

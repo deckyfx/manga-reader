@@ -4,6 +4,7 @@ import { ApiError } from "./api";
 import { ConfirmProvider } from "./components/ConfirmDialog";
 import { toast, ToastProvider } from "./components/Toast";
 import { AuthProvider } from "./auth/AuthProvider";
+import { useCarryLocalProgress } from "./hooks/useReadingProgress";
 import { Layout } from "./components/Layout";
 import { HomePage } from "./pages/HomePage";
 import { StudioPagesPage } from "./pages/StudioPagesPage";
@@ -84,7 +85,18 @@ export function App() {
 
 /** Inside the router, so a redirect after signing in can use it. */
 function AuthProviderWithRouter({ children }: { children: React.ReactNode }) {
-  return <AuthProvider>{children}</AuthProvider>;
+  return (
+    <AuthProvider>
+      <CarryLocalProgress />
+      {children}
+    </AuthProvider>
+  );
+}
+
+/** Whatever this browser read as a guest goes into the account on signing in (see `useCarryLocalProgress`). */
+function CarryLocalProgress() {
+  useCarryLocalProgress();
+  return null;
 }
 
 /**

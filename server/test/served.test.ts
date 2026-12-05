@@ -52,3 +52,32 @@ describe("a path with a parameter in it, served", () => {
     expect(status).toBeLessThan(500);
   });
 });
+
+describe("reading progress, served", () => {
+  // `/read/*` is the reader's own page in Bun's router; the progress routes sit under it, and a save is a PUT sent as
+  // the tab closes, so it has to reach Elysia over a socket and not be answered with the page
+  test("a save, the series' places and a merge reach their routes", async () => {
+    const owner = await signedIn("contributor");
+    const reader = await signedIn("reader");
+    const series = await call<{ series: { id: number } }>("POST", "/manage/api/series", { title: `Served ${crypto.randomUUID()}` }, { cookie: owner.cookie });
+    const chapter = await call<{ unsorted: { id: number }[] }>("POST", "/manage/api/chapters", { series_id: series.body.series.id, title: "One" }, { cookie: owner.cookie });
+    const chapterId = chapter.body.unsorted[0]!.id;
+    const form = new FormData();
+    for (const name of ["1.png", "2.png"]) form.append("files", new File([await png()], name, { type: "image/png" }));
+    await call("POST", `/manage/api/chapters/${chapterId}/pages`, form, { cookie: owner.cookie });
+
+    const headers = { cookie: `${SESSION_COOKIE}=${reader.cookie}`, accept: "application/json", "content-type": "application/json" };
+    const saved = await fetch(`${base}/read/api/progress/chapters/${chapterId}`, { method: "PUT", headers, body: JSON.stringify({ page: 1 }), keepalive: true });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({ chapter_id: chapterId, page: 1, finished: false });
+
+    const places = await get(`/read/api/progress/series/${series.body.series.id}`, reader.cookie);
+    expect(await places.json()).toMatchObject([{ chapter_id: chapterId, page: 1 }]);
+
+    const merged = await fetch(`${base}/read/api/progress/merge`, {
+      method: "POST", headers, body: JSON.stringify({ entries: [{ chapter_id: chapterId, page: 2, finished: true, read_at: Date.now() }] }),
+    });
+    expect(await merged.json()).toEqual({ merged: 1, skipped: 0 });
+    expect((await get("/read/api/progress/continue", reader.cookie)).status).toBe(200);
+  });
+});

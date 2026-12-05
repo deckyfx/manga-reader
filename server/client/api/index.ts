@@ -429,6 +429,33 @@ export const seriesCoverUrl = (id: number, version?: string | number, library = 
 export const readPageImageUrl = (id: string, version?: string | number, library = false) =>
   withLibrary(`/read/api/pages/${id}/image${version !== undefined ? `?v=${encodeURIComponent(String(version))}` : ""}`, library);
 
+// ── Reading progress (a signed-in account's own) ─────────────────────────────
+
+/** Per series, the chapter read last, when that reading stopped short of the end; newest first. */
+export const getContinueReading = () => unwrap(api.read.api.progress.continue.get());
+
+/** When what was read, newest first. */
+export const getReadingHistory = (limit?: number) =>
+  unwrap(api.read.api.progress.history.get({ query: limit === undefined ? {} : { limit } }));
+
+/** The account's place in each chapter of a series it has opened (chapters never opened are absent). */
+export const getSeriesProgress = (seriesId: number) => unwrap(api.read.api.progress.series({ id: seriesId }).get());
+
+/**
+ * Saves the page the reader is at. `keepalive` lets the request finish after the tab is closed or hidden, which is
+ * the last chance to save a place the debounce hadn't sent yet.
+ */
+export const saveChapterProgress = (chapterId: number, page: number, keepalive = false) =>
+  unwrap(api.read.api.progress.chapters({ id: chapterId }).put({ page }, keepalive ? { fetch: { keepalive: true } } : undefined));
+
+/** Marks a chapter read (its place moves to the end) or unread (its place is forgotten). */
+export const setChapterFinished = (chapterId: number, finished: boolean) =>
+  unwrap(api.read.api.progress.chapters({ id: chapterId }).finished.put({ finished }));
+
+/** Carries this browser's progress into the account. */
+export const mergeProgress = (entries: { chapter_id: number; page: number; finished: boolean; read_at: number }[]) =>
+  unwrap(api.read.api.progress.merge.post({ entries }));
+
 // ── Manage (library editing) ──────────────────────────────────────────────────
 
 export const createSeries = (body: {
@@ -553,6 +580,9 @@ export type ChapterSummary = SeriesDetail["unsorted"][number];
 export type ChapterDetail = Awaited<ReturnType<typeof getChapter>>;
 export type ReadPage = ChapterDetail["pages"][number];
 export type ChapterRunState = Awaited<ReturnType<typeof getChapterRun>>;
+export type ChapterProgress = Awaited<ReturnType<typeof getSeriesProgress>>[number];
+export type ContinueItem = Awaited<ReturnType<typeof getContinueReading>>[number];
+export type HistoryItem = Awaited<ReturnType<typeof getReadingHistory>>[number];
 
 export type StudioPageSummary = Awaited<ReturnType<typeof listPages>>[number];
 export type StudioPageDetail = Awaited<ReturnType<typeof getPage>>;

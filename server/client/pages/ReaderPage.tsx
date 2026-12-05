@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ChevronLeft, ChevronRight, Loader2, Maximize, Minimize, MoveHorizontal, MoveVertical, Scan, MessageSquare } from "lucide-react";
 import { getChapter, readPageImageUrl, type ReadPage } from "../api";
 import { Reviews } from "../components/Reviews";
-import { clearProgress, saveProgress } from "../lib/read-progress";
+import { useSaveReadingProgress } from "../hooks/useReadingProgress";
 import { useReadingStore, type FitMode } from "../stores/reading";
 
 const FIT_CLASS: Record<FitMode, string> = {
@@ -55,12 +55,8 @@ export function ReaderPage() {
   const nextChapter = chapterIndex >= 0 ? chapters.slice(chapterIndex + 1).find((c) => c.pages > 0) : undefined;
   const previousChapter = chapterIndex > 0 ? [...chapters.slice(0, chapterIndex)].reverse().find((c) => c.pages > 0) : undefined;
 
-  useEffect(() => {
-    if (!page) return;
-    // The last page means the chapter is finished: forget it, so the next visit starts at the beginning
-    if (pageNumber === pages.length) clearProgress(chapterId);
-    else saveProgress(chapterId, pageNumber);
-  }, [chapterId, pageNumber, page, pages.length]);
+  // Where this chapter was left: the account's place when signed in, this browser's otherwise
+  useSaveReadingProgress(chapterId, pageNumber, pages.length, page !== undefined);
 
   // Neighbouring pages are fetched ahead, so turning the page is instant
   useEffect(() => {
