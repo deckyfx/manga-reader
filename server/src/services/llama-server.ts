@@ -24,7 +24,6 @@ const START_TIMEOUT_MS = 180_000;
 const HEALTH_EVERY_MS = 250;
 /** How long after a broken connection its process is expected to turn out to have ended. */
 const EXIT_NOTICE_MS = 500;
-/** How long it gets to end by itself before it is ended. */
 const STOP_GRACE_MS = 5_000;
 
 /** Where to reach it, while it runs. */
@@ -41,6 +40,8 @@ export interface LlamaServerOptions {
   logFile: () => string;
   idleMs: () => number;
   startTimeoutMs?: number;
+  /** How long it gets to end by itself before it is ended. */
+  stopGraceMs?: number;
 }
 
 /** One start of the program. */
@@ -103,7 +104,7 @@ export class LlamaServer {
     this.current = null;
     await Promise.all([...this.alive].map(async (child) => {
       child.kill();
-      const stubborn = setTimeout(() => child.kill("SIGKILL"), STOP_GRACE_MS);
+      const stubborn = setTimeout(() => child.kill("SIGKILL"), this.options.stopGraceMs ?? STOP_GRACE_MS);
       await child.exited;
       clearTimeout(stubborn);
     }));
@@ -157,10 +158,12 @@ export class LlamaServer {
     }
     if (this.alive.size === 0) process.on("exit", this.atExit);
     this.alive.add(child);
+    let loaded = false;
     void child.exited.then((code) => {
       this.alive.delete(child);
       if (this.alive.size === 0) process.off("exit", this.atExit);
-      if (this.current !== run || run === null) return;
+      // One that didn't get this far is reported by whoever is waiting for it
+      if (!loaded || this.current !== run) return;
       // Nobody asked it to end. Whoever is using it finds out by its request failing, and tries again with a new one
       this.current = null;
       log.warn({ code, signal: child.signalCode, logFile }, "The language model ended by itself; the next page starts it again");
@@ -174,6 +177,7 @@ export class LlamaServer {
       forget();
       throw err;
     }
+    loaded = true;
     log.info({ pid: child.pid, port }, `The language model is loaded (${((Date.now() - began) / 1000).toFixed(1)}s)`);
     return { process: child, address };
   }
