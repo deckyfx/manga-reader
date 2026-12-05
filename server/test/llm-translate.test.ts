@@ -316,6 +316,9 @@ describe("choosing it", () => {
     expect(resolveTranslationEngine("llm")).toBe("local");
     Bun.env.DEEPL_API_KEY = "key:fx";
     expect(resolveTranslationEngine("llm")).toBe("deepl");
+    // The request says nothing then, so it is the setting's engine and not whatever auto would have made of it
+    runtimeSettings.preferredTranslationEngine = "local";
+    expect(resolveTranslationEngine("llm")).toBe("local");
     runtimeSettings.preferredTranslationEngine = "llm";
     expect(resolveTranslationEngine()).toBe("llm");
     // Asked for by name, another engine still answers, if it is there

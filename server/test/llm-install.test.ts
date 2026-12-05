@@ -162,7 +162,8 @@ describe("when it is fetched", () => {
     installLlmIfChosen();
     await Bun.sleep(30);
     expect(hub.asked).toEqual([]);
-    expect(llmStatus().installing).toBe(false);
+    // Not even tried: what isn't the server's to have isn't an attempt that failed either
+    expect(llmStatus()).toMatchObject({ installing: false, error: null });
   });
 
   test("by a start of one that is set to it", async () => {

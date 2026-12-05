@@ -18,11 +18,12 @@ const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
 if (process.argv.includes("--broken")) { console.error("error: failed to load the model"); process.exit(3); }
 if (process.argv.includes("--stubborn")) process.on("SIGTERM", () => {});
 const ready = process.argv.includes("--slow") ? Infinity : Date.now() + 150;
-Bun.serve({ hostname: "127.0.0.1", port, fetch(request) {
+const server = Bun.serve({ hostname: "127.0.0.1", port, fetch(request) {
   const { pathname } = new URL(request.url);
   if (pathname === "/health") return new Response("", { status: Date.now() < ready ? 503 : 200 });
   if (request.headers.get("authorization") !== "Bearer " + process.env.LLAMA_API_KEY) return new Response("", { status: 401 });
-  if (pathname === "/v1/crash") process.exit(1);
+  // As a real one goes down: its connections first, and it a moment later
+  if (pathname === "/v1/crash") { setTimeout(() => process.exit(1), 200); server.stop(true); return new Promise(() => {}); }
   return Response.json({ pid: process.pid, keys: Object.keys(process.env).filter((name) => /KEY/.test(name)) });
 } });
 `);
@@ -102,6 +103,18 @@ describe("the language model's process", () => {
     await until(() => !alive(pid));
     // …and the next page has one again
     expect((await llama.use((at) => ask(at))).pid).not.toBe(pid);
+  });
+
+  test("isn't ended under one page because another is done, or because it was idle before", async () => {
+    const llama = server({ idleMs: 250 });
+    const { pid } = await llama.use((at) => ask(at));
+    await Bun.sleep(100);
+    const long = llama.use(async (at) => {
+      await Bun.sleep(600);
+      return ask(at);
+    });
+    await llama.use((at) => ask(at));
+    expect((await long).pid).toBe(pid);
   });
 
   test("ends as soon as it isn't wanted, once the page it is on is done", async () => {
