@@ -380,6 +380,27 @@ export const rollbackPage = (id: string, revision: number) =>
 
 export const historyImageUrl = (id: string, revision: number) => `/studio/api/pages/${id}/history/${revision}`;
 
+// ── Checks before publishing ──────────────────────────────────────────────────
+
+/** What on a page is probably wrong, dismissed ones marked. */
+export const getPageChecks = (id: string) => unwrap(api.studio.api.pages({ id }).checks.get());
+export type PageChecks = Awaited<ReturnType<typeof getPageChecks>>;
+export type CheckIssue = PageChecks["issues"][number];
+
+/** Lets a check stand as it was seen; it comes back once its block, or what it found, changes. */
+export const dismissCheck = (id: string, issue: Pick<CheckIssue, "key" | "block_id" | "fingerprint">) =>
+  unwrap(api.studio.api.pages({ id }).checks.dismissals.put({ key: issue.key, block_id: issue.block_id, fingerprint: issue.fingerprint }));
+
+/** Shows a dismissed check again. */
+export const restoreCheck = (id: string, issue: Pick<CheckIssue, "key" | "block_id">) =>
+  unwrap(api.studio.api.pages({ id }).checks.dismissals.delete({ key: issue.key, block_id: issue.block_id }));
+
+/** Every page's checks in a chapter, in reading order. */
+export const getChapterChecks = (id: number) => unwrap(api.studio.api.chapters({ id }).checks.get());
+/** …and in a workspace, in its order. */
+export const getWorkspaceChecks = (id: number) => unwrap(api.studio.api.workspaces({ id }).checks.get());
+export type ListedChecks = Awaited<ReturnType<typeof getWorkspaceChecks>>;
+
 // ── Read (library + reader, read-only) ────────────────────────────────────────
 
 export type ReadingDirection = "rtl" | "ltr";
