@@ -130,7 +130,8 @@ export function ManageSeriesNotesPage() {
   if (!draft) return null;
 
   const blocked = problem(draft);
-  const cost = briefTokens(toSave(draft));
+  // Counted over the rows a save keeps, as the server counts them
+  const cost = briefTokens(draft);
   const setCharacter = (index: number, change: Partial<CharacterEntry>) =>
     setDraft({ ...draft, characters: draft.characters.map((c, i) => (i === index ? { ...c, ...change } : c)) });
   const setTerm = (index: number, change: Partial<TermEntry>) =>

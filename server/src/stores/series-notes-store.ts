@@ -5,12 +5,9 @@
 import { asc, eq, sql } from "drizzle-orm";
 import { db } from "@/db/index";
 import { chapters, pages, seriesCharacters, seriesNotes, seriesTerms, workspaces } from "@/db/schema";
-import type { SeriesNotes } from "@/shared/series-brief";
+import { normaliseNotes, type SeriesNotes } from "@/shared/series-brief";
 
 export type { CharacterEntry, SeriesNotes, TermEntry } from "@/shared/series-brief";
-
-/** Trimmed, and null when nothing is left: an empty field says nothing, in the editor or to the model. */
-const filled = (text: string | null | undefined): string | null => text?.trim() || null;
 
 export class SeriesNotesStore {
   /**
@@ -40,34 +37,33 @@ export class SeriesNotesStore {
 
   /**
    * Replaces everything written down for this series, in one transaction: the editor saves the whole sheet at once, so
-   * a half-saved one would be a sheet nobody wrote. Entries are kept in the order given; one whose names (or term) are
-   * only spaces says nothing, and is dropped.
+   * a half-saved one would be a sheet nobody wrote. Entries are kept in the order given, as {@link normaliseNotes} keeps
+   * them: the same rows the size limit was checked against.
    */
   static replace(seriesId: number, next: SeriesNotes): void {
+    const kept = normaliseNotes(next);
     db.transaction((tx) => {
       tx.insert(seriesNotes)
-        .values({ seriesId, notes: next.notes.trim() })
-        .onConflictDoUpdate({ target: seriesNotes.seriesId, set: { notes: next.notes.trim(), updatedAt: sql`(datetime('now'))` } })
+        .values({ seriesId, notes: kept.notes })
+        .onConflictDoUpdate({ target: seriesNotes.seriesId, set: { notes: kept.notes, updatedAt: sql`(datetime('now'))` } })
         .run();
       tx.delete(seriesCharacters).where(eq(seriesCharacters.seriesId, seriesId)).run();
       tx.delete(seriesTerms).where(eq(seriesTerms.seriesId, seriesId)).run();
-      const characters = next.characters.filter((c) => filled(c.ja_name) && filled(c.en_name));
-      for (const [sortOrder, c] of characters.entries()) {
+      for (const [sortOrder, c] of kept.characters.entries()) {
         tx.insert(seriesCharacters).values({
           seriesId,
           sortOrder,
-          jaName: c.ja_name.trim(),
-          enName: c.en_name.trim(),
+          jaName: c.ja_name,
+          enName: c.en_name,
           pronoun: c.pronoun,
-          speech: filled(c.speech),
-          firstPerson: filled(c.first_person),
-          callsOthers: filled(c.calls_others),
-          note: filled(c.note),
+          speech: c.speech,
+          firstPerson: c.first_person,
+          callsOthers: c.calls_others,
+          note: c.note,
         }).run();
       }
-      const terms = next.terms.filter((term) => filled(term.ja) && filled(term.en));
-      for (const [sortOrder, term] of terms.entries()) {
-        tx.insert(seriesTerms).values({ seriesId, sortOrder, ja: term.ja.trim(), en: term.en.trim(), note: filled(term.note) }).run();
+      for (const [sortOrder, term] of kept.terms.entries()) {
+        tx.insert(seriesTerms).values({ seriesId, sortOrder, ja: term.ja, en: term.en, note: term.note }).run();
       }
     });
   }

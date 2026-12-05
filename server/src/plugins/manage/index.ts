@@ -326,6 +326,7 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
     "/series/:id/notes",
     async ({ params, body, status }) => {
       if (!(await SeriesStore.findById(params.id))) return status(404, { error: "series not found" });
+      // Measured as it will be kept (normaliseNotes, in briefTokens as in the store): rows the store drops cost nothing
       const next: SeriesNotes = {
         notes: body.notes,
         characters: body.characters.map((c) => ({

@@ -3,6 +3,7 @@
  * and replaced as one. What the language model makes of them is in llm-translate.test.ts.
  */
 import { describe, expect, test } from "bun:test";
+import { briefTokens } from "@/shared/series-brief";
 import { SeriesStore } from "@/stores/library-store";
 import { call, signedIn } from "./harness";
 
@@ -112,6 +113,19 @@ describe("a series' notes", () => {
     // A glossary of a hundred plain terms is nowhere near it
     const plain = Array.from({ length: 100 }, (_, i) => ({ ja: `用語${i}`, en: `Term ${i}` }));
     expect((await call("PUT", `/manage/api/series/${id}/notes`, { notes: "", characters: [], terms: plain }, { cookie })).status).toBe(200);
+  });
+
+  test("are measured as they will be kept: rows with no names cost nothing, however long their notes", async () => {
+    const { cookie } = await signedIn("contributor");
+    const id = await newSeries();
+    const nameless = Array.from({ length: 100 }, () => ({ ja_name: " ", en_name: " ", pronoun: null, speech: null, first_person: null, calls_others: null, note: "n".repeat(300) }));
+    const terms = Array.from({ length: 300 }, () => ({ ja: " ", en: " ", note: "n".repeat(300) }));
+    const body = { notes: "  ", characters: nameless, terms };
+    // The editor's count says the same as the server: nothing
+    expect(briefTokens(body)).toBe(briefTokens({ notes: "", characters: [], terms: [] }));
+    const saved = await call<Notes>("PUT", `/manage/api/series/${id}/notes`, body, { cookie });
+    expect(saved.status).toBe(200);
+    expect(saved.body).toEqual({ notes: "", characters: [], terms: [] });
   });
 
   test("leave a pronoun nobody gave as none, rather than the first on the list", async () => {

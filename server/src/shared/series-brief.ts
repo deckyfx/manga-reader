@@ -109,8 +109,34 @@ export function seriesBrief(notes: SeriesNotes | null | undefined): string {
     + parts.join("\n\n");
 }
 
-/** What the brief of these notes costs, rounded up. */
-export const briefTokens = (notes: SeriesNotes): number => Math.ceil(textTokens(seriesBrief(notes)));
+/** Trimmed, and null when nothing is left: an empty field says nothing, in the editor or to the model. */
+const filled = (text: string | null | undefined): string | null => text?.trim() || null;
+
+/**
+ * The notes as they are kept: everything trimmed, empty fields null, and a character or term without both its names
+ * dropped, since it names nothing. The one place that decides this, so what is stored and what is counted against
+ * {@link SERIES_BRIEF_TOKENS} are always the same rows.
+ */
+export function normaliseNotes(notes: SeriesNotes): SeriesNotes {
+  return {
+    notes: notes.notes.trim(),
+    characters: notes.characters
+      .filter((c) => filled(c.ja_name) && filled(c.en_name))
+      .map((c) => ({
+        ja_name: c.ja_name.trim(),
+        en_name: c.en_name.trim(),
+        pronoun: c.pronoun,
+        speech: filled(c.speech),
+        first_person: filled(c.first_person),
+        calls_others: filled(c.calls_others),
+        note: filled(c.note),
+      })),
+    terms: notes.terms.filter((term) => filled(term.ja) && filled(term.en)).map((term) => ({ ja: term.ja.trim(), en: term.en.trim(), note: filled(term.note) })),
+  };
+}
+
+/** What the brief of these notes costs once they are kept as {@link normaliseNotes} keeps them, rounded up. */
+export const briefTokens = (notes: SeriesNotes): number => Math.ceil(textTokens(seriesBrief(normaliseNotes(notes))));
 
 /** Why these notes are too long to send with every page, in words for whoever wrote them; null when they fit. */
 export function briefTooLong(notes: SeriesNotes): string | null {
