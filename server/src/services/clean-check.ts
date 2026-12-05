@@ -11,7 +11,7 @@
  */
 import sharp from "@/lib/sharp";
 import { colourDistance, medianColour } from "@/lib/colour";
-import { dilateMask, type Box } from "@/lib/mask";
+import { dilateMask, labelComponents, type Box } from "@/lib/mask";
 import type { CleanMethod } from "@/services/inpaint-service";
 
 /**
@@ -27,6 +27,10 @@ const INK_DELTA = 48;
 const TONE_REACH = 4;
 /** How far from the letters the background of a filled block is taken, in pixels: the box they stand on may end there. */
 const NEAR = 8;
+/** The fewest pixels a stroke left behind is counted at: a speck is noise, or a dot of the tone. */
+const MIN_STROKE = 4;
+/** Share of a stroke left behind that is on the letters' own pixels: past that it is a line of the art going through. */
+const STROKE_ON_LETTERS = 0.5;
 /** Fewer unmarked pixels than this in a box, and the whole box's median stands in for the background. */
 const MIN_BACKGROUND_PIXELS = 32;
 
@@ -65,9 +69,9 @@ export async function leftoverInk(
     const left = Math.max(0, Math.floor(block.x)), top = Math.max(0, Math.floor(block.y));
     const w = Math.min(width, Math.ceil(block.x + block.w)) - left, h = Math.min(height, Math.ceil(block.y + block.h)) - top;
     if (w <= 0 || h <= 0) return { blockId: block.id, ink: 0, marked: 0 };
-    let rgb = Buffer.alloc(w * h * 3);
-    for (let y = 0; y < h; y++) image.data.copy(rgb, y * w * 3, ((y + top) * width + left) * 3, ((y + top) * width + left + w) * 3);
-    if (block.method === "lama") rgb = averaged(rgb, w, h, TONE_REACH);
+    const raw = Buffer.alloc(w * h * 3);
+    for (let y = 0; y < h; y++) image.data.copy(raw, y * w * 3, ((y + top) * width + left) * 3, ((y + top) * width + left + w) * 3);
+    const rgb = block.method === "lama" ? averaged(raw, w, h, TONE_REACH) : raw;
 
     const letters = new Uint8Array(w * h);
     const marked: number[] = [];
@@ -91,10 +95,36 @@ export async function leftoverInk(
       const beside = background.filter((p) => near[p]);
       if (beside.length >= MIN_BACKGROUND_PIXELS) background = beside;
     }
-    const bg = medianColour(rgb, background.length >= MIN_BACKGROUND_PIXELS ? background : everything);
+    const against = background.length >= MIN_BACKGROUND_PIXELS ? background : everything;
+    const bg = medianColour(rgb, against);
     const inked = marked.filter((p) => colourDistance(rgb, p, bg) > INK_DELTA).length;
-    return { blockId: block.id, ink: inked / marked.length, marked: marked.length };
+    // Averaged, a stroke a pixel or two wide is too faint to count: looked at as it is, it is a line the art round it
+    // doesn't have
+    const stroked = block.method === "lama" ? strokesLeft(raw, w, h, letters, medianColour(raw, against)) : 0;
+    return { blockId: block.id, ink: Math.max(inked, stroked) / marked.length, marked: marked.length };
   });
+}
+
+/**
+ * Marked pixels still in a stroke where LaMa redrew the art: pixels off the background `bg` that join into something on
+ * the letters' place larger than anything they join into on the art around. Dots of a screentone are as large on the
+ * one as on the other, and a line of the art redrawn through the letters is mostly outside them.
+ */
+function strokesLeft(raw: Buffer, width: number, height: number, letters: Uint8Array, bg: readonly number[]): number {
+  const off = new Uint8Array(width * height);
+  for (let p = 0; p < off.length; p++) if (colourDistance(raw, p, bg) > INK_DELTA) off[p] = 1;
+  const { labels, areas } = labelComponents(off, width, height);
+  const onLetters = new Uint32Array(areas.length + 1);
+  for (let p = 0; p < labels.length; p++) if (labels[p] && letters[p]) onLetters[labels[p]!]!++;
+  // The largest thing the art has with no part on the letters
+  let art = 0;
+  for (let i = 0; i < areas.length; i++) if (onLetters[i + 1] === 0) art = Math.max(art, areas[i]!);
+  let left = 0;
+  for (let i = 0; i < areas.length; i++) {
+    const area = areas[i]!, on = onLetters[i + 1]!;
+    if (area > Math.max(art, MIN_STROKE - 1) && on >= area * STROKE_ON_LETTERS) left += on;
+  }
+  return left;
 }
 
 /** The picture with every pixel the average of the square around it. */

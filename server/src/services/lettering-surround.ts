@@ -29,6 +29,8 @@ const MIN_REACH = 6;
 const MAX_REACH = 48;
 /** Share of the surround's edge that lies at one distance from the letters when it is an outline. */
 const OUTLINE_EDGE_SHARE = 0.55;
+/** Share of an outline's edge that has to be seen at a distance for the outline to reach that far. */
+const EDGE_SEEN = 0.15;
 /** Pixels taken beyond the outline's edge, where it fades into the art. */
 const OUTLINE_FADE = 2;
 /** Share of the pixels touching a letter that has to be inside the box: one running over the edge isn't on it. */
@@ -196,8 +198,8 @@ export function findSurround(
     }
     return { surround, visited, area, open };
   };
-  /** Where a surround ends: the distance from the letters most of its edge lies at, and how much of it that is. */
-  const edgeOf = ({ surround, visited, open }: ReturnType<typeof follow>): { at: number; share: number } => {
+  /** Where a surround ends: the distance from the letters most of its edge lies at (`at`), the furthest it was seen at (`end`), and how much of it that is. */
+  const edgeOf = ({ surround, visited, open }: ReturnType<typeof follow>): { at: number; end: number; share: number } => {
     const edge = new Float32Array(limit + 2);
     // What leaves the window has no edge there to count, so it counts as edge somewhere else
     let edges = open;
@@ -212,14 +214,24 @@ export function findSurround(
         edges++;
       }
     }
-    let at = 0, best = 0;
+    let at = 0, best = 0, band = 0;
     for (let w = 2; w <= reach; w++) {
       const spread = Math.max(1, Math.round(w / 5));
       let near = 0;
       for (let d = Math.max(0, w - spread); d <= Math.min(limit, w + spread); d++) near += edge[d]!;
-      if (near > best) [at, best] = [w, near];
+      if (near > best) [at, best, band] = [w, near, spread];
     }
-    return { at, share: edges === 0 ? 0 : best / edges };
+    // The band is named by its middle, but the outline ends where its edge was seen: the furthest of it in the band, or
+    // a wide outline keeps its outer rows when the first band to hold all of its edge is one centred short of it. A few
+    // stray pixels further out are a corner of the art, not the edge
+    let end = at;
+    for (let d = Math.min(limit, at + band); d > at; d--) {
+      if (edge[d]! >= best * EDGE_SEEN) {
+        end = d;
+        break;
+      }
+    }
+    return { at, end, share: edges === 0 ? 0 : best / edges };
   };
 
   const isPlain = (p: number): boolean => colourDistance(rgb, onPage(p), colour) <= PLAIN_TOLERANCE;
@@ -242,15 +254,17 @@ export function findSurround(
   // surround alone an outline too thin for it ends nowhere: one of the two shows an outline that is there. The plain one
   // stops a pixel short, its last being next to the art
   const [byPixel, byPlain] = [edgeOf(follow(isSurround)), edgeOf(box)];
-  const outline = byPixel.share >= OUTLINE_EDGE_SHARE ? byPixel.at : byPlain.share >= OUTLINE_EDGE_SHARE ? byPlain.at + 1 : 0;
-  if (outline > 0) {
+  const found = byPixel.share >= OUTLINE_EDGE_SHARE ? byPixel : byPlain.share >= OUTLINE_EDGE_SHARE ? { ...byPlain, at: byPlain.at + 1, end: byPlain.end + 1 } : null;
+  const outline = found?.at ?? 0;
+  if (found) {
     const missed = missedLetters(rgb, own, letters, kept, distance, outline, width, height, onPage, letterColour, colour, region, left, top);
     if (missed.length > 0) {
       for (const p of missed) own[p] = 1;
       distance = distanceTo(own, width, height);
     }
     const pixels: number[] = [];
-    for (let p = 0; p < own.length; p++) if (distance[p]! <= outline + OUTLINE_FADE && !kept[p]) pixels.push(onPage(p));
+    // Removed out to where its edge was seen, which can be past the width it is known by
+    for (let p = 0; p < own.length; p++) if (distance[p]! <= found.end + OUTLINE_FADE && !kept[p]) pixels.push(onPage(p));
     return { kind: "outline", width: outline, pixels };
   }
   // Open paper isn't a box: lettering there is against something, or flat fill had taken it, and LaMa draws that on
@@ -355,6 +369,9 @@ function missedLetters(
   const { labels, boxes, areas } = labelComponents(candidates, width, height);
   const found: number[] = [];
   const margin = outline + 6;
+  // The band is the outline's inside, short of its fading edge; for a thin one that would be nothing, so it is the
+  // pixel next to the blob's soft edge at least
+  const bandEnd = Math.max(outline - 1, 2);
   for (const [i, box] of boxes.entries()) {
     if (areas[i]! < outline) continue;
     const x0 = Math.max(0, box.x - margin), y0 = Math.max(0, box.y - margin);
@@ -368,7 +385,7 @@ function missedLetters(
       // Near a letter already found, its outline and this one's are the same white
       if (distance[p]! <= outline + OUTLINE_FADE) continue;
       const same = colourDistance(rgb, onPage(p), colour) <= SURROUND_TOLERANCE;
-      if (d[q]! > 1.5 && d[q]! <= outline - 1) { band++; if (same) bandSurround++; }
+      if (d[q]! > 1.5 && d[q]! <= bandEnd) { band++; if (same) bandSurround++; }
       else if (d[q]! > outline + 2 && d[q]! <= outline + 5) { past++; if (same) pastSurround++; }
     }
     if (band === 0 || past === 0 || bandSurround / band < 0.85 || pastSurround / past > 0.5) continue;

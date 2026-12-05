@@ -7,12 +7,12 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "@/lib/sharp";
-import { maskToPng } from "@/lib/mask";
+import { maskToPng, type Box } from "@/lib/mask";
 import { Elysia, t } from "elysia";
 import { requestedSfxLevel, SfxRequest } from "@/lib/sfx-request";
 import * as inpaint from "@/services/inpaint-service";
 import { fileJobRepository, PagePipeline, type PageJob } from "@/services/page-pipeline";
-import { levelTakes } from "@/services/sfx-choice";
+import { joinedShare, levelTakes } from "@/services/sfx-choice";
 import { SFX_LEVELS, type SfxLevel } from "@/shared/sfx-level";
 import { runtimeSettings } from "@/stores/settings-store";
 
@@ -142,4 +142,115 @@ test("a request that names no level reaches the route naming none, not the first
   const ask = async (body: object) =>
     (await route.handle(new Request("http://localhost/", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }))).text();
   expect([await ask({}), await ask({ sfx_level: "mild" }), await ask({ clean_sfx: false })]).toEqual(["none", "mild", "off"]);
+});
+
+/** A page of its own in a folder of its own, cleaned with fills done and nothing redrawn; what the inpainter was asked. */
+async function cleanPage(
+  width: number, height: number, draw: (x: number, y: number) => { ink?: boolean; grey?: number; painted?: boolean },
+  blocks: PageJob["blocks"], kind: "text" | "sfx", level?: SfxLevel,
+) {
+  const dir = await mkdtemp(join(tmpdir(), "sfx-page-"));
+  const page = Buffer.alloc(width * height * 3, 255);
+  const mask = new Uint8Array(width * height), painted = new Uint8Array(width * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const p = y * width + x, at = draw(x, y);
+      if (at.ink) mask[p] = 1;
+      if (at.painted) painted[p] = 1;
+      if (at.ink || at.painted) page.fill(0, p * 3, p * 3 + 3);
+      else if (at.grey !== undefined) page.fill(at.grey, p * 3, p * 3 + 3);
+    }
+  }
+  const image = sharp(page, { raw: { width, height, channels: 3 } }).png();
+  await image.clone().toFile(join(dir, kind === "text" ? "original.png" : "clean-text.png"));
+  await Bun.write(join(dir, "mask.png"), await maskToPng(mask, width, height));
+  if (painted.some(Boolean)) await Bun.write(join(dir, "mask-add.png"), await maskToPng(painted, width, height));
+  const asked: Parameters<inpaint.MangaInpainter["inpaintRgb"]>[] = [];
+  const stand = spyOn(inpaint.MangaInpainter.prototype, "inpaintRgb").mockImplementation(async (...args) => {
+    asked.push(args);
+    const [rgb, w, h, m, regions, , tuning, lettering] = args;
+    const { rgb: filled, methods, redrawn } = inpaint.planClean(rgb, w, h, m, regions, tuning, lettering);
+    return { rgb: filled, methods, redrawn, flat: 0, lama: 0 };
+  });
+  const model = inpaint.inpaintModelPath();
+  const made = !(await Bun.file(model).exists());
+  if (made) await Bun.write(model, "not a model");
+  try {
+    const job: PageJob = { source: "test", width, height, blocks };
+    await new PagePipeline(dir, () => {}, fileJobRepository(dir)).clean(job, kind, level);
+    return { job, asked };
+  } finally {
+    stand.mockRestore();
+    if (made) await Bun.file(model).delete();
+  }
+}
+
+test("mild takes only effects the clean then fills, with the effects somebody chose beside them", async () => {
+  // A plain one, and one somebody chose on the art right beside it: the clean removes both, and the art round the chosen
+  // one is in what a fill of the plain one goes by
+  const auto = (x: number, y: number) => x >= 125 && x < 135 && y >= 125 && y < 135;
+  const chosen = (x: number, y: number) => x >= 162 && x < 166 && y >= 100 && y < 160;
+  const art = (x: number, y: number) => x >= 152 && x < 202 && y >= 80 && y < 180;
+  const effect = (id: number, box: Box, decided: boolean) =>
+    ({ id, kind: "sfx" as const, ...box, source_text: null, translated_text: null, include: true, include_edited: decided });
+  const { job } = await cleanPage(600, 600, (x, y) => (auto(x, y) || chosen(x, y) ? { ink: true } : art(x, y) ? { grey: x % 2 ? 90 : 200 } : {}),
+    [effect(1, { x: 100, y: 100, w: 60, h: 60 }, false), effect(2, { x: 160, y: 95, w: 8, h: 70 }, true)], "sfx", "mild");
+  const taken = job.blocks.filter((b) => b.include && !b.include_edited);
+  for (const block of taken) expect(block.clean?.method).toBe("flat");
+  expect(job.blocks[1]!.include).toBe(true);
+});
+
+test("what is painted over a missed letter is removed as painted: an outline is looked for round the detector's letters only", async () => {
+  const letter = (x: number, y: number) => x >= 40 && x < 60 && y >= 40 && y < 60;
+  const missed = (x: number, y: number) => x >= 70 && x < 80 && y >= 40 && y < 60;
+  const block = { id: 1, kind: "text" as const, x: 30, y: 30, w: 60, h: 40, source_text: "字", translated_text: null, include: true };
+  const { asked } = await cleanPage(120, 100, (x, y) => (letter(x, y) ? { ink: true } : missed(x, y) ? { painted: true } : {}), [block], "text");
+  const [, w, , target, , , , lettering] = asked[0]!;
+  const at = (mask: Uint8Array, x: number, y: number) => mask[y * w + x];
+  // Both are removed; only the detector's is lettering
+  expect([at(target, 45, 45), at(target, 75, 45)]).toEqual([1, 1]);
+  expect([at(lettering!.strokes, 45, 45), at(lettering!.strokes, 75, 45)]).toEqual([1, 0]);
+});
+
+test("whose an effect's strokes are is asked of its own window only, with a neighbour's left out", () => {
+  const [w, h] = [300, 200];
+  const rgb = Buffer.alloc(w * h * 3, 255);
+  const strokes = new Uint8Array(w * h);
+  const owners = new Int32Array(w * h);
+  // Block 1's letter stands alone; block 2's line, which it is crossed by, runs on far past both
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      const mine = x >= 100 && x < 110 && y >= 90 && y < 110;
+      const line = y >= 98 && y < 102 && x >= 112 && x < 140;
+      if (mine || line || (y >= 98 && y < 102 && x >= 140)) rgb.fill(0, p * 3, p * 3 + 3);
+      if (mine) [strokes[p], owners[p]] = [1, 1];
+      if (line) [strokes[p], owners[p]] = [1, 2];
+    }
+  }
+  const region = { x: 95, y: 85, w: 50, h: 30 };
+  expect(joinedShare(rgb, w, h, strokes, region, { owners, id: 1 })).toBe(0);
+  expect(joinedShare(rgb, w, h, strokes, region)).toBeGreaterThan(0);
+});
+
+test("an effect in two inks is looked at in each: standing alone it is lettering, and a line of one going on is the art", () => {
+  const [w, h] = [300, 200];
+  const red = [220, 30, 30], blue = [30, 30, 220];
+  const region = { x: 90, y: 80, w: 70, h: 40 };
+  const share = (redRunsOn: boolean) => {
+    const rgb = Buffer.alloc(w * h * 3, 255);
+    const strokes = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const p = y * w + x;
+        const r = x >= 100 && x < 115 && y >= 90 && y < 110, b = x >= 130 && x < 145 && y >= 90 && y < 110;
+        if (r || b) strokes[p] = 1;
+        if (r || (redRunsOn && y >= 95 && y < 100 && x < 100)) rgb.set(red, p * 3);
+        else if (b) rgb.set(blue, p * 3);
+      }
+    }
+    return joinedShare(rgb, w, h, strokes, region);
+  };
+  expect(share(false)).toBe(0);
+  expect(share(true)).toBeCloseTo(0.5, 1);
 });

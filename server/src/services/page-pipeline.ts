@@ -195,6 +195,37 @@ export function normalisePage(image: Sharp): Sharp {
   return image.rotate().flatten({ background: "#ffffff" });
 }
 
+/** A page's mask as the clean stages use it (see PagePipeline.effectiveMask). */
+export interface MaskLayers {
+  /** The detector's mask with what was painted in added and what was erased taken out. */
+  mask: Uint8Array;
+  /** The detector's mask with what was erased taken out, and nothing painted. */
+  detected: Uint8Array;
+  /** What was painted in, less what was erased; null when nothing was. */
+  added: Uint8Array | null;
+  /** What was erased; null when nothing was. */
+  erased: Uint8Array | null;
+  width: number;
+  height: number;
+}
+
+/**
+ * What a clean of the blocks `selection` includes removes (`target`), what of it is lettering (`strokes`), and what must
+ * stay (`keep`). The strokes are the detector's alone: an outline is looked for round letters, and a painted area is
+ * removed as it was painted, so a stroke painted over a missed letter doesn't take that letter's outline with it. What
+ * was erased, and the lettering of other blocks, is to stay.
+ */
+export function letteringOf({ mask, detected, erased, width, height }: MaskLayers, selection: readonly PageBlock[]): { target: Uint8Array; strokes: Uint8Array; keep: Uint8Array } {
+  const target = selectBlockMask(mask, width, height, selection);
+  const strokes = new Uint8Array(target.length);
+  const keep = new Uint8Array(target.length);
+  for (let i = 0; i < target.length; i++) {
+    if (target[i] && detected[i]) strokes[i] = 1;
+    if (erased?.[i] || (mask[i] && !target[i])) keep[i] = 1;
+  }
+  return { target, strokes, keep };
+}
+
 /** Bubble covering most of the block, if any. */
 function matchBubble(block: Box, bubbles: Box[]): Box | null {
   let best: Box | null = null, bestShare = 0.5;
@@ -462,15 +493,10 @@ export class PagePipeline {
     this.report({ stage: "cleaning", message: `Cleaning ${regions.length} ${label}${hasPainted ? " and painted areas" : ""}…`, fraction: 0 });
 
     const { data: rgb, info } = await sharp(this.path(input)).removeAlpha().toColourspace("srgb").raw().toBuffer({ resolveWithObject: true });
-    const { mask, added, erased, width, height } = await this.effectiveMask();
+    const layers = await this.effectiveMask();
+    const { mask, added, width, height } = layers;
     if (width !== info.width || height !== info.height) throw new Error(`mask.png size does not match ${input}`);
-    const selection = job.blocks.map((b) => ({ ...b, include: b.kind === kind && b.include }));
-    const target = selectBlockMask(mask, width, height, selection);
-    // What the blocks say is lettering, before anything painted joins it: an outline is looked for round letters, and a
-    // painted area is removed as it was painted. What was erased, and the lettering of other blocks, is to stay
-    const strokes = target.slice();
-    const keep = new Uint8Array(target.length);
-    for (let i = 0; i < keep.length; i++) if (erased?.[i] || (mask[i] && !target[i])) keep[i] = 1;
+    const { target, strokes, keep } = letteringOf(layers, job.blocks.map((b) => ({ ...b, include: b.kind === kind && b.include })));
 
     // Painted additions are removed in the text pass wherever they are, even outside any block: the user asked for it
     const paintedRegions: Box[] = [];
@@ -520,17 +546,17 @@ export class PagePipeline {
     if (level === "aggressive" || candidates.length === 0) return;
 
     const { data: rgb } = await sharp(this.path("clean-text.png")).removeAlpha().toColourspace("srgb").raw().toBuffer({ resolveWithObject: true });
-    const { mask, erased, width, height } = await this.effectiveMask();
-    const strokes = selectBlockMask(mask, width, height, job.blocks.map((b) => ({ ...b, include: candidates.includes(b) })));
-    const keep = new Uint8Array(strokes.length);
-    for (let i = 0; i < keep.length; i++) if (erased?.[i] || (mask[i] && !strokes[i])) keep[i] = 1;
-    const { redrawn } = planClean(rgb, width, height, strokes, candidates, await this.cleanTuning(), { strokes, keep, blocks: candidates.length });
+    const layers = await this.effectiveMask();
+    const { mask, width, height } = layers;
+    // Planned as the clean will be done, with the effects somebody chose beside these: their strokes are removed too, and
+    // what is round them is part of what a fill near them goes by
+    const regions = job.blocks.filter((b) => b.kind === "sfx" && b.include);
+    const { target, strokes, keep } = letteringOf(layers, job.blocks.map((b) => ({ ...b, include: regions.includes(b) })));
+    const { redrawn } = planClean(rgb, width, height, target, regions, await this.cleanTuning(), { strokes, keep, blocks: regions.length });
     const owners = blockOwnerMask(mask, width, height, job.blocks);
-    const own = new Uint8Array(strokes.length);
-    for (const [i, block] of candidates.entries()) {
-      for (let p = 0; p < own.length; p++) own[p] = strokes[p] && owners[p] === block.id ? 1 : 0;
-      const joined = joinedShare(rgb, width, height, own, block);
-      block.include = levelTakes(level, block, Math.min(width, height), { redrawn: redrawn[i]!, joined });
+    for (const block of candidates) {
+      const joined = joinedShare(rgb, width, height, strokes, block, { owners, id: block.id });
+      block.include = levelTakes(level, block, Math.min(width, height), { redrawn: redrawn[regions.indexOf(block)]!, joined });
     }
   }
 
@@ -551,8 +577,10 @@ export class PagePipeline {
     return blockOwnerMask(detected.mask, width, height, job.blocks);
   }
 
-  async effectiveMask(): Promise<{ mask: Uint8Array; added: Uint8Array | null; erased: Uint8Array | null; width: number; height: number }> {
+  async effectiveMask(): Promise<MaskLayers> {
     const { mask, width, height } = await maskFromImage(this.path("mask.png"));
+    // The detector's own, less what was erased: what is lettering before anything painted joins it
+    const detected = Uint8Array.from(mask);
     const layer = async (name: MaskLayer): Promise<Uint8Array | null> => {
       const file = this.path(MASK_LAYER_FILES[name]);
       if (!existsSync(file)) return null;
@@ -567,9 +595,9 @@ export class PagePipeline {
         mask[i] = 1;
         if (added) added[i] = 1;
       }
-      if (erase?.[i]) mask[i] = 0;
+      if (erase?.[i]) mask[i] = detected[i] = 0;
     }
-    return { mask, added, erased: erase, width, height };
+    return { mask, detected, added, erased: erase, width, height };
   }
 
   /**

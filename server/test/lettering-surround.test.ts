@@ -123,6 +123,33 @@ describe("an outline", () => {
     expect(findSurround(small.rgb, W, H, small.strokes, REGION)?.kind).not.toBe("outline");
   });
 
+  test("is taken to where its edge is, however wide: not to the middle of the widths it could be", () => {
+    // Lettering three times the usual size, on a page large enough for it, with outlines up to as wide as it allows
+    const [w, h] = [420, 300];
+    const strokeAt = letters(3);
+    for (const width of [19, 21, 25, 26]) {
+      const strokes = new Uint8Array(w * h), ring = new Uint8Array(w * h), rgb = Buffer.alloc(w * h * 3);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (strokeAt(x, y)) strokes[y * w + x] = 1;
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const p = y * w + x;
+          let near = false;
+          for (let dy = -width; dy <= width && !near && !strokes[p]; dy++) {
+            for (let dx = -width; dx <= width; dx++) if (dx * dx + dy * dy <= width * width && strokeAt(x + dx, y + dy)) { near = true; break; }
+          }
+          if (near) ring[p] = 1;
+          rgb.set(strokes[p] ? BLACK : near ? WHITE : tone(x, y), p * 3);
+        }
+      }
+      const found = findSurround(rgb, w, h, strokes, { x: 60, y: 50, w: 320, h: 130 });
+      expect(found?.kind).toBe("outline");
+      const taken = new Set(found!.pixels);
+      let missed = 0;
+      for (let p = 0; p < ring.length; p++) if (ring[p] && !taken.has(p)) missed++;
+      expect({ width, missed }).toEqual({ width, missed: 0 });
+    }
+  });
+
   test("shows which strokes the detector missed, and leaves a line of the art alone", async () => {
     // A dash in the block with the same outline, and a line of the drawing without one; neither is in the mask
     const dash = (x: number, y: number) => x >= 76 && x < 150 && y >= 122 && y < 126;
@@ -135,6 +162,20 @@ describe("an outline", () => {
     const { result } = await clean(page);
     expect(left(result, dash)).toBe(0);
     expect(left(result, line)).toBe(3 * 90);
+  });
+
+  test("shows a missed stroke when the outline is thin too, even one read as two pixels wide", () => {
+    // Over plain dark art a three-pixel outline is read as two, which leaves no inside to look at
+    for (const [width, art] of [[2, tone], [3, tone], [4, tone], [3, () => BLACK], [3, () => [90, 90, 90] as const]] as const) {
+      const dash = (x: number, y: number) => x >= 76 && x < 150 && y >= 122 && y < 126;
+      const byDash = (x: number, y: number) => x >= 76 - width && x < 150 + width && y >= 122 - width && y < 126 + width;
+      const page = scene(art, BLACK, (x, y, near) => (dash(x, y) ? BLACK : byDash(x, y) || near(x, y, width) ? WHITE : null));
+      const found = findSurround(page.rgb, W, H, page.strokes, REGION);
+      const taken = new Set(found?.kind === "outline" ? found.pixels : []);
+      let dashLeft = 0;
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (dash(x, y) && !taken.has(y * W + x)) dashLeft++;
+      expect({ width, art: art(0, 0), kind: found?.kind, dashLeft }).toEqual({ width, art: art(0, 0), kind: "outline", dashLeft: 0 });
+    }
   });
 
   test("stops at what has to stay", async () => {

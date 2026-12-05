@@ -111,6 +111,20 @@ describe("how the block was cleaned", () => {
     expect(await inkOf(smeared, "lama")).toBeGreaterThan(0.9);
   });
 
+  test("a stroke a pixel wide left by the redraw is ink, on white or on the tone, though averaged it hardly shows", async () => {
+    // The mask is the stroke itself: a line one pixel wide, and one two pixels wide, through the block
+    const stroke = (width: number) => (x: number, y: number) => x >= 70 && x < 130 && y >= 80 && y < 80 + width;
+    for (const width of [1, 2]) {
+      const marked = image((x, y) => (stroke(width)(x, y) ? 255 : 0));
+      const ink = async (art: (x: number, y: number) => number) =>
+        (await leftoverInk(await image((x, y) => (stroke(width)(x, y) ? 0 : art(x, y))), await marked, [{ ...block, method: "lama" }]))[0]!.ink;
+      expect([width, await ink(() => 255), await ink((x, y) => (x % 4 === 0 && y % 4 === 0 ? 0 : 255))]).toEqual([width, 1, 1]);
+      // …and gone, it isn't
+      const gone = (await leftoverInk(await image(() => 255), await marked, [{ ...block, method: "lama" }]))[0]!.ink;
+      expect(gone).toBe(0);
+    }
+  });
+
   test("letters filled on a box are held against the box, though more of the block is art", async () => {
     const inBox = (x: number, y: number) => x >= 62 && x < 138 && y >= 52 && y < 108;
     const box = (letters: number) => image((x, y) => (letter(x, y) ? letters : inBox(x, y) ? 20 : 240));
