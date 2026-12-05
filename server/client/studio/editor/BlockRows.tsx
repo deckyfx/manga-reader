@@ -8,6 +8,7 @@ import { Languages, Loader2, PencilLine, ScanText, Trash2, TriangleAlert } from 
 import { runStage, updateBlock, type TextStyle, type StudioBlock, type StudioPageDetail } from "../../api";
 import { Toggle } from "../../components/Toggle";
 import { StyleEditor, IconButton } from "./StyleEditor";
+import { INK_LEFT } from "../../../src/shared/page-checks";
 
 /** A textarea that saves when it loses focus, and follows the server value when that changes. */
 export function useSavedText(saved: string) {
@@ -222,9 +223,6 @@ export function SfxBlockRow({ pageId, block, disabled, onChanged, trackSave, sel
     </div>
   );
 }
-
-/** Share of a block's lettering that may still show after a clean before it is worth a look. */
-const INK_LEFT = 0.12;
 
 /**
  * What the last clean and read left worth checking on this block: lettering the clean didn't remove, or a text block

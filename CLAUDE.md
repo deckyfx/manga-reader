@@ -93,6 +93,12 @@ questions, and this run uses the answers.
 
 **Resource measurement** (`src/lib/resource-probe.ts`, `src/services/resource-monitor.ts`): each stage is sampled while it runs and logged with what it used (processor, resident memory and what the stage added, GPU where sysfs can report it). `/api/resources/events` streams the same readings to the Studio's display, sampling only while somebody watches.
 
+**Checks before publishing** (`src/services/page-checks.ts`, routes in `src/plugins/studio/checks.ts`): what on a page is
+probably wrong — text, lettering (judged by the shared typesetter through `src/shared/lettering-plan.ts`, as the
+Studio's preview is), and stage and cleaning state — worked out on every request, never stored. Only dismissals are
+(`page_check_dismissals`), each with a fingerprint of the block's content and what was found, so it lapses when either
+changes. They never block a publish; the Studio warns with the count, and the page's publish answers with it.
+
 **Lettering** is shared code: `src/shared/typeset.ts` (browser-safe, opentype.js + hyphen) lays out and draws text for both the server burn and the Studio's live preview, so they match. Beside it, `lettering-face.ts` decides which glyphs draw a character (the crossbar I, accents, the symbol font) and `line-breaks.ts` scores where lines end. Text areas are stored unshifted on blocks; style offset / box are applied on top (see `.coderabbit.yaml`).
 
 **Client** (`client/`): React 19 + TanStack Query + Tailwind v4, Fabric.js canvas for the Studio editor (`client/studio/canvas/`).

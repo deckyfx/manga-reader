@@ -19,12 +19,12 @@
  * POST  /studio/api/pages/:id/run                re-run ocr / translate (all or some blocks), clean_text / clean_sfx, or render
  * PATCH /studio/api/pages/:id/tuning             set or clear the page's threshold overrides (marks what they outdate stale)
  * POST  /studio/api/pages/:id/rerun              run the whole pipeline again from the page's stored original
- * POST  /studio/api/pages/:id/publish            snapshot the result and push it to extension tabs showing the page
+ * POST  /studio/api/pages/:id/publish            snapshot the result and push it to extension tabs showing the page (open checks don't stop it)
  * GET   /studio/api/pages/:id/history            published snapshots, newest first
  * GET   /studio/api/pages/:id/history/:revision  a snapshot image
  * POST  /studio/api/pages/:id/rollback           publish an earlier snapshot again
  *
- * Workspaces live in ./workspaces.ts.
+ * Workspaces live in ./workspaces.ts, and the checks before publishing in ./checks.ts.
  *
  * Mutations of one page (edit, run, publish, rollback) run under a per-page lock so their steps never interleave.
  */
@@ -56,6 +56,8 @@ import { imageSize, maskFromImage, maskToPng } from "@/lib/mask";
 import { pageDir, PageStore, type StageName } from "@/stores/page-store";
 import { PageSummary, toSummary } from "@/plugins/studio/page-summary";
 import { workspacesPlugin } from "@/plugins/studio/workspaces";
+import { checksPlugin } from "@/plugins/studio/checks";
+import { checkPage } from "@/services/page-checks";
 import { requestedSfxLevel, SfxRequest, sfxLevelWhenOn } from "@/lib/sfx-request";
 
 const log = childLogger("studio");
@@ -279,6 +281,7 @@ async function editablePage(id: string, { redo = false } = {}): Promise<{ page: 
 
 export const studioPlugin = new Elysia({ prefix: "/studio/api" })
   .use(workspacesPlugin)
+  .use(checksPlugin)
 
   .get(
     "/pages",
@@ -805,9 +808,18 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       // A draft of a chapter page publishes over that page instead of itself
       const outcome = await publishDraft(check.page);
       if (!outcome.ok) return status(outcome.code, { error: outcome.error });
-      return { revision: outcome.revision, notified: outcome.notified };
+      // Open checks never hold a publish back: the Studio warns before, and this says what went out with it
+      const checks = await checkPage(check.page.id);
+      return { revision: outcome.revision, notified: outcome.notified, open_checks: checks?.open ?? 0 };
     }),
-    { params: IdParams, response: { 200: PublishResult, 404: ErrBody, 409: ErrBody } },
+    {
+      params: IdParams,
+      response: {
+        200: t.Composite([PublishResult, t.Object({ /** Checks nobody dismissed on the page as it was published. */ open_checks: t.Integer() })]),
+        404: ErrBody,
+        409: ErrBody,
+      },
+    },
   )
 
   .get(

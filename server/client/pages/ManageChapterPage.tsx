@@ -6,10 +6,12 @@ import {
   chapterExportUrl,
   copyPageIntoChapter,
   getChapter,
+  getChapterChecks,
   getChapterHandEdits,
   getChapterRun,
   importChapterPages,
   importChapterPageUrls,
+  getPageChecks,
   listInbox,
   publishChapterEdits,
   sendChapterToStudio,
@@ -23,6 +25,7 @@ import {
 } from "../api";
 import { AddPageUrlsDialog } from "../components/AddPageUrlsDialog";
 import { useConfirm } from "../components/ConfirmDialog";
+import { publishWarning } from "../studio/editor/ChecksPanel";
 import { SfxLevelSelect } from "../components/SfxLevelSelect";
 import { pageStatus, StatusBadge } from "../components/StatusBadge";
 import { useToast } from "../components/Toast";
@@ -37,6 +40,8 @@ export function ManageChapterPage() {
   const navigate = useNavigate();
   const toast = useToast();
   const confirm = useConfirm();
+  /** Asking how many checks are open, before a publish. */
+  const [askingChecks, setAskingChecks] = useState(false);
   const chapterQ = useQuery({
     // As the library: a chapter of an adult series is managed whatever this account reads
     queryKey: ["chapter", chapterId, "library"],
@@ -184,6 +189,23 @@ export function ManageChapterPage() {
     if (confirmed) runM.mutate(true);
   };
 
+  /**
+   * Publishes the chapter's edited pages (or one of them), first saying how many checks are open on what goes out.
+   * Never refused for them, nor for a failure to ask.
+   */
+  const publishChecked = async (pageId: string | null) => {
+    setAskingChecks(true);
+    const going = pageId !== null ? [pageId] : pages.filter((page) => page.has_edits).map((page) => page.id);
+    const open = await (pageId !== null
+      ? getPageChecks(pageId).then((checks) => checks.open)
+      : getChapterChecks(chapterId).then((listed) => listed.pages.filter((page) => going.includes(page.page_id)).reduce((sum, page) => sum + page.open, 0))
+    ).catch(() => 0);
+    setAskingChecks(false);
+    if (open > 0 && !(await confirm(publishWarning(open, pageId !== null ? "this page" : `${going.length} page${going.length === 1 ? "" : "s"}`)))) return;
+    if (pageId !== null) publishPageM.mutate(pageId);
+    else publishChapterM.mutate();
+  };
+
   /** The same for one page, whose result still waits to be published. */
   const rerun = async (page: ReadPage) => {
     const { edited } = await handEditsM.mutateAsync();
@@ -238,8 +260,8 @@ export function ManageChapterPage() {
           </button>
           {unpublished > 0 && (
             <button
-              onClick={() => publishChapterM.mutate()}
-              disabled={publishChapterM.isPending || running}
+              onClick={() => void publishChecked(null)}
+              disabled={publishChapterM.isPending || askingChecks || running}
               title="Readers get the current version of every page that has been edited since it was published"
               className="flex items-center gap-2 rounded-lg bg-amber-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-500 disabled:opacity-50"
             >
@@ -403,8 +425,8 @@ export function ManageChapterPage() {
                   </Link>
                   {page.has_edits && (
                     <button
-                      onClick={() => publishPageM.mutate(page.id)}
-                      disabled={publishPageM.isPending || running}
+                      onClick={() => void publishChecked(page.id)}
+                      disabled={publishPageM.isPending || askingChecks || running}
                       title="Publish this page, so readers get it"
                       aria-label="Publish this page"
                       className="rounded bg-gray-900/90 p-1 text-amber-300 hover:text-amber-200 disabled:opacity-40"

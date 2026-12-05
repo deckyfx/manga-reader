@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { fontUrl, type LetteringPaths, type StudioPageDetail, type TextStyle } from "../../api";
-import { areaFromStored, loadFonts, rectArea, shiftArea, Typesetter, typesetBlock, typesetPage, type Box, type TypesetEntry } from "../../../src/shared/typeset";
+import { loadFonts, rectArea, Typesetter, typesetBlock, typesetPage, type Box, type TypesetEntry } from "../../../src/shared/typeset";
+import { planLettering } from "../../../src/shared/lettering-plan";
 
 let shared: Promise<Typesetter> | null = null;
 
@@ -64,26 +65,8 @@ export interface LetteringPlan {
  */
 export function buildLettering(detail: StudioPageDetail, typesetter: Typesetter): LetteringPlan {
   const page = { width: detail.page.width, height: detail.page.height };
-  const prepared = detail.blocks.flatMap((block) => {
-    if ((block.kind !== "text" && block.kind !== "sfx") || !block.translated_text?.trim()) return [];
-    const style = (block.style ?? {}) as TextStyle;
-    const stored = block.area;
-    const baseBox = stored ? stored.bound : { x: block.x, y: block.y, w: block.w, h: block.h };
-    const dark = stored?.dark ?? false;
-    const area = style.box
-      ? rectArea(style.box, dark)
-      : shiftArea(stored ? areaFromStored(stored) : rectArea(baseBox, dark), style.offset);
-    return [{ block, kind: block.kind as "text" | "sfx", style, area, baseBox, placed: !!stored || !!style.box }];
-  });
-  const entries: TypesetEntry[] = prepared.map((p) => ({
-    id: p.block.id,
-    text: p.block.translated_text ?? "",
-    area: p.area,
-    style: p.style,
-    // As the burn measures it: the original lettering of text blocks it letters, for emphasis. The burn skips blocks
-    // left out of cleaning, so they mustn't move the page's typical size here either
-    source: p.kind === "text" && p.block.include && p.block.source_text ? { box: { x: p.block.x, y: p.block.y, w: p.block.w, h: p.block.h }, text: p.block.source_text } : undefined,
-  }));
+  const prepared = planLettering(detail.blocks);
+  const entries: TypesetEntry[] = prepared.map((p) => p.entry);
   const result = typesetPage(typesetter, entries, page);
   const items = prepared.map((p): LetteringItem => {
     const typeset = result.blocks.find((b) => b.id === p.block.id);
