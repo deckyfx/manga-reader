@@ -17,8 +17,8 @@ export interface ChapterRunState extends BatchRunState {
 const keyFor = (chapterId: number): string => `chapter:${chapterId}`;
 
 /** The pages a run would process, in reading order. */
-export async function pagesToRun(chapterId: number, force: boolean): Promise<Page[]> {
-  return pagesNeedingRun(await PageStore.listByChapter(chapterId), force);
+export async function pagesToRun(chapterId: number, force: boolean, sfxLevel?: SfxLevel): Promise<Page[]> {
+  return pagesNeedingRun(await PageStore.listByChapter(chapterId), force, sfxLevel);
 }
 
 export const chapterRun = (chapterId: number): ChapterRunState | null => {
@@ -31,7 +31,7 @@ export const chapterRun = (chapterId: number): ChapterRunState | null => {
  * answers 409).
  */
 export async function startChapterRun(chapterId: number, options: { force: boolean; sfxLevel?: SfxLevel }): Promise<ChapterRunState | null> {
-  const state = await startBatchRun(keyFor(chapterId), () => pagesToRun(chapterId, options.force), {
+  const state = await startBatchRun(keyFor(chapterId), () => pagesToRun(chapterId, options.force, options.sfxLevel), {
     sfxLevel: options.sfxLevel,
     publish: true,
     force: options.force,

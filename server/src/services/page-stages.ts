@@ -28,10 +28,13 @@ export type RunnableStage = keyof typeof STAGE_OUTDATES;
 
 /**
  * How a page's sound effects were cleaned, or null when no run has decided that. A page cleaned before there were levels
- * had everything taken, and so had one whose pass somebody ran from the Studio (`hasPass`).
+ * had everything taken, and so had one whose pass somebody ran from the Studio (`hasPass`); one finished before then
+ * without either had its effects left alone, which a run that names no level keeps.
  */
 export function appliedSfxLevel(page: Page, hasPass = false): SfxLevel | null {
-  return page.sfxLevel ?? (page.cleanSfx || hasPass ? "aggressive" : null);
+  if (page.sfxLevel) return page.sfxLevel;
+  if (page.cleanSfx || hasPass) return "aggressive";
+  return page.status === "done" ? "off" : null;
 }
 
 /** The level a run takes a page at: the one it asks for, otherwise the page's own, otherwise the server's. */
@@ -98,7 +101,12 @@ export async function runPageStage(
       break;
     case "clean_sfx":
       await pipeline.clean(job, "sfx", sfxLevel);
-      if (sfxLevel) await PageStore.update(pageId, { sfxLevel });
+      if (sfxLevel) {
+        // The burn goes out of date before the new level is saved: stopped between the two, the level would say this pass
+        // is done while the burn still shows the last one, and nothing would be due to make it again
+        await PageStore.markStale(pageId, ["render"]);
+        await PageStore.update(pageId, { sfxLevel });
+      }
       break;
     case "render":
       await pipeline.render(job);

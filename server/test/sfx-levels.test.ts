@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "@/lib/sharp";
 import { maskToPng } from "@/lib/mask";
-import { requestedSfxLevel } from "@/lib/sfx-request";
+import { Elysia, t } from "elysia";
+import { requestedSfxLevel, SfxRequest } from "@/lib/sfx-request";
 import * as inpaint from "@/services/inpaint-service";
 import { fileJobRepository, PagePipeline, type PageJob } from "@/services/page-pipeline";
 import { levelTakes } from "@/services/sfx-choice";
@@ -134,4 +135,11 @@ test("a client from before the levels says yes or no", () => {
   } finally {
     runtimeSettings.sfxLevel = usual;
   }
+});
+
+test("a request that names no level reaches the route naming none, not the first level there is", async () => {
+  const route = new Elysia().post("/", ({ body }) => requestedSfxLevel(body) ?? "none", { body: t.Object(SfxRequest) });
+  const ask = async (body: object) =>
+    (await route.handle(new Request("http://localhost/", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }))).text();
+  expect([await ask({}), await ask({ sfx_level: "mild" }), await ask({ clean_sfx: false })]).toEqual(["none", "mild", "off"]);
 });

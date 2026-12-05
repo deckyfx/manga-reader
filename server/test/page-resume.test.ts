@@ -313,23 +313,69 @@ describe("sound effects", () => {
     expect((await PageStore.findById(id))?.sfxLevel).toBe("moderate");
   });
 
-  test("what a run doesn't say is the page's own level, and the server's for a page without one", async () => {
+  test("what a run doesn't say is the page's own level, and the server's for a page that never finished", async () => {
     runtimeSettings.sfxLevel = "moderate";
     try {
-      const [left, unset, old] = [await finishedPage(), await finishedPage(), await finishedPage()];
+      const [left, legacy, old, unfinished] = [await finishedPage(), await finishedPage(), await finishedPage(), await finishedPage()];
       await PageStore.update(left, { sfxLevel: "off" });
       // Cleaned before there were levels, when a pass took everything
       await db.update(pages).set({ cleanSfx: true }).where(eq(pages.id, old));
-      for (const id of [left, unset, old]) {
+      // `legacy` finished before there were levels, with its effects left alone; `unfinished` never got that far
+      await PageStore.update(unfinished, { status: "error" });
+      for (const id of [left, legacy, old, unfinished]) {
         await edit(id, 1, { translated_text: "By hand" });
         await run(id);
       }
       const level = async (id: string) => (await PageStore.findById(id))?.sfxLevel;
-      expect([await level(left), await level(unset), await level(old)]).toEqual(["off", "moderate", "aggressive"]);
-      expect([(await statuses(left)).clean_sfx, (await statuses(unset)).clean_sfx]).toEqual([undefined, "fresh"]);
+      expect(await Promise.all([left, legacy, old, unfinished].map(level))).toEqual(["off", "off", "aggressive", "moderate"]);
+      expect([(await statuses(left)).clean_sfx, (await statuses(legacy)).clean_sfx, (await statuses(unfinished)).clean_sfx]).toEqual([undefined, undefined, "fresh"]);
     } finally {
       runtimeSettings.sfxLevel = "off";
     }
+  });
+
+  test("the Studio says how a page's were cleaned, including by a pass run before there were levels", async () => {
+    const [legacy, passed] = [await finishedPage(), await finishedPage()];
+    // The Studio's own pass, from before there were levels: its image is all that says so
+    await Bun.write(join(pageDir(passed), "clean-sfx.png"), await png("#ffffff", WIDTH, HEIGHT));
+    const level = async (id: string) => (await call("GET", `/studio/api/pages/${id}`, undefined, { cookie })).body.page.sfx_level;
+    expect([await level(legacy), await level(passed)]).toEqual(["off", "aggressive"]);
+  });
+
+  test("a chapter or workspace run that names another level picks finished pages up for it, and only those", async () => {
+    const [mild, legacy] = [await finishedPage({ sfx: "mild" }), await finishedPage()];
+    const page = async (id: string) => (await PageStore.findById(id))!;
+    expect([await needsRun(await page(mild)), await needsRun(await page(legacy))]).toEqual([false, false]);
+    expect([await needsRun(await page(mild), "mild"), await needsRun(await page(legacy), "off")]).toEqual([false, false]);
+    expect([await needsRun(await page(mild), "aggressive"), await needsRun(await page(legacy), "moderate")]).toEqual([true, true]);
+  });
+
+  test("a run stopped once the pass is made but before it is recorded still burns it next time", async () => {
+    const id = await finishedPage({ sfx: "mild" });
+    let stopped = false;
+    const markStale = PageStore.markStale.bind(PageStore);
+    spyOn(PageStore, "markStale").mockImplementation(async (pageId, stages) => {
+      if (!stopped && stages.length === 1 && stages[0] === "render") {
+        stopped = true;
+        throw new Error("the server stopped");
+      }
+      return markStale(pageId, stages);
+    });
+    await run(id, { sfxLevel: "aggressive" });
+    const page = (await PageStore.findById(id))!;
+    // Either the level was not saved, so the pass is still due, or the burn is out of date
+    expect(page.sfxLevel === "aggressive" && (await statuses(id)).render === "fresh").toBe(false);
+  });
+
+  test("the Studio's Clean SFX cleans them at a level, unless it is told off", async () => {
+    const [pressed, off] = [await finishedPage(), await finishedPage()];
+    const clean = async (id: string, body: Record<string, unknown>) =>
+      expect((await call("POST", `/studio/api/pages/${id}/run`, { stage: "clean_sfx", ...body }, { cookie })).status).toBe(200);
+    await clean(pressed, {});
+    await clean(off, { sfx_level: "off" });
+    const level = async (id: string) => (await PageStore.findById(id))?.sfxLevel;
+    // The server is set to leave them, so the button asks for the ordinary level
+    expect([await level(pressed), await level(off)]).toEqual(["moderate", "off"]);
   });
 
   test("another level cleans them again from the text pass, without detecting or reading anything", async () => {

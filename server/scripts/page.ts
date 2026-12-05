@@ -86,7 +86,8 @@ async function blocks([name, ...flags]: string[]): Promise<void> {
     const flag = flags[i];
     if (flag !== "--exclude" && flag !== "--include") fail(`Unknown option: ${flag}`);
     const ids = parseIds(flags[++i], job);
-    for (const b of job.blocks) if (ids.includes(b.id)) b.include = flag === "--include";
+    // Somebody decided, as in the Studio: a sound-effect level then leaves the block as it was told
+    for (const b of job.blocks) if (ids.includes(b.id)) Object.assign(b, { include: flag === "--include", include_edited: true });
     changed = true;
   }
   if (changed) {

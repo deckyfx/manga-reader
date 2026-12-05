@@ -544,9 +544,11 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
         if (textPass && textPass.status !== "fresh") return status(409, { error: "Clean text first: the text pass is out of date" });
       }
 
-      // Asked for here, so "off" (the page's own, or the server's) isn't what is wanted
-      const level = stage === "clean_sfx" ? await sfxLevelFor(check.page, requestedSfxLevel(body)) : undefined;
-      const sfxLevel = level === "off" ? sfxLevelWhenOn() : level;
+      // Pressing "Clean SFX" asks for the pass, so "off" from the page or the server isn't what is wanted. A request that
+      // says "off" itself means it: the pass then leaves every effect not somebody's choice
+      const asked = requestedSfxLevel(body);
+      const level = stage === "clean_sfx" ? await sfxLevelFor(check.page, asked) : undefined;
+      const sfxLevel = level === "off" && asked === undefined ? sfxLevelWhenOn() : level;
 
       try {
         // The page lock keeps edits out while this reads, processes and writes the blocks; the global queue shares the CPU

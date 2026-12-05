@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@/db/schema";
 import { hasUnpublishedEdits, publishedFile } from "@/services/page-history";
-import { pageDir } from "@/stores/page-store";
+import { pageDir, STAGE_FILES } from "@/stores/page-store";
 import { appliedSfxLevel } from "@/services/page-stages";
 import { SFX_LEVELS } from "@/shared/sfx-level";
 
@@ -61,7 +61,8 @@ export function toSummary(page: Page) {
     height: page.height,
     status: page.status,
     error: page.errorMessage,
-    sfx_level: appliedSfxLevel(page),
+    // A pass run from the Studio before there were levels left only its image behind to say so
+    sfx_level: appliedSfxLevel(page, existsSync(join(pageDir(page.id), STAGE_FILES.clean_sfx!))),
     revision: page.revision,
     created_at: page.createdAt,
     updated_at: page.updatedAt,
