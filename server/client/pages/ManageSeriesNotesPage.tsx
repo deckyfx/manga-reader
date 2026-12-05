@@ -1,17 +1,17 @@
-import { useEffect, useState } from "react";
-import { Link, useParams } from "react-router";
+import { useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Loader2, Plus, Save, Trash2 } from "lucide-react";
 import { getSeries, getSeriesNotes, saveSeriesNotes, type CharacterEntry, type SeriesNotes, type TermEntry } from "../api";
 import { useConfirm } from "../components/ConfirmDialog";
 import { useToast } from "../components/Toast";
+import { draftAfterSave } from "../lib/notes-draft";
+import { briefTokens, briefTooLong, CHARACTER_PRONOUNS, SERIES_BRIEF_TOKENS } from "../../src/shared/series-brief";
 
 /** The limits the server keeps to, so a long sheet is cut here rather than refused there. */
 const MAX_NOTES = 4000;
 const MAX_CHARACTERS = 100;
 const MAX_TERMS = 300;
-
-const PRONOUNS = ["he", "she", "they", "it"] as const;
 
 const inputClass =
   "w-full min-w-0 rounded-md border border-gray-700 bg-gray-950 px-2 py-1 text-sm text-gray-100 placeholder:text-gray-600 focus:border-indigo-500 focus:outline-none";
@@ -44,7 +44,44 @@ function problem(draft: SeriesNotes): string | null {
   const saved = toSave(draft);
   if (saved.characters.some((c) => !c.ja_name.trim() || !c.en_name.trim())) return "Every character needs a Japanese and an English name";
   if (saved.terms.some((term) => !term.ja.trim() || !term.en.trim())) return "Every glossary entry needs the Japanese and the English";
-  return null;
+  return briefTooLong(saved);
+}
+
+/**
+ * While `dirty`, following a link inside the app asks first, and closing or reloading the tab is left to the browser's
+ * own question. The browser's Back and Forward buttons are not caught: the app's router (a declarative BrowserRouter)
+ * offers no way to hold them, and undoing a history step after the fact is a guess about where it went.
+ *
+ * Links are caught before the router sees them, by listening on the document in the capture phase.
+ */
+function useLeaveGuard(dirty: boolean, confirm: ReturnType<typeof useConfirm>): void {
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    const intercept = (e: MouseEvent) => {
+      // Only a plain left click, in this tab, to a page of this app that isn't the one open
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const link = e.target instanceof Element ? e.target.closest("a[href]") : null;
+      if (!(link instanceof HTMLAnchorElement) || (link.target && link.target !== "_self") || link.hasAttribute("download")) return;
+      const to = new URL(link.href, window.location.href);
+      if (to.origin !== window.location.origin) return;
+      const path = `${to.pathname}${to.search}${to.hash}`;
+      if (path === `${window.location.pathname}${window.location.search}${window.location.hash}`) return;
+      e.preventDefault();
+      e.stopPropagation();
+      void confirm({ title: "Leave without saving?", message: "The changes to the notes made since the last save are lost.", confirmLabel: "Leave", danger: true })
+        .then((leave) => {
+          if (leave) navigate(path);
+        });
+    };
+    window.addEventListener("beforeunload", warn);
+    document.addEventListener("click", intercept, true);
+    return () => {
+      window.removeEventListener("beforeunload", warn);
+      document.removeEventListener("click", intercept, true);
+    };
+  }, [dirty, confirm, navigate]);
 }
 
 /**
@@ -69,29 +106,31 @@ export function ManageSeriesNotesPage() {
     if (notesQ.data && draft === null) setDraft(notesQ.data);
   }, [notesQ.data, draft]);
 
+  // The series open now, for a save that answers after the address has moved on to another
+  const openSeries = useRef(seriesId);
+  openSeries.current = seriesId;
+
   const saveM = useMutation({
-    mutationFn: (body: SeriesNotes) => saveSeriesNotes(seriesId, body),
-    onSuccess: (saved) => {
-      qc.setQueryData(["series-notes", seriesId], saved);
-      setDraft(saved);
-      toast.success("Translation notes saved");
+    /** `sent` is the draft as it was when saved, so the answer can tell whether anything was typed since. */
+    mutationFn: ({ id: target, body }: { id: number; body: SeriesNotes; sent: SeriesNotes }) => saveSeriesNotes(target, body),
+    onSuccess: (saved, { id: target, sent }) => {
+      // What is saved is the baseline for the series it was saved to, whichever is open now
+      qc.setQueryData(["series-notes", target], saved);
+      // Typing that went on during the save stays, and still counts as unsaved against the new baseline
+      setDraft((current) => draftAfterSave(current, sent, saved, target, openSeries.current));
+      if (openSeries.current === target) toast.success("Translation notes saved");
     },
   });
 
   const dirty = draft !== null && notesQ.data !== undefined && JSON.stringify(toSave(draft)) !== JSON.stringify(toSave(notesQ.data));
-  // Leaving the page or closing the tab with unsaved notes asks first
-  useEffect(() => {
-    if (!dirty) return;
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
+  useLeaveGuard(dirty, confirm);
 
   if (seriesQ.isLoading || notesQ.isLoading) return <Loader2 className="m-4 animate-spin text-gray-500" />;
   if (!seriesQ.data || !notesQ.data) return <p className="m-4 text-sm text-red-400">{(seriesQ.error ?? notesQ.error)?.message ?? "Series not found"}</p>;
   if (!draft) return null;
 
   const blocked = problem(draft);
+  const cost = briefTokens(toSave(draft));
   const setCharacter = (index: number, change: Partial<CharacterEntry>) =>
     setDraft({ ...draft, characters: draft.characters.map((c, i) => (i === index ? { ...c, ...change } : c)) });
   const setTerm = (index: number, change: Partial<TermEntry>) =>
@@ -122,7 +161,7 @@ export function ManageSeriesNotesPage() {
             </button>
           )}
           <button
-            onClick={() => saveM.mutate(toSave(draft))}
+            onClick={() => saveM.mutate({ id: seriesId, body: toSave(draft), sent: draft })}
             disabled={!dirty || blocked !== null || saveM.isPending}
             className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
           >
@@ -138,6 +177,10 @@ export function ManageSeriesNotesPage() {
             Given to the language model with every page of this series, before the pages that came earlier, so it knows who
             is who and what things are called. The model treats them as reference, not as instructions. DeepL, Sugoi and the
             built-in model don't use them. Pages already translated keep what they have; translate them again to use new notes.
+          </p>
+
+          <p className={`text-xs ${cost > SERIES_BRIEF_TOKENS ? "text-amber-300" : "text-gray-500"}`}>
+            About {cost.toLocaleString("en")} of the {SERIES_BRIEF_TOKENS.toLocaleString("en")} tokens the model can be given with every page.
           </p>
 
           <section className="space-y-2">
@@ -181,12 +224,12 @@ export function ManageSeriesNotesPage() {
                         <td className="w-24 px-1">
                           <select
                             value={c.pronoun ?? ""}
-                            onChange={(e) => setCharacter(i, { pronoun: e.target.value === "" ? null : (e.target.value as (typeof PRONOUNS)[number]) })}
+                            onChange={(e) => setCharacter(i, { pronoun: e.target.value === "" ? null : (e.target.value as (typeof CHARACTER_PRONOUNS)[number]) })}
                             aria-label={`Pronoun of character ${i + 1}`}
                             className={inputClass}
                           >
                             <option value="">—</option>
-                            {PRONOUNS.map((pronoun) => <option key={pronoun} value={pronoun}>{pronoun}</option>)}
+                            {CHARACTER_PRONOUNS.map((pronoun) => <option key={pronoun} value={pronoun}>{pronoun}</option>)}
                           </select>
                         </td>
                         <td className="w-20 px-1"><input value={c.first_person ?? ""} onChange={(e) => setCharacter(i, { first_person: e.target.value })} maxLength={20} aria-label={`What character ${i + 1} calls themself`} placeholder="私" className={inputClass} /></td>

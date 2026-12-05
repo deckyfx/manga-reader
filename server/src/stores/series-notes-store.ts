@@ -4,44 +4,25 @@
  */
 import { asc, eq, sql } from "drizzle-orm";
 import { db } from "@/db/index";
-import { chapters, pages, seriesCharacters, seriesNotes, seriesTerms, workspaces, type CharacterPronoun } from "@/db/schema";
+import { chapters, pages, seriesCharacters, seriesNotes, seriesTerms, workspaces } from "@/db/schema";
+import type { SeriesNotes } from "@/shared/series-brief";
 
-/** One character, as the sheet holds them. Empty fields are null. */
-export interface CharacterEntry {
-  ja_name: string;
-  en_name: string;
-  pronoun: CharacterPronoun | null;
-  speech: string | null;
-  first_person: string | null;
-  calls_others: string | null;
-  note: string | null;
-}
-
-/** One glossary entry. */
-export interface TermEntry {
-  ja: string;
-  en: string;
-  note: string | null;
-}
-
-/** Everything written down about a series for its translator. */
-export interface SeriesNotes {
-  notes: string;
-  characters: CharacterEntry[];
-  terms: TermEntry[];
-}
+export type { CharacterEntry, SeriesNotes, TermEntry } from "@/shared/series-brief";
 
 /** Trimmed, and null when nothing is left: an empty field says nothing, in the editor or to the model. */
 const filled = (text: string | null | undefined): string | null => text?.trim() || null;
 
 export class SeriesNotesStore {
-  /** What is written down for this series; empty for one nobody has written anything for. */
-  static async read(seriesId: number): Promise<SeriesNotes> {
-    const [row, characters, terms] = await Promise.all([
-      db.select({ notes: seriesNotes.notes }).from(seriesNotes).where(eq(seriesNotes.seriesId, seriesId)).get(),
-      db.select().from(seriesCharacters).where(eq(seriesCharacters.seriesId, seriesId)).orderBy(asc(seriesCharacters.sortOrder), asc(seriesCharacters.id)),
-      db.select().from(seriesTerms).where(eq(seriesTerms.seriesId, seriesId)).orderBy(asc(seriesTerms.sortOrder), asc(seriesTerms.id)),
-    ]);
+  /**
+   * What is written down for this series; empty for one nobody has written anything for. Read in one transaction, as
+   * {@link replace} writes it, so a save in between can't give old notes with a new sheet.
+   */
+  static read(seriesId: number): SeriesNotes {
+    const [row, characters, terms] = db.transaction((tx) => [
+      tx.select({ notes: seriesNotes.notes }).from(seriesNotes).where(eq(seriesNotes.seriesId, seriesId)).get(),
+      tx.select().from(seriesCharacters).where(eq(seriesCharacters.seriesId, seriesId)).orderBy(asc(seriesCharacters.sortOrder), asc(seriesCharacters.id)).all(),
+      tx.select().from(seriesTerms).where(eq(seriesTerms.seriesId, seriesId)).orderBy(asc(seriesTerms.sortOrder), asc(seriesTerms.id)).all(),
+    ] as const);
     return {
       notes: row?.notes ?? "",
       characters: characters.map((c) => ({

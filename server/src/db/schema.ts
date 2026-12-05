@@ -1,6 +1,7 @@
 import { sqliteTable, text, integer, real, index, uniqueIndex, type AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
 import type { SfxLevel } from "../shared/sfx-level";
+import type { CharacterPronoun } from "../shared/series-brief";
 
 // ── OCR / Translate logs (mirrors C# OcrLog / TranslateLog) ────────────────
 
@@ -152,10 +153,6 @@ export const seriesTerms = sqliteTable("series_terms", {
 }, (table) => ({
   seriesTermIdx: index("series_terms_series_idx").on(table.seriesId, table.sortOrder),
 }));
-
-/** The pronouns a character sheet offers: what a translator has to choose between in English. */
-export const CHARACTER_PRONOUNS = ["he", "she", "they", "it"] as const;
-export type CharacterPronoun = (typeof CHARACTER_PRONOUNS)[number];
 
 /** A volume groups chapters of a series; chapters may also sit directly under the series. */
 export const volumes = sqliteTable("volumes", {

@@ -99,6 +99,21 @@ describe("a series' notes", () => {
     expect(kept.body.characters.map((c) => c.pronoun)).toEqual(["he", null]);
   });
 
+  test("too long to send with every page are refused whole, and say so", async () => {
+    const { cookie } = await signedIn("contributor");
+    const id = await newSeries();
+    await call("PUT", `/manage/api/series/${id}/notes`, sheet, { cookie });
+    // Each field within its own limit, all of them together far over what fits beside a page
+    const terms = Array.from({ length: 300 }, (_, i) => ({ ja: `用語${i}`, en: `Term ${i}`, note: "n".repeat(300) }));
+    const refused = await call<{ error: string }>("PUT", `/manage/api/series/${id}/notes`, { notes: "", characters: [], terms }, { cookie });
+    expect(refused.status).toBe(422);
+    expect(refused.body.error).toMatch(/about [\d,]+ tokens, more than the 3,000/);
+    expect((await call<Notes>("GET", `/manage/api/series/${id}/notes`, undefined, { cookie })).body.terms).toHaveLength(2);
+    // A glossary of a hundred plain terms is nowhere near it
+    const plain = Array.from({ length: 100 }, (_, i) => ({ ja: `用語${i}`, en: `Term ${i}` }));
+    expect((await call("PUT", `/manage/api/series/${id}/notes`, { notes: "", characters: [], terms: plain }, { cookie })).status).toBe(200);
+  });
+
   test("leave a pronoun nobody gave as none, rather than the first on the list", async () => {
     const { cookie } = await signedIn("contributor");
     const id = await newSeries();

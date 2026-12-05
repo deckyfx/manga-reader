@@ -71,7 +71,8 @@ import { ReviewStore } from "@/stores/review-store";
 import { ScanStore } from "@/stores/scan-store";
 import { backfillPublishes, backfillRanAt, pagesBlockedFromPublish, pagesNeedingPublish } from "@/services/publish-backfill";
 import { authContext, SessionSchema, toUser, UserSchema } from "@/plugins/auth/index";
-import { CHARACTER_PRONOUNS, REVIEW_TARGETS, USER_ROLES } from "@/db/schema";
+import { REVIEW_TARGETS, USER_ROLES } from "@/db/schema";
+import { briefTooLong, CHARACTER_PRONOUNS, type SeriesNotes } from "@/shared/series-brief";
 import { PageStore } from "@/stores/page-store";
 import {
   chapterDetail,
@@ -325,8 +326,7 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
     "/series/:id/notes",
     async ({ params, body, status }) => {
       if (!(await SeriesStore.findById(params.id))) return status(404, { error: "series not found" });
-      // Read by the language model from the next page it translates; pages translated already keep what they have
-      SeriesNotesStore.replace(params.id, {
+      const next: SeriesNotes = {
         notes: body.notes,
         characters: body.characters.map((c) => ({
           ja_name: c.ja_name,
@@ -338,10 +338,15 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
           note: c.note ?? null,
         })),
         terms: body.terms.map((term) => ({ ja: term.ja, en: term.en, note: term.note ?? null })),
-      });
+      };
+      // Sent with every page of the series: more than this and no page of it would fit beside it
+      const tooLong = briefTooLong(next);
+      if (tooLong) return status(422, { error: tooLong });
+      // Read by the language model from the next page it translates; pages translated already keep what they have
+      SeriesNotesStore.replace(params.id, next);
       return SeriesNotesStore.read(params.id);
     },
-    { params: t.Object({ id: IdParam }), body: SeriesNotesSchema, response: { 200: SeriesNotesReply, 404: ErrBody } },
+    { params: t.Object({ id: IdParam }), body: SeriesNotesSchema, response: { 200: SeriesNotesReply, 404: ErrBody, 422: ErrBody } },
   )
 
   // ── Volumes ────────────────────────────────────────────────────────────────

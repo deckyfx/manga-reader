@@ -178,7 +178,12 @@ export class PageStore {
       .limit(options.limit ?? 100);
   }
 
-  /** Copies a page's stage state and blocks onto another page, replacing whatever that one had. */
+  /**
+   * Copies a page's stage state and blocks onto another page, replacing whatever that one had.
+   *
+   * A finalized page given blocks this way — a draft published over a chapter page that was finalized — now says what
+   * they say, so its transcript is made again from them: the pages after it would otherwise go on reading the old one.
+   */
   static async copyStagesAndBlocks(fromId: string, toId: string): Promise<void> {
     const [stages, blocks] = await Promise.all([
       db.select().from(pageStages).where(eq(pageStages.pageId, fromId)),
@@ -193,6 +198,8 @@ export class PageStore {
       for (const block of blocks) {
         tx.insert(pageBlocks).values({ ...block, pageId: toId }).run();
       }
+      const finalized = tx.select({ at: pages.finalizedAt }).from(pages).where(eq(pages.id, toId)).get()?.at != null;
+      if (finalized) tx.update(pages).set({ transcriptJson: JSON.stringify(transcriptOf(blocks.map(blockOfRow))) }).where(eq(pages.id, toId)).run();
     });
   }
 
