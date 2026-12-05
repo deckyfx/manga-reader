@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Canvas, Circle, Ellipse, FabricImage, Line, Point, Polyline, Rect, util, type FabricObject } from "fabric";
 import {
   createBlock,
@@ -8,6 +8,7 @@ import {
   updateBlock,
   updateBlockGeometry,
   type BlockGeometry,
+  type BlockPatch,
   type MaskLayerName,
   type TextStyle,
   type StudioPageDetail,
@@ -32,6 +33,9 @@ import { pageTurner } from "./page-turner";
 import { wheelIntent } from "./wheel";
 import type { Toolset } from "../toolset";
 import { canvasSession, ifCurrent, showsTextLayer, useCanvasStore } from "../../stores/canvas";
+import type { SaveBlock } from "../editor/block-save";
+import { blocksInArea, patchStyle } from "./pick";
+import { PickedBar } from "./PickedBar";
 
 /** What the canvas is set to right now, for handlers registered once (see the store). */
 const canvasState = () => useCanvasStore.getState();
@@ -41,6 +45,7 @@ import {
   MIN_REGION,
   MIN_ZOOM,
   PANEL_OUTER_HEIGHT,
+  PICK_COLOR,
   PANEL_WIDTH,
   type CanvasActions,
   type EditMode,
@@ -69,10 +74,12 @@ interface PolygonDraft {
  * redraws from the returned blocks.
  */
 export function PageCanvas({
-  pageId, imageUrl, page, blocks, disabled, selectedId, onSelect, onDetail, onReload, toolbarStart, onImagesChanged,
+  pageId, imageUrl, originalUrl, page, blocks, disabled, selectedId, onSelect, picked: pickedIds, onPick, onPickArea, onDetail, onReload, toolbarStart, onImagesChanged,
   lettering, textPreviewAvailable, onStylePreview, relayout, onTurnPage, onModeChange, renderLetteringPanel, initialToolset, onToolsetChange, ref,
 }: PageCanvasProps) {
   const hostRef = useRef<HTMLDivElement>(null);
+  // Only blocks the page still has: one chosen may have been deleted, or the page reloaded, since
+  const picked = useMemo(() => pickedIds.filter((id) => blocks.some((b) => b.id === id)), [pickedIds, blocks]);
   const canvasRef = useRef<Canvas | null>(null);
   const entriesRef = useRef(new Map<number, Entry>());
   const actionsRef = useRef<CanvasActions | null>(null);
@@ -93,7 +100,7 @@ export function PageCanvas({
     opened.current = true;
     useCanvasStore.getState().open(startingToolset);
   }, [startingToolset]);
-  const { tool, kind, brushLayer, brushSize, showMask, showText, showBoxes, mode, paintedAreas, recleaning, zoom, busyCount, error } = useCanvasStore();
+  const { tool, kind, brushLayer, brushSize, showMask, showText, showBoxes, mode, paintedAreas, recleaning, zoom, busyCount, error, peekOriginal } = useCanvasStore();
   /**
    * The page these rendered values belong to. The first render of a new canvas reads the store before the layout
    * effect above opens it, so it holds the *previous* page's tools — and an effect from that render runs all the
@@ -122,12 +129,12 @@ export function PageCanvas({
   // those handlers read with getState()
   const showTextLayer = showsTextLayer(useCanvasStore.getState(), textPreviewAvailable);
   const live = useRef({
-    pageId, page, blocks, disabled, selectedId, lettering, textPreviewAvailable,
-    onSelect, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onToolsetChange,
+    pageId, page, blocks, disabled, selectedId, picked, lettering, textPreviewAvailable,
+    onSelect, onPick, onPickArea, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onToolsetChange,
   });
   live.current = {
-    pageId, page, blocks, disabled, selectedId, lettering, textPreviewAvailable,
-    onSelect, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onToolsetChange,
+    pageId, page, blocks, disabled, selectedId, picked, lettering, textPreviewAvailable,
+    onSelect, onPick, onPickArea, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onToolsetChange,
   };
 
   // Every toolset change is handed on, so the workspace's next page opens with it
@@ -203,55 +210,142 @@ export function PageCanvas({
     perform({ label: "Move or resize region", redo: apply(after), undo: apply(before) });
   }, [history, perform]);
 
-  const deleteRegion = useCallback((id: number) => {
-    const block = live.current.blocks.find((b) => b.id === id);
-    if (!block) return;
-    const snapshot = {
-      kind: blockKind(block),
-      // The canvas geometry is ahead of `blocks` while an edit is still being saved: undo must restore that shape
-      geometry: entriesRef.current.get(id)?.geometry ?? blockGeometry(block),
-      content: {
-        include: block.include,
-        include_edited: block.include_edited,
-        source_text: block.source_text,
-        translated_text: block.translated_text,
-        source_edited: block.source_edited,
-        translation_edited: block.translation_edited,
-        // Its lettering style (font, colours, rotation, offset, text box) comes back too, including a canvas change
-        // that hasn't reached `blocks` yet
-        style: currentStyle(id),
-      },
-    };
+  /** Deletes regions as one step; undo brings each back with its text, cleaning choice and lettering style. */
+  const deleteRegions = useCallback((ids: readonly number[]) => {
+    const snapshots = ids.flatMap((id) => {
+      const block = live.current.blocks.find((b) => b.id === id);
+      if (!block) return [];
+      return [{
+        id,
+        kind: blockKind(block),
+        // The canvas geometry is ahead of `blocks` while an edit is still being saved: undo must restore that shape
+        geometry: entriesRef.current.get(id)?.geometry ?? blockGeometry(block),
+        content: {
+          include: block.include,
+          include_edited: block.include_edited,
+          source_text: block.source_text,
+          translated_text: block.translated_text,
+          source_edited: block.source_edited,
+          translation_edited: block.translation_edited,
+          // Its lettering style (font, colours, rotation, offset, text box) comes back too, including a canvas change
+          // that hasn't reached `blocks` yet
+          style: currentStyle(id),
+        },
+      }];
+    });
+    if (snapshots.length === 0) return;
     // The deletion belongs to this page: queued work must not delete or recreate a block on a page opened meanwhile
     const pageId = live.current.pageId;
-    let current = id;
+    /** Each region's id now: it changes every time undo brings the region back. */
+    const current = new Map(snapshots.map((snapshot) => [snapshot.id, snapshot.id]));
+    const idNow = (id: number): number => history.resolve(current.get(id) ?? id);
     perform({
-      label: "Delete region",
+      label: snapshots.length === 1 ? "Delete region" : `Delete ${snapshots.length} regions`,
       redo: async () => {
-        const detail = await deleteBlock(pageId, history.resolve(current));
-        if (live.current.pageId !== pageId) return;
+        let detail: StudioPageDetail | null = null;
+        for (const snapshot of snapshots) detail = await deleteBlock(pageId, idNow(snapshot.id));
+        if (live.current.pageId !== pageId || !detail) return;
         live.current.onDetail(detail);
         live.current.onSelect(null);
       },
       undo: async () => {
-        // One request brings back geometry, include flag, text and style together, so a failure can't leave a blank region
-        const detail = await createBlock(pageId, snapshot.kind, snapshot.geometry, snapshot.content);
-        const restored = newestId(detail);
-        history.alias(history.resolve(current), restored);
-        current = restored;
-        if (live.current.pageId !== pageId) return;
+        let detail: StudioPageDetail | null = null;
+        const restoredIds: number[] = [];
+        for (const snapshot of snapshots) {
+          // One request brings back geometry, include flag, text and style together, so a failure can't leave a blank region
+          detail = await createBlock(pageId, snapshot.kind, snapshot.geometry, snapshot.content);
+          const restored = newestId(detail);
+          history.alias(idNow(snapshot.id), restored);
+          current.set(snapshot.id, restored);
+          restoredIds.push(restored);
+        }
+        if (live.current.pageId !== pageId || !detail) return;
         live.current.onDetail(detail);
-        live.current.onSelect(restored);
+        // They come back chosen, as they were when deleted
+        live.current.onPickArea(restoredIds);
       },
     });
   }, [history, perform]);
 
+  /**
+   * Gives several blocks the same style settings, each keeping the rest of its own: shown at once, saved as one step.
+   * Undo gives each block back the style it had.
+   */
+  const restyleBlocks = useCallback((ids: readonly number[], patch: Partial<TextStyle>, label: string) => {
+    const pageId = live.current.pageId;
+    const before = new Map(ids.map((id) => [id, currentStyle(id)]));
+    const after = new Map(ids.map((id) => [id, patchStyle(before.get(id) ?? null, patch)]));
+    for (const [id, style] of after) {
+      styleBaselineRef.current.set(id, style);
+      live.current.onStylePreview(id, style);
+    }
+    const apply = (styles: Map<number, TextStyle | null>) => async () => {
+      let detail: StudioPageDetail | null = null;
+      for (const [id, style] of styles) {
+        const target = history.resolve(id);
+        if (live.current.pageId === pageId) live.current.onStylePreview(target, style);
+        detail = await updateBlock(pageId, target, { style });
+        if (styleBaselineRef.current.get(id) === style) styleBaselineRef.current.delete(id);
+      }
+      if (detail && live.current.pageId === pageId) live.current.onDetail(detail);
+    };
+    perform({ label, redo: apply(after), undo: apply(before) });
+  }, [history, perform]);
+
+  /** Whether the clean passes remove several blocks, as one step; undo gives each its own choice back. */
+  const includeBlocks = useCallback((ids: readonly number[], include: boolean) => {
+    const pageId = live.current.pageId;
+    const before = new Map(ids.map((id) => [id, live.current.blocks.find((b) => b.id === id)?.include ?? true]));
+    const apply = (value: (id: number) => boolean) => async () => {
+      let detail: StudioPageDetail | null = null;
+      for (const id of ids) detail = await updateBlock(pageId, history.resolve(id), { include: value(id) });
+      if (detail && live.current.pageId === pageId) live.current.onDetail(detail);
+    };
+    perform({
+      label: include ? `Clean ${ids.length} regions` : `Leave ${ids.length} regions uncleaned`,
+      redo: apply(() => include),
+      undo: apply((id) => before.get(id) ?? true),
+    });
+  }, [history, perform]);
+
+  /**
+   * A block's text, cleaning choice or style from the side panel or the lettering panel: saved after the canvas's own
+   * changes and recorded, so Undo takes it back — by saving `before`, an edit like any other.
+   */
+  const saveBlock: SaveBlock = useCallback((id: number, after: BlockPatch, before: BlockPatch, step) => new Promise((resolve, reject) => {
+    const pageId = live.current.pageId;
+    const apply = async (patch: BlockPatch): Promise<StudioPageDetail> => {
+      const detail = await updateBlock(pageId, history.resolve(id), patch);
+      if (live.current.pageId === pageId) live.current.onDetail(detail);
+      return detail;
+    };
+    enqueue(async () => {
+      try {
+        const detail = await apply(after);
+        history.push({
+          label: step.label,
+          merge: step.merge,
+          mergeWithin: step.mergeWithin,
+          undo: async () => void (await apply(before)),
+          redo: async () => void (await apply(after)),
+        });
+        resolve(detail);
+      } catch (err) {
+        reject(err);
+        // The queue shows the error, forgets the history and reloads the page, as for any failed change
+        throw err;
+      }
+    });
+  }), [enqueue, history]);
+
   useImperativeHandle(ref, () => ({
     deleteBlock: (id: number) => {
       if (live.current.disabled) return;
-      deleteRegion(id);
+      deleteRegions([id]);
     },
-  }), [deleteRegion]);
+    saveBlock,
+    clearHistory: () => history.clear(),
+  }), [deleteRegions, saveBlock, history]);
 
   /**
    * Saves the painted layers a stroke changed, to the page and layers it was painted on (the user may have moved to
@@ -401,6 +495,11 @@ export function PageCanvas({
     let polygon: PolygonDraft | null = null;
     let panning: { x: number; y: number } | null = null;
     let painting = false;
+    /** A Shift-drag choosing every block it touches. */
+    let marquee: { rect: Rect; start: { x: number; y: number } } | null = null;
+    /** Shift, Ctrl or ⌘ held on a click: the block is added to those chosen (or taken out) instead of selected alone. */
+    const addsToPick = (e: Event | undefined): boolean =>
+      e instanceof MouseEvent && (e.shiftKey || e.ctrlKey || e.metaKey);
 
     // Outline of the mask brush under the pointer, sized in page pixels
     const brushCursor = new Circle({
@@ -484,10 +583,15 @@ export function PageCanvas({
     };
 
     const deleteSelected = () => {
+      // Several chosen: all of them, as one step
+      if (live.current.picked.length > 1) {
+        if (!live.current.disabled) deleteRegions(live.current.picked);
+        return;
+      }
       const active = canvas.getActiveObject();
       // Lettering stands for its region: deleting it removes the region (undoable)
       const id = blockIdOf(active) ?? letteringIdOf(active) ?? (canvasState().mode === "lettering" ? live.current.selectedId ?? undefined : undefined);
-      if (id !== undefined && !live.current.disabled) deleteRegion(id);
+      if (id !== undefined && !live.current.disabled) deleteRegions([id]);
     };
 
     actionsRef.current = {
@@ -524,6 +628,21 @@ export function PageCanvas({
       // A focused form control (e.g. the stage picker) would swallow Delete / Backspace and the tool keys
       const focused = document.activeElement;
       if (focused instanceof HTMLElement && isTyping(focused)) focused.blur();
+      // Pan: space-drag or middle-drag with any tool, or dragging empty space with the select tool or in Lettering mode
+      const panTool = canvasState().mode === "lettering" || canvasState().tool === "select";
+      // Shift-drag on empty space where a drag would pan chooses the blocks it touches instead; not while the boxes are
+      // hidden, since nothing is picked that can't be seen
+      if (e.shiftKey && !opt.target && panTool && !spaceRef.current && e.button === 0 && canvasState().showBoxes && !live.current.disabled) {
+        const start = pagePoint(opt.scenePoint, live.current.page);
+        const rect = new Rect({
+          left: start.x, top: start.y, width: 1, height: 1, originX: "left", originY: "top",
+          fill: "rgba(252, 211, 77, 0.08)", stroke: PICK_COLOR, strokeWidth: 1, strokeUniform: true, strokeDashArray: [4, 3],
+          selectable: false, evented: false, objectCaching: false,
+        });
+        canvas.add(rect);
+        marquee = { rect, start };
+        return;
+      }
       // Lettering mode: pressing a region that has no lettering yet selects it (so its lettering can be typed)
       if (canvasState().mode === "lettering" && !opt.target && !spaceRef.current && e.button !== 1) {
         const p = opt.scenePoint;
@@ -531,10 +650,9 @@ export function PageCanvas({
         const hit = !canvasState().showBoxes ? undefined : live.current.blocks
           .filter((b) => (b.kind === "text" || b.kind === "sfx") && p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h)
           .sort((a, b) => a.w * a.h - b.w * b.h)[0];
-        live.current.onSelect(hit ? hit.id : null);
+        if (hit && addsToPick(e)) live.current.onPick(hit.id);
+        else live.current.onSelect(hit ? hit.id : null);
       }
-      // Pan: space-drag or middle-drag with any tool, or dragging empty space with the select tool or in Lettering mode
-      const panTool = canvasState().mode === "lettering" || canvasState().tool === "select";
       if (spaceRef.current || e.button === 1 || (panTool && !opt.target)) {
         panning = { x: e.clientX, y: e.clientY };
         canvas.setCursor("grabbing");
@@ -580,6 +698,14 @@ export function PageCanvas({
         return;
       }
       const p = pagePoint(opt.scenePoint, live.current.page);
+      if (marquee) {
+        marquee.rect.set({
+          left: Math.min(p.x, marquee.start.x), top: Math.min(p.y, marquee.start.y),
+          width: Math.max(1, Math.abs(p.x - marquee.start.x)), height: Math.max(1, Math.abs(p.y - marquee.start.y)),
+        });
+        canvas.requestRenderAll();
+        return;
+      }
       if (canvasState().mode === "regions" && canvasState().tool === "brush") {
         brushCursor.set({ left: p.x, top: p.y, radius: canvasState().brushSize / 2, visible: true });
         canvas.bringObjectToFront(brushCursor);
@@ -602,6 +728,24 @@ export function PageCanvas({
     });
 
     canvas.on("mouse:up", () => {
+      if (marquee) {
+        const { rect, start } = marquee;
+        marquee = null;
+        canvas.remove(rect);
+        canvas.requestRenderAll();
+        const area = { x: rect.left, y: rect.top, w: rect.width, h: rect.height };
+        if (area.w < 3 && area.h < 3) {
+          // A Shift-click, not a drag: in Lettering mode it adds the region under it, as on a region with lettering
+          if (canvasState().mode !== "lettering") return;
+          const hit = blocksInArea(live.current.blocks.filter((b) => b.kind === "text" || b.kind === "sfx"), { x: start.x, y: start.y, w: 1, h: 1 })
+            .map((id) => live.current.blocks.find((b) => b.id === id)!)
+            .sort((a, b) => a.w * a.h - b.w * b.h)[0];
+          if (hit) live.current.onPick(hit.id);
+          return;
+        }
+        live.current.onPickArea(blocksInArea(live.current.blocks, area));
+        return;
+      }
       if (panning) {
         panning = null;
         canvas.setCursor(spaceRef.current ? "grab" : "default");
@@ -653,12 +797,15 @@ export function PageCanvas({
     });
 
     // ── Selection and edits ───────────────────────────────────────────────────
-    const selectFrom = (selected: FabricObject[] | undefined) => {
+    const selectFrom = (selected: FabricObject[] | undefined, e: Event | undefined) => {
       const id = blockIdOf(selected?.[0]) ?? letteringIdOf(selected?.[0]);
-      if (id !== undefined) live.current.onSelect(id);
+      if (id === undefined) return;
+      // Shift / Ctrl: one more of several (the canvas lets go of it as the one selected when two or more are chosen)
+      if (addsToPick(e)) live.current.onPick(id);
+      else live.current.onSelect(id);
     };
-    canvas.on("selection:created", (e) => selectFrom(e.selected));
-    canvas.on("selection:updated", (e) => selectFrom(e.selected));
+    canvas.on("selection:created", (e) => selectFrom(e.selected, e.e));
+    canvas.on("selection:updated", (e) => selectFrom(e.selected, e.e));
     canvas.on("selection:cleared", (e) => {
       // Only a user deselect clears the panel's selection (programmatic discards pass no event)
       if (e.e) live.current.onSelect(null);
@@ -718,6 +865,7 @@ export function PageCanvas({
 
     return () => {
       resize.disconnect();
+      peekRef.current = null;
       // A live re-wrap queued during a resize must not run against the disposed canvas
       cancelAnimationFrame(relayoutFrame);
       actionsRef.current = null;
@@ -730,7 +878,7 @@ export function PageCanvas({
       void canvas.dispose();
       host.replaceChildren();
     };
-  }, [createRegion, deleteRegion, reshapeRegion, paintStroke, restyle]);
+  }, [createRegion, deleteRegions, reshapeRegion, paintStroke, restyle]);
 
   // Background image: the chosen stage image at page scale; fit the page into view once
   useEffect(() => {
@@ -760,7 +908,43 @@ export function PageCanvas({
     return () => {
       cancelled = true;
     };
-  }, [imageUrl, createRegion, deleteRegion, reshapeRegion, paintStroke]);
+  }, [imageUrl, createRegion, deleteRegions, reshapeRegion, paintStroke]);
+
+  // Holding O (or the toolbar's eye) shows the page as it came in over everything; letting go puts the work back
+  const peekRef = useRef<{ url: string; image: FabricImage } | null>(null);
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !peekOriginal) return;
+    let cancelled = false;
+    let shown: FabricImage | null = null;
+    const show = (image: FabricImage) => {
+      if (cancelled || canvasRef.current !== canvas) return;
+      shown = image;
+      canvas.add(image);
+      canvas.bringObjectToFront(image);
+      canvas.requestRenderAll();
+    };
+    const cached = peekRef.current;
+    if (cached?.url === originalUrl) show(cached.image);
+    else {
+      FabricImage.fromURL(originalUrl)
+        .then((image) => {
+          image.set({ originX: "left", originY: "top", left: 0, top: 0, selectable: false, evented: false });
+          peekRef.current = { url: originalUrl, image };
+          show(image);
+        })
+        .catch(() => {
+          if (!cancelled) setError("Could not load the original page");
+        });
+    }
+    return () => {
+      cancelled = true;
+      if (shown && canvasRef.current === canvas) {
+        canvas.remove(shown);
+        canvas.requestRenderAll();
+      }
+    };
+  }, [peekOriginal, originalUrl, createRegion, deleteRegions, reshapeRegion, paintStroke]);
 
   // Mask overlay: the detector's mask and the painted layers, loaded per page and again after a failed save
   useEffect(() => {
@@ -786,7 +970,7 @@ export function PageCanvas({
         maskRef.current = null;
       }
     };
-  }, [pageId, page.width, page.height, layersNonce, createRegion, deleteRegion, reshapeRegion, paintStroke]);
+  }, [pageId, page.width, page.height, layersNonce, createRegion, deleteRegions, reshapeRegion, paintStroke]);
 
   // Lettering layer: one floating object per lettered block, interactive in Lettering mode
   useEffect(() => {
@@ -794,7 +978,7 @@ export function PageCanvas({
     if (!canvas) return;
     syncLettering(canvas, letteringRef.current, lettering, { mode, disabled, showTextLayer, selectedId, showBoxes });
     updatePanelRef.current();
-  }, [lettering, mode, showTextLayer, showBoxes, disabled, selectedId, createRegion, deleteRegion, reshapeRegion, paintStroke, restyle]);
+  }, [lettering, mode, showTextLayer, showBoxes, disabled, selectedId, createRegion, deleteRegions, reshapeRegion, paintStroke, restyle]);
 
   // The overlay shows while painting, or when asked for, and only in Regions mode
   useEffect(() => {
@@ -806,8 +990,8 @@ export function PageCanvas({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    syncRegions(canvas, entriesRef.current, blocks, { mode, disabled, selectedId, showBoxes }, letteringRef.current);
-  }, [blocks, disabled, selectedId, showBoxes, mode, createRegion, deleteRegion, reshapeRegion, paintStroke, restyle]);
+    syncRegions(canvas, entriesRef.current, blocks, { mode, disabled, selectedId, showBoxes }, letteringRef.current, picked);
+  }, [blocks, disabled, selectedId, picked, showBoxes, mode, createRegion, deleteRegions, reshapeRegion, paintStroke, restyle]);
 
   // Hiding the boxes lets go of the selected region too: its box and handles would be the one thing left in the way
   const boxesShown = useRef(showBoxes);
@@ -930,7 +1114,18 @@ export function PageCanvas({
         actionsRef={actionsRef}
         selectedId={selectedId}
         hiddenBoxes={hiddenBoxCount(blocks, selectedId)}
+        picked={picked.length}
       />
+      {picked.length > 1 && (
+        <PickedBar
+          count={picked.length}
+          disabled={disabled}
+          onStyle={(patch, label) => restyleBlocks(picked, patch, label)}
+          onInclude={(include) => includeBlocks(picked, include)}
+          onDelete={() => deleteRegions(picked)}
+          onClear={() => onSelect(null)}
+        />
+      )}
       <div ref={panelHostRef} className="relative flex-1 min-h-0 overflow-hidden">
         <div ref={hostRef} className="absolute inset-0" />
         {mode === "lettering" && panelPosition && panelSpot && selectedId !== null && renderLetteringPanel && (

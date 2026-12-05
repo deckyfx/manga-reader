@@ -1,0 +1,69 @@
+/**
+ * What an edit of a block's text, cleaning choice or lettering style changes: the fields to store and the stages it
+ * outdates. One place, so the block edit route and a chapter-wide find and replace are the same edit — the same
+ * stages marked stale and the same "written by hand" flags set.
+ */
+import type { PageBlock } from "@/services/page-pipeline";
+import type { TextStyle } from "@/shared/typeset";
+import type { BlockFields, StageName } from "@/stores/page-store";
+
+/** An edit as a client sends it. */
+export interface BlockEdit {
+  source_text?: string;
+  translated_text?: string;
+  include?: boolean;
+  /** Replaces the stored overrides; null or {} is the automatic layout. */
+  style?: TextStyle | null;
+  /**
+   * Who wrote the text sent with this edit, when the client knows better than "the person sending it": an undo puts a
+   * machine's text back as the machine's. Only applies alongside a change to that text.
+   */
+  source_edited?: boolean;
+  translation_edited?: boolean;
+}
+
+/** Two lettering styles are the same whatever order their keys were written in (null = automatic). */
+export function sameStyle(a: TextStyle | null, b: TextStyle | null): boolean {
+  const canonical = (value: unknown): unknown =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined).sort(([x], [y]) => x.localeCompare(y)).map(([k, v]) => [k, canonical(v)]))
+      : value;
+  return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+}
+
+/**
+ * The stored fields and stale stages for `edit` on `block`. Only what actually changes outdates anything: saving a
+ * field back unchanged (a blur on an untouched box, a re-save of the same style) leaves the stages as they were,
+ * instead of asking for a re-render that would produce the same image.
+ */
+export function planBlockEdit(block: PageBlock, edit: BlockEdit): { fields: BlockFields; stale: StageName[] } {
+  // A new source text makes its translation stale too; a new translation only needs typesetting again; toggling
+  // whether a block is cleaned affects its clean pass (text cleaning also feeds the sfx pass) and the result.
+  const stale = new Set<StageName>();
+  const newSource = edit.source_text !== undefined && edit.source_text !== (block.source_text ?? "") ? edit.source_text : undefined;
+  const newTranslation = edit.translated_text !== undefined && edit.translated_text !== (block.translated_text ?? "") ? edit.translated_text : undefined;
+  if (newSource !== undefined) stale.add("translate").add("render");
+  if (newTranslation !== undefined) stale.add("render");
+  // A text somebody typed is theirs, and a run over the whole page leaves it alone; clearing it gives it back to the
+  // machine. A hand-written translation stays when the source text under it changes: the block then says it needs
+  // translating, and a person decides. One nobody knows the author of counts as the machine's from here on, or
+  // correcting the text of an older page would never get it translated again
+  const sourceEdited = newSource === undefined ? undefined : edit.source_edited ?? newSource.trim() !== "";
+  const translationEdited = newTranslation !== undefined
+    ? edit.translation_edited ?? newTranslation.trim() !== ""
+    : newSource !== undefined && block.translation_edited === undefined ? false : undefined;
+  // An empty style is the automatic layout: stored as none
+  const style = edit.style === undefined ? undefined : edit.style && Object.keys(edit.style).length > 0 ? edit.style : null;
+  // Lettering changes only need the text burned again
+  if (style !== undefined && !sameStyle(style, block.style ?? null)) stale.add("render");
+  // `include` is sent when a person decides, and nothing else sends it: keeping a block in is as much their choice as
+  // taking it out, and a level then leaves it either way. Only a change outdates anything
+  const includeEdited = edit.include !== undefined ? true : undefined;
+  if (edit.include !== undefined && edit.include !== block.include) {
+    for (const s of block.kind === "sfx" ? (["clean_sfx", "render"] as const) : (["clean_text", "clean_sfx", "render"] as const)) stale.add(s);
+  }
+  return {
+    fields: { sourceText: edit.source_text, translatedText: edit.translated_text, include: edit.include, includeEdited, style, sourceEdited, translationEdited },
+    stale: [...stale],
+  };
+}
