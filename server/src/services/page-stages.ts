@@ -8,6 +8,9 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { awaitsReading, awaitsTranslation, translatesWithPage, type PageBlock, type PageJob, type PagePipeline, type PipelineEngines } from "@/services/page-pipeline";
+import type { SfxLevel } from "@/shared/sfx-level";
+import type { Page } from "@/db/schema";
+import { runtimeSettings } from "@/stores/settings-store";
 import { pageDir, PageStore, STAGE_FILES, type StageName } from "@/stores/page-store";
 
 /** Stages that run on a page's existing blocks, in pipeline order, and the stages each run makes stale. */
@@ -23,6 +26,33 @@ export const STAGE_OUTDATES = {
 /** Every stage but `detect`, which is the one that makes the blocks (and so replaces them). */
 export type RunnableStage = keyof typeof STAGE_OUTDATES;
 
+/**
+ * How a page's sound effects were cleaned, or null when no run has decided that. A page cleaned before there were levels
+ * had everything taken, and so had one whose pass somebody ran from the Studio (`hasPass`); one finished before then
+ * without either had its effects left alone, which a run that names no level keeps.
+ */
+export function appliedSfxLevel(page: Page, hasPass = false): SfxLevel | null {
+  if (page.sfxLevel) return page.sfxLevel;
+  if (page.cleanSfx || hasPass) return "aggressive";
+  return page.status === "done" ? "off" : null;
+}
+
+/**
+ * {@link appliedSfxLevel} with what the page's stages say of a pass run from the Studio: one whose image is there. A pass
+ * that failed before it made one is no evidence; a later one that failed is no evidence against, since a failed pass
+ * leaves the earlier image (and the result burned from it) as they were. Re-cleaning the text is what removes it.
+ */
+export async function recordedSfxLevel(page: Page): Promise<SfxLevel | null> {
+  const row = (await PageStore.listStages(page.id)).find((s) => s.stage === "clean_sfx");
+  const hasPass = !!row && existsSync(join(pageDir(page.id), STAGE_FILES.clean_sfx!));
+  return appliedSfxLevel(page, hasPass);
+}
+
+/** The level a run takes a page at: the one it asks for, otherwise the page's own, otherwise the server's. */
+export async function sfxLevelFor(page: Page, asked?: SfxLevel): Promise<SfxLevel> {
+  return asked ?? (await recordedSfxLevel(page)) ?? runtimeSettings.sfxLevel;
+}
+
 const STAGE_ORDER: readonly RunnableStage[] = ["ocr", "translate", "clean_text", "clean_sfx", "render"];
 
 /**
@@ -31,13 +61,14 @@ const STAGE_ORDER: readonly RunnableStage[] = ["ocr", "translate", "clean_text",
  *
  * `blockIds` narrows `ocr` and `translate` to blocks somebody asked for, whoever wrote their text. `pendingOnly`
  * narrows them to the blocks that still need it — enough to make the stage fresh, since the rest already are.
+ * `sfxLevel` is what `clean_sfx` cleans at, and is remembered for the page.
  */
 export async function runPageStage(
   pageId: string,
   pipeline: PagePipeline,
   stage: RunnableStage,
   engines: PipelineEngines,
-  { blockIds, pendingOnly = false }: { blockIds?: number[]; pendingOnly?: boolean } = {},
+  { blockIds, pendingOnly = false, sfxLevel }: { blockIds?: number[]; pendingOnly?: boolean; sfxLevel?: SfxLevel } = {},
 ): Promise<void> {
   const job = await pipeline.readJob();
   if (!job) throw new Error("page has no detected blocks");
@@ -75,8 +106,16 @@ export async function runPageStage(
     }
     // Cleaning always covers the whole kind; to fix part of the page use POST …/reclean with areas
     case "clean_text":
+      await pipeline.clean(job, "text");
+      break;
     case "clean_sfx":
-      await pipeline.clean(job, stage === "clean_text" ? "text" : "sfx");
+      await pipeline.clean(job, "sfx", sfxLevel);
+      if (sfxLevel) {
+        // The burn goes out of date before the new level is saved: stopped between the two, the level would say this pass
+        // is done while the burn still shows the last one, and nothing would be due to make it again
+        await PageStore.markStale(pageId, ["render"]);
+        await PageStore.update(pageId, { sfxLevel });
+      }
       break;
     case "render":
       await pipeline.render(job);
@@ -88,10 +127,21 @@ export async function runPageStage(
   if (wholeStage) await PageStore.setStage(pageId, stage, "fresh");
 }
 
+interface StageState {
+  page: Page;
+  job: PageJob;
+  stages: ReadonlyMap<string, string>;
+}
+
 /** Whether a stage still has to run: out of date, failed, never run, its image gone, or a block waiting for it. */
-function isDue(stage: RunnableStage, pageId: string, stages: ReadonlyMap<string, string>, job: PageJob, cleanSfx: boolean): boolean {
-  // Optional: part of this page only when the run asks for it, or the page has had it before
-  if (stage === "clean_sfx" && !cleanSfx && !stages.has("clean_sfx")) return false;
+function isDue(stage: RunnableStage, { page, job, stages }: StageState, sfxLevel: SfxLevel): boolean {
+  const pageId = page.id;
+  if (stage === "clean_sfx") {
+    // Optional: no part of a page whose effects are left alone, unless it has had them cleaned before. Then it runs again
+    // at the new level, off included, and what comes out is what that level leaves
+    if (!stages.has("clean_sfx")) return sfxLevel !== "off";
+    if (appliedSfxLevel(page, true) !== sfxLevel) return true;
+  }
   if (stages.get(stage) !== "fresh") return true;
   const file = STAGE_FILES[stage];
   if (file !== null && !existsSync(join(pageDir(pageId), file))) return true;
@@ -102,9 +152,9 @@ function isDue(stage: RunnableStage, pageId: string, stages: ReadonlyMap<string,
 }
 
 /** The page's blocks and its stages' status, or null when it has no blocks stored yet. */
-async function stageState(pageId: string): Promise<{ job: PageJob; stages: Map<string, string> } | null> {
-  const [job, rows] = await Promise.all([PageStore.readJob(pageId), PageStore.listStages(pageId)]);
-  return job && { job, stages: new Map(rows.map((row) => [row.stage, row.status])) };
+async function stageState(pageId: string): Promise<StageState | null> {
+  const [page, job, rows] = await Promise.all([PageStore.findById(pageId), PageStore.readJob(pageId), PageStore.listStages(pageId)]);
+  return page && job ? { page, job, stages: new Map(rows.map((row) => [row.stage, row.status])) } : null;
 }
 
 /**
@@ -112,12 +162,12 @@ async function stageState(pageId: string): Promise<{ job: PageJob; stages: Map<s
  * with no blocks, since a person may have removed them all — unless it has to be cleaned and the text mask, which only
  * `detect` makes, is gone.
  */
-export async function canResume(pageId: string, cleanSfx: boolean): Promise<boolean> {
+export async function canResume(pageId: string, sfxLevel: SfxLevel): Promise<boolean> {
   const state = await stageState(pageId);
   if (state?.stages.get("detect") !== "fresh") return false;
   // Reading counts as well: what a block turns out to say can put it into cleaning, or take it out
   const cleans = state.job.blocks.some(awaitsReading)
-    || (["clean_text", "clean_sfx"] as const).some((stage) => isDue(stage, pageId, state.stages, state.job, cleanSfx));
+    || (["clean_text", "clean_sfx"] as const).some((stage) => isDue(stage, state, sfxLevel));
   return !cleans || existsSync(join(pageDir(pageId), "mask.png"));
 }
 
@@ -130,13 +180,13 @@ export async function runDueStages(
   pageId: string,
   pipeline: PagePipeline,
   engines: PipelineEngines,
-  cleanSfx: boolean,
+  sfxLevel: SfxLevel,
   run: (stage: RunnableStage, work: () => Promise<void>) => Promise<void>,
 ): Promise<void> {
   for (const stage of STAGE_ORDER) {
     const state = await stageState(pageId);
     if (!state) throw new Error("page has no detected blocks");
-    if (!isDue(stage, pageId, state.stages, state.job, cleanSfx)) continue;
-    await run(stage, () => runPageStage(pageId, pipeline, stage, engines, { pendingOnly: true }));
+    if (!isDue(stage, state, sfxLevel)) continue;
+    await run(stage, () => runPageStage(pageId, pipeline, stage, engines, { pendingOnly: true, sfxLevel }));
   }
 }

@@ -85,6 +85,7 @@ import {
   SeriesDetail,
   toPage,
 } from "@/plugins/read/index";
+import { requestedSfxLevel, SfxRequest } from "@/lib/sfx-request";
 
 const log = childLogger("manage");
 
@@ -551,13 +552,13 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
     "/chapters/:id/run",
     async ({ params, body, status }) => {
       if (!(await ChapterStore.findById(params.id))) return status(404, { error: "chapter not found" });
-      const state = await startChapterRun(params.id, { force: body?.force ?? false, cleanSfx: body?.clean_sfx ?? false });
+      const state = await startChapterRun(params.id, { force: body?.force ?? false, sfxLevel: requestedSfxLevel(body) });
       if (!state) return status(409, { error: "this chapter is already being translated" });
       return status(202, state);
     },
     {
       params: t.Object({ id: IdParam }),
-      body: t.Optional(t.Object({ force: t.Optional(t.Boolean()), clean_sfx: t.Optional(t.Boolean()) })),
+      body: t.Optional(t.Object({ force: t.Optional(t.Boolean()), ...SfxRequest })),
       response: { 202: ChapterRunSchema, 404: ErrBody, 409: ErrBody },
     },
   )

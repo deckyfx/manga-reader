@@ -2,6 +2,7 @@ import { eq, sql } from "drizzle-orm";
 import { db } from "@/db/index";
 import { serverSettings } from "@/db/schema";
 import { env } from "@/env";
+import { isSfxLevel, type SfxLevel } from "@/shared/sfx-level";
 
 /** The engines a request may ask for, and the ones an admin may choose between. */
 export const TRANSLATION_ENGINES = ["auto", "local", "deepl", "sugoi", "llm"] as const;
@@ -14,13 +15,17 @@ export const INPAINT_ENGINES = ["auto", "lama", "flood_fill"] as const;
 export const runtimeSettings: {
   preferredTranslationEngine: (typeof TRANSLATION_ENGINES)[number];
   inpaintEngine: (typeof INPAINT_ENGINES)[number];
+  /** How a page's sound effects are cleaned when neither the request nor the page says. */
+  sfxLevel: SfxLevel;
 } = {
   preferredTranslationEngine: env.PREFERRED_TRANSLATION_ENGINE,
   inpaintEngine: env.INPAINT_ENGINE,
+  sfxLevel: env.SFX_LEVEL,
 };
 
 /** Where each choice is kept, so a restart doesn't quietly undo it. */
 const ENGINE_KEYS = { translation: "translation_engine", inpaint: "inpaint_engine" } as const;
+const SFX_LEVEL_KEY = "sfx_level";
 
 /**
  * Takes back the engine choices an admin made, at boot. A stored value that is no longer one of the choices — an
@@ -34,6 +39,14 @@ export async function loadRuntimeSettings(): Promise<void> {
     runtimeSettings.preferredTranslationEngine = translation as (typeof TRANSLATION_ENGINES)[number];
   if (INPAINT_ENGINES.includes(inpaint as (typeof INPAINT_ENGINES)[number]))
     runtimeSettings.inpaintEngine = inpaint as (typeof INPAINT_ENGINES)[number];
+  const sfxLevel = stored.get(SFX_LEVEL_KEY);
+  if (isSfxLevel(sfxLevel)) runtimeSettings.sfxLevel = sfxLevel;
+}
+
+/** Changes how sound effects are cleaned by default, and remembers it: written down first, as an engine is. */
+export async function setSfxLevel(level: SfxLevel): Promise<void> {
+  await ServerSettingStore.set(SFX_LEVEL_KEY, level);
+  runtimeSettings.sfxLevel = level;
 }
 
 /**

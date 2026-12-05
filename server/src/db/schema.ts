@@ -1,5 +1,6 @@
 import { sqliteTable, text, integer, real, index, uniqueIndex, type AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
+import type { SfxLevel } from "../shared/sfx-level";
 
 // ── OCR / Translate logs (mirrors C# OcrLog / TranslateLog) ────────────────
 
@@ -230,8 +231,10 @@ export const pages = sqliteTable("pages", {
   /** queued | running | done | error */
   status: text("status").notNull().default("queued"),
   errorMessage: text("error_message"),
-  /** clean_sfx option the last full run used, so cached results are only reused for the same options. */
+  /** Whether sound effects were cleaned, as it was asked before there were levels. Only read, where `sfxLevel` is null. */
   cleanSfx: integer("clean_sfx", { mode: "boolean" }).notNull().default(false),
+  /** How its sound effects were cleaned (shared/sfx-level.ts); null when no run has decided that yet. */
+  sfxLevel: text("sfx_level").$type<SfxLevel>(),
   /** Threshold overrides for this page (shared/page-tuning.ts) as JSON; null means every default. */
   tuningJson: text("tuning_json"),
   /**
@@ -336,6 +339,11 @@ export const pageBlocks = sqliteTable("page_blocks", {
   w: integer("w").notNull(),
   h: integer("h").notNull(),
   include: integer("include", { mode: "boolean" }).notNull().default(true),
+  /**
+   * A person decided `include`: the level a run cleans sound effects at leaves it alone. Null means nobody knows, as it
+   * was decided before this was recorded (see `sfxChosen` in services/page-pipeline.ts).
+   */
+  includeEdited: integer("include_edited", { mode: "boolean" }),
   sourceText: text("source_text"),
   translatedText: text("translated_text"),
   /** Typeset result JSON (font size, lines, area, fits) from the last render. */

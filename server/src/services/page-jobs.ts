@@ -12,9 +12,10 @@ import { runExclusiveResult, withPageLock } from "@/queue/page-queue";
 import { holdsHandEdits } from "@/services/hand-edits";
 import { enginesNotReady, pageEngines as engines } from "@/services/page-engines";
 import { missingPipelineModels, normalisePage, PagePipeline, type PageStage, type ProgressUpdate } from "@/services/page-pipeline";
-import { canResume, runDueStages } from "@/services/page-stages";
+import { canResume, recordedSfxLevel, runDueStages, sfxLevelFor } from "@/services/page-stages";
 import { pageDir, PageStore, type StageName } from "@/stores/page-store";
 import { translationJobs, type PageJobEvent } from "@/stores/translation-job-store";
+import type { SfxLevel } from "@/shared/sfx-level";
 
 const log = childLogger("page-jobs");
 
@@ -53,14 +54,17 @@ export function decodeBase64Image(image: string): Buffer {
 export interface SubmitPageOptions {
   /** Where the page came from: "upload" or the image URL. */
   source: string;
-  /** Also remove sound effects. */
-  cleanSfx: boolean;
+  /** How sound effects are cleaned. Left out, the page keeps the level it has, and a new one gets the server's. */
+  sfxLevel?: SfxLevel;
   /**
    * Start over from the original, whatever the page holds: its blocks are detected anew, and work done on them by hand
    * is lost. Without it, a page that was detected before carries on from the first stage that is out of date.
    */
   force: boolean;
 }
+
+/** What a run is started with: by then it is decided how the page's sound effects are cleaned. */
+type RunOptions = SubmitPageOptions & { sfxLevel: SfxLevel };
 
 export type SubmitPageResult =
   | { ok: true; job_id: string; cached: boolean }
@@ -93,7 +97,7 @@ async function clearPipelineFiles(id: string, keepOriginal = false): Promise<voi
  * event. With `resume` the page keeps its blocks and only the stages that are out of date run; otherwise it is detected
  * anew, which replaces them.
  */
-async function runJob(id: string, page: Buffer, options: SubmitPageOptions, resume: boolean): Promise<void> {
+async function runJob(id: string, page: Buffer, options: RunOptions, resume: boolean): Promise<void> {
   const started = Date.now();
   const emit = (event: PageJobEvent): void => translationJobs.emit(id, event);
   const onProgress = ({ stage, message, fraction, detail }: ProgressUpdate): void => {
@@ -120,17 +124,16 @@ async function runJob(id: string, page: Buffer, options: SubmitPageOptions, resu
     if (resume) {
       await PageStore.update(id, { status: "running", errorMessage: null });
     } else {
-      await PageStore.update(id, { status: "running", cleanSfx: options.cleanSfx, handEdited: false, errorMessage: null });
+      await PageStore.update(id, { status: "running", sfxLevel: options.sfxLevel, handEdited: false, errorMessage: null });
       await PageStore.clearStages(id);
       await measure("detect", () => pipeline.detect(page, options.source));
       await PageStore.setStage(id, "detect", "fresh");
     }
-    await runDueStages(id, pipeline, engines, options.cleanSfx, (stage, work) => {
+    await runDueStages(id, pipeline, engines, options.sfxLevel, (stage, work) => {
       current = stage;
       return measure(stage, work);
     });
-    // A page resumed without asking for sound effects keeps the pass it has, so only asking for it changes this
-    await PageStore.update(id, { status: "done", ...(options.cleanSfx ? { cleanSfx: true } : {}) });
+    await PageStore.update(id, { status: "done", sfxLevel: options.sfxLevel });
 
     const result = Buffer.from(await Bun.file(pipeline.path("result.png")).arrayBuffer()).toString("base64");
     emit({ type: "done", stage: "done", message: "Translation complete", progress: 1, result, result_url: resultUrl(id), elapsed_ms: Date.now() - started });
@@ -151,14 +154,13 @@ async function runJob(id: string, page: Buffer, options: SubmitPageOptions, resu
  * Releases the pending-page slot when the run ends.
  *
  * Whether the page starts over is decided under the lock, on the page as the last edit left it. When it has to and
- * nobody forced it, work done by hand stops the run: losing it is for a person to agree to. `redetect` says the page
- * can't be carried on from even though its stages could be.
+ * nobody forced it, work done by hand stops the run: losing it is for a person to agree to.
  */
 async function startRun(
   id: string,
   page: Buffer,
-  options: SubmitPageOptions,
-  { keepOriginal = false, redetect = false } = {},
+  options: RunOptions,
+  { keepOriginal = false } = {},
 ): Promise<{ done: Promise<void> }> {
   translationJobs.emit(id, { type: "log", stage: "queued", message: "Queued for translation", progress: 0 });
   // Mark the page queued first, so Studio mutations that start from now on are refused
@@ -169,7 +171,7 @@ async function startRun(
     let resume = false;
     try {
       if (!options.force) {
-        resume = !redetect && (await canResume(id, options.cleanSfx));
+        resume = await canResume(id, options.sfxLevel);
         const row = resume ? undefined : await PageStore.findById(id);
         if (row && (await holdsHandEdits(row))) throw new Error(STARTS_OVER_EDITED);
       }
@@ -207,6 +209,7 @@ export async function runStoredPage(id: string, options: SubmitPageOptions): Pro
   const original = join(pageDir(id), "original.png");
   if (!existsSync(original)) return { ok: false, code: 400, error: "this page has no stored original to run again" };
 
+  const sfxLevel = await sfxLevelFor(row, options.sfxLevel);
   const live = translationJobs.get(id);
   if (live && (live.status === "queued" || live.status === "running")) {
     return { ok: false, code: 409, error: "this page is already being translated" };
@@ -216,14 +219,14 @@ export async function runStoredPage(id: string, options: SubmitPageOptions): Pro
   let queued = false;
   // Reserved before any await: a second rerun of this page now sees a live job and is refused, instead of both
   // reading the original and queueing the same work twice
-  translationJobs.create(id, options.cleanSfx);
+  translationJobs.create(id, sfxLevel);
   try {
     // The stored status is what Studio edits check, so it has to say "queued" before the read as well: an edit
     // saved during the read would be rebuilt away by the run that follows
     await PageStore.update(id, { status: "queued", errorMessage: null });
     const page = Buffer.from(await Bun.file(original).arrayBuffer());
     // The stored original is this page's only copy (imported pages): it stays while the run rebuilds the rest
-    const { done } = await startRun(id, page, options, { keepOriginal: true });
+    const { done } = await startRun(id, page, { ...options, sfxLevel }, { keepOriginal: true });
     queued = true;
     return { ok: true, job_id: id, done };
   } catch (err) {
@@ -267,28 +270,29 @@ export async function submitPageJob(load: () => Promise<Buffer>, options: Submit
     hasher.update(page);
     const { page: row } = await PageStore.findOrCreate(hasher.digest("hex"), options.source);
     const id = row.id;
+    const sfxLevel = await sfxLevelFor(row, options.sfxLevel);
 
     // Check and reserve with no await in between, so concurrent requests for one page share a single job
     const live = translationJobs.get(id);
     if (live && (live.status === "queued" || live.status === "running")) {
       // One job directory per page: a run with other options can only start after this one ends
-      if (live.cleanSfx !== options.cleanSfx) return { ok: false, code: 409, error: "This page is already being translated with different options — try again when it finishes" };
+      if (options.sfxLevel && live.sfxLevel !== options.sfxLevel) return { ok: false, code: 409, error: "This page is already being translated with different options — try again when it finishes" };
       return { ok: true, job_id: id, cached: false };
     }
-    translationJobs.create(id, options.cleanSfx);
+    translationJobs.create(id, sfxLevel);
 
     try {
       // Same page already translated with the same options: replay the result as it was last burned. Studio edits made
-      // since aren't in it, and aren't run here: burning them is a step somebody takes on purpose
+      // since aren't in it, and aren't run here: burning them is a step somebody takes on purpose. Nor is a page cleaned
+      // again because the server's level is another one by now: only a request that names a level gets that
       const resultPath = join(pageDir(id), "result.png");
-      if (!options.force && row.status === "done" && row.cleanSfx === options.cleanSfx && existsSync(resultPath)) {
+      if (!options.force && row.status === "done" && existsSync(resultPath) && (!options.sfxLevel || ((await recordedSfxLevel(row)) ?? "off") === options.sfxLevel)) {
         const result = Buffer.from(await Bun.file(resultPath).arrayBuffer()).toString("base64");
         translationJobs.emit(id, { type: "done", stage: "done", message: "Loaded previous translation", progress: 1, result, result_url: resultUrl(id, row.revision), elapsed_ms: 0 });
         return { ok: true, job_id: id, cached: true };
       }
 
-      // A sound-effect pass that isn't wanted any more can only be left out by starting over
-      await startRun(id, page, options, { redetect: row.cleanSfx && !options.cleanSfx });
+      await startRun(id, page, { ...options, sfxLevel });
       queued = true;
       return { ok: true, job_id: id, cached: false };
     } catch (err) {

@@ -188,7 +188,7 @@ describe("the Studio's new-page route", () => {
     const normalised = await normalisePage(sharp(image)).png().toBuffer();
     const hash = new Bun.CryptoHasher("sha256").update(normalised).digest("hex");
     const { page } = await PageStore.findOrCreate(hash, "upload");
-    await PageStore.update(page.id, { status: "done", cleanSfx: false });
+    await PageStore.update(page.id, { status: "done" });
     await mkdir(pageDir(page.id), { recursive: true });
     await Bun.write(join(pageDir(page.id), "result.png"), await png("#ffffff", 30, 40));
 

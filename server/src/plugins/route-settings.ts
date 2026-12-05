@@ -1,10 +1,11 @@
 import Elysia, { t } from "elysia";
 import { env } from "@/env";
 import { bootState } from "@/boot-state";
-import { ErrBody, ModelInfoSchema } from "@/lib/schemas";
+import { ErrBody, ModelInfoSchema, requiredEnum } from "@/lib/schemas";
 import { llamaServer } from "@/services/llama-server";
 import { installLlm, llmStatus } from "@/services/llm-install";
-import { INPAINT_ENGINES, runtimeSettings, setRuntimeEngine, TRANSLATION_ENGINES } from "@/stores/settings-store";
+import { INPAINT_ENGINES, runtimeSettings, setRuntimeEngine, setSfxLevel, TRANSLATION_ENGINES } from "@/stores/settings-store";
+import { SFX_LEVELS } from "@/shared/sfx-level";
 
 const LlmSchema = t.Object({
   /** Whether pages can be translated with it. */
@@ -35,6 +36,8 @@ const SettingsSchema = t.Object({
   /** The language model of the `llm` engine, which is only there once somebody asked for it. */
   llm: LlmSchema,
   inpaint_engine: t.String(),
+  /** How sound effects are cleaned when neither the request nor the page says. */
+  sfx_level: t.UnionEnum(SFX_LEVELS),
   deepl_configured: t.Boolean(),
   /**
    * What this build can do, so a client can tell a missing feature from a broken one. The extension reads this
@@ -88,6 +91,7 @@ function currentSettings() {
     },
     preferred_translation_engine: runtimeSettings.preferredTranslationEngine,
     inpaint_engine: runtimeSettings.inpaintEngine,
+    sfx_level: runtimeSettings.sfxLevel,
     deepl_configured: !!env.DEEPL_API_KEY,
     /** A self-hosted Sugoi server is configured (SUGOI_URL); its address, for the settings page to show. */
     sugoi_configured: !!env.SUGOI_URL,
@@ -110,6 +114,15 @@ export const routeSettings = new Elysia({ prefix: "/api/settings" })
       return { preferred_translation_engine: body.engine };
     },
     { body: t.Object({ engine: t.String() }) },
+  )
+  .patch(
+    "/sfx-level",
+    async ({ body }) => {
+      await setSfxLevel(body.sfx_level);
+      return { sfx_level: body.sfx_level };
+    },
+    // Not t.UnionEnum, whose default would make an empty body set "off"
+    { body: t.Object({ sfx_level: requiredEnum(SFX_LEVELS) }) },
   )
   .patch(
     "/inpaint-engine",

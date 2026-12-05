@@ -758,7 +758,7 @@ async function uploadImageForTranslation(img: HTMLImageElement): Promise<void> {
       base64 = result.base64;
     }
 
-    const { serverUrl, apiKey, cleanSfx } = await loadServerAccess();
+    const { serverUrl, apiKey, sfxLevel } = await loadServerAccess();
     if (!serverUrl) throw new Error("No server URL configured. Open extension settings.");
     if (!apiKey) {
       throw new Error(
@@ -769,7 +769,7 @@ async function uploadImageForTranslation(img: HTMLImageElement): Promise<void> {
 
     const { data, error } = await serverApi(serverUrl, apiKey).api["translate-page"].post({
       image: base64,
-      clean_sfx: cleanSfx,
+      ...(sfxLevel ? { sfx_level: sfxLevel } : {}),
     });
     if (error) throw new Error(errorMessage(error));
     appendLogEntry(data.cached ? "Found a previous translation ✓" : "Uploaded ✓", "uploaded");

@@ -1,6 +1,7 @@
 import { treaty } from "@elysiajs/eden";
 import type { FontName, TextStyle } from "../../src/shared/typeset";
 import type { App } from "../../src/app";
+import type { SfxLevel } from "../../src/shared/sfx-level";
 
 /** Type-safe API client via Eden Treaty; request and response shapes come from the server's route schemas. */
 export const api = treaty<App>(
@@ -48,6 +49,8 @@ export const getSettings = () => unwrap(api.api.settings.get());
 
 export const patchEngine = (engine: string) => unwrap(api.api.settings.engine.patch({ engine }));
 
+/** How sound effects are cleaned where neither the run nor the page says. Admin only. */
+export const patchSfxLevel = (level: SfxLevel) => unwrap(api.api.settings["sfx-level"].patch({ sfx_level: level }));
 /** Has the server fetch its language model; how that goes is in {@link getSettings}. */
 export const downloadLlm = () => unwrap(api.api.settings.llm.download.post());
 
@@ -231,7 +234,7 @@ export const deletePage = (id: string, force = false) =>
   unwrap(api.studio.api.pages({ id }).delete(undefined, { query: force ? { force: true } : {} }));
 
 /** Queue a new page from an upload (base64 / data URL) or an image URL; progress arrives on `pageEventsUrl`. */
-export const createPage = (body: { image?: string; url?: string; clean_sfx?: boolean; force?: boolean }) =>
+export const createPage = (body: { image?: string; url?: string; sfx_level?: SfxLevel; force?: boolean }) =>
   unwrap(api.studio.api.pages.post(body));
 
 /** SSE stream of a page job's progress (Eden doesn't model EventSource). */
@@ -270,7 +273,7 @@ export const uploadWorkspacePages = (id: number, files: File[], startIndex: numb
   unwrap(api.studio.api.workspaces({ id }).pages.post({ files, start_index: startIndex, ...(sources ? { sources } : {}) }));
 
 /** Translates the pages that need it, each carrying on from where it is (`force` starts them over); 409 when a run is already going. */
-export const startWorkspaceRun = (id: number, body: { force?: boolean; clean_sfx?: boolean } = {}) =>
+export const startWorkspaceRun = (id: number, body: { force?: boolean; sfx_level?: SfxLevel } = {}) =>
   unwrap(api.studio.api.workspaces({ id }).run.post(body));
 
 /** Progress of that run, or `{ pending }` when none has started. */
@@ -343,6 +346,8 @@ export interface BlockGeometry {
 /** Content restored along with a region (e.g. undoing a delete), stored in the same request. */
 export interface BlockContent {
   include?: boolean;
+  /** Whether a person decided that; the server takes it to be so when left out. */
+  include_edited?: boolean;
   source_text?: string | null;
   translated_text?: string | null;
   /** Whether a person wrote those texts; the server takes it to be so when left out. */
@@ -500,7 +505,7 @@ export const chapterExportUrl = (id: number) => `/manage/api/chapters/${id}/expo
  * Translates a chapter's unfinished pages, each carrying on from where it is. `force` runs every page again from its
  * original, losing edits made by hand: ask first, with `getChapterHandEdits`.
  */
-export const startChapterRun = (id: number, body?: { force?: boolean; clean_sfx?: boolean }) =>
+export const startChapterRun = (id: number, body?: { force?: boolean; sfx_level?: SfxLevel }) =>
   unwrap(api.manage.api.chapters({ id }).run.post(body ?? {}));
 
 /** How many pages a forced run would start over, and the ids of those holding edits made by hand. */
@@ -538,7 +543,7 @@ export const finalizePages = (ids: string[], options: { delete_raw?: boolean; dr
 
 export type FinalizeReport = Awaited<ReturnType<typeof finalizePages>>;
 
-export const rerunPage = (id: string, body?: { clean_sfx?: boolean }) =>
+export const rerunPage = (id: string, body?: { sfx_level?: SfxLevel }) =>
   unwrap(api.studio.api.pages({ id }).rerun.post(body ?? {}));
 
 export type SeriesSummary = Awaited<ReturnType<typeof listSeries>>[number];

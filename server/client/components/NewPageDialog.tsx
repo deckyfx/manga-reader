@@ -4,7 +4,9 @@ import { createPage } from "../api";
 import { usePageJobEvents } from "../hooks/usePageJobEvents";
 import { useConfirm } from "./ConfirmDialog";
 import { JobProgress } from "./JobProgress";
+import { SfxLevelSelect } from "./SfxLevelSelect";
 import { Toggle } from "./Toggle";
+import type { SfxLevel } from "../../src/shared/sfx-level";
 
 type Source = "upload" | "url";
 
@@ -26,7 +28,7 @@ export function NewPageDialog({ onClose, onCreated }: { onClose: () => void; onC
   const [source, setSource] = useState<Source>("upload");
   const [file, setFile] = useState<File | null>(null);
   const [url, setUrl] = useState("");
-  const [cleanSfx, setCleanSfx] = useState(false);
+  const [sfxLevel, setSfxLevel] = useState<SfxLevel | "">("");
   const [force, setForce] = useState(false);
   const confirm = useConfirm();
   const [submitting, setSubmitting] = useState(false);
@@ -56,9 +58,8 @@ export function NewPageDialog({ onClose, onCreated }: { onClose: () => void; onC
     setError(null);
     setJobId(null);
     try {
-      const body = source === "upload" && file
-        ? { image: await fileToDataUrl(file), clean_sfx: cleanSfx, force }
-        : { url: url.trim(), clean_sfx: cleanSfx, force };
+      const options = { force, ...(sfxLevel ? { sfx_level: sfxLevel } : {}) };
+      const body = source === "upload" && file ? { image: await fileToDataUrl(file), ...options } : { url: url.trim(), ...options };
       const { job_id, cached } = await createPage(body);
       // Already translated with these options: nothing to wait for
       if (cached) {
@@ -137,10 +138,8 @@ export function NewPageDialog({ onClose, onCreated }: { onClose: () => void; onC
             />
           )}
 
-          <div className="flex flex-wrap gap-4 text-sm text-gray-300">
-            <Toggle checked={cleanSfx} onChange={setCleanSfx}>
-              Clean sound effects
-            </Toggle>
+          <div className="flex flex-wrap items-center gap-4 text-sm text-gray-300">
+            <SfxLevelSelect value={sfxLevel} onChange={setSfxLevel} disabled={submitting || running} />
             <Toggle checked={force} onChange={setForce} title="Translate again even if this image was translated before">
               Run again if already translated
             </Toggle>

@@ -92,3 +92,62 @@ describe("leftover ink", () => {
     expect(empty).toEqual({ blockId: 2, ink: 0, marked: 0 });
   });
 });
+
+describe("how the block was cleaned", () => {
+  const W = 200, H = 160;
+  const block = { id: 1, x: 50, y: 40, w: 100, h: 80 };
+  const letter = (x: number, y: number) => x >= 70 && x < 130 && y >= 60 && y < 100 && x % 12 < 5;
+  const image = (colour: (x: number, y: number) => number) =>
+    sharp(Buffer.from(Array.from({ length: W * H }, (_, p) => colour(p % W, Math.floor(p / W)))), { raw: { width: W, height: H, channels: 1 } }).png().toBuffer();
+  const marks = image((x, y) => (letter(x, y) ? 255 : 0));
+  const inkOf = async (cleaned: Promise<Buffer>, method: "flat" | "lama") => (await leftoverInk(await cleaned, await marks, [{ ...block, method }]))[0]!.ink;
+  /** Dark screentone: three dots in four. */
+  const tone = (x: number, y: number) => (x % 2 && y % 2 ? 255 : 0);
+
+  test("screentone redrawn over the letters is clean, white left in it isn't", async () => {
+    expect(await inkOf(image(tone), "lama")).toBe(0);
+    // The letters went, and the white of their outline was spread over the place they had
+    const smeared = image((x, y) => (x >= 66 && x < 134 && y >= 56 && y < 104 ? 250 : tone(x, y)));
+    expect(await inkOf(smeared, "lama")).toBeGreaterThan(0.9);
+  });
+
+  test("a stroke a pixel wide left by the redraw is ink, on white or on the tone, though averaged it hardly shows", async () => {
+    // The mask is the stroke itself: a line one pixel wide, and one two pixels wide, through the block
+    const stroke = (width: number) => (x: number, y: number) => x >= 70 && x < 130 && y >= 80 && y < 80 + width;
+    for (const width of [1, 2]) {
+      const marked = image((x, y) => (stroke(width)(x, y) ? 255 : 0));
+      const ink = async (art: (x: number, y: number) => number) =>
+        (await leftoverInk(await image((x, y) => (stroke(width)(x, y) ? 0 : art(x, y))), await marked, [{ ...block, method: "lama" }]))[0]!.ink;
+      expect([width, await ink(() => 255), await ink((x, y) => (x % 4 === 0 && y % 4 === 0 ? 0 : 255))]).toEqual([width, 1, 1]);
+      // …and gone, it isn't
+      const gone = (await leftoverInk(await image(() => 255), await marked, [{ ...block, method: "lama" }]))[0]!.ink;
+      expect(gone).toBe(0);
+    }
+  });
+
+  test("a residual stroke is held against the art right round it, not against a line elsewhere in the block", async () => {
+    const stroke = (x: number, y: number) => x >= 70 && x < 130 && y === 80;
+    const marked = image((x, y) => (stroke(x, y) ? 255 : 0));
+    // A line of the drawing longer than the stroke, far from where the letters were
+    const line = (x: number, y: number) => y === 115 && x >= 55 && x < 145;
+    const cleaned = image((x, y) => (stroke(x, y) || line(x, y) ? 0 : 255));
+    expect((await leftoverInk(await cleaned, await marked, [{ ...block, method: "lama" }]))[0]!.ink).toBe(1);
+  });
+
+  test("a neighbour's strokes left on the page don't make a redrawn block's own look inked", async () => {
+    const mine = (x: number, y: number) => x >= 70 && x < 130 && y >= 76 && y < 81;
+    const theirs = (x: number, y: number) => x >= 70 && x < 130 && y >= 81 && y < 86;
+    const marked = image((x, y) => (mine(x, y) || theirs(x, y) ? 255 : 0));
+    const owners = Int32Array.from({ length: W * H }, (_, p) => (mine(p % W, Math.floor(p / W)) ? 1 : theirs(p % W, Math.floor(p / W)) ? 2 : 0));
+    // Its own cleaned away, the neighbour's still there
+    const cleaned = image((x, y) => (theirs(x, y) ? 0 : 255));
+    expect((await leftoverInk(await cleaned, await marked, [{ ...block, method: "lama" }], owners))[0]!.ink).toBe(0);
+  });
+
+  test("letters filled on a box are held against the box, though more of the block is art", async () => {
+    const inBox = (x: number, y: number) => x >= 62 && x < 138 && y >= 52 && y < 108;
+    const box = (letters: number) => image((x, y) => (letter(x, y) ? letters : inBox(x, y) ? 20 : 240));
+    expect(await inkOf(box(20), "flat")).toBe(0);
+    expect(await inkOf(box(250), "flat")).toBe(1);
+  });
+});

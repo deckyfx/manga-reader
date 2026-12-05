@@ -26,6 +26,7 @@ import m0021 from "./migrations/0021_brainy_weapon_omega.sql" with { type: "text
 import m0022 from "./migrations/0022_exotic_power_pack.sql" with { type: "text" };
 import m0023 from "./migrations/0023_cool_toxin.sql" with { type: "text" };
 import m0024 from "./migrations/0024_mean_proemial_gods.sql" with { type: "text" };
+import m0025 from "./migrations/0025_same_agent_zero.sql" with { type: "text" };
 
 const files: Record<string, string> = {
   "0000_tidy_namor.sql": m0000,
@@ -53,6 +54,7 @@ const files: Record<string, string> = {
   "0022_exotic_power_pack.sql": m0022,
   "0023_cool_toxin.sql": m0023,
   "0024_mean_proemial_gods.sql": m0024,
+  "0025_same_agent_zero.sql": m0025,
 };
 
 /** Embedded migration SQL keyed by filename, plus the raw journal JSON. */
