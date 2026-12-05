@@ -4,7 +4,7 @@
  * ordinary block edit — the same stages outdated and the same texts marked as written by hand.
  */
 import { describe, expect, test } from "bun:test";
-import { findRanges, replaceAllMatches } from "@/shared/find-replace";
+import { findRanges, replaceAllMatches, replacementSegments } from "@/shared/find-replace";
 import { PageStore, type StageName } from "@/stores/page-store";
 import { call, png, signedIn } from "./harness";
 
@@ -60,7 +60,7 @@ interface Match {
 
 interface Preview {
   matches: Match[];
-  skipped: { page_id: string; page_number: number; block_id: number | null; reason: string }[];
+  skipped: { page_id: string; page_number: number; block_id: number | null; field: string | null; reason: string }[];
 }
 
 interface Applied {
@@ -285,5 +285,20 @@ describe("editing a block's text with its author given", () => {
     const refused = await call("PATCH", `/studio/api/pages/${pages[0]}/blocks/1`, { translation_edited: false, include: true }, { cookie });
     expect([refused.status, refused.body.error]).toEqual([422, "who wrote a text can only be said along with that text"]);
     expect(await stale(pages[0]!)).toEqual([]);
+  });
+});
+
+describe("showing a replacement", () => {
+  test("the pieces after the replace join into exactly the replaced text", () => {
+    const query = { find: "ken", replace: "Kenta", whole_word: true };
+    for (const text of ["Ken? KEN! kenji ken", "ken", "nothing here", ""]) {
+      const { before, after } = replacementSegments(text, query);
+      expect(before.map((s) => s.text).join("")).toBe(text);
+      expect(after.map((s) => s.text).join("")).toBe(replaceAllMatches(text, query).text);
+    }
+    expect(replacementSegments("a Ken b", query)).toEqual({
+      before: [{ text: "a ", hit: false }, { text: "Ken", hit: true }, { text: " b", hit: false }],
+      after: [{ text: "a ", hit: false }, { text: "Kenta", hit: true }, { text: " b", hit: false }],
+    });
   });
 });

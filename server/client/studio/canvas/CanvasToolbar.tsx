@@ -10,6 +10,7 @@ import {
   Circle as EllipseIcon,
   Eye,
   EyeOff,
+  ImageIcon,
   MousePointer2,
   Pentagon,
   Redo2,
@@ -46,14 +47,16 @@ interface CanvasToolbarProps {
   /** How many regions the page has, so hidden ones are seen to still be there. */
   /** Boxes out of sight while they are hidden: the one chosen in the list shows. */
   hiddenBoxes: number;
+  /** How many blocks are chosen together (0 or 2+). */
+  picked: number;
 }
 
 export function CanvasToolbar({
-  toolbarStart, disabled, textPreviewAvailable, reclean, recleanTargets, recleanTitle, enqueue, history, actionsRef, selectedId, hiddenBoxes,
+  toolbarStart, disabled, textPreviewAvailable, reclean, recleanTargets, recleanTitle, enqueue, history, actionsRef, selectedId, hiddenBoxes, picked,
 }: CanvasToolbarProps) {
   // What the canvas is set to: the store, so the canvas doesn't have to hand it all down
-  const { tool, mode, kind, brushLayer, brushSize, showMask, showBoxes, wheelMode, zoom, paintedAreas, recleaning, busyCount, error } = useCanvasStore();
-  const { setTool, setMode, setKind, setBrushLayer, setBrushSize, setShowMask, setShowText, setShowBoxes } = useCanvasStore.getState();
+  const { tool, mode, kind, brushLayer, brushSize, showMask, showBoxes, wheelMode, zoom, paintedAreas, recleaning, busyCount, error, peekOriginal } = useCanvasStore();
+  const { setTool, setMode, setKind, setBrushLayer, setBrushSize, setShowMask, setShowText, setShowBoxes, setPeekOriginal } = useCanvasStore.getState();
   const showTextLayer = showsTextLayer(useCanvasStore.getState(), textPreviewAvailable);
 const toolButton = (value: Tool, icon: ReactNode, label: string, shortcut: string) => (
   <button
@@ -196,6 +199,27 @@ const toolButton = (value: Tool, icon: ReactNode, label: string, shortcut: strin
         <SquareDashed size={15} />
         {!showBoxes && <span>{hiddenBoxesLabel(hiddenBoxes)}</span>}
       </button>
+      {/* Held, not toggled: the original is for a glance, and letting go is how the work comes back */}
+      <button
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          setPeekOriginal(true);
+        }}
+        onPointerUp={() => setPeekOriginal(false)}
+        onPointerCancel={() => setPeekOriginal(false)}
+        onLostPointerCapture={() => setPeekOriginal(false)}
+        onKeyDown={(e) => {
+          if (e.key === " " || e.key === "Enter") setPeekOriginal(true);
+        }}
+        onKeyUp={() => setPeekOriginal(false)}
+        onBlur={() => setPeekOriginal(false)}
+        aria-pressed={peekOriginal}
+        aria-label="Show the original page while held"
+        title="Hold to see the original page under your work (hold O)"
+        className={`rounded-md p-1.5 ${peekOriginal ? "bg-gray-700 text-gray-50" : "text-gray-300 hover:bg-gray-800"}`}
+      >
+        <ImageIcon size={15} />
+      </button>
       {/* Always there, so a change is heard wherever focus is: hiding or showing them, or choosing one in the side list */}
       <span role="status" aria-live="polite" className="sr-only">{boxesStatus(showBoxes, hiddenBoxes)}</span>
       <div className="flex items-center gap-0.5">
@@ -217,9 +241,9 @@ const toolButton = (value: Tool, icon: ReactNode, label: string, shortcut: strin
         </button>
         <button
           onClick={() => actionsRef.current?.deleteSelected()}
-          disabled={disabled || selectedId === null}
-          title="Delete selected region (Delete)"
-          aria-label="Delete selected region"
+          disabled={disabled || (selectedId === null && picked < 2)}
+          title={picked > 1 ? `Delete the ${picked} chosen regions (Delete)` : "Delete selected region (Delete)"}
+          aria-label={picked > 1 ? `Delete the ${picked} chosen regions` : "Delete selected region"}
           className="p-1.5 rounded-md text-gray-300 hover:bg-red-900/60 hover:text-red-200 disabled:opacity-40"
         >
           <Trash2 size={15} />
@@ -234,7 +258,7 @@ const toolButton = (value: Tool, icon: ReactNode, label: string, shortcut: strin
         fitTitle="Fit page (F)"
       />
       <span className="ml-auto text-xs truncate max-w-full">
-        {error ? <span className="text-red-400">{error}</span> : busyCount > 0 ? <span className="text-gray-400">{recleaning ? "Re-cleaning…" : "Saving…"}</span> : <span className="text-gray-500">{!showBoxes && (mode === "lettering" || tool === "select") ? HIDDEN_BOXES_HINT : mode === "lettering" ? LETTERING_HINT : TOOL_HINTS[tool]} · {WHEEL_HINTS[wheelMode]}, Ctrl+wheel zooms, Space-drag pans</span>}
+        {error ? <span className="text-red-400">{error}</span> : busyCount > 0 ? <span className="text-gray-400">{recleaning ? "Re-cleaning…" : "Saving…"}</span> : <span className="text-gray-500">{!showBoxes && (mode === "lettering" || tool === "select") ? HIDDEN_BOXES_HINT : mode === "lettering" ? LETTERING_HINT : TOOL_HINTS[tool]} · {WHEEL_HINTS[wheelMode]}, Ctrl+wheel zooms, Space-drag pans, hold O for the original</span>}
       </span>
     </div>
   );

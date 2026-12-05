@@ -1,6 +1,6 @@
 /**
  * The page canvas's keyboard: tool keys, undo / redo, delete, polygon finish / cancel, fit and zoom, the brush keys,
- * hiding the boxes, and Space to pan. Split out of PageCanvas.tsx; registered once per history, reading the latest state through `live`.
+ * hiding the boxes, Space to pan, and O held to see the original page. Split out of PageCanvas.tsx; registered once per history, reading the latest state through `live`.
  */
 import { useEffect, type MutableRefObject, type RefObject } from "react";
 import type { Canvas } from "fabric";
@@ -23,7 +23,7 @@ interface ShortcutDeps {
 
 export function useCanvasShortcuts({ enqueue, history, canvasRef, spaceRef, actionsRef, live, focusLetteringText }: ShortcutDeps): void {
   useEffect(() => {
-    const { setMode, setTool, setBrushLayer, setBrushSize, setShowMask, setShowBoxes } = useCanvasStore.getState();
+    const { setMode, setTool, setBrushLayer, setBrushSize, setShowMask, setShowBoxes, setPeekOriginal } = useCanvasStore.getState();
     const undo = () => enqueue(() => history.undo());
     const redo = () => enqueue(() => history.redo());
     const onKeyDown = (e: KeyboardEvent) => {
@@ -72,6 +72,8 @@ export function useCanvasShortcuts({ enqueue, history, canvasRef, spaceRef, acti
       else if (key === "]") setBrushSize((size) => size * 1.25);
       else if (key === "m") setShowMask((shown) => !shown);
       else if (key === "h") setShowBoxes((shown) => !shown);
+      // Held: the key repeats while it is down, and only letting go (below) ends it
+      else if (key === "o") setPeekOriginal(true);
       else if (key === "enter") actionsRef.current?.finishPolygon();
       else if (key === "escape") {
         actionsRef.current?.cancelDrawing();
@@ -84,6 +86,8 @@ export function useCanvasShortcuts({ enqueue, history, canvasRef, spaceRef, acti
       else if (key === "-") actionsRef.current?.zoomBy(1 / ZOOM_STEP);
     };
     const onKeyUp = (e: KeyboardEvent) => {
+      // Wherever focus has gone meanwhile: the original mustn't stay up after the key is let go
+      if (e.key.toLowerCase() === "o") setPeekOriginal(false);
       if (e.code !== "Space" || !spaceRef.current) return;
       spaceRef.current = false;
       const canvas = canvasRef.current;
@@ -92,11 +96,16 @@ export function useCanvasShortcuts({ enqueue, history, canvasRef, spaceRef, acti
         canvas.setCursor(useCanvasStore.getState().mode === "regions" && useCanvasStore.getState().tool !== "select" ? "crosshair" : "default");
       }
     };
+    // A key let go in another window never reaches this one
+    const onBlur = () => setPeekOriginal(false);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+      setPeekOriginal(false);
     };
   }, [enqueue, history]);
 }

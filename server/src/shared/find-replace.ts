@@ -46,7 +46,7 @@ const WORD = "[\\p{L}\\p{N}\\p{M}_]";
  * The query as a regular expression, built only from the escaped literal: nothing the user typed is ever read as
  * pattern syntax, so the search is linear in the text. Null when there is nothing to search for.
  */
-export function queryPattern(query: FindQuery): RegExp | null {
+export function queryPattern(query: Omit<FindQuery, "replace">): RegExp | null {
   if (query.find === "") return null;
   const literal = escapeLiteral(query.find);
   const source = query.whole_word ? `(?<!${WORD})${literal}(?!${WORD})` : literal;
@@ -54,7 +54,7 @@ export function queryPattern(query: FindQuery): RegExp | null {
 }
 
 /** Where the query matches in the text, left to right and never overlapping. */
-export function findRanges(text: string, query: FindQuery): MatchRange[] {
+export function findRanges(text: string, query: Omit<FindQuery, "replace">): MatchRange[] {
   const pattern = queryPattern(query);
   if (!pattern) return [];
   return Array.from(text.matchAll(pattern), (match) => ({ start: match.index, end: match.index + match[0].length }));
@@ -73,4 +73,36 @@ export function replaceAllMatches(text: string, query: FindQuery): { text: strin
     return query.replace;
   });
   return { text: replaced, count };
+}
+
+/** A piece of a text, and whether it is a match (or what replaced one). */
+export interface Segment {
+  text: string;
+  hit: boolean;
+}
+
+/**
+ * The text cut at its matches, before and after the replace, for showing what changes: the pieces between matches
+ * are the same on both sides, and each match is the replacement after. Joined, `after` is replaceAllMatches's text.
+ */
+export function replacementSegments(text: string, query: FindQuery): { before: Segment[]; after: Segment[] } {
+  const before: Segment[] = [];
+  const after: Segment[] = [];
+  let at = 0;
+  for (const range of findRanges(text, query)) {
+    if (range.start > at) {
+      const plain = text.slice(at, range.start);
+      before.push({ text: plain, hit: false });
+      after.push({ text: plain, hit: false });
+    }
+    before.push({ text: text.slice(range.start, range.end), hit: true });
+    after.push({ text: query.replace, hit: true });
+    at = range.end;
+  }
+  if (at < text.length) {
+    const rest = text.slice(at);
+    before.push({ text: rest, hit: false });
+    after.push({ text: rest, hit: false });
+  }
+  return { before, after };
 }

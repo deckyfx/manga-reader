@@ -298,11 +298,42 @@ export type { FontVariant, LetteringPaths, TextAlign, TextPatch, TextStyle } fro
  * Edits a block's text, whether the clean pass removes its lettering (`include`), or its lettering style (`style`
  * replaces the stored overrides; null or {} resets to automatic).
  */
-export const updateBlock = (
-  id: string,
-  idx: number,
-  fields: { source_text?: string; translated_text?: string; include?: boolean; style?: TextStyle | null },
-) => unwrap(api.studio.api.pages({ id }).blocks({ idx }).patch(fields));
+export const updateBlock = (id: string, idx: number, fields: BlockPatch) =>
+  unwrap(api.studio.api.pages({ id }).blocks({ idx }).patch(fields));
+
+/**
+ * One edit of a block: its texts, whether it is cleaned, its lettering style. `source_edited` / `translation_edited`
+ * say who wrote a text sent with it, when that isn't the person sending it — an undo putting a machine's text back.
+ */
+export interface BlockPatch {
+  source_text?: string;
+  translated_text?: string;
+  include?: boolean;
+  style?: TextStyle | null;
+  source_edited?: boolean;
+  translation_edited?: boolean;
+}
+
+/** The pages a find and replace goes through, and what it looks for (see src/shared/find-replace.ts). */
+export interface FindRequest {
+  chapter_id?: number;
+  workspace_id?: number;
+  find: string;
+  replace: string;
+  match_case?: boolean;
+  whole_word?: boolean;
+}
+
+/** Every text in the pages the search would change, and what it would become; changes nothing. */
+export const findReplacePreview = (request: FindRequest & { fields: ("translation" | "source")[] }) =>
+  unwrap(api.studio.api["find-replace"].preview.post(request));
+
+/** Makes the previewed changes that were kept, each sent with the text as it was previewed. */
+export const findReplaceApply = (request: FindRequest & { changes: { page_id: string; block_id: number; field: "translation" | "source"; before: string }[] }) =>
+  unwrap(api.studio.api["find-replace"].apply.post(request));
+
+export type FindPreview = Awaited<ReturnType<typeof findReplacePreview>>;
+export type FindMatch = FindPreview["matches"][number];
 
 /**
  * Sets the page's threshold overrides: a number sets one, null puts it back to the default, a key left out is kept.

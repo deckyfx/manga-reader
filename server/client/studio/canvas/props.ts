@@ -4,6 +4,7 @@
 import type { ReactNode, Ref } from "react";
 import type { LetteringPaths, StudioBlock, StudioPageDetail, TextStyle } from "../../api";
 import type { LetteringItem } from "../text/typesetter";
+import type { SaveBlock } from "../editor/block-save";
 import type { Toolset } from "../toolset";
 import type { EditMode } from "./config";
 import type { PageSize } from "./geometry";
@@ -12,6 +13,10 @@ import type { PageSize } from "./geometry";
 export interface PageCanvasHandle {
   /** Deletes a region through the canvas history, so it can be undone. */
   deleteBlock: (id: number) => void;
+  /** Saves a block's text, cleaning choice or style after the canvas's other changes, as a step Undo can take back. */
+  saveBlock: SaveBlock;
+  /** Forgets every step: something outside the canvas (a find and replace) changed what they would put back. */
+  clearHistory: () => void;
 }
 
 export interface PageCanvasProps {
@@ -19,11 +24,19 @@ export interface PageCanvasProps {
   pageId: string;
   /** Background image (a stage image of the page). */
   imageUrl: string;
+  /** The page as it came in, shown over everything while O (or the toolbar's eye) is held. */
+  originalUrl: string;
   page: PageSize;
   blocks: StudioBlock[];
   disabled: boolean;
   selectedId: number | null;
   onSelect: (id: number | null) => void;
+  /** Blocks chosen together (two or more); then `selectedId` is null. */
+  picked: readonly number[];
+  /** Shift- or Ctrl-click: adds the block to those chosen, or takes it out. */
+  onPick: (id: number) => void;
+  /** A Shift-drag over the page: chooses exactly these blocks. */
+  onPickArea: (ids: number[]) => void;
   /** Called with the page detail returned by each successful change. */
   onDetail: (detail: StudioPageDetail) => void;
   /** Re-fetch the page after a failed change, so the canvas matches the server again. */
