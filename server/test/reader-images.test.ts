@@ -118,7 +118,7 @@ describe("caching", () => {
     expect((await get(`/read/api/pages/${pageId}/image?w=720`, { headers: { "if-none-match": etag } })).status).toBe(200);
   });
 
-  test("two requests at once share one encode", async () => {
+  test("requests at once all get the whole image, and leave one file behind", async () => {
     const { cookie } = await signedIn("contributor");
     const pageId = await chapterPage(cookie, { width: 1200, height: 1700 });
     const answers = await Promise.all(Array.from({ length: 4 }, () => get(`/read/api/pages/${pageId}/image?w=1080`)));
