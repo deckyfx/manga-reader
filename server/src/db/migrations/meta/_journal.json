@@ -183,6 +183,20 @@
       "when": 1796433916113,
       "tag": "0025_same_agent_zero",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "6",
+      "when": 1796501355567,
+      "tag": "0026_regular_white_tiger",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "6",
+      "when": 1796501359204,
+      "tag": "0027_bubble_search",
+      "breakpoints": true
     }
   ]
 }

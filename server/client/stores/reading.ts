@@ -29,6 +29,10 @@ interface ReadingState {
   fit: FitMode;
   /** Reader: the reviews panel is open. */
   showReviews: boolean;
+  /** Reader: study mode, where tapping a bubble shows its Japanese and English rather than turning the page. */
+  study: boolean;
+  /** Reader: translated pages are shown as their originals, to compare. */
+  originals: boolean;
   /** Studio list: which pages it lists. */
   scope: PageScope;
   /** Studio list: the search box. */
@@ -36,6 +40,8 @@ interface ReadingState {
 
   setFit: (fit: FitMode) => void;
   setShowReviews: (shown: boolean) => void;
+  setStudy: (study: boolean) => void;
+  setOriginals: (originals: boolean) => void;
   setScope: (scope: PageScope) => void;
   setSearch: (search: string) => void;
 }
@@ -47,6 +53,9 @@ interface ReadingState {
 export const useReadingStore = create<ReadingState>((set) => ({
   fit: remembered(FIT_KEY, ["height", "width", "original"] as const, "height"),
   showReviews: false,
+  // Both for this visit only: a reader opening a chapter expects to read it, translated
+  study: false,
+  originals: false,
   scope: remembered(SCOPE_KEY, ["inbox", "chapter", "all"] as const, "inbox"),
   search: "",
 
@@ -55,6 +64,8 @@ export const useReadingStore = create<ReadingState>((set) => ({
     set({ fit });
   },
   setShowReviews: (showReviews) => set({ showReviews }),
+  setStudy: (study) => set({ study }),
+  setOriginals: (originals) => set({ originals }),
   setScope: (scope) => {
     remember(SCOPE_KEY, scope);
     set({ scope });

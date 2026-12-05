@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import type { ReadPage } from "../api";
+import type { ReaderBubble, ReadPage } from "../api";
+import { boxStyle, bubbleAt, pageRects, viewToContent } from "./bubbles";
 import { clampZoom, contentSize, fitPages, pageAtScroll, pageTop, scrollForZoom, TAP_ZOOM, centredOffset, type FitMode, type Point, type Size } from "./layout";
-import { pageSources, sizesFor } from "./page-image";
+import { drawsOriginal, pageSources, sizesFor } from "./page-image";
 import type { ReadMode } from "./prefs";
 import { pagesToPreload } from "./spreads";
 import { useReaderGestures } from "./useReaderGestures";
@@ -35,6 +36,17 @@ interface ReaderViewProps {
   onHoverSide: (side: Side | null) => void;
   /** Shown after the strip's last page. */
   stripEnd?: ReactNode;
+  /** Translated pages are drawn from their originals. */
+  originals: boolean;
+  /**
+   * Study mode: each page's bubbles by page id, outlined on the page, and a tap on one is the bubble's rather than a
+   * page turn. Null outside study mode.
+   */
+  bubbles: ReadonlyMap<string, readonly ReaderBubble[]> | null;
+  /** The bubble whose popover is open, to mark it. */
+  selected: { pageId: string; place: number } | null;
+  /** A bubble was tapped in study mode, at a point on the view. */
+  onBubble: (page: ReadPage, bubble: ReaderBubble, at: Point) => void;
 }
 
 /** The outer third of the view a point is in, or null for the middle. */
@@ -51,7 +63,7 @@ const DETAIL_DELAY_MS = 250;
  * fit and zoomed by pinching, double tapping or Ctrl + wheel. Pages ahead are fetched before they are needed.
  */
 export function ReaderView(props: ReaderViewProps) {
-  const { pages, mode, groups, pageIndex, fit, rtl, controls } = props;
+  const { pages, mode, groups, pageIndex, fit, rtl, controls, originals, bubbles, selected } = props;
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<Size>({ width: 0, height: 0 });
   const [zoom, setZoom] = useState(1);
@@ -181,8 +193,29 @@ export function ReaderView(props: ReaderViewProps) {
     };
   }, [controls, view, zoomTo]);
 
+  /** The bubble under a point on the view, in study mode, with its page. */
+  const bubbleUnder = (at: Point): { page: ReadPage; bubble: ReaderBubble } | null => {
+    const scroller = scrollerRef.current;
+    if (!bubbles || !scroller) return null;
+    const zoomNow = zoomRef.current;
+    const point = viewToContent(at, { x: scroller.scrollLeft, y: scroller.scrollTop }, view, { width: content.width * zoomNow, height: content.height * zoomNow });
+    const shownPages = shown.map((i) => pages[i]!);
+    const hit = bubbleAt(
+      point,
+      pageRects(sizes, flow, zoomNow, rtl),
+      shownPages.map((page) => ({ width: page.width, height: page.height, bubbles: bubbles.get(page.id) ?? [] })),
+    );
+    return hit ? { page: shownPages[hit.page]!, bubble: hit.bubble } : null;
+  };
+
   useReaderGestures(scrollerRef, {
     onTap: (at) => {
+      // In study mode a bubble takes the tap; anywhere else on the page still turns it
+      const hit = bubbleUnder(at);
+      if (hit) {
+        props.onBubble(hit.page, hit.bubble, at);
+        return true;
+      }
       const side = sideOf(at, view.width);
       return side ? props.onTapSide(side) : false;
     },
@@ -207,7 +240,7 @@ export function ReaderView(props: ReaderViewProps) {
       const page = pages[index]!;
       const group = groups.find((candidate) => candidate.includes(index)) ?? [index];
       const width = fitPages(group.map((i) => pages[i]!), fit, view, "row")[group.indexOf(index)]?.width ?? view.width;
-      const sources = pageSources(page);
+      const sources = pageSources(page, drawsOriginal(page, originals));
       const key = `${sources.src} ${Math.round(width)}`;
       const image = preloaded.current.get(key) ?? new Image();
       if (!preloaded.current.has(key)) {
@@ -221,7 +254,7 @@ export function ReaderView(props: ReaderViewProps) {
     }
     // Held until the reader has moved on, so the browser keeps them ready
     preloaded.current = keep;
-  }, [strip, shown, pages, groups, mode, fit, view]);
+  }, [strip, shown, pages, groups, mode, fit, view, originals]);
 
   const handleHover = (e: React.MouseEvent<HTMLDivElement>) => {
     const box = e.currentTarget.getBoundingClientRect();
@@ -246,24 +279,38 @@ export function ReaderView(props: ReaderViewProps) {
             if (!size) return null;
             const width = size.width * zoom;
             const height = size.height * zoom;
-            const sources = pageSources(page);
+            const sources = pageSources(page, drawsOriginal(page, originals));
             // The strip fetches the page being read and the next few now, the rest as they come near
             const eager = !strip || (index >= pageIndex - 1 && index <= pageIndex + 3);
+            const pageBubbles = bubbles?.get(page.id);
             return (
-              <img
-                key={page.id}
-                src={sources.src}
-                srcSet={sources.srcSet}
-                sizes={sizesFor(size.width * Math.max(1, detailZoom))}
-                width={Math.round(width)}
-                height={Math.round(height)}
-                style={{ width, height }}
-                loading={eager ? "eager" : "lazy"}
-                decoding="async"
-                draggable={false}
-                alt={page.name ?? `Page ${index + 1}`}
-                className="block max-w-none"
-              />
+              <div key={page.id} className="relative shrink-0" style={{ width, height }}>
+                <img
+                  src={sources.src}
+                  srcSet={sources.srcSet}
+                  sizes={sizesFor(size.width * Math.max(1, detailZoom))}
+                  width={Math.round(width)}
+                  height={Math.round(height)}
+                  style={{ width, height }}
+                  loading={eager ? "eager" : "lazy"}
+                  decoding="async"
+                  draggable={false}
+                  alt={page.name ?? `Page ${index + 1}`}
+                  className="block max-w-none"
+                />
+                {/* Where the bubbles are, so a reader knows what a tap will open; they take no pointer of their own */}
+                {pageBubbles?.map((bubble) => {
+                  const chosen = selected?.pageId === page.id && selected.place === bubble.place;
+                  return (
+                    <span
+                      key={bubble.place}
+                      aria-hidden
+                      className={`pointer-events-none absolute rounded-sm border ${chosen ? "border-sky-300 bg-sky-300/20" : "border-sky-400/50 bg-sky-400/5"}`}
+                      style={boxStyle(bubble, page)}
+                    />
+                  );
+                })}
+              </div>
             );
           })}
           {strip && props.stripEnd}

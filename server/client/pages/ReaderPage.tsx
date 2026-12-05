@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
-  ArrowLeft, BookOpen, ChevronLeft, ChevronRight, Columns2, GalleryVertical, Loader2, Maximize, MessageSquare, Minimize,
-  MoveHorizontal, MoveVertical, RectangleVertical, Scan,
+  ArrowLeft, BookOpen, ChevronLeft, ChevronRight, Columns2, GalleryVertical, GraduationCap, Languages, Loader2, Maximize,
+  MessageSquare, Minimize, MoveHorizontal, MoveVertical, RectangleVertical, Scan, Search,
 } from "lucide-react";
-import { getChapter, type ReadPage } from "../api";
+import { getChapter, getChapterBubbles, type ReadPage, type ReaderBubble } from "../api";
+import { BubblePopover } from "../reader/BubblePopover";
+import type { Point } from "../reader/layout";
 import { Reviews } from "../components/Reviews";
 import { clearProgress, saveProgress } from "../lib/read-progress";
 import { loadLayout, saveLayout, type ReadMode, type SeriesLayout } from "../reader/prefs";
@@ -32,8 +34,21 @@ export function ReaderPage() {
 
   const chapterQ = useQuery({ queryKey: ["chapter", chapterId], queryFn: () => getChapter(chapterId), enabled: Number.isFinite(chapterId) });
 
-  const { fit, showReviews } = useReadingStore();
-  const { setFit, setShowReviews } = useReadingStore.getState();
+  const { fit, showReviews, study, originals } = useReadingStore();
+  const { setFit, setShowReviews, setStudy, setOriginals } = useReadingStore.getState();
+  // Study mode's bubbles: every page of the chapter at once, so the strip and spreads have theirs without asking again
+  const bubblesQ = useQuery({
+    queryKey: ["chapter-bubbles", chapterId],
+    queryFn: () => getChapterBubbles(chapterId),
+    enabled: study && Number.isFinite(chapterId),
+  });
+  const bubbles = useMemo(
+    () => (study && bubblesQ.data ? new Map(bubblesQ.data.pages.map((entry) => [entry.page_id, entry.bubbles])) : null),
+    [study, bubblesQ.data],
+  );
+  /** The bubble whose popover is open, and where it was tapped. */
+  const [opened, setOpened] = useState<{ pageId: string; bubble: ReaderBubble; at: Point; above: boolean } | null>(null);
+  const viewBoxRef = useRef<HTMLDivElement>(null);
   const [immersive, setImmersive] = useState(false);
   const frameRef = useRef<HTMLDivElement>(null);
   const controls = useRef<ViewControls | null>(null);
@@ -77,6 +92,11 @@ export function ReaderPage() {
   const chapterIndex = chapters.findIndex((c) => c.id === chapterId);
   const nextChapter = chapterIndex >= 0 ? chapters.slice(chapterIndex + 1).find((c) => c.pages > 0) : undefined;
   const previousChapter = chapterIndex > 0 ? [...chapters.slice(0, chapterIndex)].reverse().find((c) => c.pages > 0) : undefined;
+
+  // A popover belongs to the page it was opened on
+  useEffect(() => {
+    setOpened(null);
+  }, [chapterId, pageNumber, study]);
 
   useEffect(() => {
     if (!page) return;
@@ -129,12 +149,15 @@ export function ReaderPage() {
       else if (e.key === "-") view?.zoomBy(1 / KEY_ZOOM);
       else if (e.key === "0") view?.resetZoom();
       else if (e.key === "f") void toggleImmersive();
+      else if (e.key === "s") setStudy(!useReadingStore.getState().study);
+      else if (e.key === "o") setOriginals(!useReadingStore.getState().originals);
+      else if (e.key === "Escape" && opened) setOpened(null);
       else if (e.key === "Escape" && document.fullscreenElement) void document.exitFullscreen();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [next, previous, goToPage, pages.length, rtl, mode]);
+  }, [next, previous, goToPage, pages.length, rtl, mode, opened]);
 
   useEffect(() => {
     const onChange = () => setImmersive(document.fullscreenElement !== null);
@@ -234,6 +257,17 @@ export function ReaderPage() {
           {fitButton("height", <MoveVertical size={15} />, "Fit height")}
           {fitButton("width", <MoveHorizontal size={15} />, "Fit width")}
           {fitButton("original", <Scan size={15} />, "Original size")}
+          <span className="mx-1 h-4 w-px bg-gray-800" aria-hidden />
+          {toolButton(study, () => setStudy(!study), <GraduationCap size={15} />, "Study mode (S): tap a bubble for its Japanese and English")}
+          {toolButton(originals, () => setOriginals(!originals), <Languages size={15} />, originals ? "Showing the originals (O)" : "Show the originals (O)")}
+          <Link
+            to={`/read/search?series=${chapterQ.data.series.id}`}
+            title="Search the dialogue"
+            aria-label="Search the dialogue"
+            className="p-1.5 rounded-md text-gray-400 hover:bg-gray-800"
+          >
+            <Search size={15} />
+          </Link>
           <button onClick={() => void toggleImmersive()} title="Fullscreen (F)" aria-label="Fullscreen" className="p-1.5 rounded-md text-gray-400 hover:bg-gray-800">
             {immersive ? <Minimize size={15} /> : <Maximize size={15} />}
           </button>
@@ -245,7 +279,7 @@ export function ReaderPage() {
         from overlays inside the scrolling box. Overlays scrolled away with the page, so a reader who had scrolled down
         found nothing to click; and they sat over the page, taking the wheel away from it.
       */}
-      <div className={`flex-1 min-h-0 relative ${hoverSide ? "cursor-pointer" : ""}`}>
+      <div ref={viewBoxRef} className={`flex-1 min-h-0 relative ${hoverSide ? "cursor-pointer" : ""}`}>
         <ReaderView
           pages={pages}
           mode={mode}
@@ -258,6 +292,13 @@ export function ReaderPage() {
           onSwipe={onSwipe}
           onScrolledTo={(index) => goToPage(index + 1)}
           onHoverSide={setHoverSide}
+          originals={originals}
+          bubbles={bubbles}
+          selected={opened ? { pageId: opened.pageId, place: opened.bubble.place } : null}
+          onBubble={(tapped, bubble, at) => {
+            const above = at.y > (viewBoxRef.current?.clientHeight ?? 0) / 2;
+            setOpened({ pageId: tapped.id, bubble, at, above });
+          }}
           stripEnd={
             <div className="flex flex-col items-center gap-2 py-10 text-sm text-gray-500">
               <span>End of {chapterQ.data.chapter.title}</span>
@@ -269,6 +310,17 @@ export function ReaderPage() {
             </div>
           }
         />
+
+        {opened && (
+          <BubblePopover
+            key={`${opened.pageId}:${opened.bubble.place}`}
+            pageId={opened.pageId}
+            bubble={opened.bubble}
+            at={opened.at}
+            above={opened.above}
+            onClose={() => setOpened(null)}
+          />
+        )}
 
         {/* The keyboard's and a screen reader's way in, and a hint for the mouse; they stay put while the page scrolls */}
         <button
@@ -309,7 +361,8 @@ export function ReaderPage() {
           aria-label="Go to page"
           className="w-16 bg-gray-900 border border-gray-700 rounded px-2 py-1 text-center text-gray-200 tabular-nums"
         />
-        <span>{page.has_result ? "translated" : "original"}</span>
+        <span>{page.has_result && !(originals && page.has_original) ? "translated" : "original"}</span>
+        {study && <StudyStatus loading={bubblesQ.isLoading} failed={bubblesQ.isError} count={shown.reduce((sum, i) => sum + (bubbles?.get(pages[i]!.id)?.length ?? 0), 0)} />}
         <button
           onClick={() => setShowReviews(!showReviews)}
           className={`flex items-center gap-1.5 rounded-md px-2 py-1 hover:bg-gray-800 ${showReviews ? "text-gray-200" : ""}`}
@@ -327,5 +380,16 @@ export function ReaderPage() {
         </button>
       </div>
     </div>
+  );
+}
+
+/** What study mode has for the pages on screen: a hint when there is nothing to tap, so an empty page isn't a mystery. */
+function StudyStatus({ loading, failed, count }: { loading: boolean; failed: boolean; count: number }) {
+  if (loading) return <Loader2 size={12} className="animate-spin" aria-label="Loading the bubbles" />;
+  if (failed) return <span className="text-red-400">Couldn't load the bubbles</span>;
+  return (
+    <span className="text-sky-300/80" title="Bubbles are recorded when a page is published">
+      {count > 0 ? "tap a bubble" : "no bubbles recorded here"}
+    </span>
   );
 }

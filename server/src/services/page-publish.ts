@@ -7,7 +7,9 @@
  */
 import { rm } from "node:fs/promises";
 import { childLogger } from "@/lib/logger";
-import { historyFile, pruneHistory, snapshotResult } from "@/services/page-history";
+import { HISTORY_LIMIT, historyFile, pruneHistory, snapshotResult } from "@/services/page-history";
+import { bubblesOfRevision, currentBubbles } from "@/services/published-bubbles";
+import { PageBubbleStore } from "@/stores/bubble-store";
 import { resultUrl } from "@/services/page-jobs";
 import { pageLive } from "@/stores/page-live-channel";
 import { PageStore } from "@/stores/page-store";
@@ -15,20 +17,25 @@ import { PageStore } from "@/stores/page-store";
 const log = childLogger("publish");
 
 /**
- * Snapshots result.png as the next revision, commits that revision and tells open extension tabs. Call under the
- * page lock — the lock is what makes the next revision number safe to compute here.
+ * Snapshots result.png as the next revision, commits that revision with the page's bubbles and tells open extension
+ * tabs. Call under the page lock — the lock is what makes the next revision number safe to compute here.
  *
  * The snapshot is written before the revision is committed, so a failure leaves the page exactly as it was: a
  * committed revision whose snapshot never landed would point readers and extension tabs at a missing image.
+ *
+ * @param options.bubblesOf a rollback: the image is that revision's, so its bubbles go out with it rather than the
+ *   blocks' current text, which describes the image being rolled away from. A revision from before bubbles were
+ *   recorded has none, and then neither has the publish.
  */
-export async function publishPage(id: string): Promise<{ revision: number; notified: number }> {
+export async function publishPage(id: string, options: { bubblesOf?: number } = {}): Promise<{ revision: number; notified: number }> {
   const page = await PageStore.findById(id);
   if (!page) throw new Error("page not found");
   const revision = page.revision + 1;
+  const bubbles = options.bubblesOf === undefined ? await currentBubbles(id) : await bubblesOfRevision(id, options.bubblesOf);
 
   await snapshotResult(id, revision);
   try {
-    await PageStore.bumpRevision(id);
+    PageStore.bumpRevision(id, bubbles);
   } catch (err) {
     // The revision never took: drop the snapshot again so nothing claims to be published
     await rm(historyFile(id, revision), { force: true })
@@ -41,6 +48,9 @@ export async function publishPage(id: string): Promise<{ revision: number; notif
   // failure here is logged and nothing more — the extra snapshots go on the next publish, and the tabs waiting
   // for this revision still get told about it.
   await pruneHistory(id).catch((err: unknown) => log.warn({ err, pageId: id, revision }, "Couldn't prune the publish history"));
+  // The bubbles of the revisions whose images that pruned: nothing can roll back to them any more
+  await PageBubbleStore.pruneThrough(id, revision - HISTORY_LIMIT)
+    .catch((err: unknown) => log.warn({ err, pageId: id, revision }, "Couldn't prune old bubbles"));
 
   const notified = pageLive.publish({ type: "page-updated", page_id: id, revision, result_url: resultUrl(id, revision) });
   log.info({ pageId: id, revision, notified }, "Page published");
