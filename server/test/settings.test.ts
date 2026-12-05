@@ -3,7 +3,7 @@
  * contract: dropping it silently would make an up-to-date extension refuse to import.
  */
 import { afterAll, describe, expect, test } from "bun:test";
-import { loadRuntimeSettings, runtimeSettings } from "@/stores/settings-store";
+import { loadRuntimeSettings, runtimeSettings, setSfxLevel } from "@/stores/settings-store";
 import { call, signedIn } from "./harness";
 
 describe("GET /api/settings", () => {
@@ -46,6 +46,23 @@ describe("choosing an engine", () => {
     const unchanged: string = runtimeSettings.preferredTranslationEngine;
     expect(unchanged).toBe("local");
     expect((await call("GET", "/api/settings", undefined, { cookie })).status).toBe(200);
+  });
+
+  test("and so is how sound effects are cleaned", async () => {
+    const { cookie: admin } = await signedIn("admin");
+    const { cookie } = await signedIn("contributor");
+    const usual = runtimeSettings.sfxLevel;
+    expect((await call("PATCH", "/api/settings/sfx-level", { sfx_level: "mild" }, { cookie })).status).toBe(403);
+    expect((await call("PATCH", "/api/settings/sfx-level", { sfx_level: "some" }, { cookie: admin })).status).toBe(422);
+    // Saying nothing is no level: not the first one there is, which is "off"
+    expect((await call("PATCH", "/api/settings/sfx-level", {}, { cookie: admin })).status).toBe(422);
+    expect(runtimeSettings.sfxLevel).toBe(usual);
+    expect((await call("PATCH", "/api/settings/sfx-level", { sfx_level: "mild" }, { cookie: admin })).status).toBe(200);
+    // As a restart reads it back
+    runtimeSettings.sfxLevel = usual;
+    await loadRuntimeSettings();
+    expect((await call("GET", "/api/settings", undefined, { cookie })).body.sfx_level).toBe("mild");
+    await setSfxLevel(usual);
   });
 
   test("refuses an engine that isn't one", async () => {

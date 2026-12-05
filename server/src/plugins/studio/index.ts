@@ -46,8 +46,8 @@ import { publishBlocker, publishDraft } from "@/services/draft-publish";
 import { discardPage } from "@/services/page-discard";
 import { publishPage } from "@/services/page-publish";
 import { decodeBase64Image, runStoredPage, submitPageJob } from "@/services/page-jobs";
-import { MASK_LAYER_FILES, PagePipeline, type BlockShape, type PageBlock } from "@/services/page-pipeline";
-import { runPageStage, type RunnableStage } from "@/services/page-stages";
+import { MASK_LAYER_FILES, PagePipeline, sfxChosen, type BlockShape, type PageBlock } from "@/services/page-pipeline";
+import { runPageStage, sfxLevelFor, type RunnableStage } from "@/services/page-stages";
 import { FONT_FILES } from "@/services/typeset-service";
 import { applyTuning, staleStagesFor, tuningError, type TuningKey } from "@/shared/page-tuning";
 import { FONT_NAMES, FONT_VARIANTS, TEXT_ALIGNS, type TextStyle } from "@/shared/typeset";
@@ -56,6 +56,7 @@ import { imageSize, maskFromImage, maskToPng } from "@/lib/mask";
 import { pageDir, PageStore, type StageName } from "@/stores/page-store";
 import { PageSummary, toSummary } from "@/plugins/studio/page-summary";
 import { workspacesPlugin } from "@/plugins/studio/workspaces";
+import { requestedSfxLevel, SfxRequest, sfxLevelWhenOn } from "@/lib/sfx-request";
 
 const log = childLogger("studio");
 
@@ -175,6 +176,8 @@ const BlockSchema = t.Object({
   w: t.Number(),
   h: t.Number(),
   include: t.Boolean(),
+  /** A person decided that, so cleaning sound effects at some level leaves it. */
+  include_edited: t.Boolean(),
   source_text: t.Nullable(t.String()),
   translated_text: t.Nullable(t.String()),
   render: t.Nullable(t.Object({ font_size: t.Number(), lines: t.Array(t.String()), area: BoxSchema, fits: t.Boolean() })),
@@ -227,7 +230,7 @@ function toStage(row: PageStageRow) {
   return { stage: row.stage, status: row.status, file: row.file, error: row.errorMessage, updated_at: row.updatedAt };
 }
 
-function toBlock(block: PageBlock) {
+function toBlock(block: PageBlock, page: { width: number; height: number }) {
   return {
     ...block,
     render: block.render ?? null,
@@ -235,6 +238,7 @@ function toBlock(block: PageBlock) {
     style: block.style ?? null,
     area: block.area ?? null,
     clean: block.clean ?? null,
+    include_edited: block.kind === "sfx" ? sfxChosen(block, page) : block.include_edited ?? false,
     needs_translate: block.needs_translate ?? false,
     needs_render: block.needs_render ?? false,
     source_edited: block.source_edited ?? false,
@@ -250,7 +254,7 @@ async function pageDetail(id: string) {
   return {
     page: { ...toSummary(page), location },
     stages: stages.map(toStage),
-    blocks: (job?.blocks ?? []).map(toBlock),
+    blocks: job ? job.blocks.map((block) => toBlock(block, job)) : [],
     tuning: PageStore.tuningOf(page),
   };
 }
@@ -302,7 +306,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
     "/pages",
     async ({ body, status }) => {
       if ((body.image === undefined) === (body.url === undefined)) return status(422, { error: "provide either an image or an image URL" });
-      const options = { cleanSfx: body.clean_sfx ?? false, force: body.force ?? false };
+      const options = { sfxLevel: requestedSfxLevel(body), force: body.force ?? false };
       const { image, url } = body;
       const result = image !== undefined
         ? await submitPageJob(async () => decodeBase64Image(image), { ...options, source: "upload" })
@@ -321,7 +325,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
         image: t.Optional(t.String()),
         /** http(s) URL the server downloads the page from. */
         url: t.Optional(t.String({ maxLength: 4096 })),
-        clean_sfx: t.Optional(t.Boolean()),
+        ...SfxRequest,
         force: t.Optional(t.Boolean()),
       }),
       response: {
@@ -425,10 +429,13 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       const style = body.style === undefined ? undefined : body.style && Object.keys(body.style).length > 0 ? body.style : null;
       // Lettering changes only need the text burned again
       if (style !== undefined && !sameStyle(style, block.style ?? null)) stale.add("render");
+      // `include` is sent when a person decides, and nothing else sends it: keeping a block in is as much their choice as
+      // taking it out, and a level then leaves it either way. Only a change outdates anything
+      const includeEdited = body.include !== undefined ? true : undefined;
       if (body.include !== undefined && body.include !== block.include) {
         for (const s of block.kind === "sfx" ? (["clean_sfx", "render"] as const) : (["clean_text", "clean_sfx", "render"] as const)) stale.add(s);
       }
-      const fields = { sourceText: body.source_text, translatedText: body.translated_text, include: body.include, style, sourceEdited, translationEdited };
+      const fields = { sourceText: body.source_text, translatedText: body.translated_text, include: body.include, includeEdited, style, sourceEdited, translationEdited };
       if (!(await PageStore.updateBlock(params.id, params.idx, fields, [...stale]))) return status(404, { error: "block not found" });
       return (await pageDetail(params.id)) ?? status(404, { error: "page not found" });
     }),
@@ -437,7 +444,10 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       body: t.Object({
         source_text: t.Optional(t.String({ maxLength: 2000 })),
         translated_text: t.Optional(t.String({ maxLength: 2000 })),
-        /** Whether the clean pass removes this block's lettering. */
+        /**
+         * Whether the clean pass removes this block's lettering, as a person decided it: whatever it says is recorded as
+         * their choice (`include_edited`), which no sound-effect level changes. Leave it out of any other save.
+         */
         include: t.Optional(t.Boolean()),
         /** Lettering overrides, replacing the stored ones; null or {} resets to automatic. */
         style: t.Optional(t.Nullable(StyleSchema)),
@@ -451,7 +461,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
     ({ params, body, status }) => withPageLock(params.id, async () => {
       const check = await editablePage(params.id);
       if ("code" in check) return status(check.code, { error: check.error });
-      const { kind, include, source_text, translated_text, source_edited, translation_edited, style, ...geometry } = body;
+      const { kind, include, include_edited, source_text, translated_text, source_edited, translation_edited, style, ...geometry } = body;
       const invalid = geometryError(check.page, geometry);
       if (invalid) return status(422, { error: invalid });
       if (style?.box && (style.box.x + style.box.w > check.page.width || style.box.y + style.box.h > check.page.height)) {
@@ -460,7 +470,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       // Text and lettering style are stored in the same insert, so restoring a deleted region (undo) is one atomic request
       await PageStore.insertBlock(
         params.id, kind, geometry, include ?? true,
-        { sourceText: source_text, translatedText: translated_text, style, sourceEdited: source_edited, translationEdited: translation_edited },
+        { includeEdited: include_edited, sourceText: source_text, translatedText: translated_text, style, sourceEdited: source_edited, translationEdited: translation_edited },
         stagesAffectedBy(kind),
       );
       return (await pageDetail(params.id)) ?? status(404, { error: "page not found" });
@@ -470,6 +480,8 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       body: t.Object({
         kind: t.UnionEnum(["text", "sfx"]),
         include: t.Optional(t.Boolean()),
+        /** Whether a person decided that; taken to be so when left out. */
+        include_edited: t.Optional(t.Boolean()),
         /** Restored with the region (e.g. undoing a delete). */
         source_text: t.Optional(t.Nullable(t.String({ maxLength: 2000 }))),
         translated_text: t.Optional(t.Nullable(t.String({ maxLength: 2000 }))),
@@ -538,11 +550,17 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
         if (textPass && textPass.status !== "fresh") return status(409, { error: "Clean text first: the text pass is out of date" });
       }
 
+      // Pressing "Clean SFX" asks for the pass, so "off" from the page or the server isn't what is wanted. A request that
+      // says "off" itself means it: the pass then leaves every effect not somebody's choice
+      const asked = requestedSfxLevel(body);
+      const level = stage === "clean_sfx" ? await sfxLevelFor(check.page, asked) : undefined;
+      const sfxLevel = level === "off" && asked === undefined ? sfxLevelWhenOn() : level;
+
       try {
         // The page lock keeps edits out while this reads, processes and writes the blocks; the global queue shares the CPU
         await runExclusiveResult(() => {
           const pipeline = new PagePipeline(pageDir(params.id), () => {}, PageStore.repository(params.id));
-          return runPageStage(params.id, pipeline, stage, pageEngines, { blockIds: body.block_ids });
+          return runPageStage(params.id, pipeline, stage, pageEngines, { blockIds: body.block_ids, sfxLevel });
         }, `page ${params.id} ${stage}`);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -558,6 +576,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
         stage: t.UnionEnum(["ocr", "translate", "clean_text", "clean_sfx", "render"]),
         /** Only these blocks (ocr / translate); cleaning and render always cover the whole page. */
         block_ids: t.Optional(t.Array(t.Integer({ minimum: 1 }), { minItems: 1, maxItems: 500 })),
+        ...SfxRequest,
       }),
       response: { 200: PageDetail, 404: ErrBody, 409: ErrBody, 422: ErrBody, 503: ErrBody },
     },
@@ -757,7 +776,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
         if ("code" in editable) return editable;
         const result = await runStoredPage(params.id, {
           source: editable.page.source,
-          cleanSfx: body?.clean_sfx ?? editable.page.cleanSfx,
+          sfxLevel: requestedSfxLevel(body),
           force: true,
         });
         // Only once the run is really under way: a refused start leaves the page finalized as it was
@@ -771,7 +790,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
     },
     {
       params: IdParams,
-      body: t.Optional(t.Object({ clean_sfx: t.Optional(t.Boolean()) })),
+      body: t.Optional(t.Object(SfxRequest)),
       response: { 202: t.Object({ job_id: t.String() }), 404: ErrBody, 409: ErrBody, 422: ErrBody, 429: ErrBody, 503: ErrBody },
     },
   )

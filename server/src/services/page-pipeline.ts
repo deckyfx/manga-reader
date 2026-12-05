@@ -13,16 +13,19 @@ import sharp from "@/lib/sharp";
 // Types only, erased at build: the value has to come through the shim (see lib/sharp.ts)
 import type { OverlayOptions, Sharp } from "sharp";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { copyFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { blockOwnerMask, labelComponents, maskFromImage, maskToPng, selectBlockMask, type BlockKind, type Box } from "@/lib/mask";
 import { getTextSegmenter, textSegModelPath } from "@/services/text-seg-service";
 import { getBubbleDetector } from "@/services/bubble-service";
-import { getInpainter, inpaintModelPath, type CleanMethod, type CleanTuning } from "@/services/inpaint-service";
+import { getInpainter, inpaintModelPath, planClean, type CleanMethod, type CleanTuning } from "@/services/inpaint-service";
 import type { PageTuning } from "@/shared/page-tuning";
 import { leftoverInk } from "@/services/clean-check";
 import { getTypesetter, isDarkBackground, separateAreas, textAreaFor, type TextArea } from "@/services/typeset-service";
 import { childLogger } from "@/lib/logger";
 import { blockExclusion, readsAsNothing } from "@/services/block-filter";
+import { joinedShare, levelTakes } from "@/services/sfx-choice";
+import type { SfxLevel } from "@/shared/sfx-level";
 import { pageContext, type TranslatedLine, type TranslationContext } from "@/services/translation-context";
 import { rectArea, shiftArea, storedArea, typesetPage, type StoredArea, type TextStyle, type TypesetEntry } from "@/shared/typeset";
 
@@ -44,6 +47,8 @@ export interface PageBlock extends Box {
   shape?: BlockShape;
   /** Whether the clean stages remove this block's lettering. */
   include: boolean;
+  /** A person decided that: cleaning sound effects at some level leaves it as it is. Undefined: not known. */
+  include_edited?: boolean;
   source_text: string | null;
   translated_text: string | null;
   /** Filled by `render`: the typeset result, kept for review and later manual overrides. */
@@ -100,6 +105,13 @@ export function translatesWithPage(b: PageBlock): boolean {
 export function awaitsTranslation(b: PageBlock): boolean {
   return translatesWithPage(b) && (b.translated_text === null || b.needs_translate === true);
 }
+
+/**
+ * Whether what happens to this sound effect is a person's choice rather than a level's. Where that wasn't recorded, it is
+ * when the block isn't as the filter would have left it; a page older than the filter keeps its blocks that way too.
+ */
+export const sfxChosen = (b: PageBlock, job: Pick<PageJob, "width" | "height">): boolean =>
+  b.include_edited ?? b.include !== (blockExclusion(b.kind, b, job.width, job.height) === null);
 
 export interface PageJob {
   source: string;
@@ -181,6 +193,37 @@ export function missingPipelineModels(): string[] {
  */
 export function normalisePage(image: Sharp): Sharp {
   return image.rotate().flatten({ background: "#ffffff" });
+}
+
+/** A page's mask as the clean stages use it (see PagePipeline.effectiveMask). */
+export interface MaskLayers {
+  /** The detector's mask with what was painted in added and what was erased taken out. */
+  mask: Uint8Array;
+  /** The detector's mask with what was erased taken out, and nothing painted. */
+  detected: Uint8Array;
+  /** What was painted in, less what was erased; null when nothing was. */
+  added: Uint8Array | null;
+  /** What was erased; null when nothing was. */
+  erased: Uint8Array | null;
+  width: number;
+  height: number;
+}
+
+/**
+ * What a clean of the blocks `selection` includes removes (`target`), what of it is lettering (`strokes`), and what must
+ * stay (`keep`). The strokes are the detector's alone: an outline is looked for round letters, and a painted area is
+ * removed as it was painted, so a stroke painted over a missed letter doesn't take that letter's outline with it. What
+ * was erased, and the lettering of other blocks, is to stay.
+ */
+export function letteringOf({ mask, detected, erased, width, height }: MaskLayers, selection: readonly PageBlock[]): { target: Uint8Array; strokes: Uint8Array; keep: Uint8Array } {
+  const target = selectBlockMask(mask, width, height, selection);
+  const strokes = new Uint8Array(target.length);
+  const keep = new Uint8Array(target.length);
+  for (let i = 0; i < target.length; i++) {
+    if (target[i] && detected[i]) strokes[i] = 1;
+    if (erased?.[i] || (mask[i] && !target[i])) keep[i] = 1;
+  }
+  return { target, strokes, keep };
 }
 
 /** Bubble covering most of the block, if any. */
@@ -281,6 +324,7 @@ export class PagePipeline {
         id: i + 1,
         ...b,
         include: blockExclusion(b.kind, b, result.width, result.height) === null,
+        include_edited: false,
         source_text: null,
         translated_text: null,
       })),
@@ -414,8 +458,28 @@ export class PagePipeline {
    * "sfx" reads clean-text.png → clean-sfx.png. Blob ownership is decided against all blocks, so the
    * other kind's pixels are never touched. Returns null when no block of that kind is included (the
    * output is then a copy of the input).
+   *
+   * A `level` decides first which sound effects are included, but for those a person decided. Without one they are taken
+   * as they are.
+   *
+   * The image is written aside and put in place only once the pass has recorded its self-check, so a pass that fails
+   * leaves the one before it as it was: an output that is there is one a pass finished, which is how a page from before
+   * the levels shows its sound effects were cleaned.
    */
-  async clean(job: PageJob, kind: BlockKind): Promise<CleanResult | null> {
+  async clean(job: PageJob, kind: BlockKind, level?: SfxLevel): Promise<CleanResult | null> {
+    const output = kind === "text" ? "clean-text.png" : "clean-sfx.png";
+    const staged = this.path(`.incoming-${output}`);
+    try {
+      const result = await this.cleanInto(job, kind, staged, level);
+      await rename(staged, this.path(output));
+      return result;
+    } finally {
+      rmSync(staged, { force: true });
+    }
+  }
+
+  /** {@link clean}'s pass, writing its image to `staged`. */
+  private async cleanInto(job: PageJob, kind: BlockKind, staged: string, level?: SfxLevel): Promise<CleanResult | null> {
     const input = kind === "text" ? "original.png" : "clean-text.png";
     const output = kind === "text" ? "clean-text.png" : "clean-sfx.png";
     const label = kind === "text" ? "bubbles and captions" : "sound effects";
@@ -423,6 +487,7 @@ export class PagePipeline {
     // Re-cleaning text makes an earlier sound-effect pass stale
     if (kind === "text") rmSync(this.path("clean-sfx.png"), { force: true });
 
+    if (kind === "sfx" && level) await this.chooseSfx(job, level);
     const regions = job.blocks.filter((b) => b.kind === kind && b.include);
     const total = job.blocks.filter((b) => b.kind === kind).length;
     /**
@@ -436,8 +501,9 @@ export class PagePipeline {
     };
     const hasPainted = kind === "text" && existsSync(this.path(MASK_LAYER_FILES.add));
     if (regions.length === 0 && !hasPainted) {
-      // Still write the output: later stages choose their input by file existence
-      await sharp(this.path(input)).png().toFile(this.path(output));
+      // Still write the output: later stages choose their input by file existence. The text pass is a PNG of ours already
+      if (kind === "sfx") await copyFile(this.path(input), staged);
+      else await sharp(this.path(input)).png().toFile(staged);
       dropStaleChecks();
       await this.writeJob(job);
       this.report({ stage: "cleaning", message: `No ${label} to clean`, fraction: 1 });
@@ -446,10 +512,10 @@ export class PagePipeline {
     this.report({ stage: "cleaning", message: `Cleaning ${regions.length} ${label}${hasPainted ? " and painted areas" : ""}…`, fraction: 0 });
 
     const { data: rgb, info } = await sharp(this.path(input)).removeAlpha().toColourspace("srgb").raw().toBuffer({ resolveWithObject: true });
-    const { mask, added, width, height } = await this.effectiveMask();
+    const layers = await this.effectiveMask();
+    const { mask, added, width, height } = layers;
     if (width !== info.width || height !== info.height) throw new Error(`mask.png size does not match ${input}`);
-    const selection = job.blocks.map((b) => ({ ...b, include: b.kind === kind && b.include }));
-    const target = selectBlockMask(mask, width, height, selection);
+    const { target, strokes, keep } = letteringOf(layers, job.blocks.map((b) => ({ ...b, include: b.kind === kind && b.include })));
 
     // Painted additions are removed in the text pass wherever they are, even outside any block: the user asked for it
     const paintedRegions: Box[] = [];
@@ -459,15 +525,18 @@ export class PagePipeline {
     }
 
     const inpainter = await getInpainter();
-    const { rgb: cleaned, flat, lama, methods } = await inpainter.inpaintRgb(rgb, width, height, target, [...regions, ...paintedRegions], undefined, await this.cleanTuning());
-    await sharp(cleaned, { raw: { width, height, channels: 3 } }).png().toFile(this.path(output));
+    const { rgb: cleaned, flat, lama, methods } = await inpainter.inpaintRgb(
+      rgb, width, height, target, [...regions, ...paintedRegions], undefined, await this.cleanTuning(), { strokes, keep, blocks: regions.length },
+    );
+    await sharp(cleaned, { raw: { width, height, channels: 3 } }).png().toFile(staged);
 
     // The self-check: how each block was cleaned, and how much of its lettering still shows on the page just written.
     // Measured against the mask the clean actually removed, painted additions included
     // Measured against everything this pass removed, with each stroke's owner worked out from the detector's mask
     // alone: painting a stroke between two blocks joins their lettering into one blob, which belongs to neither, and
     // measuring by the joined mask would quietly drop both blocks' strokes
-    const ink = await leftoverInk(this.path(output), await maskToPng(mask, width, height), regions, await this.strokeOwners(job, width, height));
+    const measured = regions.map((block, i) => ({ ...block, method: methods[i] }));
+    const ink = await leftoverInk(staged, await maskToPng(mask, width, height), measured, await this.strokeOwners(job, width, height));
     dropStaleChecks();
     for (const [i, block] of regions.entries()) {
       block.clean = { method: methods[i] ?? "lama", ink: ink[i]?.ink ?? 0 };
@@ -481,8 +550,48 @@ export class PagePipeline {
   }
 
   /**
+   * Includes the sound effects `level` takes and leaves out the others, so that what isn't cleaned shows as that in the
+   * Studio and can be switched on there. Measured on the page the pass will read; nothing is redrawn for it.
+   */
+  private async chooseSfx(job: PageJob, level: SfxLevel): Promise<void> {
+    const open = job.blocks.filter((b) => b.kind === "sfx" && !sfxChosen(b, job));
+    if (open.length === 0) return;
+    for (const b of open) {
+      b.include = level !== "off" && blockExclusion("sfx", b, job.width, job.height) === null;
+      b.include_edited = false;
+    }
+    const candidates = open.filter((b) => b.include);
+    // Everything, or nothing: no need to look
+    if (level === "aggressive" || candidates.length === 0) return;
+
+    const { data: rgb } = await sharp(this.path("clean-text.png")).removeAlpha().toColourspace("srgb").raw().toBuffer({ resolveWithObject: true });
+    const layers = await this.effectiveMask();
+    const { mask, width, height } = layers;
+    const tuning = await this.cleanTuning();
+    const owners = blockOwnerMask(mask, width, height, job.blocks);
+    const { strokes: all } = letteringOf(layers, job.blocks.map((b) => ({ ...b, include: b.kind === "sfx" && b.include })));
+    const joined = new Map(candidates.map((block) => [block, joinedShare(rgb, width, height, all, block, { owners, id: block.id })]));
+    // Planned as the clean will be done, with the effects somebody chose beside these: their strokes are removed too, and
+    // what is round them is part of what a fill near them goes by. So is every effect left out: one that goes changes
+    // what the fill of another goes by, so the plan is made again until what it takes is all it can take
+    for (let changed = true; changed;) {
+      changed = false;
+      const regions = job.blocks.filter((b) => b.kind === "sfx" && b.include);
+      const { target, strokes, keep } = letteringOf(layers, job.blocks.map((b) => ({ ...b, include: regions.includes(b) })));
+      const { redrawn } = planClean(rgb, width, height, target, regions, tuning, { strokes, keep, blocks: regions.length });
+      for (const block of candidates) {
+        if (!block.include) continue;
+        if (levelTakes(level, block, Math.min(width, height), { redrawn: redrawn[regions.indexOf(block)]!, joined: joined.get(block)! })) continue;
+        block.include = false;
+        changed = true;
+      }
+    }
+  }
+
+  /**
    * Text mask the clean stages remove: the detector's mask.png, plus pixels painted into mask-add.png, minus pixels
-   * painted into mask-erase.png. `added` is the painted-in layer minus erasures (null when there is none). Layers
+   * painted into mask-erase.png. `added` is the painted-in layer minus erasures, `erased` the other one (null when there
+   * is none). Layers
    * with a different size than mask.png are refused rather than stretched.
    */
   /**
@@ -496,8 +605,10 @@ export class PagePipeline {
     return blockOwnerMask(detected.mask, width, height, job.blocks);
   }
 
-  async effectiveMask(): Promise<{ mask: Uint8Array; added: Uint8Array | null; width: number; height: number }> {
+  async effectiveMask(): Promise<MaskLayers> {
     const { mask, width, height } = await maskFromImage(this.path("mask.png"));
+    // The detector's own, less what was erased: what is lettering before anything painted joins it
+    const detected = Uint8Array.from(mask);
     const layer = async (name: MaskLayer): Promise<Uint8Array | null> => {
       const file = this.path(MASK_LAYER_FILES[name]);
       if (!existsSync(file)) return null;
@@ -512,9 +623,9 @@ export class PagePipeline {
         mask[i] = 1;
         if (added) added[i] = 1;
       }
-      if (erase?.[i]) mask[i] = 0;
+      if (erase?.[i]) mask[i] = detected[i] = 0;
     }
-    return { mask, added, width, height };
+    return { mask, detected, added, erased: erase, width, height };
   }
 
   /**
@@ -571,7 +682,7 @@ export class PagePipeline {
     const { mask, width, height } = await this.effectiveMask();
     // Through the same ownership filter the clean used, so a neighbour's strokes inside this block's box aren't
     // counted against it
-    const ink = await leftoverInk(this.path(output), await maskToPng(mask, width, height), checked, await this.strokeOwners(job, width, height));
+    const ink = await leftoverInk(this.path(output), await maskToPng(mask, width, height), checked.map((b) => ({ ...b, method: b.clean?.method })), await this.strokeOwners(job, width, height));
     for (const [i, block] of checked.entries()) block.clean = { method: block.clean!.method, ink: ink[i]?.ink ?? 0 };
   }
 

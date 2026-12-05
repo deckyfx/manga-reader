@@ -23,9 +23,11 @@ import {
 } from "../api";
 import { AddPageUrlsDialog } from "../components/AddPageUrlsDialog";
 import { useConfirm } from "../components/ConfirmDialog";
+import { SfxLevelSelect } from "../components/SfxLevelSelect";
 import { pageStatus, StatusBadge } from "../components/StatusBadge";
 import { useToast } from "../components/Toast";
 import { Toggle } from "../components/Toggle";
+import type { SfxLevel } from "../../src/shared/sfx-level";
 
 /** One chapter's pages: importing, reordering, translating the whole chapter and exporting it. */
 export function ManageChapterPage() {
@@ -66,7 +68,8 @@ export function ManageChapterPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [running]);
 
-  const [cleanSfx, setCleanSfx] = useState(false);
+  const [sfxLevel, setSfxLevel] = useState<SfxLevel | "">("");
+  const asked = sfxLevel ? { sfx_level: sfxLevel } : {};
   const [skipped, setSkipped] = useState<{ name: string; reason: string }[]>([]);
   const [dragId, setDragId] = useState<string | null>(null);
   const [showInbox, setShowInbox] = useState(false);
@@ -102,7 +105,7 @@ export function ManageChapterPage() {
     },
   });
   const runM = useMutation({
-    mutationFn: (force: boolean) => startChapterRun(chapterId, { force, clean_sfx: cleanSfx }),
+    mutationFn: (force: boolean) => startChapterRun(chapterId, { force, ...asked }),
     onSuccess: (state) => {
       qc.setQueryData(["chapter-run", chapterId], state);
       void runQ.refetch();
@@ -110,7 +113,7 @@ export function ManageChapterPage() {
   });
   // Asked at the moment of clicking, not cached: a page may have been edited in the Studio since this one was opened
   const handEditsM = useMutation({ mutationFn: () => getChapterHandEdits(chapterId) });
-  const rerunM = useMutation({ mutationFn: (pageId: string) => rerunPage(pageId, { clean_sfx: cleanSfx }), onSuccess: reload });
+  const rerunM = useMutation({ mutationFn: (pageId: string) => rerunPage(pageId, asked), onSuccess: reload });
   const publishPageM = useMutation({ mutationFn: (pageId: string) => publishPageEdits(pageId), onSuccess: reload });
   // Working on a chapter in the Studio means draft copies: readers keep the published chapter until a draft goes back
   const toStudioM = useMutation({
@@ -215,9 +218,7 @@ export function ManageChapterPage() {
         {error && <span className="truncate text-xs text-red-400">{error.message}</span>}
 
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          <Toggle size="sm" checked={cleanSfx} onChange={setCleanSfx} title="Also remove sound effects when translating" className="gap-1.5 text-xs text-gray-400">
-            Clean SFX
-          </Toggle>
+          <SfxLevelSelect value={sfxLevel} onChange={setSfxLevel} className="text-xs text-gray-400" />
           <button
             onClick={() => runM.mutate(false)}
             disabled={running || runM.isPending || pages.length === 0}

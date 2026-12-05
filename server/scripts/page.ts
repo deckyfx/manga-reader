@@ -20,6 +20,7 @@ import { existsSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { env } from "@/env";
 import { PagePipeline, type PageJob } from "@/services/page-pipeline";
+import { isSfxLevel, SFX_LEVELS } from "@/shared/sfx-level";
 import { ocrEngine, translateEngine } from "./engines";
 
 const WORK_DIR = "data/pages/work";
@@ -85,7 +86,8 @@ async function blocks([name, ...flags]: string[]): Promise<void> {
     const flag = flags[i];
     if (flag !== "--exclude" && flag !== "--include") fail(`Unknown option: ${flag}`);
     const ids = parseIds(flags[++i], job);
-    for (const b of job.blocks) if (ids.includes(b.id)) b.include = flag === "--include";
+    // Somebody decided, as in the Studio: a sound-effect level then leaves the block as it was told
+    for (const b of job.blocks) if (ids.includes(b.id)) Object.assign(b, { include: flag === "--include", include_edited: true });
     changed = true;
   }
   if (changed) {
@@ -126,11 +128,11 @@ async function clean([name]: string[]): Promise<void> {
   console.log(`next: bun run page clean-sfx ${name}  (optional — exclude SFX to keep with: bun run page blocks ${name} --exclude <ids>)`);
 }
 
-async function cleanSfx([name]: string[]): Promise<void> {
-  if (!name) fail("Usage: bun run page clean-sfx <name>");
+async function cleanSfx([name, level]: string[]): Promise<void> {
+  if (!name || (level !== undefined && !isSfxLevel(level))) fail(`Usage: bun run page clean-sfx <name> [${SFX_LEVELS.join("|")}]  (without a level: the blocks as they are)`);
   const pipeline = pipelineFor(name);
   const started = performance.now();
-  const result = await pipeline.clean(await readJob(pipeline, name), "sfx");
+  const result = await pipeline.clean(await readJob(pipeline, name), "sfx", isSfxLevel(level) ? level : undefined);
   if (result) console.log(`clean sfx "${name}": ${result.regions}/${result.total} blocks in ${Math.round(performance.now() - started)}ms → ${pipeline.path(result.output)}`);
 }
 

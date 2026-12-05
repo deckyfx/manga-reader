@@ -7,11 +7,13 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { childLogger } from "@/lib/logger";
 import { runStoredPage } from "@/services/page-jobs";
+import { appliedSfxLevel } from "@/services/page-stages";
 import { hasUnpublishedEdits } from "@/services/page-history";
 import { publishPage } from "@/services/page-publish";
 import { withPageLock } from "@/queue/page-queue";
 import { pageDir, PageStore } from "@/stores/page-store";
 import type { Page } from "@/db/schema";
+import type { SfxLevel } from "@/shared/sfx-level";
 
 const log = childLogger("page-batch");
 
@@ -53,25 +55,32 @@ export function awaitsStartOver(pageId: string): boolean {
   return false;
 }
 
-/** Whether a page still needs the pipeline: never translated, failed, missing its result, or a stage went stale. */
-export async function needsRun(page: Page): Promise<boolean> {
+/**
+ * Whether a page still needs the pipeline: never translated, failed, missing its result, a stage went stale, or a run
+ * names a sound-effect level other than the one its effects were cleaned at.
+ */
+export async function needsRun(page: Page, sfxLevel?: SfxLevel): Promise<boolean> {
   // Finalized pages are finished on purpose; redoing one is a deliberate "Run again", never part of a batch
   if (page.finalizedAt !== null) return false;
   if (page.status !== "done") return true;
   if (!existsSync(join(pageDir(page.id), "result.png"))) return true;
   const stages = await PageStore.listStages(page.id);
   if (stages.length === 0) return true;
+  if (sfxLevel && appliedSfxLevel(page, stages.some((stage) => stage.stage === "clean_sfx")) !== sfxLevel) return true;
   return stages.some((stage) => stage.status !== "fresh");
 }
 
-/** Of these pages, the ones a run would process: they have an original, and (unless forced) need one. */
-export async function pagesNeedingRun(pages: readonly Page[], force: boolean): Promise<Page[]> {
+/**
+ * Of these pages, the ones a run would process: they have an original, and (unless forced) need one — at `sfxLevel`,
+ * when the run names one.
+ */
+export async function pagesNeedingRun(pages: readonly Page[], force: boolean, sfxLevel?: SfxLevel): Promise<Page[]> {
   const selected: Page[] = [];
   for (const page of pages) {
     if (!existsSync(join(pageDir(page.id), "original.png"))) continue;
     // Not even when forced: "run everything again" means the working pages, not the ones someone finished
     if (page.finalizedAt !== null) continue;
-    if (force || (await needsRun(page))) selected.push(page);
+    if (force || (await needsRun(page, sfxLevel))) selected.push(page);
   }
   return selected;
 }
@@ -89,7 +98,8 @@ export async function startBatchRun(
   key: string,
   loadPages: () => Promise<Page[]>,
   options: {
-    cleanSfx: boolean;
+    /** How sound effects are cleaned; left out, each page keeps its level and new ones get the server's. */
+    sfxLevel?: SfxLevel;
     publish: boolean;
     /**
      * Run every page again from its original, losing what was done to it by hand. Without it a page carries on from its
@@ -168,7 +178,7 @@ export async function startBatchRun(
         if (current.finalizedAt !== null) return { ok: false as const, error: "a page was finalized before its turn came, so it was left as it is" };
         // Asked under the lock too, so an edit that held it has been noted by now; later ones were refused
         if (editedSince.has(page.id)) return { ok: false as const, error: "a page was edited after this run was asked for, so it was left as it is" };
-        return runStoredPage(page.id, { source: page.source, cleanSfx: options.cleanSfx, force: options.force ?? false });
+        return runStoredPage(page.id, { source: page.source, sfxLevel: options.sfxLevel, force: options.force ?? false });
       });
       if (!result.ok) {
         state.failed++;

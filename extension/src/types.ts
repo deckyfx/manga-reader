@@ -1,5 +1,7 @@
 // ── Engine / settings types ───────────────────────────────────────────────────
 
+import type { SfxLevel } from "../../server/src/shared/sfx-level";
+
 export type OcrEngine         = "tesseract" | "server";
 export type DictMode          = "local" | "jisho";
 export type TesseractQuality  = "4.0.0" | "4.0.0_best";
@@ -19,8 +21,8 @@ export interface Settings {
    */
   allowInsecureServer: boolean;
   dictMode: DictMode;
-  /** Page translation also removes sound effects (can soften detailed artwork). */
-  pageCleanSfx: boolean;
+  /** Which sound effects page translation removes; empty is whatever the server is set to. */
+  pageSfxLevel: SfxLevel | "";
 
   // Tesseract-mode settings
   tesseractLang: string;
@@ -39,7 +41,7 @@ export const DEFAULT_SETTINGS: Settings = {
   serverApiKey: "",
   allowInsecureServer: false,
   dictMode: "jisho",
-  pageCleanSfx: false,
+  pageSfxLevel: "",
   tesseractLang: "jpn",
   tesseractQuality: "4.0.0",
   translate: true,

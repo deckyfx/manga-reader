@@ -1,4 +1,5 @@
 /** Server-sent events for a page translation job, in the order they are emitted. */
+import type { SfxLevel } from "@/shared/sfx-level";
 export type PageJobEvent =
   /** A pipeline step started or finished — shown as a line in the client's log. */
   | { type: "log"; stage: string; message: string; progress: number }
@@ -11,8 +12,8 @@ export type PageJobStatus = "queued" | "running" | "done" | "error";
 
 export interface TranslationJob {
   id: string;
-  /** Requested clean_sfx option, so a concurrent request with different options isn't handed this job. */
-  cleanSfx: boolean;
+  /** How its sound effects are cleaned, so a concurrent request for another level isn't handed this job. */
+  sfxLevel: SfxLevel;
   status: PageJobStatus;
   stage: string;
   progress: number;
@@ -32,8 +33,8 @@ class TranslationJobStore {
   private readonly listeners = new Map<string, Set<Listener>>();
 
   /** Registers a fresh queued job, replacing any finished one with the same id. */
-  create(id: string, cleanSfx: boolean): TranslationJob {
-    const job: TranslationJob = { id, cleanSfx, status: "queued", stage: "queued", progress: 0, error: null, events: [], completedAt: null };
+  create(id: string, sfxLevel: SfxLevel): TranslationJob {
+    const job: TranslationJob = { id, sfxLevel, status: "queued", stage: "queued", progress: 0, error: null, events: [], completedAt: null };
     this.jobs.set(id, job);
     return job;
   }

@@ -17,6 +17,7 @@ import { decodeBase64Image, ImageLoadError, resultUrl, submitPageJob } from "@/s
 import { pageDir, PageStore } from "@/stores/page-store";
 import { pageLive, type PageLiveEvent } from "@/stores/page-live-channel";
 import { translationJobs } from "@/stores/translation-job-store";
+import { requestedSfxLevel, SfxRequest } from "@/lib/sfx-request";
 
 /** Comment sent on idle live streams so proxies and the browser keep the connection open. */
 const KEEPALIVE_MS = 25_000;
@@ -40,7 +41,7 @@ export const routeTranslatePage = new Elysia()
       } catch (err) {
         return status(400, { error: err instanceof ImageLoadError ? err.message : "image must be valid base64" });
       }
-      const result = await submitPageJob(async () => bytes, { source: "upload", cleanSfx: body.clean_sfx ?? false, force: body.force ?? false });
+      const result = await submitPageJob(async () => bytes, { source: "upload", sfxLevel: requestedSfxLevel(body), force: body.force ?? false });
       if (result.ok) return status(202, { job_id: result.job_id, cached: result.cached });
       switch (result.code) {
         case 400: return status(400, { error: result.error });
@@ -52,8 +53,7 @@ export const routeTranslatePage = new Elysia()
     {
       body: t.Object({
         image: t.String(),
-        /** Also remove sound effects (can soften detailed artwork). */
-        clean_sfx: t.Optional(t.Boolean()),
+        ...SfxRequest,
         /** Re-run even when this page was translated before. */
         force: t.Optional(t.Boolean()),
       }),

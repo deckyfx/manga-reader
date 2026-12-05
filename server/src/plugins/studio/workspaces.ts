@@ -28,6 +28,8 @@ import { withPageLock, withWorkspaceLock } from "@/queue/page-queue";
 import { ChapterStore, normaliseTags } from "@/stores/library-store";
 import { PageStore } from "@/stores/page-store";
 import { WorkspaceStore, type WorkspaceCounts } from "@/stores/workspace-store";
+import { requestedSfxLevel, SfxRequest } from "@/lib/sfx-request";
+import type { SfxLevel } from "@/shared/sfx-level";
 
 const log = childLogger("workspaces");
 
@@ -80,7 +82,7 @@ const SkippedUrl = t.Object({ url: t.Nullable(t.String()), name: t.String(), ind
 const runKey = (id: number): string => `workspace:${id}`;
 
 /** The workspace's pages a run would translate now. */
-const pagesToRun = async (id: number, force: boolean) => pagesNeedingRun(await WorkspaceStore.pages(id), force);
+const pagesToRun = async (id: number, force: boolean, sfxLevel?: SfxLevel) => pagesNeedingRun(await WorkspaceStore.pages(id), force, sfxLevel);
 
 /** Stored tags, read back. A value that isn't a list of strings (hand-edited, say) reads as none rather than failing. */
 function parseTags(json: string): string[] {
@@ -332,8 +334,9 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
       // are filed, or published on purpose.
       const started = await withWorkspaceLock(params.id, async () => {
         if (!(await WorkspaceStore.findById(params.id))) return "missing" as const;
-        return startBatchRun(runKey(params.id), () => pagesToRun(params.id, body?.force ?? false), {
-          cleanSfx: body?.clean_sfx ?? false,
+        const sfxLevel = requestedSfxLevel(body);
+        return startBatchRun(runKey(params.id), () => pagesToRun(params.id, body?.force ?? false, sfxLevel), {
+          sfxLevel,
           publish: false,
           force: body?.force ?? false,
           // An import uploads a page at a time while this run is translating: keep picking up new ones as they land
@@ -347,7 +350,7 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
     },
     {
       params: WorkspaceParams,
-      body: t.Optional(t.Object({ force: t.Optional(t.Boolean()), clean_sfx: t.Optional(t.Boolean()) })),
+      body: t.Optional(t.Object({ force: t.Optional(t.Boolean()), ...SfxRequest })),
       response: { 202: WorkspaceRun, 404: ErrBody, 409: ErrBody },
     },
   )

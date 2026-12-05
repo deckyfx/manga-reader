@@ -212,6 +212,7 @@ export function PageCanvas({
       geometry: entriesRef.current.get(id)?.geometry ?? blockGeometry(block),
       content: {
         include: block.include,
+        include_edited: block.include_edited,
         source_text: block.source_text,
         translated_text: block.translated_text,
         source_edited: block.source_edited,

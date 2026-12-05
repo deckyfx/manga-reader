@@ -1,4 +1,5 @@
 import { DEFAULT_OCR_ENGINE, defaultRevision, engineOfRepo, OCR_ENGINES, type OcrEngineName, TEXT_SEG_RELEASE } from "@/lib/model-pins";
+import { DEFAULT_SFX_LEVEL, isSfxLevel, type SfxLevel } from "@/shared/sfx-level";
 
 /** Type-safe singleton for all environment configuration. */
 class EnvConfig {
@@ -204,6 +205,8 @@ class EnvConfig {
     return Number.isFinite(ms) && ms > 0 ? ms : 30_000;
   }
 
+  /** How sound effects are cleaned until an admin chooses in Settings (shared/sfx-level.ts). */
+  get SFX_LEVEL(): SfxLevel { return isSfxLevel(Bun.env.SFX_LEVEL) ? Bun.env.SFX_LEVEL : DEFAULT_SFX_LEVEL; }
   /**
    * A language model somebody else runs, for the `llm` translator: the base address of an OpenAI-compatible API, the part
    * before `/chat/completions` (http://127.0.0.1:11434/v1 for Ollama). Empty means the server runs its own, which is

@@ -29,7 +29,7 @@ describe("a following run", () => {
     const loadPages = () => Promise.resolve(snapshots[Math.min(looks++, snapshots.length - 1)]!);
 
     const key = `follow:${crypto.randomUUID()}`;
-    await startBatchRun(key, loadPages, { cleanSfx: false, publish: false, follow: true });
+    await startBatchRun(key, loadPages, { publish: false, follow: true });
     const state = await finished(key);
 
     expect(state.total).toBe(2);
@@ -45,14 +45,14 @@ describe("a following run", () => {
       if (looks === 1) return [page("a")];
       if (looks === 2) {
         // A page lands and asks for a run while this very look is under way — the running run refuses the start
-        expect(await startBatchRun(key, loadPages, { cleanSfx: false, publish: false, follow: true })).toBeNull();
+        expect(await startBatchRun(key, loadPages, { publish: false, follow: true })).toBeNull();
         // ...and this look was already too far along to see it
         return [page("a")];
       }
       return [page("a"), page("late")];
     };
 
-    await startBatchRun(key, loadPages, { cleanSfx: false, publish: false, follow: true });
+    await startBatchRun(key, loadPages, { publish: false, follow: true });
     const state = await finished(key);
     // Without the refused start being remembered, the run would have ended after the second look and missed it
     expect(state.total).toBe(2);
@@ -64,7 +64,7 @@ describe("a following run", () => {
     const loadPages = () => Promise.resolve(snapshots[Math.min(looks++, snapshots.length - 1)]!);
 
     const key = `once:${crypto.randomUUID()}`;
-    await startBatchRun(key, loadPages, { cleanSfx: false, publish: false });
+    await startBatchRun(key, loadPages, { publish: false });
     const state = await finished(key);
 
     expect(state.total).toBe(1);
