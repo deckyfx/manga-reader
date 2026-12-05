@@ -33,10 +33,12 @@ export function syncLettering(
   lettering: LetteringItem[],
   { mode, disabled, showTextLayer, selectedId, showBoxes }: ViewState & { showTextLayer: boolean },
 ): void {
-  const interactive = mode === "lettering" && !disabled;
   const seen = new Set<number>();
   for (const item of lettering) {
     seen.add(item.id);
+    // Its frame is larger than the words in it, and unseen while the boxes are hidden: a drag meant to pan would move it
+    const framed = mode === "lettering" && (showBoxes || item.id === selectedId);
+    const interactive = framed && !disabled;
     let obj = objects.get(item.id);
     if (!obj) {
       obj = new LetteringObject(item.id, {
@@ -68,7 +70,7 @@ export function syncLettering(
       // Not placed yet: previewed in the region box until the server finds the bubble area
       opacity: item.placed ? 1 : 0.6,
     });
-    obj.showFrame = mode === "lettering" && (showBoxes || item.id === selectedId);
+    obj.showFrame = framed;
     obj.overflow = !item.fits;
     obj.setPaths(item.paths);
     obj.setCoords();

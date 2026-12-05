@@ -229,7 +229,7 @@ const toolButton = (value: Tool, icon: ReactNode, label: string, shortcut: strin
         fitTitle="Fit page (F)"
       />
       <span className="ml-auto text-xs truncate max-w-full">
-        {error ? <span className="text-red-400">{error}</span> : busyCount > 0 ? <span className="text-gray-400">{recleaning ? "Re-cleaning…" : "Saving…"}</span> : <span className="text-gray-500">{mode === "lettering" ? LETTERING_HINT : !showBoxes && tool === "select" ? HIDDEN_BOXES_HINT : TOOL_HINTS[tool]} · {WHEEL_HINTS[wheelMode]}, Ctrl+wheel zooms, Space-drag pans</span>}
+        {error ? <span className="text-red-400">{error}</span> : busyCount > 0 ? <span className="text-gray-400">{recleaning ? "Re-cleaning…" : "Saving…"}</span> : <span className="text-gray-500">{!showBoxes && (mode === "lettering" || tool === "select") ? HIDDEN_BOXES_HINT : mode === "lettering" ? LETTERING_HINT : TOOL_HINTS[tool]} · {WHEEL_HINTS[wheelMode]}, Ctrl+wheel zooms, Space-drag pans</span>}
       </span>
     </div>
   );

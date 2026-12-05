@@ -27,7 +27,7 @@ export class PageTurner {
    * has just opened. Seeing one event twice changes nothing.
    */
   seen(at: number): void {
-    if (at - this.lastAt > WHEEL_REST_MS) {
+    if (at - this.lastAt >= WHEEL_REST_MS) {
       this.travelled = 0;
       this.spent = false;
     }

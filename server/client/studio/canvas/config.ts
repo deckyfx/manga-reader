@@ -62,8 +62,8 @@ export const TOOL_HINTS: Record<Tool, string> = {
   brush: "Add paints text the detector missed, Erase paints art it caught; X swaps, [ ] resize; then Re-clean",
 };
 
-/** Instead of the select tool's hint while the boxes are hidden: there is nothing to select. */
-export const HIDDEN_BOXES_HINT = "Region boxes are hidden: H shows them again; drag to pan";
+/** Instead of the select tool's hint, or Lettering mode's, while the boxes are hidden: nothing on the page can be picked. */
+export const HIDDEN_BOXES_HINT = "Region boxes are hidden: H shows them again, choosing one in the list shows its own; drag to pan";
 
 export const LETTERING_HINT = "Drag lettering to move it, handles to resize, the top knob to rotate; double-click to edit the text";
 

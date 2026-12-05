@@ -27,6 +27,8 @@ describe("one gesture is one page", () => {
   test("once the wheel has rested the next notch turns again", () => {
     const turner = new PageTurner();
     expect(stream(turner, [100, 100, 100], { gap: WHEEL_REST_MS + 50 })).toEqual([1, 1, 1]);
+    expect(stream(new PageTurner(), [100, 100], { gap: WHEEL_REST_MS })).toEqual([1, 1]);
+    expect(stream(new PageTurner(), [100, 100], { gap: WHEEL_REST_MS - 1 })).toEqual([1]);
   });
 
   test("going back the other way needn't wait for a rest", () => {
