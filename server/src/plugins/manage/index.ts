@@ -99,7 +99,7 @@ const Tags = t.Array(t.String({ maxLength: MAX_TAG_LENGTH }), { maxItems: MAX_SE
 const NoteField = t.Optional(t.Nullable(t.String({ maxLength: 300 })));
 const Name = t.String({ minLength: 1, maxLength: 100 });
 
-/** What the translator is told about a series; the limits keep it to what a model reads with every page. */
+/** What the translator is told about a series, as it is saved; the limits keep it to what a model reads with every page. */
 const SeriesNotesSchema = t.Object({
   notes: t.String({ maxLength: 4000 }),
   characters: t.Array(
@@ -115,6 +115,21 @@ const SeriesNotesSchema = t.Object({
     { maxItems: 100 },
   ),
   terms: t.Array(t.Object({ ja: Name, en: Name, note: NoteField }), { maxItems: 300 }),
+});
+
+/** The same, as it is read back: every field there, null where nobody filled it in. */
+const SeriesNotesReply = t.Object({
+  notes: t.String(),
+  characters: t.Array(t.Object({
+    ja_name: t.String(),
+    en_name: t.String(),
+    pronoun: t.Nullable(requiredEnum(CHARACTER_PRONOUNS)),
+    speech: t.Nullable(t.String()),
+    first_person: t.Nullable(t.String()),
+    calls_others: t.Nullable(t.String()),
+    note: t.Nullable(t.String()),
+  })),
+  terms: t.Array(t.Object({ ja: t.String(), en: t.String(), note: t.Nullable(t.String()) })),
 });
 
 /** Progress of a chapter batch run (in memory; a restart cancels it). */
@@ -303,7 +318,7 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
       if (!(await SeriesStore.findById(params.id))) return status(404, { error: "series not found" });
       return SeriesNotesStore.read(params.id);
     },
-    { params: t.Object({ id: IdParam }), response: { 200: SeriesNotesSchema, 404: ErrBody } },
+    { params: t.Object({ id: IdParam }), response: { 200: SeriesNotesReply, 404: ErrBody } },
   )
 
   .put(
@@ -326,7 +341,7 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
       });
       return SeriesNotesStore.read(params.id);
     },
-    { params: t.Object({ id: IdParam }), body: SeriesNotesSchema, response: { 200: SeriesNotesSchema, 404: ErrBody } },
+    { params: t.Object({ id: IdParam }), body: SeriesNotesSchema, response: { 200: SeriesNotesReply, 404: ErrBody } },
   )
 
   // ── Volumes ────────────────────────────────────────────────────────────────
