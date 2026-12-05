@@ -350,6 +350,25 @@ describe("sound effects", () => {
     expect((await PageStore.findById(id))?.sfxLevel).toBe("off");
   });
 
+  test("a pass from before the levels counts as one only when it made its image: a failed one is no evidence", async () => {
+    const image = Buffer.from(await png("#fefefc", WIDTH, HEIGHT));
+    const send = async (sfxLevel: SfxLevel) => {
+      const sent = await submitPageJob(async () => image, { source: "upload", sfxLevel, force: false });
+      if (!sent.ok) throw new Error(sent.error);
+      while (!["done", "error"].includes(translationJobs.get(sent.job_id)!.status)) await Bun.sleep(5);
+      return sent;
+    };
+    // A genuine one: asking for what it did is answered with its result
+    const { job_id: id } = await send("aggressive");
+    await db.update(pages).set({ sfxLevel: null, cleanSfx: false }).where(eq(pages.id, id));
+    expect(await send("aggressive")).toMatchObject({ job_id: id, cached: true });
+    // One that failed before it made anything: the result has none cleaned, whatever the stage row says
+    await db.update(pages).set({ sfxLevel: null, cleanSfx: false }).where(eq(pages.id, id));
+    await rm(join(pageDir(id), "clean-sfx.png"), { force: true });
+    await PageStore.setStage(id, "clean_sfx", "error", "unknown block id");
+    expect(await send("aggressive")).toMatchObject({ job_id: id, cached: false });
+  });
+
   test("the Studio says how a page's were cleaned, including by a pass run before there were levels", async () => {
     const [legacy, passed] = [await finishedPage(), await finishedPage()];
     // The Studio's own pass, from before there were levels: its image is all that says so
@@ -419,7 +438,19 @@ describe("sound effects", () => {
   test("keeping one in is a choice too, though it was in already, and costs no stage", async () => {
     const id = await finishedPage({ sfx: "aggressive" });
     expect([(await block(id, 3)).include, (await block(id, 3)).include_edited ?? false]).toEqual([true, false]);
-    await edit(id, 3, { include: true });
+    const noted: string[] = [];
+    const stopNoting = PageStore.onHandEdit((pageId) => noted.push(pageId));
+    try {
+      await edit(id, 3, { include: true });
+      // Work of a person's, which a forced run still listing its pages has to know of, though nothing is out of date
+      expect([noted, (await PageStore.findById(id))?.handEdited]).toEqual([[id], true]);
+      // The same choice saved again is nothing new
+      await db.update(pages).set({ handEdited: false }).where(eq(pages.id, id));
+      await edit(id, 3, { include: true });
+      expect([noted, (await PageStore.findById(id))?.handEdited]).toEqual([[id], false]);
+    } finally {
+      stopNoting();
+    }
     expect(await block(id, 3)).toMatchObject({ include: true, include_edited: true });
     expect(await statuses(id)).toMatchObject({ clean_sfx: "fresh", render: "fresh" });
     // A level that would leave it, as "off" leaves every one nobody decided, leaves it in

@@ -513,6 +513,12 @@ export class PageStore {
     const needsTranslate = fields.translationEdited ? false : staleStages.includes("translate") ? true : undefined;
     const needsRender = staleStages.includes("render") ? true : undefined;
     return db.transaction((tx) => {
+      // A choice about cleaning newly made is a person's work, though it may change nothing yet
+      const newChoice = fields.includeEdited === true && !tx
+        .select({ includeEdited: pageBlocks.includeEdited })
+        .from(pageBlocks)
+        .where(and(eq(pageBlocks.pageId, pageId), eq(pageBlocks.idx, idx)))
+        .get()?.includeEdited;
       const rows = tx
         .update(pageBlocks)
         .set({
@@ -534,7 +540,7 @@ export class PageStore {
       if (rows.length === 0) return false;
       markStaleIn(tx, pageId, staleStages);
       // A field saved back as it was outdates nothing, and is no work to lose
-      if (staleStages.length > 0) noteHandEditIn(tx, pageId);
+      if (staleStages.length > 0 || newChoice) noteHandEditIn(tx, pageId);
       return true;
     });
   }
