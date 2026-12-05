@@ -11,6 +11,10 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { hashPassword, createApiKey, SESSION_COOKIE } from "@/services/auth";
 import { basicCredentials } from "@/plugins/auth/index";
+import { Elysia } from "elysia";
+import { authGuard, ruleFor } from "@/plugins/auth/guard";
+import { komgaPlugin } from "@/plugins/komga/index";
+import { studioPlugin } from "@/plugins/studio/index";
 import { numberSorts } from "@/plugins/komga/catalog";
 import { readingProgress, type ReadState } from "@/plugins/komga/progress";
 import { searchWords } from "@/plugins/komga/search";
@@ -251,6 +255,13 @@ describe("who may ask", () => {
     expect((await komga("GET", "/api/v2/series/1/read-progress/tachiyomi")).status).toBe(401);
   });
 
+  test("the guard's table says so too: any account, and an API key is enough", () => {
+    // The plugin refuses a missing account itself as well; the table is what the rest of the server reads
+    for (const path of ["/api/v1/libraries", "/api/v1/books/1/pages/1", "/api/v2/series/1/read-progress/tachiyomi"]) {
+      expect([path, ruleFor(path)]).toEqual([path, { needs: "reader", sessionOnly: false }]);
+    }
+  });
+
   test("a good password over Basic is let in and given a session cookie, which then works alone", async () => {
     const { username } = await account();
     const first = await komga("GET", "/api/v1/libraries", { basic: [username, password] });
@@ -286,6 +297,11 @@ describe("who may ask", () => {
   test("Basic is taken on these routes only, not anywhere else", async () => {
     const { username } = await account({ role: "contributor" });
     expect((await komga("GET", "/studio/api/workspaces", { basic: [username, password] })).status).toBe(401);
+    // Nor on a route registered after the plugin, which a hook leaking out of it would reach
+    const after = new Elysia().use(authGuard).use(komgaPlugin).use(studioPlugin);
+    const basic = `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`;
+    const res = await after.handle(new Request("http://localhost/studio/api/workspaces", { headers: { authorization: basic } }));
+    expect(res.status).toBe(401);
   });
 
   test("guessing is limited as at the sign-in screen: past the limit even the right password is refused", async () => {
