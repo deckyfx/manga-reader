@@ -183,6 +183,13 @@
       "when": 1796433916113,
       "tag": "0025_same_agent_zero",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "6",
+      "when": 1796500114472,
+      "tag": "0026_calm_human_torch",
+      "breakpoints": true
     }
   ]
 }

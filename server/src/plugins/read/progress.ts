@@ -1,0 +1,193 @@
+/**
+ * Reading progress (`/read/api/progress`): where the signed-in account is in each chapter, what it has read through,
+ * and when it read what. Everything here is the caller's own — no route takes a user id — and needs a signed-in
+ * browser (see `plugins/auth/guard.ts`); a guest's progress stays in their browser.
+ *
+ * GET  /read/api/progress/continue             per series, the chapter read last, when it stopped short of the end
+ * GET  /read/api/progress/history              when what was read, newest first
+ * GET  /read/api/progress/series/:id           the account's progress in each chapter of one series
+ * PUT  /read/api/progress/chapters/:id         { page }: the reader is at this page now (latest wins)
+ * PUT  /read/api/progress/chapters/:id/finished  { finished }: mark a chapter read or unread by hand
+ * POST /read/api/progress/merge                a browser's progress, carried into the account on sign-in
+ *
+ * Adult series are hidden here exactly as in the rest of the reader: a chapter of one this account doesn't see
+ * answers 404, and is left out of every list.
+ */
+import Elysia, { t } from "elysia";
+import { ErrBody } from "@/lib/schemas";
+import { authContext } from "@/plugins/auth/index";
+import { IdParam, seesAdult, visibleChapter, visibleSeries } from "@/plugins/read/index";
+import { ChapterStore } from "@/stores/library-store";
+import { PageStore } from "@/stores/page-store";
+import { isoTime, LIST_LIMIT, ProgressStore } from "@/stores/progress-store";
+import type { ReadingProgress } from "@/db/schema";
+
+/** The most entries one merge carries; a browser holding more sends the newest. */
+export const MERGE_LIMIT = 2000;
+
+export const ChapterProgressSchema = t.Object({
+  chapter_id: t.Integer(),
+  /** 1-based page the latest reading got to. */
+  page: t.Integer(),
+  /** Read to the end at least once (or marked read). */
+  finished: t.Boolean(),
+  updated_at: t.String(),
+});
+
+const ProgressAnswer = t.Object({ progress: t.Nullable(ChapterProgressSchema) });
+
+const ChapterRef = t.Object({
+  id: t.Integer(),
+  title: t.String(),
+  number: t.Nullable(t.String()),
+  /** How many pages it has now. */
+  pages: t.Integer(),
+});
+
+const SeriesRef = t.Object({
+  id: t.Integer(),
+  title: t.String(),
+  /** For the cover address's cache-buster, as the library uses it. */
+  updated_at: t.String(),
+});
+
+export const ContinueSchema = t.Object({
+  series: SeriesRef,
+  chapter: ChapterRef,
+  progress: ChapterProgressSchema,
+});
+
+export const HistorySchema = t.Object({
+  id: t.Integer(),
+  series: t.Object({ id: t.Integer(), title: t.String() }),
+  chapter: ChapterRef,
+  page: t.Integer(),
+  /** This sitting reached the last page. */
+  finished: t.Boolean(),
+  started_at: t.String(),
+  read_at: t.String(),
+});
+
+export const toProgress = (row: ReadingProgress) => ({
+  chapter_id: row.chapterId,
+  page: row.page,
+  finished: row.finished,
+  updated_at: isoTime(row.updatedAt),
+});
+
+const pagesOf = async (chapterId: number): Promise<number> => (await PageStore.countsByChapter([chapterId])).get(chapterId) ?? 0;
+
+export const progressPlugin = new Elysia({ prefix: "/read/api/progress" })
+  .use(authContext)
+
+  .get(
+    "/continue",
+    async ({ principal, status }) => {
+      if (!principal) return status(401, { error: "sign in to keep your place" });
+      const list = await ProgressStore.continueReading(principal.user.id, { showAdult: seesAdult(principal) });
+      return list.map((entry) => ({
+        series: { id: entry.series.id, title: entry.series.title, updated_at: entry.series.updatedAt },
+        chapter: { id: entry.chapter.id, title: entry.chapter.title, number: entry.chapter.number, pages: entry.pages },
+        progress: toProgress(entry.progress),
+      }));
+    },
+    { response: { 200: t.Array(ContinueSchema), 401: ErrBody } },
+  )
+
+  .get(
+    "/history",
+    async ({ principal, query, status }) => {
+      if (!principal) return status(401, { error: "sign in to keep your place" });
+      const list = await ProgressStore.history(principal.user.id, { showAdult: seesAdult(principal), limit: query.limit ?? LIST_LIMIT });
+      return list.map(({ entry, chapter, series, pages }) => ({
+        id: entry.id,
+        series,
+        chapter: { ...chapter, pages },
+        page: entry.page,
+        finished: entry.finished,
+        started_at: isoTime(entry.startedAt),
+        read_at: isoTime(entry.readAt),
+      }));
+    },
+    {
+      query: t.Object({ limit: t.Optional(t.Integer({ minimum: 1, maximum: 200 })) }),
+      response: { 200: t.Array(HistorySchema), 401: ErrBody },
+    },
+  )
+
+  .get(
+    "/series/:id",
+    async ({ params, principal, status }) => {
+      if (!principal) return status(401, { error: "sign in to keep your place" });
+      if (!(await visibleSeries(params.id, principal))) return status(404, { error: "series not found" });
+      const chapterIds = (await ChapterStore.listBySeries(params.id)).map((chapter) => chapter.id);
+      const progress = await ProgressStore.forChapters(principal.user.id, chapterIds);
+      return [...progress.values()].map(toProgress);
+    },
+    { params: t.Object({ id: IdParam }), response: { 200: t.Array(ChapterProgressSchema), 401: ErrBody, 404: ErrBody } },
+  )
+
+  .put(
+    "/chapters/:id",
+    async ({ params, body, principal, status }) => {
+      if (!principal) return status(401, { error: "sign in to keep your place" });
+      if (!(await visibleChapter(params.id, principal))) return status(404, { error: "chapter not found" });
+      const pages = await pagesOf(params.id);
+      if (pages === 0) return status(409, { error: "this chapter has no pages to be at" });
+      return toProgress(await ProgressStore.save(principal.user.id, params.id, body.page, pages));
+    },
+    {
+      params: t.Object({ id: IdParam }),
+      body: t.Object({ page: t.Integer({ minimum: 1, maximum: 100_000 }) }),
+      response: { 200: ChapterProgressSchema, 401: ErrBody, 404: ErrBody, 409: ErrBody },
+    },
+  )
+
+  .put(
+    "/chapters/:id/finished",
+    async ({ params, body, principal, status }) => {
+      if (!principal) return status(401, { error: "sign in to keep your place" });
+      if (!(await visibleChapter(params.id, principal))) return status(404, { error: "chapter not found" });
+      const row = await ProgressStore.setFinished(principal.user.id, params.id, body.finished, await pagesOf(params.id));
+      return { progress: row ? toProgress(row) : null };
+    },
+    {
+      params: t.Object({ id: IdParam }),
+      body: t.Object({ finished: t.Boolean() }),
+      response: { 200: ProgressAnswer, 401: ErrBody, 404: ErrBody },
+    },
+  )
+
+  .post(
+    "/merge",
+    async ({ body, principal, status }) => {
+      if (!principal) return status(401, { error: "sign in to keep your place" });
+      const facts = await ProgressStore.chapterFacts([...new Set(body.entries.map((entry) => entry.chapter_id))]);
+      const showAdult = seesAdult(principal);
+      // Only chapters that exist, have pages and this account may see: the rest are skipped, not refused, since a
+      // browser's storage outlives chapters deleted since
+      const pages = new Map<number, number>();
+      for (const [id, fact] of facts) if (fact.pages > 0 && (showAdult || !fact.adult)) pages.set(id, fact.pages);
+      const merged = await ProgressStore.merge(
+        principal.user.id,
+        body.entries.map((entry) => ({ chapterId: entry.chapter_id, page: entry.page, finished: entry.finished, readAt: new Date(entry.read_at) })),
+        pages,
+      );
+      return { merged, skipped: body.entries.filter((entry) => !pages.has(entry.chapter_id)).length };
+    },
+    {
+      body: t.Object({
+        entries: t.Array(
+          t.Object({
+            chapter_id: IdParam,
+            page: t.Integer({ minimum: 1, maximum: 100_000 }),
+            finished: t.Boolean(),
+            /** When the browser saved it, in milliseconds since 1970. */
+            read_at: t.Integer({ minimum: 0 }),
+          }),
+          { maxItems: MERGE_LIMIT },
+        ),
+      }),
+      response: { 200: t.Object({ merged: t.Integer(), skipped: t.Integer() }), 401: ErrBody },
+    },
+  );

@@ -167,6 +167,50 @@ export const reviews = sqliteTable("reviews", {
   reviewTargetIdx: index("reviews_target_idx").on(table.target, table.targetId, table.id),
 }));
 
+/**
+ * Where each account is in each chapter: one row per account per chapter. `page` is where the latest reading got
+ * to, not the furthest any reading got — reading a chapter again moves it back — and `finished` says the chapter has
+ * been read to its end at least once, which reading it again doesn't undo (marking it unread does, by removing the row).
+ *
+ * Both foreign keys cascade: a deleted chapter (or its series) takes everybody's place in it along, and a deleted
+ * account takes all of its own.
+ */
+export const readingProgress = sqliteTable("reading_progress", {
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  chapterId: integer("chapter_id").notNull().references(() => chapters.id, { onDelete: "cascade" }),
+  /** 1-based page of the latest reading. */
+  page: integer("page").notNull(),
+  finished: integer("finished", { mode: "boolean" }).notNull().default(false),
+  /** When the latest reading was saved: what "latest wins" and the continue-reading order go by. */
+  updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+}, (table) => ({
+  progressOnceIdx: uniqueIndex("reading_progress_user_chapter_idx").on(table.userId, table.chapterId),
+  // An account's chapters, most recent first, for continue reading
+  progressRecentIdx: index("reading_progress_user_updated_idx").on(table.userId, table.updatedAt),
+  // Deleting a chapter finds its rows without a scan
+  progressChapterIdx: index("reading_progress_chapter_idx").on(table.chapterId),
+}));
+
+/**
+ * When each account read what: one row per sitting with a chapter. Saves close together extend the newest row; a
+ * save after a long enough gap starts a new one (see `ProgressStore`), so reading a chapter twice is two entries.
+ */
+export const readingHistory = sqliteTable("reading_history", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  chapterId: integer("chapter_id").notNull().references(() => chapters.id, { onDelete: "cascade" }),
+  /** The page this sitting was last at. */
+  page: integer("page").notNull(),
+  /** This sitting reached the chapter's last page. */
+  finished: integer("finished", { mode: "boolean" }).notNull().default(false),
+  startedAt: text("started_at").notNull().default(sql`(datetime('now'))`),
+  /** The last save of this sitting. */
+  readAt: text("read_at").notNull().default(sql`(datetime('now'))`),
+}, (table) => ({
+  historyRecentIdx: index("reading_history_user_read_idx").on(table.userId, table.readAt),
+  historyChapterIdx: index("reading_history_chapter_idx").on(table.chapterId),
+}));
+
 // ── Studio page-translation pipeline ────────────────────────────────────────
 
 export const pageTranslationJobs = sqliteTable("page_translation_jobs", {
@@ -577,3 +621,6 @@ export type NewWorkspace = typeof workspaces.$inferInsert;
 
 export type RegionScan = typeof regionScans.$inferSelect;
 export type NewRegionScan = typeof regionScans.$inferInsert;
+
+export type ReadingProgress = typeof readingProgress.$inferSelect;
+export type ReadingHistoryEntry = typeof readingHistory.$inferSelect;

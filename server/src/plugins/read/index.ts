@@ -1,6 +1,7 @@
 /**
  * Reader API (`/read/api`): everything a reader needs, read-only. Creating and changing anything lives in
- * `/manage/api`, so the two areas stay apart (and can later be gated separately).
+ * `/manage/api`, so the two areas stay apart (and can later be gated separately). The one exception is a reader's
+ * own place in what they read, under `/read/api/progress` (see `progress.ts`), which needs an account.
  *
  * GET /read/api/series             the library, filtered by title, tags and status; sorted by title or recency
  * GET /read/api/series/tags        every tag in use, with how many series carry it
@@ -332,14 +333,14 @@ const asLibrary = (query: { library?: string } | undefined): boolean => query?.l
  * 404 rather than 403 on purpose: 403 would confirm the series exists, which is the one thing hiding it is meant to
  * avoid. Somebody who can't see it should get the same answer as for a series that was never there.
  */
-async function visibleSeries(id: number, principal: Principal | null | undefined, library = false): Promise<Series | undefined> {
+export async function visibleSeries(id: number, principal: Principal | null | undefined, library = false): Promise<Series | undefined> {
   const row = await SeriesStore.findById(id);
   if (!row) return undefined;
   return row.adult && !seesAdult(principal, library) ? undefined : row;
 }
 
 /** A chapter of a hidden series is hidden with it. */
-async function visibleChapter(id: number, principal: Principal | null | undefined, library = false): Promise<Chapter | undefined> {
+export async function visibleChapter(id: number, principal: Principal | null | undefined, library = false): Promise<Chapter | undefined> {
   const chapter = await ChapterStore.findById(id);
   if (!chapter) return undefined;
   return (await visibleSeries(chapter.seriesId, principal, library)) ? chapter : undefined;
