@@ -141,7 +141,7 @@ describe("a series' layout, as stored", () => {
     expect(parseLayout(null)).toEqual(DEFAULT_LAYOUT);
     expect(parseLayout("not json")).toEqual(DEFAULT_LAYOUT);
     expect(parseLayout(JSON.stringify({ mode: "sideways", firstAlone: false }))).toEqual({ mode: "single", firstAlone: false });
-    expect(parseLayout(JSON.stringify({ mode: "double", firstAlone: "yes" }))).toEqual({ mode: "double", firstAlone: true });
+    expect(parseLayout(JSON.stringify({ mode: "double", firstAlone: 0 }))).toEqual({ mode: "double", firstAlone: true });
   });
 });
 
