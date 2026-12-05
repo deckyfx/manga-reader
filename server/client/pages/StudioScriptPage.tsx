@@ -6,7 +6,7 @@
  * Long chapters stay quick because only the line being edited holds text fields; every other line is plain text, and
  * pages scrolled out of view are skipped by the browser's rendering (`content-visibility`).
  */
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, CheckCircle2, Circle, ExternalLink, Keyboard, Loader2, Lock, PencilLine, TriangleAlert } from "lucide-react";
@@ -190,7 +190,10 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
 
   const confirmAndNext = useCallback(() => {
     const entry = lines[active];
-    if (!editable(entry)) return;
+    if (!editable(entry)) {
+      if (entry !== undefined) toast.info(`Page ${entry.page.number} can't be changed now: ${entry.page.read_only}`);
+      return;
+    }
     const wasEditing = editing;
     commit({ confirm: true });
     setEditing(null);
@@ -287,6 +290,31 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
     else rowRefs.current.delete(key);
   }, []);
 
+  // What the rows call, kept the same object from render to render so a row is drawn again only when its own line
+  // changes: typing into one line must not redraw the hundreds of others. Each call reaches the latest state.
+  const latest = useRef({ lines, active, moveTo, startEditing, stopEditing, openOnCanvas, onFieldKeyDown });
+  useLayoutEffect(() => {
+    latest.current = { lines, active, moveTo, startEditing, stopEditing, openOnCanvas, onFieldKeyDown };
+  });
+  // Leaving the view while a line is open (the browser's back button, say) saves what was typed, as leaving the field does
+  useEffect(() => () => latest.current.stopEditing(), []);
+  const rowActions = useMemo<RowActions>(() => ({
+    choose: (index) => latest.current.moveTo(index),
+    edit: (index, field) => {
+      const now = latest.current;
+      if (index !== now.active) now.moveTo(index);
+      now.startEditing(index, field);
+    },
+    open: (index) => {
+      const entry = latest.current.lines[index];
+      if (entry) latest.current.openOnCanvas(entry);
+    },
+    leave: () => latest.current.stopEditing(),
+    fieldKeyDown: (e) => latest.current.onFieldKeyDown(e),
+    draft: setDraft,
+    register: registerRow,
+  }), [registerRow]);
+
   if (scriptQ.error) return <LoadFailure message={scriptQ.error.message} onRetry={() => void scriptQ.refetch()} />;
   if (!script) {
     return <div className="flex h-full items-center justify-center text-gray-500"><Loader2 className="animate-spin" /></div>;
@@ -366,22 +394,14 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
                   return (
                     <ScriptRow
                       key={key}
+                      index={index}
                       entry={lines[index]!}
                       active={isActive}
                       editing={isActive ? editing : null}
                       draft={isActive && editing !== null ? draft : null}
                       offer={offers[index] ?? null}
                       saving={saving.has(key)}
-                      registerRow={registerRow}
-                      onChoose={() => moveTo(index)}
-                      onEdit={(field) => {
-                        if (!isActive) moveTo(index);
-                        startEditing(index, field);
-                      }}
-                      onDraft={setDraft}
-                      onFieldKeyDown={onFieldKeyDown}
-                      onLeave={stopEditing}
-                      onOpen={() => openOnCanvas(lines[index]!)}
+                      actions={rowActions}
                     />
                   );
                 })}
@@ -394,28 +414,43 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
   );
 }
 
+/** What a row can ask of the view, by its line's place in the script. */
+interface RowActions {
+  choose: (index: number) => void;
+  edit: (index: number, field: Field) => void;
+  open: (index: number) => void;
+  /** The keyboard left the open line's fields: save and close them. */
+  leave: () => void;
+  fieldKeyDown: (e: ReactKeyboardEvent<HTMLTextAreaElement>) => void;
+  draft: (draft: Draft) => void;
+  register: (key: string, element: HTMLLIElement | null) => void;
+}
+
 interface RowProps {
+  index: number;
   entry: FlatLine;
   active: boolean;
   editing: Field | null;
   draft: Draft | null;
   offer: OfferedTranslation | null;
   saving: boolean;
-  registerRow: (key: string, element: HTMLLIElement | null) => void;
-  onChoose: () => void;
-  onEdit: (field: Field) => void;
-  onDraft: (draft: Draft) => void;
-  onFieldKeyDown: (e: ReactKeyboardEvent<HTMLTextAreaElement>) => void;
-  /** The keyboard left the open line's fields: save and close them. */
-  onLeave: () => void;
-  onOpen: () => void;
+  actions: RowActions;
+}
+
+/**
+ * Whether a row would be drawn the same. The script is rebuilt after every save, but a line or page nobody touched
+ * keeps its object, and an offer is compared by what it says: so a save redraws the rows of its own page, not all.
+ */
+function sameRow(a: RowProps, b: RowProps): boolean {
+  return a.index === b.index && a.entry.line === b.entry.line && a.entry.page === b.entry.page
+    && a.active === b.active && a.editing === b.editing && a.draft === b.draft && a.saving === b.saving && a.actions === b.actions
+    && a.offer?.en === b.offer?.en && a.offer?.confirmed === b.offer?.confirmed && a.offer?.page === b.offer?.page;
 }
 
 /** One line: its picture, its Japanese, its English, and where it stands. Only the open line has text fields. */
-const ScriptRow = memo(function ScriptRow({ entry, active, editing, draft, offer, saving, registerRow, onChoose, onEdit, onDraft, onFieldKeyDown, onLeave, onOpen }: RowProps) {
+const ScriptRow = memo(function ScriptRow({ index, entry, active, editing, draft, offer, saving, actions }: RowProps) {
   const { page, line } = entry;
   const readOnly = page.read_only !== null;
-  const status = line.confirmed ? "confirmed" : !line.include ? "left out of cleaning" : !line.translated_text?.trim() ? "untranslated" : "not confirmed";
   const field = (which: Field) => {
     const value = which === "source" ? draft?.source ?? "" : draft?.translation ?? "";
     return (
@@ -424,8 +459,8 @@ const ScriptRow = memo(function ScriptRow({ entry, active, editing, draft, offer
         lang={which === "source" ? "ja" : "en"}
         value={value}
         aria-label={which === "source" ? "Japanese" : "Translation"}
-        onChange={(e) => draft && onDraft(which === "source" ? { ...draft, source: e.target.value } : { ...draft, translation: e.target.value })}
-        onKeyDown={onFieldKeyDown}
+        onChange={(e) => draft && actions.draft(which === "source" ? { ...draft, source: e.target.value } : { ...draft, translation: e.target.value })}
+        onKeyDown={actions.fieldKeyDown}
         rows={3}
         maxLength={2000}
         className="w-full resize-none rounded border border-indigo-500 bg-gray-900 px-2 py-1 text-sm text-gray-100 focus:outline-none [field-sizing:content] min-h-[3lh] max-h-[12lh]"
@@ -435,7 +470,7 @@ const ScriptRow = memo(function ScriptRow({ entry, active, editing, draft, offer
   const text = (value: string | null, which: Field, placeholder: string) => (
     <div
       lang={which === "source" ? "ja" : "en"}
-      onDoubleClick={() => !readOnly && onEdit(which)}
+      onDoubleClick={() => !readOnly && actions.edit(index, which)}
       className={`whitespace-pre-wrap break-words text-sm ${value?.trim() ? "" : "italic text-gray-600"}`}
     >
       {value?.trim() ? value : placeholder}
@@ -444,14 +479,14 @@ const ScriptRow = memo(function ScriptRow({ entry, active, editing, draft, offer
 
   return (
     <li
-      ref={(element) => registerRow(entry.key, element)}
+      ref={(element) => actions.register(entry.key, element)}
       tabIndex={active ? 0 : -1}
       aria-current={active ? "true" : undefined}
-      aria-label={`Page ${page.number}, line ${line.id}, ${status}`}
-      onClick={() => !active && onChoose()}
+      aria-describedby={`${entry.key}-status`}
+      onClick={() => !active && actions.choose(index)}
       onBlur={(e) => {
         // Leaving the line's fields for somewhere else on the page saves them; Tab between its own two doesn't
-        if (editing !== null && !(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) onLeave();
+        if (editing !== null && !(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) actions.leave();
       }}
       className={`grid grid-cols-[auto_minmax(0,1fr)_minmax(0,1.3fr)_7.5rem] items-start gap-3 px-2 py-2 outline-none ${
         active ? "bg-indigo-950/40 ring-1 ring-inset ring-indigo-500/70" : "hover:bg-gray-900/60"
@@ -460,7 +495,7 @@ const ScriptRow = memo(function ScriptRow({ entry, active, editing, draft, offer
       <button
         type="button"
         tabIndex={-1}
-        onClick={onOpen}
+        onClick={() => actions.open(index)}
         title={`Open line ${line.id} on the canvas (o)`}
         className="shrink-0"
       >
@@ -483,7 +518,7 @@ const ScriptRow = memo(function ScriptRow({ entry, active, editing, draft, offer
           </p>
         )}
       </div>
-      <div className="flex flex-col items-end gap-1 text-xs">
+      <div id={`${entry.key}-status`} className="flex flex-col items-end gap-1 text-xs">
         {saving ? (
           <span className="flex items-center gap-1 text-gray-400"><Loader2 size={13} className="animate-spin" /> saving</span>
         ) : line.confirmed ? (
@@ -497,14 +532,14 @@ const ScriptRow = memo(function ScriptRow({ entry, active, editing, draft, offer
         )}
         {!line.translated_text?.trim() && line.include && <span className="flex items-center gap-1 text-amber-400"><TriangleAlert size={12} aria-hidden /> untranslated</span>}
         {active && !readOnly && editing === null && (
-          <button type="button" tabIndex={-1} onClick={() => onEdit("translation")} className="flex items-center gap-1 text-gray-400 hover:text-gray-100">
+          <button type="button" tabIndex={-1} onClick={() => actions.edit(index, "translation")} className="flex items-center gap-1 text-gray-400 hover:text-gray-100">
             <PencilLine size={12} aria-hidden /> edit
           </button>
         )}
       </div>
     </li>
   );
-});
+}, sameRow);
 
 /** The line's box, cut from the page's original: the whole page drawn and moved, so one image serves every line on it. */
 function LineCrop({ entry }: { entry: FlatLine }) {

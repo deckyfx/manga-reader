@@ -87,6 +87,9 @@ describe("offering a translation", () => {
     ])] });
     expect(offeredTranslation(chapter, 2, [])?.en).toBe("Just before");
     expect(offeredTranslation(chapter, 0, [])?.en).toBe("Just before");
+    // Earlier wins even when a later one is nearer
+    const apart = flattenScript({ pages: [page("p", 1, [line(1, "よし", "Before"), line(2, "別", "Else"), line(3, "よし", null), line(4, "よし", "After")])] });
+    expect(offeredTranslation(apart, 2, [])?.en).toBe("Before");
   });
 });
 
