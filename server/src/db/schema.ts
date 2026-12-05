@@ -372,9 +372,14 @@ export const pageBlocks = sqliteTable("page_blocks", {
    * translation that is still waiting to be burned (see `awaitsTranslation` in services/page-pipeline.ts).
    */
   translationEdited: integer("translation_edited", { mode: "boolean" }),
+  /**
+   * A person read this line in the chapter's script and said its translation is right. It vouches for the text as it
+   * is: any change to the source text or the translation, by a person or a run, takes it back.
+   */
+  confirmed: integer("confirmed", { mode: "boolean" }).notNull().default(false),
   updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
 }, (table) => ({
-  pageBlockIdx: uniqueIndex("page_blocks_page_idx_idx").on(table.pageId, table.idx),
+  pageBlockIdx:uniqueIndex("page_blocks_page_idx_idx").on(table.pageId, table.idx),
 }));
 
 // ── Type exports ─────────────────────────────────────────────────────────────

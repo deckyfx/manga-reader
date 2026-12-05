@@ -454,6 +454,7 @@ export class PageStore {
         ...(r.needsOcr ? { needs_ocr: true } : {}),
         ...(r.sourceEdited ? { source_edited: true } : {}),
         ...(r.translationEdited === null ? {} : { translation_edited: r.translationEdited }),
+        ...(r.confirmed ? { confirmed: true } : {}),
       })),
     };
   }
@@ -490,6 +491,7 @@ export class PageStore {
           needsOcr: b.needs_ocr ?? false,
           sourceEdited: b.source_edited ?? false,
           translationEdited: b.translation_edited ?? null,
+          confirmed: b.confirmed ?? false,
         })))
         .run();
     });
@@ -502,23 +504,28 @@ export class PageStore {
    * `sourceEdited` / `translationEdited` say who the text belongs to from now on, and are given only with a text that
    * changed. A source text somebody typed needs no reading, and a translation somebody typed needs no translating: it
    * answers the source text as it is now. A changed `include` belongs to a person in the same way.
+   *
+   * `confirmed` sets or takes back the line's confirmation from the chapter's script; the caller decides it, since only
+   * the caller knows whether the text changed. A new confirmation is a person's work, though it outdates nothing.
    */
   static async updateBlock(
     pageId: string,
     idx: number,
-    fields: { sourceText?: string; translatedText?: string; include?: boolean; includeEdited?: boolean; style?: TextStyle | null; sourceEdited?: boolean; translationEdited?: boolean },
+    fields: { sourceText?: string; translatedText?: string; include?: boolean; includeEdited?: boolean; style?: TextStyle | null; sourceEdited?: boolean; translationEdited?: boolean; confirmed?: boolean },
     staleStages: readonly StageName[] = [],
   ): Promise<boolean> {
     // The block is out of date for exactly the stages this edit makes stale; a flag already set stays set
     const needsTranslate = fields.translationEdited ? false : staleStages.includes("translate") ? true : undefined;
     const needsRender = staleStages.includes("render") ? true : undefined;
     return db.transaction((tx) => {
-      // A choice about cleaning newly made is a person's work, though it may change nothing yet
-      const newChoice = fields.includeEdited === true && !tx
-        .select({ includeEdited: pageBlocks.includeEdited })
+      const current = tx
+        .select({ includeEdited: pageBlocks.includeEdited, confirmed: pageBlocks.confirmed })
         .from(pageBlocks)
         .where(and(eq(pageBlocks.pageId, pageId), eq(pageBlocks.idx, idx)))
-        .get()?.includeEdited;
+        .get();
+      // A choice about cleaning newly made is a person's work, though it may change nothing yet; so is a line newly
+      // confirmed, which a start over would lose
+      const newChoice = (fields.includeEdited === true && !current?.includeEdited) || (fields.confirmed === true && current?.confirmed === false);
       const rows = tx
         .update(pageBlocks)
         .set({
@@ -531,6 +538,7 @@ export class PageStore {
           needsOcr: fields.sourceEdited === undefined ? undefined : false,
           sourceEdited: fields.sourceEdited,
           translationEdited: fields.translationEdited,
+          confirmed: fields.confirmed,
           styleJson: fields.style === undefined ? undefined : fields.style === null ? null : JSON.stringify(fields.style),
           updatedAt: sql`(datetime('now'))`,
         })
