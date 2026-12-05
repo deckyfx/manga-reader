@@ -15,7 +15,9 @@
  * POST  /studio/api/pages/:id/place              find and store each block's text area (no burn), for the live preview
  * PUT   /studio/api/pages/:id/mask/:layer        save a painted mask layer (add / erase) as a PNG
  * DELETE /studio/api/pages/:id/mask/:layer       clear a painted mask layer
- * POST  /studio/api/pages/:id/reclean            re-clean only some areas of the latest cleaned page
+ * POST  /studio/api/pages/:id/reclean            re-clean only some areas of the latest cleaned page (or only what was painted there)
+ * PUT   /studio/api/pages/:id/cleaned            put a patch back into the latest cleaned page (undo / redo of a re-clean)
+ * PUT   /studio/api/pages/:id/retouch            paint a patch into the retouch layer drawn over the cleaned page
  * POST  /studio/api/pages/:id/run                re-run ocr / translate (all or some blocks), clean_text / clean_sfx, or render
  * PATCH /studio/api/pages/:id/tuning             set or clear the page's threshold overrides (marks what they outdate stale)
  * POST  /studio/api/pages/:id/rerun              run the whole pipeline again from the page's stored original
@@ -45,7 +47,7 @@ import { pageLocation, pageLocations } from "@/services/page-location";
 import { publishBlocker, publishDraft } from "@/services/draft-publish";
 import { discardPage } from "@/services/page-discard";
 import { publishPage } from "@/services/page-publish";
-import { decodeBase64Image, runStoredPage, submitPageJob } from "@/services/page-jobs";
+import { decodeBase64Image, MAX_IMAGE_BYTES, runStoredPage, submitPageJob } from "@/services/page-jobs";
 import { MASK_LAYER_FILES, PagePipeline, sfxChosen, type BlockShape, type PageBlock } from "@/services/page-pipeline";
 import { runPageStage, sfxLevelFor, type RunnableStage } from "@/services/page-stages";
 import { FONT_FILES } from "@/services/typeset-service";
@@ -54,6 +56,8 @@ import { FONT_NAMES, FONT_VARIANTS, TEXT_ALIGNS, type TextStyle } from "@/shared
 import { SYMBOL_FONT_LICENCE } from "@/lib/licences";
 import { imageSize, maskFromImage, maskToPng } from "@/lib/mask";
 import { pageDir, PageStore, type StageName } from "@/stores/page-store";
+import { cropRaw, insidePage, latestCleaned, pasteRaw, readRaw, RETOUCH_FILE, writeRetouch } from "@/services/retouch";
+import sharp from "@/lib/sharp";
 import { PageSummary, toSummary } from "@/plugins/studio/page-summary";
 import { workspacesPlugin } from "@/plugins/studio/workspaces";
 import { requestedSfxLevel, SfxRequest, sfxLevelWhenOn } from "@/lib/sfx-request";
@@ -63,7 +67,7 @@ const log = childLogger("studio");
 /** Images a page folder may hold; anything else is refused. */
 const PAGE_FILES = [
   "original.png", "overlay.png", "mask.png", "mask-add.png", "mask-erase.png",
-  "clean-text.png", "clean-sfx.png", "render-overlay.png", "result.png",
+  "clean-text.png", "clean-sfx.png", RETOUCH_FILE, "render-overlay.png", "result.png",
 ] as const;
 
 /** Two lettering styles are the same whatever order their keys were written in (null = automatic). */
@@ -77,6 +81,55 @@ function sameStyle(a: TextStyle | null, b: TextStyle | null): boolean {
 
 /** Largest encoded mask layer accepted (a 1-bit page PNG is far smaller). */
 const MAX_MASK_BYTES = 8 * 1024 * 1024;
+
+/** Largest encoded patch of the retouch layer or the cleaned page accepted: as large as a page upload may be. */
+const MAX_PATCH_BYTES = MAX_IMAGE_BYTES;
+
+/** A body field holding a PNG (base64 or data URL) of at most `bytes` decoded. */
+const ImageField = (bytes: number) => t.String({ maxLength: Math.ceil(bytes / 3) * 4 + 64 });
+
+/**
+ * A painted mask sent by the Studio (PNG, base64 or data URL; bright pixels = painted), checked to be `expected`'s
+ * size. Sizes come from the image header first: a small compressed PNG can declare huge dimensions, so nothing is
+ * decoded until the upload is known to match. Returns why it was refused instead, as a 422 message.
+ */
+async function readPaintedMask(image: string, expected: { width: number; height: number }, what: string): Promise<{ mask: Uint8Array } | { error: string }> {
+  let bytes: Buffer;
+  let declared: { width: number; height: number };
+  try {
+    bytes = decodeBase64Image(image);
+    if (bytes.byteLength > MAX_MASK_BYTES) return { error: `${what} too large` };
+    declared = await imageSize(bytes);
+  } catch {
+    return { error: `${what} must be a valid image` };
+  }
+  if (declared.width !== expected.width || declared.height !== expected.height) {
+    return { error: `${what} must be ${expected.width}×${expected.height}, the page size` };
+  }
+  try {
+    return { mask: (await maskFromImage(bytes)).mask };
+  } catch {
+    return { error: `${what} must be a valid image` };
+  }
+}
+
+/**
+ * A patch sent by the Studio (PNG, base64 or data URL) to be put at `at`, checked to lie inside the page from its
+ * header before anything is decoded. Returns the encoded patch and its size, or why it was refused as a 422 message.
+ */
+async function readPatch(image: string, at: { x: number; y: number }, page: { width: number; height: number }): Promise<{ bytes: Buffer; width: number; height: number } | { error: string }> {
+  let bytes: Buffer;
+  let size: { width: number; height: number };
+  try {
+    bytes = decodeBase64Image(image);
+    if (bytes.byteLength > MAX_PATCH_BYTES) return { error: "patch too large" };
+    size = await imageSize(bytes);
+  } catch {
+    return { error: "patch must be a valid image" };
+  }
+  if (!insidePage({ ...at, w: size.width, h: size.height }, page)) return { error: "patch extends outside the page" };
+  return { bytes, ...size };
+}
 
 const AreaSchema = t.Object({
   x: t.Integer({ minimum: 0 }),
@@ -209,6 +262,19 @@ const TuningSchema = t.Object({
 });
 
 const PageDetail = t.Object({ page: PageSummary, stages: t.Array(StageSchema), blocks: t.Array(BlockSchema), tuning: TuningSchema });
+
+/** What a re-clean changed on the cleaned page: the box, and its pixels before and after (PNG data URLs). */
+const CleanPatchSchema = t.Object({
+  x: t.Integer(),
+  y: t.Integer(),
+  w: t.Integer(),
+  h: t.Integer(),
+  before: t.String(),
+  after: t.String(),
+});
+
+/** The page after a re-clean, with what it changed (null when nothing did), for undoing it through PUT …/cleaned. */
+const RecleanResult = t.Object({ ...PageDetail.properties, patch: t.Nullable(CleanPatchSchema) });
 
 const PublishResult = t.Object({ revision: t.Integer(), notified: t.Integer() });
 
@@ -611,31 +677,13 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       const dir = pageDir(params.id);
       if (!existsSync(join(dir, "mask.png"))) return status(409, { error: "page has no detected text mask yet" });
 
-      // Sizes come from the image headers first: a small compressed PNG can declare huge dimensions, so nothing is
-      // decoded until the upload is known to match the detector mask's size
-      const expected = await imageSize(join(dir, "mask.png"));
-      let bytes: Buffer;
-      let declared: { width: number; height: number };
-      try {
-        bytes = decodeBase64Image(body.image);
-        if (bytes.byteLength > MAX_MASK_BYTES) return status(422, { error: "mask layer too large" });
-        declared = await imageSize(bytes);
-      } catch {
-        return status(422, { error: "mask layer must be a valid image" });
-      }
-      if (declared.width !== expected.width || declared.height !== expected.height) {
-        return status(422, { error: `mask layer must be ${expected.width}×${expected.height}, the page size` });
-      }
-      let decoded: Awaited<ReturnType<typeof maskFromImage>>;
-      try {
-        decoded = await maskFromImage(bytes);
-      } catch {
-        return status(422, { error: "mask layer must be a valid image" });
-      }
+      const { width, height } = await imageSize(join(dir, "mask.png"));
+      const read = await readPaintedMask(body.image, { width, height }, "mask layer");
+      if ("error" in read) return status(422, { error: read.error });
 
       const file = join(dir, MASK_LAYER_FILES[params.layer]);
       // An empty layer is stored as no file, so an untouched page keeps using the detector mask as-is
-      const png = decoded.mask.some((v) => v === 1) ? await maskToPng(decoded.mask, decoded.width, decoded.height) : null;
+      const png = read.mask.some((v) => v === 1) ? await maskToPng(read.mask, width, height) : null;
       // Stale first: if the write fails, the dependent stages are already flagged rather than wrongly fresh
       await PageStore.markStale(params.id, ["clean_text", "clean_sfx", "render"]);
       if (png) {
@@ -649,7 +697,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
     {
       params: t.Object({ id: IdParam, layer: t.UnionEnum(["add", "erase"]) }),
       /** PNG (base64 or data URL) at page size: white (or any bright pixel) = painted. */
-      body: t.Object({ image: t.String({ maxLength: Math.ceil(MAX_MASK_BYTES / 3) * 4 + 64 }) }),
+      body: t.Object({ image: ImageField(MAX_MASK_BYTES) }),
       response: { 200: PageDetail, 404: ErrBody, 409: ErrBody, 422: ErrBody },
     },
   )
@@ -681,6 +729,13 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       if (body.areas.some((a) => a.x + a.w > page.width || a.y + a.h > page.height)) {
         return status(422, { error: "an area extends outside the page" });
       }
+      let painted: Uint8Array | undefined;
+      if (body.mask !== undefined) {
+        const read = await readPaintedMask(body.mask, page, "painted mask");
+        if ("error" in read) return status(422, { error: read.error });
+        painted = read.mask;
+      }
+      let patch: Awaited<ReturnType<PagePipeline["recleanAreas"]>>["patch"] = null;
       try {
         // Only part of a clean pass runs, so the clean stages keep their status; the result needs typesetting again.
         // Marked before the cleaned image is rewritten, so a failure after the write can't leave render looking fresh.
@@ -688,7 +743,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
         await PageStore.noteHandEdit(params.id);
         await runExclusiveResult(async () => {
           const pipeline = new PagePipeline(pageDir(params.id), () => {}, PageStore.repository(params.id));
-          await pipeline.recleanAreas(body.areas);
+          ({ patch } = await pipeline.recleanAreas(body.areas, painted));
           // The blocks' self-check was measured before this fix: measure it again on the page as it is now
           const job = await pipeline.readJob();
           if (job) {
@@ -701,11 +756,111 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
         log.error({ err, pageId: params.id }, "Studio re-clean failed");
         return status(422, { error: message });
       }
+      const detail = await pageDetail(params.id);
+      return detail ? { ...detail, patch } : status(404, { error: "page not found" });
+    }),
+    {
+      params: IdParams,
+      body: t.Object({
+        areas: t.Array(AreaSchema, { minItems: 1, maxItems: 50 }),
+        /**
+         * Page-size PNG (base64 or data URL), bright pixels = painted: only those are cleaned inside the areas, instead
+         * of the text mask. The remove brush sends what was painted over a leftover.
+         */
+        mask: t.Optional(ImageField(MAX_MASK_BYTES)),
+      }),
+      response: { 200: RecleanResult, 404: ErrBody, 409: ErrBody, 422: ErrBody },
+    },
+  )
+
+  .put(
+    "/pages/:id/cleaned",
+    ({ params, body, status }) => withPageLock(params.id, async () => {
+      const check = await editablePage(params.id);
+      if ("code" in check) return status(check.code, { error: check.error });
+      const dir = pageDir(params.id);
+      const output = latestCleaned(dir);
+      if (!existsSync(join(dir, output))) return status(409, { error: "page has no cleaned image yet" });
+      const at = { x: body.x, y: body.y };
+      const patch = await readPatch(body.image, at, check.page);
+      if ("error" in patch) return status(422, { error: patch.error });
+      const expected = await readPatch(body.expect, at, check.page);
+      if ("error" in expected) return status(422, { error: expected.error });
+      if (expected.width !== patch.width || expected.height !== patch.height) return status(422, { error: "patch and expect differ in size" });
+
+      const box = { ...at, w: patch.width, h: patch.height };
+      const page = await readRaw(join(dir, output));
+      let pixels: Buffer, now: Buffer;
+      try {
+        pixels = (await readRaw(patch.bytes)).data;
+        now = (await readRaw(expected.bytes)).data;
+      } catch {
+        return status(422, { error: "patch must be a valid image" });
+      }
+      // The page must still be as the patch found it: after a clean of the whole page, or another change over this
+      // spot, putting old pixels back would paste a piece of an earlier page into the new one
+      if (!cropRaw(page, box).equals(now)) return status(409, { error: "the cleaned page has changed there since" });
+
+      await PageStore.markStale(params.id, ["render"]);
+      await PageStore.noteHandEdit(params.id);
+      pasteRaw(page, box, pixels);
+      await sharp(page.data, { raw: { width: page.width, height: page.height, channels: 3 } }).png().toFile(join(dir, output));
+      // As after a re-clean: the blocks' leftover ink is measured on the page as it is now
+      await runExclusiveResult(async () => {
+        const pipeline = new PagePipeline(dir, () => {}, PageStore.repository(params.id));
+        const job = await pipeline.readJob();
+        if (job) {
+          await pipeline.refreshCleanCheck(job);
+          await pipeline.writeJob(job);
+        }
+      }, `page ${params.id} cleaned patch`);
       return (await pageDetail(params.id)) ?? status(404, { error: "page not found" });
     }),
     {
       params: IdParams,
-      body: t.Object({ areas: t.Array(AreaSchema, { minItems: 1, maxItems: 50 }) }),
+      body: t.Object({
+        x: t.Integer({ minimum: 0 }),
+        y: t.Integer({ minimum: 0 }),
+        /** The pixels to put there (PNG, base64 or data URL)… */
+        image: ImageField(MAX_PATCH_BYTES),
+        /** …and the pixels that must be there now, the same size: the other side of the re-clean's patch. */
+        expect: ImageField(MAX_PATCH_BYTES),
+      }),
+      response: { 200: PageDetail, 404: ErrBody, 409: ErrBody, 422: ErrBody },
+    },
+  )
+
+  .put(
+    "/pages/:id/retouch",
+    ({ params, body, status }) => withPageLock(params.id, async () => {
+      const check = await editablePage(params.id);
+      if ("code" in check) return status(check.code, { error: check.error });
+      const dir = pageDir(params.id);
+      // The layer is drawn over the cleaned page: without one, it would be painted over nothing the render reads
+      if (!existsSync(join(dir, latestCleaned(dir)))) return status(409, { error: "page has no cleaned image yet" });
+      const at = { x: body.x, y: body.y };
+      const patch = await readPatch(body.image, at, check.page);
+      if ("error" in patch) return status(422, { error: patch.error });
+      // Stale first: if the write fails, the render is already flagged rather than wrongly fresh
+      await PageStore.markStale(params.id, ["render"]);
+      try {
+        if (await writeRetouch(dir, check.page, at, patch.bytes)) await PageStore.noteHandEdit(params.id);
+      } catch {
+        return status(422, { error: "patch must be a valid image" });
+      }
+      return (await pageDetail(params.id)) ?? status(404, { error: "page not found" });
+    }),
+    {
+      params: IdParams,
+      body: t.Object({
+        x: t.Integer({ minimum: 0 }),
+        y: t.Integer({ minimum: 0 }),
+        /**
+         * The layer's pixels inside the patch's box (PNG with transparency, base64 or data URL); they replace what the
+         * layer held there, so transparent pixels take earlier strokes off.
+         */
+        image: ImageField(MAX_PATCH_BYTES),
+      }),
       response: { 200: PageDetail, 404: ErrBody, 409: ErrBody, 422: ErrBody },
     },
   )
