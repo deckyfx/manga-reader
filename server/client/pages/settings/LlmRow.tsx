@@ -56,7 +56,13 @@ export function LlmRow({ llm, mayChange }: { llm: Llm; mayChange: boolean }) {
         )}
       </div>
       {llm.installing && (
-        <progress aria-labelledby={labelId} max={100} value={llm.progress || undefined} className="mt-2 block w-full accent-indigo-500" />
+        // Drawn by hand: Tailwind's reset takes the browser's own look away, and each engine names the filled part differently
+        <progress
+          aria-labelledby={labelId}
+          max={100}
+          value={llm.progress ?? 0}
+          className="mt-2 block h-1.5 w-full appearance-none overflow-clip rounded-full bg-gray-700 [&::-moz-progress-bar]:bg-indigo-500 [&::-webkit-progress-bar]:bg-transparent [&::-webkit-progress-value]:bg-indigo-500"
+        />
       )}
       <p role="status" className={status ? "mt-1 text-xs text-gray-500" : "sr-only"}>{status ?? "The language model is ready."}</p>
       {error && <p className="mt-1 text-xs text-red-400">{error}</p>}
