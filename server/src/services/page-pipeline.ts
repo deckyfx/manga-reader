@@ -13,16 +13,19 @@ import sharp from "@/lib/sharp";
 // Types only, erased at build: the value has to come through the shim (see lib/sharp.ts)
 import type { OverlayOptions, Sharp } from "sharp";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { copyFile } from "node:fs/promises";
 import { join } from "node:path";
 import { blockOwnerMask, labelComponents, maskFromImage, maskToPng, selectBlockMask, type BlockKind, type Box } from "@/lib/mask";
 import { getTextSegmenter, textSegModelPath } from "@/services/text-seg-service";
 import { getBubbleDetector } from "@/services/bubble-service";
-import { getInpainter, inpaintModelPath, type CleanMethod, type CleanTuning } from "@/services/inpaint-service";
+import { getInpainter, inpaintModelPath, planClean, type CleanMethod, type CleanTuning } from "@/services/inpaint-service";
 import type { PageTuning } from "@/shared/page-tuning";
 import { leftoverInk } from "@/services/clean-check";
 import { getTypesetter, isDarkBackground, separateAreas, textAreaFor, type TextArea } from "@/services/typeset-service";
 import { childLogger } from "@/lib/logger";
 import { blockExclusion, readsAsNothing } from "@/services/block-filter";
+import { joinedShare, levelTakes } from "@/services/sfx-choice";
+import type { SfxLevel } from "@/shared/sfx-level";
 import { pageContext, type TranslationContext } from "@/services/translation-context";
 import { rectArea, shiftArea, storedArea, typesetPage, type StoredArea, type TextStyle, type TypesetEntry } from "@/shared/typeset";
 
@@ -44,6 +47,8 @@ export interface PageBlock extends Box {
   shape?: BlockShape;
   /** Whether the clean stages remove this block's lettering. */
   include: boolean;
+  /** A person decided that: cleaning sound effects at some level leaves it as it is. Undefined: not known. */
+  include_edited?: boolean;
   source_text: string | null;
   translated_text: string | null;
   /** Filled by `render`: the typeset result, kept for review and later manual overrides. */
@@ -100,6 +105,13 @@ export function translatesWithPage(b: PageBlock): boolean {
 export function awaitsTranslation(b: PageBlock): boolean {
   return translatesWithPage(b) && (b.translated_text === null || b.needs_translate === true);
 }
+
+/**
+ * Whether what happens to this sound effect is a person's choice rather than a level's. Where that wasn't recorded, it is
+ * when the block isn't as the filter would have left it; a page older than the filter keeps its blocks that way too.
+ */
+export const sfxChosen = (b: PageBlock, job: Pick<PageJob, "width" | "height">): boolean =>
+  b.include_edited ?? b.include !== (blockExclusion(b.kind, b, job.width, job.height) === null);
 
 export interface PageJob {
   source: string;
@@ -279,6 +291,7 @@ export class PagePipeline {
         id: i + 1,
         ...b,
         include: blockExclusion(b.kind, b, result.width, result.height) === null,
+        include_edited: false,
         source_text: null,
         translated_text: null,
       })),
@@ -412,8 +425,11 @@ export class PagePipeline {
    * "sfx" reads clean-text.png → clean-sfx.png. Blob ownership is decided against all blocks, so the
    * other kind's pixels are never touched. Returns null when no block of that kind is included (the
    * output is then a copy of the input).
+   *
+   * A `level` decides first which sound effects are included, but for those a person decided. Without one they are taken
+   * as they are.
    */
-  async clean(job: PageJob, kind: BlockKind): Promise<CleanResult | null> {
+  async clean(job: PageJob, kind: BlockKind, level?: SfxLevel): Promise<CleanResult | null> {
     const input = kind === "text" ? "original.png" : "clean-text.png";
     const output = kind === "text" ? "clean-text.png" : "clean-sfx.png";
     const label = kind === "text" ? "bubbles and captions" : "sound effects";
@@ -421,6 +437,7 @@ export class PagePipeline {
     // Re-cleaning text makes an earlier sound-effect pass stale
     if (kind === "text") rmSync(this.path("clean-sfx.png"), { force: true });
 
+    if (kind === "sfx" && level) await this.chooseSfx(job, level);
     const regions = job.blocks.filter((b) => b.kind === kind && b.include);
     const total = job.blocks.filter((b) => b.kind === kind).length;
     /**
@@ -434,8 +451,9 @@ export class PagePipeline {
     };
     const hasPainted = kind === "text" && existsSync(this.path(MASK_LAYER_FILES.add));
     if (regions.length === 0 && !hasPainted) {
-      // Still write the output: later stages choose their input by file existence
-      await sharp(this.path(input)).png().toFile(this.path(output));
+      // Still write the output: later stages choose their input by file existence. The text pass is a PNG of ours already
+      if (kind === "sfx") await copyFile(this.path(input), this.path(output));
+      else await sharp(this.path(input)).png().toFile(this.path(output));
       dropStaleChecks();
       await this.writeJob(job);
       this.report({ stage: "cleaning", message: `No ${label} to clean`, fraction: 1 });
@@ -484,6 +502,36 @@ export class PagePipeline {
     this.report({ stage: "cleaning", message: `Cleaned ${regions.length} ${label}${painted} (${flat} flat fill, ${lama} LaMa)`, fraction: 1 });
     // Painted areas count as cleaned regions too (a page may have nothing but painted areas)
     return { output, regions: regions.length + paintedRegions.length, total: total + paintedRegions.length, flat, lama };
+  }
+
+  /**
+   * Includes the sound effects `level` takes and leaves out the others, so that what isn't cleaned shows as that in the
+   * Studio and can be switched on there. Measured on the page the pass will read; nothing is redrawn for it.
+   */
+  private async chooseSfx(job: PageJob, level: SfxLevel): Promise<void> {
+    const open = job.blocks.filter((b) => b.kind === "sfx" && !sfxChosen(b, job));
+    if (open.length === 0) return;
+    for (const b of open) {
+      b.include = level !== "off" && blockExclusion("sfx", b, job.width, job.height) === null;
+      b.include_edited = false;
+    }
+    const candidates = open.filter((b) => b.include);
+    // Everything, or nothing: no need to look
+    if (level === "aggressive" || candidates.length === 0) return;
+
+    const { data: rgb } = await sharp(this.path("clean-text.png")).removeAlpha().toColourspace("srgb").raw().toBuffer({ resolveWithObject: true });
+    const { mask, erased, width, height } = await this.effectiveMask();
+    const strokes = selectBlockMask(mask, width, height, job.blocks.map((b) => ({ ...b, include: candidates.includes(b) })));
+    const keep = new Uint8Array(strokes.length);
+    for (let i = 0; i < keep.length; i++) if (erased?.[i] || (mask[i] && !strokes[i])) keep[i] = 1;
+    const { redrawn } = planClean(rgb, width, height, strokes, candidates, await this.cleanTuning(), { strokes, keep, blocks: candidates.length });
+    const owners = blockOwnerMask(mask, width, height, job.blocks);
+    const own = new Uint8Array(strokes.length);
+    for (const [i, block] of candidates.entries()) {
+      for (let p = 0; p < own.length; p++) own[p] = strokes[p] && owners[p] === block.id ? 1 : 0;
+      const joined = joinedShare(rgb, width, height, own, block);
+      block.include = levelTakes(level, block, Math.min(width, height), { redrawn: redrawn[i]!, joined });
+    }
   }
 
   /**

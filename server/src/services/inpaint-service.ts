@@ -163,6 +163,50 @@ export function flatFill(
   return true;
 }
 
+/** A clean up to the point where LaMa is needed: the fills done, and what is left for it. */
+export interface CleanPlan extends Pick<InpaintResult, "methods" | "redrawn"> {
+  /** The page with the filled letters gone. */
+  rgb: Buffer;
+  /** The pixels LaMa has to redraw. */
+  pending: Uint8Array;
+}
+
+/**
+ * Decides how each region is cleaned, and does what needs no model. Quick enough to ask beforehand what cleaning a
+ * region would take.
+ */
+export function planClean(
+  rgb: Buffer,
+  width: number,
+  height: number,
+  mask: Uint8Array,
+  regions: readonly Box[],
+  tuning: CleanTuning = {},
+  lettering?: Lettering,
+): CleanPlan {
+  const pending = dilateMask(mask, width, height, tuning.maskDilate ?? DEFAULT_MASK_DILATE);
+  const ring = dilateMask(pending, width, height, RING);
+  const result = Buffer.from(rgb);
+
+  const methods: CleanMethod[] = regions.map((region) => (flatFill(rgb, result, width, height, pending, ring, region, tuning) ? "flat" : "lama"));
+  // The regions with something left for LaMa
+  const redrawn = methods.map((method) => method === "lama");
+  // Only where the background isn't plain: an outline the colour of the bubble it is in is gone with the fill
+  for (const [i, region] of regions.entries()) {
+    if (!lettering || i >= lettering.blocks || methods[i] === "flat") continue;
+    const surround = findSurround(rgb, width, height, lettering.strokes, region, lettering.keep);
+    if (surround?.kind === "outline") for (const p of surround.pixels) pending[p] = 1;
+    if (surround?.kind !== "box" || !flatFill(rgb, result, width, height, pending, ring, region, tuning, surround.pixels)) continue;
+    // The mask's growth over the box's edge: the edge stays as it is, rather than being redrawn. The mask itself is
+    // another letter there, or something painted
+    for (const p of surround.spare) if (!mask[p]) pending[p] = 0;
+    methods[i] = "flat";
+    // A letter running over the edge is still LaMa's
+    redrawn[i] = !surround.whole;
+  }
+  return { rgb: result, pending, methods, redrawn };
+}
+
 export class MangaInpainter {
   private session: ort.InferenceSession | null = null;
 
@@ -201,26 +245,7 @@ export class MangaInpainter {
     tuning: CleanTuning = {},
     lettering?: Lettering,
   ): Promise<InpaintResult> {
-    const pending = dilateMask(mask, width, height, tuning.maskDilate ?? DEFAULT_MASK_DILATE);
-    const ring = dilateMask(pending, width, height, RING);
-    const result = Buffer.from(rgb);
-
-    const methods: CleanMethod[] = regions.map((region) => (flatFill(rgb, result, width, height, pending, ring, region, tuning) ? "flat" : "lama"));
-    // The regions with something left for LaMa
-    const redrawn = methods.map((method) => method === "lama");
-    // Only where the background isn't plain: an outline the colour of the bubble it is in is gone with the fill
-    for (const [i, region] of regions.entries()) {
-      if (!lettering || i >= lettering.blocks || methods[i] === "flat") continue;
-      const surround = findSurround(rgb, width, height, lettering.strokes, region, lettering.keep);
-      if (surround?.kind === "outline") for (const p of surround.pixels) pending[p] = 1;
-      if (surround?.kind !== "box" || !flatFill(rgb, result, width, height, pending, ring, region, tuning, surround.pixels)) continue;
-      // The mask's growth over the box's edge: the edge stays as it is, rather than being redrawn. The mask itself is
-      // another letter there, or something painted
-      for (const p of surround.spare) if (!mask[p]) pending[p] = 0;
-      methods[i] = "flat";
-      // A letter running over the edge is still LaMa's
-      redrawn[i] = !surround.whole;
-    }
+    const { rgb: result, pending, methods, redrawn } = planClean(rgb, width, height, mask, regions, tuning, lettering);
     const lamaRegions = regions.filter((_, i) => redrawn[i]);
     const windows = mergeWindows(lamaRegions.map((region) => expand(region, CONTEXT_MARGIN, width, height)));
 

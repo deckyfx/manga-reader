@@ -22,8 +22,10 @@ import { pageEngines } from "@/services/page-engines";
 import { publishPage } from "@/services/page-publish";
 import { submitPageJob } from "@/services/page-jobs";
 import { PagePipeline } from "@/services/page-pipeline";
+import type { SfxLevel } from "@/shared/sfx-level";
 import { inpaintModelPath } from "@/services/inpaint-service";
 import { textSegModelPath } from "@/services/text-seg-service";
+import { runtimeSettings } from "@/stores/settings-store";
 import { pageDir, PageStore, STAGE_NAMES, type StageName } from "@/stores/page-store";
 import { translationJobs } from "@/stores/translation-job-store";
 import { call, png, signedIn } from "./harness";
@@ -34,6 +36,7 @@ const HEIGHT = 300;
 let cookie = "";
 const ready = { ocr: bootState.ocrReady, translate: bootState.translateReady };
 const madeModels: string[] = [];
+const usualSfx = runtimeSettings.sfxLevel;
 
 beforeAll(async () => {
   ({ cookie } = await signedIn("contributor"));
@@ -45,12 +48,15 @@ beforeAll(async () => {
     madeModels.push(path);
   }
   bootState.ocrReady = bootState.translateReady = true;
+  // What these are about is the other stages; the sound-effect tests ask for the levels they want
+  runtimeSettings.sfxLevel = "off";
 });
 
 afterAll(async () => {
   // The other test files run in this process, and several rely on nothing being ready
   bootState.ocrReady = ready.ocr;
   bootState.translateReady = ready.translate;
+  runtimeSettings.sfxLevel = usualSfx;
   for (const path of madeModels) await rm(path, { force: true });
 });
 
@@ -109,9 +115,9 @@ async function newPage(colour = "#ffffff"): Promise<string> {
 
 /**
  * A page that went through the whole pipeline, with nothing done to it by hand: text blocks 1 and 2, machine-translated,
- * and sound effect 3. `sfx`: its sound effects were cleaned too.
+ * and sound effect 3. `sfx`: its sound effects were cleaned too, at that level.
  */
-async function finishedPage({ sfx = false } = {}): Promise<string> {
+async function finishedPage({ sfx }: { sfx?: SfxLevel } = {}): Promise<string> {
   const id = await newPage();
   const text = (block: number, y: number) =>
     ({ id: block, kind: "text" as const, x: 20, y, w: 120, h: 60, include: true, source_text: `元${block}`, translated_text: `old ${block}`, translation_edited: false });
@@ -123,7 +129,7 @@ async function finishedPage({ sfx = false } = {}): Promise<string> {
   await Bun.write(join(pageDir(id), "mask.png"), await maskToPng(new Uint8Array(WIDTH * HEIGHT), WIDTH, HEIGHT));
   for (const file of ["clean-text.png", ...(sfx ? ["clean-sfx.png"] : []), "result.png"]) await Bun.write(join(pageDir(id), file), image);
   for (const stage of STAGE_NAMES) if (sfx || stage !== "clean_sfx") await PageStore.setStage(id, stage, "fresh");
-  await PageStore.update(id, { status: "done", cleanSfx: sfx });
+  await PageStore.update(id, { status: "done", sfxLevel: sfx ?? null });
   return id;
 }
 
@@ -131,9 +137,9 @@ const edit = async (id: string, block: number, fields: Record<string, unknown>) 
   expect((await call("PATCH", `/studio/api/pages/${id}/blocks/${block}`, fields, { cookie })).status).toBe(200);
 
 /** Runs these pages as "Run all" does (or "Force all"), and gives the finished run. */
-async function run(id: string, options: { cleanSfx?: boolean; force?: boolean; publish?: boolean } = {}) {
+async function run(id: string, options: { sfxLevel?: SfxLevel; force?: boolean; publish?: boolean } = {}) {
   const key = `resume:${crypto.randomUUID()}`;
-  await startBatchRun(key, async () => [(await PageStore.findById(id))!], { cleanSfx: false, publish: false, ...options });
+  await startBatchRun(key, async () => [(await PageStore.findById(id))!], { publish: false, ...options });
   for (let i = 0; i < 1000; i++) {
     const state = batchRun(key);
     if (state && !state.running) return state;
@@ -286,12 +292,12 @@ describe("a page edited before authorship was recorded", () => {
 
 describe("sound effects", () => {
   test("a page that had them cleaned has them cleaned again on the new text pass, though the run doesn't ask", async () => {
-    const id = await finishedPage({ sfx: true });
+    const id = await finishedPage({ sfx: "mild" });
     await edit(id, 1, { include: false });
     await run(id);
     expect(existsSync(join(pageDir(id), "clean-sfx.png"))).toBe(true);
     expect(await statuses(id)).toMatchObject({ clean_text: "fresh", clean_sfx: "fresh", render: "fresh" });
-    expect((await PageStore.findById(id))?.cleanSfx).toBe(true);
+    expect((await PageStore.findById(id))?.sfxLevel).toBe("mild");
   });
 
   test("a page that never had them cleaned gets the pass only when the run asks for it", async () => {
@@ -301,10 +307,58 @@ describe("sound effects", () => {
     expect((await statuses(id)).clean_sfx).toBeUndefined();
 
     await edit(id, 1, { translated_text: "By hand too" });
-    await run(id, { cleanSfx: true });
+    await run(id, { sfxLevel: "moderate" });
     expect((await statuses(id)).clean_sfx).toBe("fresh");
     expect(await block(id, 1)).toMatchObject({ translated_text: "By hand too" });
-    expect((await PageStore.findById(id))?.cleanSfx).toBe(true);
+    expect((await PageStore.findById(id))?.sfxLevel).toBe("moderate");
+  });
+
+  test("what a run doesn't say is the page's own level, and the server's for a page without one", async () => {
+    runtimeSettings.sfxLevel = "moderate";
+    try {
+      const [left, unset, old] = [await finishedPage(), await finishedPage(), await finishedPage()];
+      await PageStore.update(left, { sfxLevel: "off" });
+      // Cleaned before there were levels, when a pass took everything
+      await db.update(pages).set({ cleanSfx: true }).where(eq(pages.id, old));
+      for (const id of [left, unset, old]) {
+        await edit(id, 1, { translated_text: "By hand" });
+        await run(id);
+      }
+      const level = async (id: string) => (await PageStore.findById(id))?.sfxLevel;
+      expect([await level(left), await level(unset), await level(old)]).toEqual(["off", "moderate", "aggressive"]);
+      expect([(await statuses(left)).clean_sfx, (await statuses(unset)).clean_sfx]).toEqual([undefined, "fresh"]);
+    } finally {
+      runtimeSettings.sfxLevel = "off";
+    }
+  });
+
+  test("another level cleans them again from the text pass, without detecting or reading anything", async () => {
+    const id = await finishedPage({ sfx: "aggressive" });
+    expect((await block(id, 3)).include).toBe(true);
+    await run(id, { sfxLevel: "off" });
+    // There is no ink under the mask of this page, so only "everything" would take it: left, and shown as left
+    expect((await block(id, 3)).include).toBe(false);
+    expect([detections, reads, (await PageStore.findById(id))?.sfxLevel]).toEqual([0, 0, "off"]);
+    expect(await statuses(id)).toMatchObject({ clean_sfx: "fresh", render: "fresh" });
+    await run(id, { sfxLevel: "aggressive" });
+    expect((await block(id, 3)).include).toBe(true);
+  });
+
+  test("what a person decided about one stays at any level", async () => {
+    const id = await finishedPage();
+    await edit(id, 3, { include: false });
+    await run(id, { sfxLevel: "aggressive" });
+    expect(await block(id, 3)).toMatchObject({ include: false, include_edited: true });
+    await edit(id, 3, { include: true });
+    await run(id, { sfxLevel: "off" });
+    expect(await block(id, 3)).toMatchObject({ include: true, include_edited: true });
+  });
+
+  test("a choice made before it was recorded is known by not being what the filter makes of the block", async () => {
+    const id = await finishedPage();
+    await db.update(pageBlocks).set({ include: false, includeEdited: null }).where(eq(pageBlocks.pageId, id));
+    await run(id, { sfxLevel: "aggressive" });
+    expect((await block(id, 3)).include).toBe(false);
   });
 });
 
@@ -356,8 +410,8 @@ describe("a run that stopped part way", () => {
   test("the same image sent again carries on too, unless it is forced", async () => {
     const id = await newPage("#fffffe");
     const image = Buffer.from(await Bun.file(join(pageDir(id), "original.png")).arrayBuffer());
-    const send = async (force: boolean, cleanSfx = false) => {
-      const sent = await submitPageJob(async () => image, { source: "upload", cleanSfx, force });
+    const send = async (force: boolean, sfxLevel?: SfxLevel) => {
+      const sent = await submitPageJob(async () => image, { source: "upload", sfxLevel, force });
       if (!sent.ok) throw new Error(sent.error);
       while (!["done", "error"].includes(translationJobs.get(sent.job_id)!.status)) await Bun.sleep(5);
       return sent.job_id;
@@ -371,11 +425,16 @@ describe("a run that stopped part way", () => {
     expect([detections, (await block(sent, 1)).translated_text]).toEqual([1, "By hand"]);
     expect((await statuses(sent)).render).toBe("fresh");
 
-    // Sound effects can be added to what is there, but leaving them out again means starting over: refused
-    await send(false, true);
+    // Sound effects can be added to what is there, and left alone again, without starting over. A request that doesn't
+    // say gets the page as it is, whatever the server's level has become
+    await send(false, "moderate");
     expect((await statuses(sent)).clean_sfx).toBe("fresh");
-    await send(false, false);
-    expect((await PageStore.findById(sent))?.errorMessage).toContain("Run again");
+    runtimeSettings.sfxLevel = "aggressive";
+    const again = await submitPageJob(async () => image, { source: "upload", force: false });
+    runtimeSettings.sfxLevel = "off";
+    expect(again).toMatchObject({ ok: true, cached: true });
+    await send(false, "off");
+    expect(await PageStore.findById(sent)).toMatchObject({ sfxLevel: "off", status: "done", errorMessage: null });
     expect([detections, (await block(sent, 1)).translated_text]).toEqual([1, "By hand"]);
 
     expect(await send(true)).toBe(sent);
@@ -455,7 +514,7 @@ describe("pages waiting for a forced run", () => {
       await gate.promise;
       return original.call(this, image, source);
     });
-    const started = startBatchRun(key, load, { cleanSfx: false, publish: false, force: true });
+    const started = startBatchRun(key, load, { publish: false, force: true });
     const finish = async () => {
       gate.resolve();
       await started;
@@ -536,7 +595,7 @@ describe("pages waiting for a forced run", () => {
     await startBatchRun(key, async () => {
       if (looks++ > 0) throw new Error("no list");
       return [page];
-    }, { cleanSfx: false, publish: false, force: true, follow: true });
+    }, { publish: false, force: true, follow: true });
     while (batchRun(key)!.running) await Bun.sleep(5);
     expect([batchRun(key)!.error, awaitsStartOver(id)]).toEqual(["no list", false]);
   });
@@ -549,7 +608,7 @@ describe("pages waiting for a forced run", () => {
       return "breaks";
     } };
     const key = `breaks:${crypto.randomUUID()}`;
-    await startBatchRun(key, async () => [breaks, waiting], { cleanSfx: false, publish: false, force: true });
+    await startBatchRun(key, async () => [breaks, waiting], { publish: false, force: true });
     while (batchRun(key)!.running) await Bun.sleep(5);
     expect([batchRun(key)!.error, detections, awaitsStartOver(waiting.id)]).toEqual(["broken", 0, false]);
   });

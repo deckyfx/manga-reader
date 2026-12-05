@@ -28,6 +28,7 @@ import { withPageLock, withWorkspaceLock } from "@/queue/page-queue";
 import { ChapterStore, normaliseTags } from "@/stores/library-store";
 import { PageStore } from "@/stores/page-store";
 import { WorkspaceStore, type WorkspaceCounts } from "@/stores/workspace-store";
+import { requestedSfxLevel, SfxRequest } from "@/lib/sfx-request";
 
 const log = childLogger("workspaces");
 
@@ -333,7 +334,7 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
       const started = await withWorkspaceLock(params.id, async () => {
         if (!(await WorkspaceStore.findById(params.id))) return "missing" as const;
         return startBatchRun(runKey(params.id), () => pagesToRun(params.id, body?.force ?? false), {
-          cleanSfx: body?.clean_sfx ?? false,
+          sfxLevel: requestedSfxLevel(body),
           publish: false,
           force: body?.force ?? false,
           // An import uploads a page at a time while this run is translating: keep picking up new ones as they land
@@ -347,7 +348,7 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
     },
     {
       params: WorkspaceParams,
-      body: t.Optional(t.Object({ force: t.Optional(t.Boolean()), clean_sfx: t.Optional(t.Boolean()) })),
+      body: t.Optional(t.Object({ force: t.Optional(t.Boolean()), ...SfxRequest })),
       response: { 202: WorkspaceRun, 404: ErrBody, 409: ErrBody },
     },
   )

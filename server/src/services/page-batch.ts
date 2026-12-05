@@ -12,6 +12,7 @@ import { publishPage } from "@/services/page-publish";
 import { withPageLock } from "@/queue/page-queue";
 import { pageDir, PageStore } from "@/stores/page-store";
 import type { Page } from "@/db/schema";
+import type { SfxLevel } from "@/shared/sfx-level";
 
 const log = childLogger("page-batch");
 
@@ -89,7 +90,8 @@ export async function startBatchRun(
   key: string,
   loadPages: () => Promise<Page[]>,
   options: {
-    cleanSfx: boolean;
+    /** How sound effects are cleaned; left out, each page keeps its level and new ones get the server's. */
+    sfxLevel?: SfxLevel;
     publish: boolean;
     /**
      * Run every page again from its original, losing what was done to it by hand. Without it a page carries on from its
@@ -168,7 +170,7 @@ export async function startBatchRun(
         if (current.finalizedAt !== null) return { ok: false as const, error: "a page was finalized before its turn came, so it was left as it is" };
         // Asked under the lock too, so an edit that held it has been noted by now; later ones were refused
         if (editedSince.has(page.id)) return { ok: false as const, error: "a page was edited after this run was asked for, so it was left as it is" };
-        return runStoredPage(page.id, { source: page.source, cleanSfx: options.cleanSfx, force: options.force ?? false });
+        return runStoredPage(page.id, { source: page.source, sfxLevel: options.sfxLevel, force: options.force ?? false });
       });
       if (!result.ok) {
         state.failed++;

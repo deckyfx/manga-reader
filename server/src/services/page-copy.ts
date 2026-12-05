@@ -50,6 +50,7 @@ async function fillCopy(source: Page, copy: Page, chapterId: number | null): Pro
     height: source.height,
     status: source.status === "queued" || source.status === "running" ? "done" : source.status,
     cleanSfx: source.cleanSfx,
+    sfxLevel: source.sfxLevel,
     // A copy is cleaned the way its source was tuned to be
     tuningJson: source.tuningJson,
     // The blocks come with their edits, and so does the warning about losing them

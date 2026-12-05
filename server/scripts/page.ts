@@ -20,6 +20,7 @@ import { existsSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { env } from "@/env";
 import { PagePipeline, type PageJob } from "@/services/page-pipeline";
+import { isSfxLevel, SFX_LEVELS } from "@/shared/sfx-level";
 import { ocrEngine, translateEngine } from "./engines";
 
 const WORK_DIR = "data/pages/work";
@@ -126,11 +127,11 @@ async function clean([name]: string[]): Promise<void> {
   console.log(`next: bun run page clean-sfx ${name}  (optional — exclude SFX to keep with: bun run page blocks ${name} --exclude <ids>)`);
 }
 
-async function cleanSfx([name]: string[]): Promise<void> {
-  if (!name) fail("Usage: bun run page clean-sfx <name>");
+async function cleanSfx([name, level]: string[]): Promise<void> {
+  if (!name || (level !== undefined && !isSfxLevel(level))) fail(`Usage: bun run page clean-sfx <name> [${SFX_LEVELS.join("|")}]  (without a level: the blocks as they are)`);
   const pipeline = pipelineFor(name);
   const started = performance.now();
-  const result = await pipeline.clean(await readJob(pipeline, name), "sfx");
+  const result = await pipeline.clean(await readJob(pipeline, name), "sfx", isSfxLevel(level) ? level : undefined);
   if (result) console.log(`clean sfx "${name}": ${result.regions}/${result.total} blocks in ${Math.round(performance.now() - started)}ms → ${pipeline.path(result.output)}`);
 }
 

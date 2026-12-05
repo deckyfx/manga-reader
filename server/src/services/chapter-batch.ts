@@ -6,6 +6,7 @@
 import { batchRun, pagesNeedingRun, startBatchRun, type BatchRunState } from "@/services/page-batch";
 import { PageStore } from "@/stores/page-store";
 import type { Page } from "@/db/schema";
+import type { SfxLevel } from "@/shared/sfx-level";
 
 export { needsRun } from "@/services/page-batch";
 
@@ -29,9 +30,9 @@ export const chapterRun = (chapterId: number): ChapterRunState | null => {
  * Starts a chapter run in the background. Returns the initial state, or null when one is already running (the caller
  * answers 409).
  */
-export async function startChapterRun(chapterId: number, options: { force: boolean; cleanSfx: boolean }): Promise<ChapterRunState | null> {
+export async function startChapterRun(chapterId: number, options: { force: boolean; sfxLevel?: SfxLevel }): Promise<ChapterRunState | null> {
   const state = await startBatchRun(keyFor(chapterId), () => pagesToRun(chapterId, options.force), {
-    cleanSfx: options.cleanSfx,
+    sfxLevel: options.sfxLevel,
     publish: true,
     force: options.force,
   });

@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Loader2 } from "lucide-react";
-import { getSettings, patchEngine, patchInpaintEngine } from "../../api";
+import { getSettings, patchEngine, patchInpaintEngine, patchSfxLevel } from "../../api";
 import { useAuth } from "../../auth/AuthProvider";
 import { fieldClass } from "../../lib/styles";
+import { SFX_LEVEL_LABELS, SFX_LEVELS, type SfxLevel } from "../../../src/shared/sfx-level";
 import { ReadyIcon } from "./ReadyIcon";
 
 /**
@@ -19,6 +20,7 @@ export function TranslationSection() {
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["settings"] });
   const translationM = useMutation({ mutationFn: patchEngine, onSuccess: invalidate });
   const inpaintM = useMutation({ mutationFn: patchInpaintEngine, onSuccess: invalidate });
+  const sfxM = useMutation({ mutationFn: patchSfxLevel, onSuccess: invalidate });
 
   if (settingsQ.isLoading) {
     return (
@@ -47,7 +49,7 @@ export function TranslationSection() {
     // Choosing it while it isn't loaded would set the server to an engine that answers 503
     { value: "local", label: localLabel, ready: localReady },
   ];
-  const saving = translationM.isPending || inpaintM.isPending || !mayChange;
+  const saving = translationM.isPending || inpaintM.isPending || sfxM.isPending || !mayChange;
 
   return (
     <div className="flex max-w-2xl flex-col gap-2 text-sm">
@@ -85,9 +87,24 @@ export function TranslationSection() {
           {["auto", "lama", "flood_fill"].map((engine) => <option key={engine} value={engine}>{engine}</option>)}
         </select>
       </div>
+      <div className="flex items-center justify-between gap-3 rounded-lg bg-gray-800 px-3 py-2">
+        <span className="flex flex-col text-gray-400">
+          Sound effects to clean
+          <span className="text-xs text-gray-500">{SFX_LEVEL_LABELS[settings.sfx_level].hint}</span>
+        </span>
+        <select
+          value={settings.sfx_level}
+          onChange={(e) => sfxM.mutate(e.target.value as SfxLevel)}
+          disabled={saving}
+          aria-label="Sound effects to clean"
+          className={fieldClass}
+        >
+          {SFX_LEVELS.map((level) => <option key={level} value={level}>{SFX_LEVEL_LABELS[level].label}</option>)}
+        </select>
+      </div>
       {!mayChange && <p className="text-xs text-gray-500">Only an admin can change which engine this server uses.</p>}
-      {(translationM.error ?? inpaintM.error) && (
-        <p className="text-sm text-red-400">{(translationM.error ?? inpaintM.error)?.message}</p>
+      {(translationM.error ?? inpaintM.error ?? sfxM.error) && (
+        <p className="text-sm text-red-400">{(translationM.error ?? inpaintM.error ?? sfxM.error)?.message}</p>
       )}
     </div>
   );

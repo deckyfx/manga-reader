@@ -7,6 +7,8 @@ import { join } from "node:path";
 import type { Page } from "@/db/schema";
 import { hasUnpublishedEdits, publishedFile } from "@/services/page-history";
 import { pageDir } from "@/stores/page-store";
+import { appliedSfxLevel } from "@/services/page-stages";
+import { SFX_LEVELS } from "@/shared/sfx-level";
 
 export const PageLocationSchema = t.Object({
   series_id: t.Integer(),
@@ -25,7 +27,8 @@ export const PageSummary = t.Object({
   height: t.Integer(),
   status: t.String(),
   error: t.Nullable(t.String()),
-  clean_sfx: t.Boolean(),
+  /** How its sound effects were cleaned; null when no run has decided that. */
+  sfx_level: t.Nullable(t.UnionEnum(SFX_LEVELS)),
   revision: t.Integer(),
   created_at: t.String(),
   updated_at: t.String(),
@@ -58,7 +61,7 @@ export function toSummary(page: Page) {
     height: page.height,
     status: page.status,
     error: page.errorMessage,
-    clean_sfx: page.cleanSfx,
+    sfx_level: appliedSfxLevel(page),
     revision: page.revision,
     created_at: page.createdAt,
     updated_at: page.updatedAt,

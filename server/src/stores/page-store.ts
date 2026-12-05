@@ -431,6 +431,7 @@ export class PageStore {
         w: r.w,
         h: r.h,
         include: r.include,
+        ...(r.includeEdited === null ? {} : { include_edited: r.includeEdited }),
         source_text: r.sourceText,
         translated_text: r.translatedText,
         ...(r.renderJson ? { render: JSON.parse(r.renderJson) as RenderInfo } : {}),
@@ -466,6 +467,7 @@ export class PageStore {
           w: b.w,
           h: b.h,
           include: b.include,
+          includeEdited: b.include_edited ?? null,
           sourceText: b.source_text,
           translatedText: b.translated_text,
           renderJson: b.render ? JSON.stringify(b.render) : null,
@@ -489,12 +491,12 @@ export class PageStore {
    *
    * `sourceEdited` / `translationEdited` say who the text belongs to from now on, and are given only with a text that
    * changed. A source text somebody typed needs no reading, and a translation somebody typed needs no translating: it
-   * answers the source text as it is now.
+   * answers the source text as it is now. A changed `include` belongs to a person in the same way.
    */
   static async updateBlock(
     pageId: string,
     idx: number,
-    fields: { sourceText?: string; translatedText?: string; include?: boolean; style?: TextStyle | null; sourceEdited?: boolean; translationEdited?: boolean },
+    fields: { sourceText?: string; translatedText?: string; include?: boolean; includeEdited?: boolean; style?: TextStyle | null; sourceEdited?: boolean; translationEdited?: boolean },
     staleStages: readonly StageName[] = [],
   ): Promise<boolean> {
     // The block is out of date for exactly the stages this edit makes stale; a flag already set stays set
@@ -507,6 +509,7 @@ export class PageStore {
           sourceText: fields.sourceText,
           translatedText: fields.translatedText,
           include: fields.include,
+          includeEdited: fields.includeEdited,
           needsTranslate,
           needsRender,
           needsOcr: fields.sourceEdited === undefined ? undefined : false,
@@ -528,7 +531,8 @@ export class PageStore {
 
   /**
    * Adds a block drawn in the Studio with the next free index and marks `staleStages` stale, all in one transaction.
-   * Text it comes with counts as written by a person unless the caller knows better (undoing a delete does). Returns
+   * Text it comes with counts as written by a person, and so does what `include` says, unless the caller knows better
+   * (undoing a delete does). Returns
    * the new index. Call under the page lock.
    */
   static async insertBlock(
@@ -536,7 +540,7 @@ export class PageStore {
     kind: PageBlock["kind"],
     geometry: BlockGeometry,
     include = true,
-    text: { sourceText?: string | null; translatedText?: string | null; style?: TextStyle | null; sourceEdited?: boolean; translationEdited?: boolean } = {},
+    content: { includeEdited?: boolean; sourceText?: string | null; translatedText?: string | null; style?: TextStyle | null; sourceEdited?: boolean; translationEdited?: boolean } = {},
     staleStages: readonly StageName[] = [],
   ): Promise<number> {
     return db.transaction((tx) => {
@@ -556,16 +560,17 @@ export class PageStore {
           w: geometry.w,
           h: geometry.h,
           include,
+          includeEdited: content.includeEdited ?? true,
           shapeJson: shapeToJson(geometry.shape),
-          sourceText: text.sourceText ?? null,
-          translatedText: text.translatedText ?? null,
-          styleJson: text.style && Object.keys(text.style).length > 0 ? JSON.stringify(text.style) : null,
+          sourceText: content.sourceText ?? null,
+          translatedText: content.translatedText ?? null,
+          styleJson: content.style && Object.keys(content.style).length > 0 ? JSON.stringify(content.style) : null,
           // A new region changes the cleaning and the lettering; it needs translating if it came with text and no
           // translation of it
           needsRender: true,
-          needsTranslate: kind === "text" && Boolean(text.sourceText?.trim()) && !text.translatedText?.trim(),
-          sourceEdited: Boolean(text.sourceText?.trim()) && (text.sourceEdited ?? true),
-          translationEdited: Boolean(text.translatedText?.trim()) && (text.translationEdited ?? true),
+          needsTranslate: kind === "text" && Boolean(content.sourceText?.trim()) && !content.translatedText?.trim(),
+          sourceEdited: Boolean(content.sourceText?.trim()) && (content.sourceEdited ?? true),
+          translationEdited: Boolean(content.translatedText?.trim()) && (content.translationEdited ?? true),
         })
         .run();
       markStaleIn(tx, pageId, staleStages);

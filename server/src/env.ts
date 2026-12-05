@@ -1,4 +1,5 @@
 import { DEFAULT_OCR_ENGINE, defaultRevision, engineOfRepo, OCR_ENGINES, type OcrEngineName, TEXT_SEG_RELEASE } from "@/lib/model-pins";
+import { DEFAULT_SFX_LEVEL, isSfxLevel, type SfxLevel } from "@/shared/sfx-level";
 
 /** Type-safe singleton for all environment configuration. */
 class EnvConfig {
@@ -200,6 +201,9 @@ class EnvConfig {
     const ms = Number(Bun.env.SUGOI_TIMEOUT_MS);
     return Number.isFinite(ms) && ms > 0 ? ms : 30_000;
   }
+
+  /** How sound effects are cleaned until an admin chooses in Settings (shared/sfx-level.ts). */
+  get SFX_LEVEL(): SfxLevel { return isSfxLevel(Bun.env.SFX_LEVEL) ? Bun.env.SFX_LEVEL : DEFAULT_SFX_LEVEL; }
 
   get INPAINT_ENGINE(): "auto" | "lama" | "flood_fill" {
     const v = Bun.env.INPAINT_ENGINE ?? "auto";
