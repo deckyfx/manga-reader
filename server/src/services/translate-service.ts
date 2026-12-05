@@ -5,7 +5,7 @@ import { env } from "@/env";
 import { inferenceHandlers } from "@/queue/inference-queue";
 import { bootState } from "@/boot-state";
 import { resolveTranslationEngine, type TranslationEngine } from "@/services/translation-engine";
-import { LLM_BATCH } from "@/services/llm-translate";
+import { ENGINE_CHANGED, LLM_BATCH } from "@/services/llm-translate";
 import { contextAround, type TranslationContext } from "@/services/translation-context";
 import { childLogger } from "@/lib/logger";
 import { retryAfterMs, Transient, withRetry } from "@/lib/retry";
@@ -151,8 +151,9 @@ async function runTranslate(input: unknown, signal?: AbortSignal): Promise<Trans
     many ? result : { translatedText: result.translations[0] ?? "", engine: result.engine, processingTimeMs: result.processingTimeMs };
 
   const resolved = resolveTranslationEngine(engine);
-  // It would hold up every other model while it writes a page, and run into the queue's own time limit (see translator.ts)
-  if (resolved === "llm") throw new Error("the language model doesn't translate through the inference queue");
+  // Queued while another engine was chosen, and run once the setting says the model: it isn't sent to the one it was
+  // queued for, since the model is what was chosen, nor run here, where it would hold up every other model
+  if (resolved === "llm") throw new Error(ENGINE_CHANGED);
   if (resolved === "sugoi") return one(await runSugoi(texts, signal));
   if (resolved === "deepl") return one(await runDeepL(texts, { sourceLang, targetLang, context }, signal));
 

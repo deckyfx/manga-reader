@@ -16,8 +16,14 @@ export const archive = (): LlamaArchive | undefined => LLAMA_CPP.archives[`${pro
 /** The program, as it is called in the archive. */
 export const LLAMA_SERVER = process.platform === "win32" ? "llama-server.exe" : "llama-server";
 
+/**
+ * Where this build is unpacked, named for the machine it is built for as well: a data folder can be shared between a
+ * Mac and the Linux container beside it, and either finding the other's program would take it for its own.
+ */
+export const llamaHome = (): string => join(env.LLAMA_DIR, `${LLAMA_CPP.build}-${process.platform}-${process.arch}`);
+
 /** Where this build's llama-server is, or would be. */
-export const llamaServerPath = (): string => join(env.LLAMA_DIR, LLAMA_CPP.build, LLAMA_SERVER);
+export const llamaServerPath = (): string => join(llamaHome(), LLAMA_SERVER);
 
 export const llmModelPath = (): string => join(env.LLM_MODELS_DIR, LLM_MODEL.file);
 

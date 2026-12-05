@@ -16,9 +16,13 @@ export const pageEngines: PipelineEngines = {
   batchSize: translationBatchSize,
 };
 
+/** Message for a 503 when reading can't be done yet, or null when it can. */
+export const ocrNotReady = (): string | null => (bootState.ocrReady ? null : "Server not ready — models still loading");
+
 /** Message for a 503 when reading or translating can't be done yet, or null when both can. */
 export function enginesNotReady(): string | null {
-  if (!bootState.ocrReady) return "Server not ready — models still loading";
+  const reading = ocrNotReady();
+  if (reading) return reading;
   // A server translating through DeepL or Sugoi is ready to work on pages whether or not it ever loaded a model
   const engine = resolveTranslationEngine();
   const notReady = translatorNotReady(engine);

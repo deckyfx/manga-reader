@@ -16,7 +16,8 @@ export function LlmRow({ llm, mayChange }: { llm: Llm; mayChange: boolean }) {
   const qc = useQueryClient();
   const confirm = useConfirm();
   const labelId = useId();
-  const downloadM = useMutation({ mutationFn: downloadLlm, onSuccess: () => void qc.invalidateQueries({ queryKey: ["settings"] }) });
+  // Settled, not succeeded: a request that failed after the server took it may still have started the download
+  const downloadM = useMutation({ mutationFn: downloadLlm, onSettled: () => void qc.invalidateQueries({ queryKey: ["settings"] }) });
   const size = bytes(llm.download_bytes);
   const missing = !llm.ready && !llm.installing;
 

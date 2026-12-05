@@ -266,6 +266,14 @@ describe("an answer", () => {
     expect(asked[1]!.keys).toEqual(["02 二つ"]);
   });
 
+  test("in Japanese is an answer, however the language is written", async () => {
+    for (const targetLang of ["ja", "JA", "ja-JP"]) {
+      script = [(keys) => answer([[keys[0]!, "こんにちは"]])];
+      expect((await translateTexts({ texts: ["一つ"], targetLang })).translations).toEqual(["こんにちは"]);
+    }
+    expect(asked).toHaveLength(3);
+  });
+
   test("with lines missing twice is an error that names one, and the page keeps what it had", async () => {
     const page = await loosePage([block(1, "一つ", { translated_text: "before", translation_edited: false }), block(2, "二つ")]);
     script = [(keys) => answer([[keys[0]!, "One"]]), () => answer([])];
@@ -352,6 +360,28 @@ describe("choosing it", () => {
     bootState.ocrReady = true;
     expect(enginesNotReady()).toBeNull();
     expect((await translateTexts({ texts: ["一", "", "二"] })).translations).toEqual([english("01 一"), "", english("03 二")]);
+  });
+});
+
+describe("another engine chosen", () => {
+  test("while a page waits its turn means the page isn't sent to the model, and says why", async () => {
+    let finish = (_: Response): void => {};
+    script = [() => new Promise<Response>((resolve) => { finish = resolve; })];
+    const first = translateTexts({ texts: ["長い"] });
+    while (asked.length === 0) await Bun.sleep(1);
+    const waiting = translateTexts({ texts: ["次"] });
+    Bun.env.DEEPL_API_KEY = "key:fx";
+    runtimeSettings.preferredTranslationEngine = "deepl";
+    finish(answer([["01 長い", "Long"]]));
+    expect((await first).translations).toEqual(["Long"]);
+    await expect(waiting).rejects.toThrow(/changed in Settings while this waited/);
+    expect(asked).toHaveLength(1);
+  });
+
+  test("to be the model while a page waits in the shared queue fails it with the reason, not on another engine", async () => {
+    // What a page queued under DeepL meets when its turn comes after the model was chosen
+    await expect(inferenceHandlers.translate({ texts: ["一"] }, new AbortController().signal)).rejects.toThrow(/changed in Settings while this waited/);
+    expect(asked).toHaveLength(0);
   });
 });
 

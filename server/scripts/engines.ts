@@ -1,10 +1,9 @@
 /**
  * The OCR and translation engines, loaded for the command-line tools (scripts/page.ts, scripts/regress.ts) the way
- * the server loads them, and called through the same inference queue.
+ * the server loads them. Translation goes the server's own way in, so every engine works here as it does there.
  */
 import { inferenceHandlers } from "@/queue/inference-queue";
 import type { PipelineEngines } from "@/services/page-pipeline";
-import type { TranslateManyInput, TranslateManyOutput } from "@/services/translate-service";
 import { PAGE_LANGUAGE } from "@/services/translation-context";
 
 const signal = new AbortController().signal;
@@ -18,11 +17,14 @@ export async function ocrEngine(): Promise<PipelineEngines["ocr"]> {
 
 export async function translateEngine(): Promise<Pick<PipelineEngines, "translate" | "batchSize">> {
   const { loadTranslateModel, translationBatchSize } = await import("@/services/translate-service");
-  await loadTranslateModel();
+  const { resolveTranslationEngine } = await import("@/services/translation-engine");
+  const { translateTexts } = await import("@/services/translator");
+  // The language model runs in a process of its own, with nothing of this server's to load for it
+  if (resolveTranslationEngine() !== "llm") await loadTranslateModel();
   return {
+    // The way the server translates a page, so the language model goes its own way rather than through the queue
     translate: async (texts, context) => {
-      const input: TranslateManyInput = { texts, sourceLang: PAGE_LANGUAGE, context };
-      const out = (await inferenceHandlers.translate(input, signal)) as TranslateManyOutput;
+      const out = await translateTexts({ texts, sourceLang: PAGE_LANGUAGE, context });
       return { texts: out.translations, engine: out.engine };
     },
     batchSize: translationBatchSize,

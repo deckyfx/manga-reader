@@ -7,9 +7,9 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { LLAMA_CPP, LLM_MODEL, PINNED_MODELS } from "@/lib/model-pins";
-import { llamaServerPath, llmModelPath } from "@/services/llm-files";
+import { llamaHome, llamaServerPath, llmModelPath } from "@/services/llm-files";
 import { installLlm, llmNotReady, llmStatus } from "@/services/llm-install";
 import { installLlmIfChosen } from "@/services/translator";
 import { runtimeSettings } from "@/stores/settings-store";
@@ -96,8 +96,8 @@ describe("installing the language model", () => {
     expect(readFileSync(llmModelPath(), "utf8")).toBe(WEIGHTS);
     // Runnable, and with its links: they are how its libraries find each other
     expect(Bun.spawnSync([llamaServerPath()]).stdout.toString()).toBe("fake\n");
-    expect(lstatSync(join(home, "llama", LLAMA_CPP.build, "libllama.so")).isSymbolicLink()).toBe(true);
-    expect(readdirSync(join(home, "llama"))).toEqual([LLAMA_CPP.build]);
+    expect(lstatSync(join(llamaHome(), "libllama.so")).isSymbolicLink()).toBe(true);
+    expect(readdirSync(join(home, "llama"))).toEqual([basename(llamaHome())]);
     hub.asked = [];
     await installLlm();
     expect(hub.asked).toEqual([]);
@@ -134,7 +134,7 @@ describe("installing the language model", () => {
 
   test("recognises files that are there already, whoever put them there", async () => {
     mkdirSync(join(home, "models"));
-    mkdirSync(join(home, "llama", LLAMA_CPP.build), { recursive: true });
+    mkdirSync(llamaHome(), { recursive: true });
     writeFileSync(llamaServerPath(), "#!/bin/sh\n");
     writeFileSync(llmModelPath(), WEIGHTS);
     await installLlm();
@@ -142,9 +142,24 @@ describe("installing the language model", () => {
     expect(llmStatus().ready).toBe(true);
   });
 
+  test("doesn't take another machine's llama.cpp, left in a shared data folder, for this one's", () => {
+    mkdirSync(join(home, "models"));
+    writeFileSync(llmModelPath(), WEIGHTS);
+    truncateSync(llmModelPath(), LLM_MODEL.bytes);
+    const other = process.platform === "darwin" ? "linux" : "darwin";
+    for (const folder of [LLAMA_CPP.build, `${LLAMA_CPP.build}-${other}-${process.arch}`]) {
+      mkdirSync(join(home, "llama", folder), { recursive: true });
+      writeFileSync(join(home, "llama", folder, "llama-server"), "#!/bin/sh\n");
+    }
+    expect(llmStatus().ready).toBe(false);
+    mkdirSync(llamaHome());
+    writeFileSync(llamaServerPath(), "#!/bin/sh\n");
+    expect(llmStatus().ready).toBe(true);
+  });
+
   test("goes by the size until a file has been looked at", () => {
     mkdirSync(join(home, "models"));
-    mkdirSync(join(home, "llama", LLAMA_CPP.build), { recursive: true });
+    mkdirSync(llamaHome(), { recursive: true });
     writeFileSync(llamaServerPath(), "#!/bin/sh\n");
     writeFileSync(llmModelPath(), "the beginning of a copy");
     expect(llmStatus().ready).toBe(false);

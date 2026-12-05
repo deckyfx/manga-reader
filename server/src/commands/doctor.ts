@@ -151,10 +151,16 @@ function languageModel(): Check[] {
       : { area, state: "ok", detail: "not installed; it can be, in Settings" }];
   }
   // It brings its own libraries and needs a few of the system's, and a missing one only shows when it is run
-  const program = Bun.spawnSync([llamaServerPath(), "--version"], { stdout: "ignore", stderr: "pipe" });
+  let program: ReturnType<typeof Bun.spawnSync>;
+  try {
+    program = Bun.spawnSync([llamaServerPath(), "--version"], { stdout: "ignore", stderr: "pipe" });
+  } catch (err) {
+    // One that can't be launched at all (not executable, built for another machine) throws rather than failing
+    return [{ area, state: "warn", detail: `llama.cpp can't be run here: ${err instanceof Error ? err.message : String(err)}` }];
+  }
   return [program.success
     ? { area, state: "ok", detail: `${mb(sizeOf(env.LLM_MODELS_DIR))} in ${env.LLM_MODELS_DIR}, and llama.cpp runs here` }
-    : { area, state: "warn", detail: `llama.cpp doesn't run here: ${program.stderr.toString().trim().split("\n")[0] ?? "it said nothing"}` }];
+    : { area, state: "warn", detail: `llama.cpp doesn't run here: ${program.stderr?.toString().trim().split("\n")[0] || "it said nothing"}` }];
 }
 
 /** Where everything is kept, and whether it can be written to. */

@@ -6,12 +6,12 @@
  * With LLM_URL set the model is somebody else's to run, and nothing here is needed.
  */
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statfsSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { bootState } from "@/boot-state";
 import { env } from "@/env";
 import { childLogger } from "@/lib/logger";
 import { LLAMA_CPP, LLM_MODEL, type LlamaArchive } from "@/lib/model-pins";
-import { archive, LLAMA_SERVER, missingBytes, modelHere, programHere } from "@/services/llm-files";
+import { archive, LLAMA_SERVER, llamaHome, missingBytes, modelHere, programHere } from "@/services/llm-files";
 import { fetchFile, formatBytes } from "@/services/model-downloader";
 import { installModel } from "@/services/model-installer";
 import { llmModelSource } from "@/services/model-record";
@@ -117,7 +117,7 @@ async function install(): Promise<void> {
 
 /** Downloads llama.cpp, holds it to its hash, and unpacks it beside where it goes before giving it its name. */
 async function installProgram(build: LlamaArchive): Promise<void> {
-  const staging = join(env.LLAMA_DIR, `.incoming-${LLAMA_CPP.build}`);
+  const staging = join(env.LLAMA_DIR, `.incoming-${basename(llamaHome())}`);
   rmSync(staging, { recursive: true, force: true });
   const unpacked = join(staging, "unpacked");
   mkdirSync(unpacked, { recursive: true });
@@ -136,7 +136,7 @@ async function installProgram(build: LlamaArchive): Promise<void> {
     const entries = readdirSync(unpacked);
     const root = entries.includes(LLAMA_SERVER) ? unpacked : join(unpacked, entries[0] ?? "");
     if (!existsSync(join(root, LLAMA_SERVER))) throw new Error(`${build.name} has no ${LLAMA_SERVER} in it`);
-    const home = join(env.LLAMA_DIR, LLAMA_CPP.build);
+    const home = llamaHome();
     // Only ever the remains of something: with the program in it this wouldn't be running
     rmSync(home, { recursive: true, force: true });
     renameSync(root, home);

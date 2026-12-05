@@ -11,6 +11,7 @@
  * page slipped with numbered keys, none with these). Then every key is checked to be there, filled, and in English.
  */
 import { env } from "@/env";
+import { resolveTranslationEngine } from "@/services/translation-engine";
 import { childLogger } from "@/lib/logger";
 import { retryAfterMs, Transient, withRetry } from "@/lib/retry";
 import { llamaServer, type LlamaAddress } from "@/services/llama-server";
@@ -165,8 +166,11 @@ const JAPANESE = /[ぁ-ゖァ-ヺ㐀-鿿]/;
 const KANA = /[ぁ-ゖァ-ヺ]/;
 
 /** What gives a line away as left in Japanese, in a translation into this language; null when Japanese is the target. */
-const untranslated = (targetLang: string): RegExp | null =>
-  targetLang === "ja" ? null : targetLang.toLowerCase().startsWith("zh") ? KANA : JAPANESE;
+function untranslated(targetLang: string): RegExp | null {
+  // The language, not its region or script: "JA", "zh-Hant" and "zh_TW" are Japanese and Chinese too
+  const language = targetLang.toLowerCase().split(/[-_]/)[0];
+  return language === "ja" ? null : language === "zh" ? KANA : JAPANESE;
+}
 
 /**
  * The lines an answer translated, by place. Each is found by its own key and nothing else, so what isn't there, is
@@ -262,13 +266,21 @@ export interface LlmInput {
 
 /** Translates with the language model this server is set to: the one at LLM_URL, or its own, started if it isn't running. */
 export function translateWithLlm({ texts, context, targetLang = "en" }: LlmInput, signal?: AbortSignal): Promise<string[]> {
-  return inTurn(() => withRetry(
-    async () => {
-      const notReady = llmNotReady();
-      if (notReady) throw new Error(notReady);
-      if (env.LLM_URL) return translate({ url: env.LLM_URL, key: env.LLM_API_KEY, model: env.LLM_MODEL }, texts, context?.story, targetLang, signal);
-      return llamaServer.use((address) => translate(address, texts, context?.story, targetLang, signal));
-    },
-    { signal, baseMs: 1_000, onRetry: ({ attempt, waitMs, reason }) => log.warn({ attempt, waitMs }, `${reason} — trying again`) },
-  ));
+  return inTurn(async () => {
+    // Asked for while it was the engine, and only now its turn: somebody may have chosen another since, and starting
+    // gigabytes of model for them would be the one thing they chose against
+    if (resolveTranslationEngine() !== "llm") throw new Error(ENGINE_CHANGED);
+    return withRetry(
+      async () => {
+        const notReady = llmNotReady();
+        if (notReady) throw new Error(notReady);
+        if (env.LLM_URL) return translate({ url: env.LLM_URL, key: env.LLM_API_KEY, model: env.LLM_MODEL }, texts, context?.story, targetLang, signal);
+        return llamaServer.use((address) => translate(address, texts, context?.story, targetLang, signal));
+      },
+      { signal, baseMs: 1_000, onRetry: ({ attempt, waitMs, reason }) => log.warn({ attempt, waitMs }, `${reason} — trying again`) },
+    );
+  });
 }
+
+/** Why a translation that waited its turn wasn't done: the engine it was waiting for is no longer the one chosen. */
+export const ENGINE_CHANGED = "The translation engine was changed in Settings while this waited its turn; translate it again";
