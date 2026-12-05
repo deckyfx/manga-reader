@@ -94,6 +94,8 @@ questions, and this run uses the answers.
 **Resource measurement** (`src/lib/resource-probe.ts`, `src/services/resource-monitor.ts`): each stage is sampled while it runs and logged with what it used (processor, resident memory and what the stage added, GPU where sysfs can report it). `/api/resources/events` streams the same readings to the Studio's display, sampling only while somebody watches.
 
 **Lettering** is shared code: `src/shared/typeset.ts` (browser-safe, opentype.js + hyphen) lays out and draws text for both the server burn and the Studio's live preview, so they match. Beside it, `lettering-face.ts` decides which glyphs draw a character (the crossbar I, accents, the symbol font) and `line-breaks.ts` scores where lines end. Text areas are stored unshifted on blocks; style offset / box are applied on top (see `.coderabbit.yaml`).
+A block may also be in a workspace's named style (`text_styles`, `shared/text-styles.ts`): the style's look first, the
+block's own style over it. Fonts beyond Anime Ace are whatever `.ttf` / `.otf` files are in `data/fonts` (`FONTS_DIR`).
 
 **Client** (`client/`): React 19 + TanStack Query + Tailwind v4, Fabric.js canvas for the Studio editor (`client/studio/canvas/`).
 

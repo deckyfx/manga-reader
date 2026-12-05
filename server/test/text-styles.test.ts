@@ -413,6 +413,26 @@ describe("installed fonts", () => {
   });
 });
 
+describe("the doctor", () => {
+  test("says which installed fonts load, and which letter as Anime Ace because they can't be read", async () => {
+    const { fonts } = await import("@/commands/doctor");
+    const previous = Bun.env.FONTS_DIR;
+    const dir = join(env.DATA_DIR, `fonts-${crypto.randomUUID()}`);
+    try {
+      Bun.env.FONTS_DIR = dir;
+      expect((await fonts()).at(-1)).toMatchObject({ state: "ok", detail: expect.stringContaining("none installed") });
+      await mkdir(dir, { recursive: true });
+      await copyFile(FONT_FILES.regular, join(dir, "Good.ttf"));
+      expect((await fonts()).at(-1)).toMatchObject({ state: "ok", detail: expect.stringContaining("1 installed") });
+      await Bun.write(join(dir, "Broken.otf"), "not a font at all");
+      expect((await fonts()).at(-1)).toMatchObject({ state: "warn", detail: expect.stringContaining("Broken.otf") });
+    } finally {
+      if (previous === undefined) delete Bun.env.FONTS_DIR;
+      else Bun.env.FONTS_DIR = previous;
+    }
+  });
+});
+
 /** Whether the image holds clearly red and clearly blue pixels. */
 async function inkColours(path: string): Promise<{ red: boolean; blue: boolean }> {
   const { data } = await sharp(path).removeAlpha().raw().toBuffer({ resolveWithObject: true });
