@@ -27,7 +27,8 @@ import { blockExclusion, readsAsNothing } from "@/services/block-filter";
 import { joinedShare, levelTakes } from "@/services/sfx-choice";
 import type { SfxLevel } from "@/shared/sfx-level";
 import { pageContext, type TranslatedLine, type TranslationContext } from "@/services/translation-context";
-import { rectArea, shiftArea, storedArea, typesetPage, type StoredArea, type TextStyle, type TypesetEntry } from "@/shared/typeset";
+import { installedFontsIn, rectArea, shiftArea, storedArea, typesetPage, type StoredArea, type TextStyle, type TypesetEntry } from "@/shared/typeset";
+import { resolveStyle, type StyleLook } from "@/shared/text-styles";
 
 export type PageStage = "detecting" | "ocr" | "translating" | "cleaning" | "typesetting";
 
@@ -55,6 +56,10 @@ export interface PageBlock extends Box {
   render?: { font_size: number; lines: string[]; area: Box; fits: boolean };
   /** Lettering overrides set in the Studio (font, size, colours, alignment, rotation, text box). */
   style?: TextStyle;
+  /** The workspace's named style it is lettered in, under `style` (see shared/text-styles.ts). */
+  style_id?: number;
+  /** That style's look as it was when the page was read; never stored with the block. */
+  named_style?: StyleLook;
   /** Filled by `render`: where the text was placed, reused by the Studio's live preview. */
   area?: StoredArea;
   /** Filled by `clean`: how this block was cleaned, and how much of its lettering still shows. */
@@ -744,7 +749,8 @@ export class PagePipeline {
     const entries: TypesetEntry[] = [];
     const skipped: number[] = [];
     for (const b of targets) {
-      const style = b.style ?? {};
+      // The named style's look, with the block's own fields over it
+      const style = resolveStyle(b.named_style, b.style);
       const found = areas.get(b.id);
       // An explicit box wins; otherwise the found area, moved by the block's offset
       const area = style.box
@@ -756,7 +762,7 @@ export class PagePipeline {
       else skipped.push(b.id);
     }
 
-    const typesetter = await getTypesetter();
+    const typesetter = await getTypesetter(installedFontsIn(entries.map((e) => e.style)));
     const typeset = typesetPage(typesetter, entries, { width, height });
     skipped.push(...typeset.skipped);
     const pageFontSize = typeset.pageFontSize;

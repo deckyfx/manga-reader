@@ -314,6 +314,27 @@ export const workspaces = sqliteTable("workspaces", {
   workspacesChapterIdx: index("workspaces_chapter_idx").on(table.chapterId),
 }));
 
+/**
+ * A named lettering style kept by a workspace (dialogue, shout, thought, …). A block that uses one draws with its look,
+ * and the block's own style JSON applies on top as overrides; changing the style changes every block that uses it.
+ * Only the look is stored here (font, size, colours, outline, alignment, spacing, capitals, scale): where a block's text
+ * sits — its offset, box and rotation — stays with the block.
+ */
+export const textStyles = sqliteTable("text_styles", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  /** Deleting a workspace deletes its styles; WorkspaceStore.delete first gives their look to the blocks using them. */
+  workspaceId: integer("workspace_id").notNull().references((): AnySQLiteColumn => workspaces.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  /** The look as JSON (`StyleLook` in shared/text-styles.ts); `{}` is the automatic lettering under a name. */
+  styleJson: text("style_json").notNull().default("{}"),
+  /** Order in the Studio's list; the first nine are applied with the keys 1–9. */
+  sortOrder: integer("sort_order").notNull().default(0),
+  createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+  updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+}, (table) => ({
+  textStylesNameIdx: uniqueIndex("text_styles_workspace_name_idx").on(table.workspaceId, table.name),
+}));
+
 export const pageStages = sqliteTable("page_stages", {
   pageId: text("page_id").notNull().references(() => pages.id, { onDelete: "cascade" }),
   /** detect | ocr | translate | clean_text | clean_sfx | render */
@@ -350,8 +371,17 @@ export const pageBlocks = sqliteTable("page_blocks", {
   renderJson: text("render_json"),
   /** Region shape JSON for ellipse / polygon regions drawn in the Studio; null means a plain rectangle. */
   shapeJson: text("shape_json"),
-  /** Lettering style overrides JSON (font, size, colours, alignment, rotation, text box); null means automatic. */
+  /**
+   * Lettering style overrides JSON (font, size, colours, alignment, rotation, text box); null means automatic, or just
+   * the named style when there is one.
+   */
   styleJson: text("style_json"),
+  /**
+   * The named style it is lettered in, under `styleJson`'s overrides; null for none. Deleting the style gives its look
+   * to the block and clears this first (see TextStyleStore.delete), so the lettering doesn't change. No `ON DELETE`
+   * action: SQLite can't add one to an existing table's new column, so a style still in use can't be deleted at all.
+   */
+  styleId: integer("style_id").references((): AnySQLiteColumn => textStyles.id),
   /** Text area JSON from the last render (bound, dark, run-length mask), reused by the Studio's live preview. */
   areaJson: text("area_json"),
   /** How the last clean went for this block: `{ method, ink }` — see services/clean-check.ts. Null before a clean. */
@@ -375,6 +405,7 @@ export const pageBlocks = sqliteTable("page_blocks", {
   updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
 }, (table) => ({
   pageBlockIdx: uniqueIndex("page_blocks_page_idx_idx").on(table.pageId, table.idx),
+  pageBlockStyleIdx: index("page_blocks_style_idx").on(table.styleId),
 }));
 
 // ── Type exports ─────────────────────────────────────────────────────────────
@@ -573,6 +604,7 @@ export type OauthAccount = typeof oauthAccounts.$inferSelect;
 export type ServerSetting = typeof serverSettings.$inferSelect;
 
 export type Workspace = typeof workspaces.$inferSelect;
+export type TextStyleRow = typeof textStyles.$inferSelect;
 export type NewWorkspace = typeof workspaces.$inferInsert;
 
 export type RegionScan = typeof regionScans.$inferSelect;

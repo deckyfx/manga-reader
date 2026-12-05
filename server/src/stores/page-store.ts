@@ -7,10 +7,11 @@ import { db } from "@/db/index";
 import { env } from "@/env";
 import { childLogger } from "@/lib/logger";
 import { noteEditUnderLock, pagesBeingEdited } from "@/queue/page-queue";
-import { pageBlocks, pages, pageStages, type NewPage, type Page, type PageStageRow } from "@/db/schema";
+import { pageBlocks, pages, pageStages, textStyles, type NewPage, type Page, type PageStageRow } from "@/db/schema";
 import type { BlockShape, JobRepository, PageBlock, PageJob } from "@/services/page-pipeline";
 import { pageLines, type TranslatedLine } from "@/services/translation-context";
 import type { StoredArea, TextStyle } from "@/shared/typeset";
+import { bakeStyle, lookOf, type StyleLook } from "@/shared/text-styles";
 import type { PageTuning } from "@/shared/page-tuning";
 
 const log = childLogger("page-store");
@@ -51,10 +52,10 @@ export const pageDir = (id: string): string => join(PAGE_JOBS_DIR, id);
 type RenderInfo = NonNullable<PageBlock["render"]>;
 
 /** A write transaction (bun-sqlite transactions are synchronous). */
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /** Marks stages stale inside a transaction, so a block edit and its invalidation commit or roll back together. */
-function markStaleIn(tx: Tx, pageId: string, stages: readonly StageName[]): void {
+export function markStaleIn(tx: Tx, pageId: string, stages: readonly StageName[]): void {
   if (stages.length === 0) return;
   tx.update(pageStages)
     .set({ status: "stale", updatedAt: sql`(datetime('now'))` })
@@ -70,6 +71,13 @@ function noteHandEditIn(tx: Tx, pageId: string): void {
   noteEditUnderLock(pageId);
   for (const listener of handEditListeners) listener(pageId);
   tx.update(pages).set({ handEdited: true }).where(eq(pages.id, pageId)).run();
+}
+
+/** The looks of these named styles, by id; one that is gone is left out. */
+async function namedLooks(ids: readonly number[]): Promise<Map<number, StyleLook>> {
+  if (ids.length === 0) return new Map();
+  const rows = await db.select({ id: textStyles.id, styleJson: textStyles.styleJson }).from(textStyles).where(inArray(textStyles.id, [...new Set(ids)]));
+  return new Map(rows.map((row) => [row.id, lookOf(JSON.parse(row.styleJson) as TextStyle)]));
 }
 
 /** Folder name of a deleted page whose cleanup is pending: `<page id>.deleting-<timestamp>`. */
@@ -429,6 +437,7 @@ export class PageStore {
     const page = await PageStore.findById(pageId);
     if (!page || page.width === 0) return null;
     const rows = await db.select().from(pageBlocks).where(eq(pageBlocks.pageId, pageId)).orderBy(pageBlocks.idx);
+    const looks = await namedLooks(rows.flatMap((r) => (r.styleId === null ? [] : [r.styleId])));
     return {
       source: page.source,
       width: page.width,
@@ -447,6 +456,7 @@ export class PageStore {
         ...(r.renderJson ? { render: JSON.parse(r.renderJson) as RenderInfo } : {}),
         ...(r.shapeJson ? { shape: JSON.parse(r.shapeJson) as BlockShape } : {}),
         ...(r.styleJson ? { style: JSON.parse(r.styleJson) as TextStyle } : {}),
+        ...(r.styleId !== null ? { style_id: r.styleId, named_style: looks.get(r.styleId) ?? {} } : {}),
         ...(r.areaJson ? { area: JSON.parse(r.areaJson) as StoredArea } : {}),
         ...(r.cleanJson ? { clean: JSON.parse(r.cleanJson) as PageBlock["clean"] } : {}),
         ...(r.needsTranslate ? { needs_translate: true } : {}),
@@ -467,8 +477,18 @@ export class PageStore {
         .run();
       tx.delete(pageBlocks).where(eq(pageBlocks.pageId, pageId)).run();
       if (job.blocks.length === 0) return;
+      // A style deleted while the job was out (a run holds it for a while) has given its look to its blocks: these get
+      // it the same way, from the look they were read with, instead of naming a style that is gone
+      const named = [...new Set(job.blocks.flatMap((b) => (b.style_id === undefined ? [] : [b.style_id])))];
+      const present = new Set(named.length === 0 ? [] : tx.select({ id: textStyles.id }).from(textStyles).where(inArray(textStyles.id, named)).all().map((r) => r.id));
+      const lettering = (b: PageBlock): { styleId: number | null; styleJson: string | null } => {
+        const kept = b.style_id === undefined || present.has(b.style_id);
+        const style = kept ? b.style ?? null : bakeStyle(b.named_style, b.style);
+        return { styleId: kept ? b.style_id ?? null : null, styleJson: style ? JSON.stringify(style) : null };
+      };
       tx.insert(pageBlocks)
         .values(job.blocks.map((b) => ({
+          ...lettering(b),
           pageId,
           idx: b.id,
           kind: b.kind,
@@ -482,7 +502,6 @@ export class PageStore {
           translatedText: b.translated_text,
           renderJson: b.render ? JSON.stringify(b.render) : null,
           shapeJson: shapeToJson(b.shape),
-          styleJson: b.style ? JSON.stringify(b.style) : null,
           areaJson: b.area ? JSON.stringify(b.area) : null,
           cleanJson: b.clean ? JSON.stringify(b.clean) : null,
           needsTranslate: b.needs_translate ?? false,
@@ -506,7 +525,7 @@ export class PageStore {
   static async updateBlock(
     pageId: string,
     idx: number,
-    fields: { sourceText?: string; translatedText?: string; include?: boolean; includeEdited?: boolean; style?: TextStyle | null; sourceEdited?: boolean; translationEdited?: boolean },
+    fields: { sourceText?: string; translatedText?: string; include?: boolean; includeEdited?: boolean; style?: TextStyle | null; styleId?: number | null; sourceEdited?: boolean; translationEdited?: boolean },
     staleStages: readonly StageName[] = [],
   ): Promise<boolean> {
     // The block is out of date for exactly the stages this edit makes stale; a flag already set stays set
@@ -532,6 +551,7 @@ export class PageStore {
           sourceEdited: fields.sourceEdited,
           translationEdited: fields.translationEdited,
           styleJson: fields.style === undefined ? undefined : fields.style === null ? null : JSON.stringify(fields.style),
+          styleId: fields.styleId,
           updatedAt: sql`(datetime('now'))`,
         })
         .where(and(eq(pageBlocks.pageId, pageId), eq(pageBlocks.idx, idx)))
@@ -556,7 +576,7 @@ export class PageStore {
     kind: PageBlock["kind"],
     geometry: BlockGeometry,
     include = true,
-    content: { includeEdited?: boolean; sourceText?: string | null; translatedText?: string | null; style?: TextStyle | null; sourceEdited?: boolean; translationEdited?: boolean } = {},
+    content: { includeEdited?: boolean; sourceText?: string | null; translatedText?: string | null; style?: TextStyle | null; styleId?: number | null; sourceEdited?: boolean; translationEdited?: boolean } = {},
     staleStages: readonly StageName[] = [],
   ): Promise<number> {
     return db.transaction((tx) => {
@@ -581,6 +601,7 @@ export class PageStore {
           sourceText: content.sourceText ?? null,
           translatedText: content.translatedText ?? null,
           styleJson: content.style && Object.keys(content.style).length > 0 ? JSON.stringify(content.style) : null,
+          styleId: content.styleId ?? null,
           // A new region changes the cleaning and the lettering; it needs translating if it came with text and no
           // translation of it
           needsRender: true,
