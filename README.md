@@ -15,7 +15,7 @@ A browser extension (MV3) that lets you select any region on screen and extract 
 - **Japanese vertical text** support via `jpn_vert` traineddata (reads columns right-to-left)
 - Per-word dictionary panel (Jisho or local Jitendex) with romaji and JLPT tags
 - Draggable, resizable result panel
-- **Translation the server decides**: the built-in model, DeepL, or a self-hosted Sugoi — chosen once in the server's settings, so every device gets the same answer
+- **Translation the server decides**: the built-in model, DeepL, a self-hosted Sugoi, or a language model on your own machine — chosen once in the server's settings, so every device gets the same answer
 - **Page translation**: detect text, OCR, translate, clean the lettering and typeset the translation, replacing the image in the open tab
 - **Studio** (`/studio`): edit detected regions, paint the text mask, re-clean areas, and move / resize / rotate / restyle the lettering with a live preview that matches the final image — with a display of what the machine is doing while it works on a page
 - **Library** (`/manage`): series → volume (optional) → chapter → page, with cover art, tags, ZIP / CBZ import, drag-to-reorder, whole-chapter translation and export
@@ -109,15 +109,22 @@ is never replaced afterwards; nor are files you put in a model folder yourself.
 
 ### Choosing a translator
 
-Three engines, picked in **Settings → Translation** by an admin and remembered across restarts:
+Four engines, picked in **Settings → Translation** by an admin and remembered across restarts:
 
 | | needs | notes |
 |---|---|---|
 | built-in | nothing | Opus-MT, downloaded on first run. Always available. |
 | DeepL | `DEEPL_API_KEY` in `server/.env` | Fastest to set up, best general prose. |
 | Sugoi | `SUGOI_URL` — see [`tools/sugoi/`](tools/sugoi/) | Self-hosted, tuned for Japanese fiction. **Research use only**, see its README. |
+| language model | a download of about 6 GB, and about 7 GB of memory while it works | Keeps to the story so far, and nothing leaves your machine. Slow: 15–30 seconds a page on a laptop's built-in GPU. |
 
-`auto` takes the best one configured. A page's blocks are translated in **one request** rather than one each, which
+The **language model** (Index-Translate 9B, run by llama.cpp) translates a page after reading the ones before it, with the
+English they ended up with: a name you correct on page 3 is kept on page 4. An admin downloads it in **Settings →
+Translation** and then chooses it; `auto` never does. It is started by the first page that needs it and gives its memory
+back after ten minutes without one. `LLM_URL`, `LLM_MODEL` and `LLM_API_KEY` use a model running elsewhere instead, at any
+OpenAI-compatible address.
+
+`auto` takes the best of the others. A page's blocks are translated in **one request** rather than one each, which
 on a nine-bubble page cut translation from about four seconds to under one; a translator having a bad moment (a 429,
 or a container still loading) is waited out and tried again, while an answer that makes no sense is not.
 
@@ -187,7 +194,7 @@ and sharp keep their libraries on that platform alone.
 
 ## Server Features
 
-- ONNX OCR (Baberu, Hayai or Manga-OCR) and Japanese→English translation: the built-in Opus-MT, DeepL, or a self-hosted Sugoi
+- ONNX OCR (Baberu, Hayai or Manga-OCR) and Japanese→English translation: the built-in Opus-MT, DeepL, a self-hosted Sugoi, or a language model
 - Jitendex dictionary lookups with Kuromoji tokenization (`/analyze`)
 - Page pipeline: comic text detection, block OCR and translation, LaMa inpainting to clean lettering, bubble-aware typesetting
 - Studio for correcting and re-lettering pages, with per-stage state, partial re-runs, publish history and rollback

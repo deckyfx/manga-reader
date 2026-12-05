@@ -48,6 +48,9 @@ export const getSettings = () => unwrap(api.api.settings.get());
 
 export const patchEngine = (engine: string) => unwrap(api.api.settings.engine.patch({ engine }));
 
+/** Has the server fetch its language model; how that goes is in {@link getSettings}. */
+export const downloadLlm = () => unwrap(api.api.settings.llm.download.post());
+
 export const patchInpaintEngine = (engine: string) =>
   unwrap(api.api.settings["inpaint-engine"].patch({ engine }));
 
