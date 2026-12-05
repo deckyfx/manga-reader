@@ -12,7 +12,9 @@ import { env } from "@/env";
 import { bootState } from "@/boot-state";
 import { inferenceHandlers } from "@/queue/inference-queue";
 import { childLogger } from "@/lib/logger";
+import { colourDistance, medianColour } from "@/lib/colour";
 import { dilateMask, type Box } from "@/lib/mask";
+import { findSurround } from "@/services/lettering-surround";
 import { DEFAULT_FLAT_TOLERANCE, DEFAULT_MASK_DILATE } from "@/shared/page-tuning";
 
 const log = childLogger("inpaint");
@@ -51,6 +53,20 @@ export interface InpaintOutput {
   processingTimeMs: number;
 }
 
+/**
+ * What is known of the lettering being removed, for a clean that goes by blocks: with it, an outline drawn round the
+ * letters is removed with them, and letters on a small box are filled with the box's colour. Without it (an area
+ * somebody painted, or a bare mask) exactly the mask is removed.
+ */
+export interface Lettering {
+  /** The letters themselves, as the detector marked them. */
+  strokes: Uint8Array;
+  /** Pixels that stay whatever they look like: erased from the mask, or lettering that isn't being cleaned. */
+  keep: Uint8Array;
+  /** How many of the regions, from the first, are blocks of lettering; the rest are painted areas. */
+  blocks: number;
+}
+
 /** How a region was cleaned: painted with the background colour, or redrawn by LaMa. */
 export type CleanMethod = "flat" | "lama";
 
@@ -60,23 +76,10 @@ export interface InpaintResult {
   flat: number;
   /** Regions sent to LaMa. */
   lama: number;
-  /** How each region given was cleaned, in the order they were given. */
+  /** How each region given was cleaned, in the order they were given: letters filled on a box count as flat. */
   methods: CleanMethod[];
-}
-
-/**
- * How far a pixel's colour is from `colour`: the largest difference on any one channel. On a grey page that is the
- * brightness difference; on a colour page, red and green of the same brightness are as far apart as they look.
- */
-const colourDistance = (rgb: Buffer, p: number, colour: readonly number[]): number =>
-  Math.max(Math.abs(rgb[p * 3]! - colour[0]!), Math.abs(rgb[p * 3 + 1]! - colour[1]!), Math.abs(rgb[p * 3 + 2]! - colour[2]!));
-
-/** The per-channel median colour of these pixels. */
-function medianColour(rgb: Buffer, pixels: readonly number[]): number[] {
-  return [0, 1, 2].map((c) => {
-    const values = pixels.map((p) => rgb[p * 3 + c]!).sort((a, b) => a - b);
-    return values[Math.floor(values.length / 2)]!;
-  });
+  /** Whether LaMa had a hand in each region: a filled box can have a letter running over its edge. */
+  redrawn: boolean[];
 }
 
 function expand(box: Box, margin: number, width: number, height: number): Box {
@@ -115,6 +118,9 @@ function mergeWindows(windows: Box[]): Box[] {
  *
  * "Near-uniform" is judged in colour, not brightness: a colour page's two-tone or patterned background can be one
  * brightness and several colours, and filling it with one of them is the wrong clean. Exported for its tests.
+ *
+ * `box` narrows it to the box the letters stand on (see lettering-surround.ts): the ring may reach over the box's edge,
+ * and what is past it is neither background nor filled.
  */
 export function flatFill(
   source: Buffer,
@@ -125,13 +131,15 @@ export function flatFill(
   ring: Uint8Array,
   region: Box,
   { maskDilate = DEFAULT_MASK_DILATE, flatTolerance = DEFAULT_FLAT_TOLERANCE }: CleanTuning = {},
+  box?: readonly number[],
 ): boolean {
   const area = expand(region, maskDilate + RING, width, height);
+  const within = box && new Set(box);
   const samples: number[] = [];
   for (let y = area.y; y < area.y + area.h; y++) {
     for (let x = area.x; x < area.x + area.w; x++) {
       const p = y * width + x;
-      if (ring[p] && !pending[p]) samples.push(p);
+      if (ring[p] && !pending[p] && (!within || within.has(p))) samples.push(p);
     }
   }
   if (samples.length < MIN_RING_PIXELS) return false;
@@ -144,6 +152,7 @@ export function flatFill(
   for (let y = area.y; y < area.y + area.h; y++) {
     for (let x = area.x; x < area.x + area.w; x++) {
       const p = y * width + x;
+      if (within && !within.has(p)) continue;
       if (!pending[p] && !(ring[p] && colourDistance(source, p, ringColour) <= flatTolerance)) continue;
       result[p * 3] = colour[0];
       result[p * 3 + 1] = colour[1];
@@ -180,7 +189,7 @@ export class MangaInpainter {
   /**
    * Remove `mask` pixels (grown slightly) inside `regions`: flat fill on plain backgrounds, LaMa on
    * merged windows elsewhere at native resolution. Unmasked pixels stay byte-identical. `tuning` is the page's own
-   * thresholds, where it has any.
+   * thresholds, where it has any. With `lettering`, what is drawn round the letters is taken into account as well.
    */
   async inpaintRgb(
     rgb: Buffer,
@@ -190,13 +199,29 @@ export class MangaInpainter {
     regions: Box[],
     signal?: AbortSignal,
     tuning: CleanTuning = {},
+    lettering?: Lettering,
   ): Promise<InpaintResult> {
     const pending = dilateMask(mask, width, height, tuning.maskDilate ?? DEFAULT_MASK_DILATE);
     const ring = dilateMask(pending, width, height, RING);
     const result = Buffer.from(rgb);
 
     const methods: CleanMethod[] = regions.map((region) => (flatFill(rgb, result, width, height, pending, ring, region, tuning) ? "flat" : "lama"));
-    const lamaRegions = regions.filter((_, i) => methods[i] === "lama");
+    // The regions with something left for LaMa
+    const redrawn = methods.map((method) => method === "lama");
+    // Only where the background isn't plain: an outline the colour of the bubble it is in is gone with the fill
+    for (const [i, region] of regions.entries()) {
+      if (!lettering || i >= lettering.blocks || methods[i] === "flat") continue;
+      const surround = findSurround(rgb, width, height, lettering.strokes, region, lettering.keep);
+      if (surround?.kind === "outline") for (const p of surround.pixels) pending[p] = 1;
+      if (surround?.kind !== "box" || !flatFill(rgb, result, width, height, pending, ring, region, tuning, surround.pixels)) continue;
+      // The mask's growth over the box's edge: the edge stays as it is, rather than being redrawn. The mask itself is
+      // another letter there, or something painted
+      for (const p of surround.spare) if (!mask[p]) pending[p] = 0;
+      methods[i] = "flat";
+      // A letter running over the edge is still LaMa's
+      redrawn[i] = !surround.whole;
+    }
+    const lamaRegions = regions.filter((_, i) => redrawn[i]);
     const windows = mergeWindows(lamaRegions.map((region) => expand(region, CONTEXT_MARGIN, width, height)));
 
     for (const win of windows) {
@@ -240,7 +265,8 @@ export class MangaInpainter {
         }
       }
     }
-    return { rgb: result, flat: regions.length - lamaRegions.length, lama: lamaRegions.length, methods };
+    const flat = methods.filter((method) => method === "flat").length;
+    return { rgb: result, flat, lama: regions.length - flat, methods, redrawn };
   }
 }
 

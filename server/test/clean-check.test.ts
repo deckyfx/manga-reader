@@ -92,3 +92,29 @@ describe("leftover ink", () => {
     expect(empty).toEqual({ blockId: 2, ink: 0, marked: 0 });
   });
 });
+
+describe("how the block was cleaned", () => {
+  const W = 200, H = 160;
+  const block = { id: 1, x: 50, y: 40, w: 100, h: 80 };
+  const letter = (x: number, y: number) => x >= 70 && x < 130 && y >= 60 && y < 100 && x % 12 < 5;
+  const image = (colour: (x: number, y: number) => number) =>
+    sharp(Buffer.from(Array.from({ length: W * H }, (_, p) => colour(p % W, Math.floor(p / W)))), { raw: { width: W, height: H, channels: 1 } }).png().toBuffer();
+  const marks = image((x, y) => (letter(x, y) ? 255 : 0));
+  const inkOf = async (cleaned: Promise<Buffer>, method: "flat" | "lama") => (await leftoverInk(await cleaned, await marks, [{ ...block, method }]))[0]!.ink;
+  /** Dark screentone: three dots in four. */
+  const tone = (x: number, y: number) => (x % 2 && y % 2 ? 255 : 0);
+
+  test("screentone redrawn over the letters is clean, white left in it isn't", async () => {
+    expect(await inkOf(image(tone), "lama")).toBe(0);
+    // The letters went, and the white of their outline was spread over the place they had
+    const smeared = image((x, y) => (x >= 66 && x < 134 && y >= 56 && y < 104 ? 250 : tone(x, y)));
+    expect(await inkOf(smeared, "lama")).toBeGreaterThan(0.9);
+  });
+
+  test("letters filled on a box are held against the box, though more of the block is art", async () => {
+    const inBox = (x: number, y: number) => x >= 62 && x < 138 && y >= 52 && y < 108;
+    const box = (letters: number) => image((x, y) => (letter(x, y) ? letters : inBox(x, y) ? 20 : 240));
+    expect(await inkOf(box(20), "flat")).toBe(0);
+    expect(await inkOf(box(250), "flat")).toBe(1);
+  });
+});

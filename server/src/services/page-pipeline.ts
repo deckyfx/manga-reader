@@ -444,10 +444,15 @@ export class PagePipeline {
     this.report({ stage: "cleaning", message: `Cleaning ${regions.length} ${label}${hasPainted ? " and painted areas" : ""}…`, fraction: 0 });
 
     const { data: rgb, info } = await sharp(this.path(input)).removeAlpha().toColourspace("srgb").raw().toBuffer({ resolveWithObject: true });
-    const { mask, added, width, height } = await this.effectiveMask();
+    const { mask, added, erased, width, height } = await this.effectiveMask();
     if (width !== info.width || height !== info.height) throw new Error(`mask.png size does not match ${input}`);
     const selection = job.blocks.map((b) => ({ ...b, include: b.kind === kind && b.include }));
     const target = selectBlockMask(mask, width, height, selection);
+    // What the blocks say is lettering, before anything painted joins it: an outline is looked for round letters, and a
+    // painted area is removed as it was painted. What was erased, and the lettering of other blocks, is to stay
+    const strokes = target.slice();
+    const keep = new Uint8Array(target.length);
+    for (let i = 0; i < keep.length; i++) if (erased?.[i] || (mask[i] && !target[i])) keep[i] = 1;
 
     // Painted additions are removed in the text pass wherever they are, even outside any block: the user asked for it
     const paintedRegions: Box[] = [];
@@ -457,7 +462,9 @@ export class PagePipeline {
     }
 
     const inpainter = await getInpainter();
-    const { rgb: cleaned, flat, lama, methods } = await inpainter.inpaintRgb(rgb, width, height, target, [...regions, ...paintedRegions], undefined, await this.cleanTuning());
+    const { rgb: cleaned, flat, lama, methods } = await inpainter.inpaintRgb(
+      rgb, width, height, target, [...regions, ...paintedRegions], undefined, await this.cleanTuning(), { strokes, keep, blocks: regions.length },
+    );
     await sharp(cleaned, { raw: { width, height, channels: 3 } }).png().toFile(this.path(output));
 
     // The self-check: how each block was cleaned, and how much of its lettering still shows on the page just written.
@@ -465,7 +472,8 @@ export class PagePipeline {
     // Measured against everything this pass removed, with each stroke's owner worked out from the detector's mask
     // alone: painting a stroke between two blocks joins their lettering into one blob, which belongs to neither, and
     // measuring by the joined mask would quietly drop both blocks' strokes
-    const ink = await leftoverInk(this.path(output), await maskToPng(mask, width, height), regions, await this.strokeOwners(job, width, height));
+    const measured = regions.map((block, i) => ({ ...block, method: methods[i] }));
+    const ink = await leftoverInk(this.path(output), await maskToPng(mask, width, height), measured, await this.strokeOwners(job, width, height));
     dropStaleChecks();
     for (const [i, block] of regions.entries()) {
       block.clean = { method: methods[i] ?? "lama", ink: ink[i]?.ink ?? 0 };
@@ -480,7 +488,8 @@ export class PagePipeline {
 
   /**
    * Text mask the clean stages remove: the detector's mask.png, plus pixels painted into mask-add.png, minus pixels
-   * painted into mask-erase.png. `added` is the painted-in layer minus erasures (null when there is none). Layers
+   * painted into mask-erase.png. `added` is the painted-in layer minus erasures, `erased` the other one (null when there
+   * is none). Layers
    * with a different size than mask.png are refused rather than stretched.
    */
   /**
@@ -494,7 +503,7 @@ export class PagePipeline {
     return blockOwnerMask(detected.mask, width, height, job.blocks);
   }
 
-  async effectiveMask(): Promise<{ mask: Uint8Array; added: Uint8Array | null; width: number; height: number }> {
+  async effectiveMask(): Promise<{ mask: Uint8Array; added: Uint8Array | null; erased: Uint8Array | null; width: number; height: number }> {
     const { mask, width, height } = await maskFromImage(this.path("mask.png"));
     const layer = async (name: MaskLayer): Promise<Uint8Array | null> => {
       const file = this.path(MASK_LAYER_FILES[name]);
@@ -512,7 +521,7 @@ export class PagePipeline {
       }
       if (erase?.[i]) mask[i] = 0;
     }
-    return { mask, added, width, height };
+    return { mask, added, erased: erase, width, height };
   }
 
   /**
@@ -569,7 +578,7 @@ export class PagePipeline {
     const { mask, width, height } = await this.effectiveMask();
     // Through the same ownership filter the clean used, so a neighbour's strokes inside this block's box aren't
     // counted against it
-    const ink = await leftoverInk(this.path(output), await maskToPng(mask, width, height), checked, await this.strokeOwners(job, width, height));
+    const ink = await leftoverInk(this.path(output), await maskToPng(mask, width, height), checked.map((b) => ({ ...b, method: b.clean?.method })), await this.strokeOwners(job, width, height));
     for (const [i, block] of checked.entries()) block.clean = { method: block.clean!.method, ink: ink[i]?.ink ?? 0 };
   }
 
