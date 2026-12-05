@@ -41,6 +41,8 @@ import { DiscardPageDialog } from "../components/DiscardPageDialog";
 import { useConfirm } from "../components/ConfirmDialog";
 import { pageStatus, StatusBadge } from "../components/StatusBadge";
 import { usePageJobEvents } from "../hooks/usePageJobEvents";
+import { isTyping } from "../studio/canvas/config";
+import { pageTurner } from "../studio/canvas/page-turner";
 import { PageCanvas, type PageCanvasHandle } from "../studio/canvas/PageCanvas";
 import { ResourceHud } from "../studio/ResourceHud";
 import { buildLettering, relayoutBlock, useTypesetter } from "../studio/text/typesetter";
@@ -216,6 +218,21 @@ export function StudioPageEditor() {
   const here = neighbours.findIndex((neighbour) => neighbour.id === id);
   const previousPage = here > 0 ? neighbours[here - 1] : undefined;
   const nextPage = here >= 0 ? neighbours[here + 1] : undefined;
+  /** The wheel's way to the neighbours the header links to. At either end there is nowhere to go, and nothing happens. */
+  const turnPage = (direction: -1 | 1): void => {
+    const target = direction === 1 ? nextPage : previousPage;
+    if (!target || !thisEditor()) return;
+    // Text saves when its field is left. Clicking a link leaves the field by itself; the wheel doesn't
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && isTyping(focused)) focused.blur();
+    void navigate(`/studio/pages/${target.id}`);
+  };
+  // Every wheel event, also while the page is loading and no view is there to take it: see PageTurner.seen
+  useEffect(() => {
+    const onWheel = (e: WheelEvent) => pageTurner.seen(e.timeStamp);
+    window.addEventListener("wheel", onWheel, { passive: true, capture: true });
+    return () => window.removeEventListener("wheel", onWheel, { capture: true });
+  }, []);
   const deleteBlockM = useMutation({
     mutationFn: (blockId: number) => deleteBlock(id, blockId),
     onSuccess: (next) => {
@@ -591,9 +608,9 @@ export function StudioPageEditor() {
       </div>
 
       {page.finalized && !busy ? (
-        <FinalizedView pageId={page.id} rawKept={page.raw_kept} version={version} />
+        <FinalizedView pageId={page.id} rawKept={page.raw_kept} version={version} onTurnPage={turnPage} />
       ) : busy ? (
-        <ProcessingView pageId={page.id} status={page.status} version={version} job={job} />
+        <ProcessingView pageId={page.id} status={page.status} version={version} job={job} onTurnPage={turnPage} />
       ) : (
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
         {view === "canvas" ? (
@@ -615,6 +632,7 @@ export function StudioPageEditor() {
             relayout={relayout}
             initialToolset={readToolset(toolScope)}
             onToolsetChange={(patch) => saveToolset(toolScope, patch)}
+            onTurnPage={turnPage}
             onModeChange={(mode) => {
               // Lettering is judged against the cleaned page, where it will be burned; a page not cleaned yet keeps its
               // background rather than pointing at an image that doesn't exist
@@ -657,7 +675,7 @@ export function StudioPageEditor() {
             }
           />
         ) : (
-          <StageCompare pageId={page.id} version={version} />
+          <StageCompare pageId={page.id} version={version} onTurnPage={turnPage} />
         )}
 
         {panelCollapsed ? (

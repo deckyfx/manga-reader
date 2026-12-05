@@ -28,6 +28,7 @@ import {
 import { CommandHistory, type Command } from "./history";
 import { MaskLayers, type Area, type StrokeRecord } from "./mask-layers";
 import { LetteringObject, letteringIdOf } from "./lettering-object";
+import { pageTurner } from "./page-turner";
 import { wheelIntent } from "./wheel";
 import type { Toolset } from "../toolset";
 import { canvasSession, ifCurrent, showsTextLayer, useCanvasStore } from "../../stores/canvas";
@@ -69,13 +70,15 @@ interface PolygonDraft {
  */
 export function PageCanvas({
   pageId, imageUrl, page, blocks, disabled, selectedId, onSelect, onDetail, onReload, toolbarStart, onImagesChanged,
-  lettering, textPreviewAvailable, onStylePreview, relayout, onModeChange, renderLetteringPanel, initialToolset, onToolsetChange, ref,
+  lettering, textPreviewAvailable, onStylePreview, relayout, onTurnPage, onModeChange, renderLetteringPanel, initialToolset, onToolsetChange, ref,
 }: PageCanvasProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<Canvas | null>(null);
   const entriesRef = useRef(new Map<number, Entry>());
   const actionsRef = useRef<CanvasActions | null>(null);
   const fittedRef = useRef(false);
+  /** The page's image is up, or couldn't be: until then the wheel doesn't turn on to the next. */
+  const shownRef = useRef(false);
   const spaceRef = useRef(false);
   const queueRef = useRef<Promise<void>>(Promise.resolve());
 
@@ -120,11 +123,11 @@ export function PageCanvas({
   const showTextLayer = showsTextLayer(useCanvasStore.getState(), textPreviewAvailable);
   const live = useRef({
     pageId, page, blocks, disabled, selectedId, lettering, textPreviewAvailable,
-    onSelect, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onModeChange, onToolsetChange,
+    onSelect, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onToolsetChange,
   });
   live.current = {
     pageId, page, blocks, disabled, selectedId, lettering, textPreviewAvailable,
-    onSelect, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onModeChange, onToolsetChange,
+    onSelect, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onToolsetChange,
   };
 
   // Every toolset change is handed on, so the workspace's next page opens with it
@@ -504,6 +507,11 @@ export function PageCanvas({
       const intent = wheelIntent(e, canvasState().wheelMode, canvas.getHeight());
       if ("zoom" in intent) {
         setZoomTo(canvas.getZoom() * intent.zoom, new Point(e.offsetX, e.offsetY));
+      } else if ("turn" in intent) {
+        // Not under a drag or a stroke, nor with a polygon half drawn: the page would leave with it
+        if (e.buttons !== 0 || panning || painting || draft || polygon) return;
+        const turn = pageTurner.feed(intent.turn, e.timeStamp, shownRef.current);
+        if (turn !== 0) live.current.onTurnPage(turn);
       } else {
         canvas.relativePan(new Point(-intent.pan.dx, -intent.pan.dy));
         canvas.requestRenderAll();
@@ -717,6 +725,7 @@ export function PageCanvas({
       letteringRef.current.clear();
       entriesRef.current.clear();
       fittedRef.current = false;
+      shownRef.current = false;
       void canvas.dispose();
       host.replaceChildren();
     };
@@ -738,10 +747,14 @@ export function PageCanvas({
           else actionsRef.current?.fit();
           fittedRef.current = true;
         }
+        shownRef.current = true;
         canvas.requestRenderAll();
       })
       .catch(() => {
-        if (!cancelled) setError("Could not load the page image");
+        if (cancelled) return;
+        // Nothing more is coming: the wheel may go past a page whose image is missing
+        shownRef.current = true;
+        setError("Could not load the page image");
       });
     return () => {
       cancelled = true;

@@ -3,7 +3,7 @@
  * boxes and the tools that draw regions.
  */
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { readShowBoxes, readWheelMode, SHOW_BOXES_KEY } from "../client/studio/canvas/config";
+import { readShowBoxes, readWheelMode, SHOW_BOXES_KEY, WHEEL_MODE_KEY, WHEEL_MODES } from "../client/studio/canvas/config";
 import { useCanvasStore } from "../client/stores/canvas";
 
 const kept = new Map<string, string>();
@@ -68,4 +68,16 @@ describe("hiding the region boxes", () => {
     useCanvasStore.getState().setShowBoxes(false);
     expect(useCanvasStore.getState().showBoxes).toBe(false);
   });
+});
+
+test("every wheel mode is remembered, and one from another build falls back to scrolling", () => {
+  for (const mode of WHEEL_MODES) {
+    useCanvasStore.getState().setWheelMode(mode);
+    expect(readWheelMode()).toBe(mode);
+    // The page a turn opens starts from the same habit
+    useCanvasStore.getState().open({});
+    expect(useCanvasStore.getState().wheelMode).toBe(mode);
+  }
+  kept.set(WHEEL_MODE_KEY, "sideways");
+  expect(readWheelMode()).toBe("vertical");
 });
