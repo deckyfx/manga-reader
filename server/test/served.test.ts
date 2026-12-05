@@ -45,6 +45,32 @@ describe("a path with a parameter in it, served", () => {
     expect(image.headers.get("content-type")).toContain("image/png");
   });
 
+  test("text and a query: a page at reading size, its headers and a browser revalidating it", async () => {
+    const { cookie } = await signedIn("contributor");
+    const series = await call<{ series: { id: number } }>("POST", "/manage/api/series", { title: `Served ${crypto.randomUUID()}` }, { cookie });
+    const chapter = await call<{ unsorted: { id: number }[] }>("POST", "/manage/api/chapters", { series_id: series.body.series.id, title: "One" }, { cookie });
+    const chapterId = chapter.body.unsorted[0]!.id;
+    const form = new FormData();
+    form.append("files", new File([await png("#3366cc", 900, 1200)], "1.png", { type: "image/png" }));
+    await call("POST", `/manage/api/chapters/${chapterId}/pages`, form, { cookie });
+    const read = await call<{ pages: { id: string }[] }>("GET", `/read/api/chapters/${chapterId}`, undefined, { cookie });
+    const path = `/read/api/pages/${read.body.pages[0]!.id}/image?w=720&v=0`;
+
+    const image = await get(path, cookie);
+    expect(image.status).toBe(200);
+    expect(image.headers.get("content-type")).toBe("image/webp");
+    expect(image.headers.get("cache-control")).toBe("private, no-cache");
+    const etag = image.headers.get("etag");
+    expect(etag).toMatch(/^"[^"]+"$/);
+    expect((await image.arrayBuffer()).byteLength).toBeGreaterThan(0);
+
+    const again = await fetch(`${base}${path}`, { headers: { cookie: `${SESSION_COOKIE}=${cookie}`, "if-none-match": etag! } });
+    expect(again.status).toBe(304);
+    expect(again.headers.get("etag")).toBe(etag);
+    // An unknown width is refused over a socket too, not served as the PNG
+    expect((await get(path.replace("w=720", "w=500"), cookie)).status).toBe(422);
+  });
+
   test("one that isn't what the route takes is refused, not a fault", async () => {
     const { cookie } = await signedIn("contributor");
     const status = (await get("/studio/api/workspaces/not-a-number", cookie)).status;
