@@ -72,6 +72,51 @@ function noteHandEditIn(tx: Tx, pageId: string): void {
   tx.update(pages).set({ handEdited: true }).where(eq(pages.id, pageId)).run();
 }
 
+/** What one block edit stores: see `PageStore.updateBlock`. Undefined leaves a field as it is. */
+export interface BlockFields {
+  sourceText?: string;
+  translatedText?: string;
+  include?: boolean;
+  includeEdited?: boolean;
+  style?: TextStyle | null;
+  sourceEdited?: boolean;
+  translationEdited?: boolean;
+}
+
+/**
+ * Writes one block's fields inside a transaction, with the "out of date" flags its stale stages call for. Whether the
+ * block was there, and whether this made a new choice about cleaning it — a person's work, though it may change nothing.
+ */
+function updateBlockIn(tx: Tx, pageId: string, idx: number, fields: BlockFields, staleStages: readonly StageName[]): { found: boolean; newChoice: boolean } {
+  // The block is out of date for exactly the stages this edit makes stale; a flag already set stays set
+  const needsTranslate = fields.translationEdited ? false : staleStages.includes("translate") ? true : undefined;
+  const needsRender = staleStages.includes("render") ? true : undefined;
+  const newChoice = fields.includeEdited === true && !tx
+    .select({ includeEdited: pageBlocks.includeEdited })
+    .from(pageBlocks)
+    .where(and(eq(pageBlocks.pageId, pageId), eq(pageBlocks.idx, idx)))
+    .get()?.includeEdited;
+  const rows = tx
+    .update(pageBlocks)
+    .set({
+      sourceText: fields.sourceText,
+      translatedText: fields.translatedText,
+      include: fields.include,
+      includeEdited: fields.includeEdited,
+      needsTranslate,
+      needsRender,
+      needsOcr: fields.sourceEdited === undefined ? undefined : false,
+      sourceEdited: fields.sourceEdited,
+      translationEdited: fields.translationEdited,
+      styleJson: fields.style === undefined ? undefined : fields.style === null ? null : JSON.stringify(fields.style),
+      updatedAt: sql`(datetime('now'))`,
+    })
+    .where(and(eq(pageBlocks.pageId, pageId), eq(pageBlocks.idx, idx)))
+    .returning({ idx: pageBlocks.idx })
+    .all();
+  return { found: rows.length > 0, newChoice };
+}
+
 /** Folder name of a deleted page whose cleanup is pending: `<page id>.deleting-<timestamp>`. */
 const PARKED_FOLDER = /^[A-Za-z0-9-]+\.deleting-\d+$/;
 
@@ -506,41 +551,45 @@ export class PageStore {
   static async updateBlock(
     pageId: string,
     idx: number,
-    fields: { sourceText?: string; translatedText?: string; include?: boolean; includeEdited?: boolean; style?: TextStyle | null; sourceEdited?: boolean; translationEdited?: boolean },
+    fields: BlockFields,
     staleStages: readonly StageName[] = [],
   ): Promise<boolean> {
-    // The block is out of date for exactly the stages this edit makes stale; a flag already set stays set
-    const needsTranslate = fields.translationEdited ? false : staleStages.includes("translate") ? true : undefined;
-    const needsRender = staleStages.includes("render") ? true : undefined;
     return db.transaction((tx) => {
-      // A choice about cleaning newly made is a person's work, though it may change nothing yet
-      const newChoice = fields.includeEdited === true && !tx
-        .select({ includeEdited: pageBlocks.includeEdited })
-        .from(pageBlocks)
-        .where(and(eq(pageBlocks.pageId, pageId), eq(pageBlocks.idx, idx)))
-        .get()?.includeEdited;
-      const rows = tx
-        .update(pageBlocks)
-        .set({
-          sourceText: fields.sourceText,
-          translatedText: fields.translatedText,
-          include: fields.include,
-          includeEdited: fields.includeEdited,
-          needsTranslate,
-          needsRender,
-          needsOcr: fields.sourceEdited === undefined ? undefined : false,
-          sourceEdited: fields.sourceEdited,
-          translationEdited: fields.translationEdited,
-          styleJson: fields.style === undefined ? undefined : fields.style === null ? null : JSON.stringify(fields.style),
-          updatedAt: sql`(datetime('now'))`,
-        })
-        .where(and(eq(pageBlocks.pageId, pageId), eq(pageBlocks.idx, idx)))
-        .returning({ idx: pageBlocks.idx })
-        .all();
-      if (rows.length === 0) return false;
+      const written = updateBlockIn(tx, pageId, idx, fields, staleStages);
+      if (!written.found) return false;
       markStaleIn(tx, pageId, staleStages);
       // A field saved back as it was outdates nothing, and is no work to lose
-      if (staleStages.length > 0 || newChoice) noteHandEditIn(tx, pageId);
+      if (staleStages.length > 0 || written.newChoice) noteHandEditIn(tx, pageId);
+      return true;
+    });
+  }
+
+  /**
+   * Several blocks of one page edited at once, as `updateBlock` would edit each (a chapter-wide replace): all of them
+   * and the stages they outdate commit together, or nothing does. False, with nothing written, when a block is missing.
+   */
+  static async updateBlocks(
+    pageId: string,
+    edits: readonly { idx: number; fields: BlockFields; staleStages: readonly StageName[] }[],
+  ): Promise<boolean> {
+    return db.transaction((tx) => {
+      // Every block is checked before any is written, so a missing one leaves the page as it was
+      const present = new Set(tx
+        .select({ idx: pageBlocks.idx })
+        .from(pageBlocks)
+        .where(eq(pageBlocks.pageId, pageId))
+        .all()
+        .map((row) => row.idx));
+      if (edits.some((edit) => !present.has(edit.idx))) return false;
+      const stale = new Set<StageName>();
+      let handEdit = false;
+      for (const edit of edits) {
+        const written = updateBlockIn(tx, pageId, edit.idx, edit.fields, edit.staleStages);
+        for (const stage of edit.staleStages) stale.add(stage);
+        handEdit ||= edit.staleStages.length > 0 || written.newChoice;
+      }
+      markStaleIn(tx, pageId, [...stale]);
+      if (handEdit) noteHandEditIn(tx, pageId);
       return true;
     });
   }

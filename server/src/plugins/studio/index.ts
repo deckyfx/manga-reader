@@ -24,7 +24,7 @@
  * GET   /studio/api/pages/:id/history/:revision  a snapshot image
  * POST  /studio/api/pages/:id/rollback           publish an earlier snapshot again
  *
- * Workspaces live in ./workspaces.ts.
+ * Workspaces live in ./workspaces.ts, find and replace over a chapter in ./find-replace.ts.
  *
  * Mutations of one page (edit, run, publish, rollback) run under a per-page lock so their steps never interleave.
  */
@@ -39,7 +39,6 @@ import { runExclusiveResult, withPageLock } from "@/queue/page-queue";
 import { fetchImage } from "@/services/image-fetch";
 import { enginesNotReady, ocrNotReady, pageEngines } from "@/services/page-engines";
 import { historyFile, listHistory, restoreResult } from "@/services/page-history";
-import { awaitsStartOver, STARTS_OVER_SOON } from "@/services/page-batch";
 import { finalizePage, planFinalize } from "@/services/page-finalize";
 import { pageLocation, pageLocations } from "@/services/page-location";
 import { publishBlocker, publishDraft } from "@/services/draft-publish";
@@ -54,8 +53,11 @@ import { FONT_NAMES, FONT_VARIANTS, TEXT_ALIGNS, type TextStyle } from "@/shared
 import { SYMBOL_FONT_LICENCE } from "@/lib/licences";
 import { imageSize, maskFromImage, maskToPng } from "@/lib/mask";
 import { pageDir, PageStore, type StageName } from "@/stores/page-store";
+import { planBlockEdit } from "@/services/block-edit";
+import { editablePage } from "@/services/page-editable";
 import { PageSummary, toSummary } from "@/plugins/studio/page-summary";
 import { workspacesPlugin } from "@/plugins/studio/workspaces";
+import { findReplacePlugin } from "@/plugins/studio/find-replace";
 import { requestedSfxLevel, SfxRequest, sfxLevelWhenOn } from "@/lib/sfx-request";
 
 const log = childLogger("studio");
@@ -65,15 +67,6 @@ const PAGE_FILES = [
   "original.png", "overlay.png", "mask.png", "mask-add.png", "mask-erase.png",
   "clean-text.png", "clean-sfx.png", "render-overlay.png", "result.png",
 ] as const;
-
-/** Two lettering styles are the same whatever order their keys were written in (null = automatic). */
-function sameStyle(a: TextStyle | null, b: TextStyle | null): boolean {
-  const canonical = (value: unknown): unknown =>
-    value && typeof value === "object" && !Array.isArray(value)
-      ? Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined).sort(([x], [y]) => x.localeCompare(y)).map(([k, v]) => [k, canonical(v)]))
-      : value;
-  return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
-}
 
 /** Largest encoded mask layer accepted (a 1-bit page PNG is far smaller). */
 const MAX_MASK_BYTES = 8 * 1024 * 1024;
@@ -259,26 +252,9 @@ async function pageDetail(id: string) {
   };
 }
 
-/**
- * The page, if it can be worked on now; otherwise why not, as a status and message. Not while it is in the pipeline, nor
- * while a forced run is going to start it over: what is done to it until then would be gone. Nor once it is finalized —
- * its working state is gone — except that one which kept its original may be redone (`redo`), which runs every stage
- * again from that original.
- */
-async function editablePage(id: string, { redo = false } = {}): Promise<{ page: Page } | { code: 404 | 409; error: string }> {
-  const page = await PageStore.findById(id);
-  if (!page) return { code: 404, error: "page not found" };
-  if (page.status === "queued" || page.status === "running") return { code: 409, error: "page is still being translated" };
-  if (awaitsStartOver(id)) return { code: 409, error: STARTS_OVER_SOON };
-  if (page.finalizedAt !== null) {
-    if (page.rawDeleted) return { code: 409, error: "this page is finalized without its original, so it can't be changed" };
-    if (!redo) return { code: 409, error: "this page is finalized — redo it to work on it again" };
-  }
-  return { page };
-}
-
 export const studioPlugin = new Elysia({ prefix: "/studio/api" })
   .use(workspacesPlugin)
+  .use(findReplacePlugin)
 
   .get(
     "/pages",
@@ -401,42 +377,18 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       if (body.source_text === undefined && body.translated_text === undefined && body.include === undefined && body.style === undefined) {
         return status(422, { error: "nothing to update" });
       }
+      if ((body.source_edited !== undefined && body.source_text === undefined) || (body.translation_edited !== undefined && body.translated_text === undefined)) {
+        return status(422, { error: "who wrote a text can only be said along with that text" });
+      }
       const box = body.style?.box;
       if (box && (box.x + box.w > check.page.width || box.y + box.h > check.page.height)) {
         return status(422, { error: "text box extends outside the page" });
       }
       const block = (await PageStore.readJob(params.id))?.blocks.find((b) => b.id === params.idx);
       if (!block) return status(404, { error: "block not found" });
-      // A new source text makes its translation stale too; a new translation only needs typesetting again; toggling
-      // whether a block is cleaned affects its clean pass (text cleaning also feeds the sfx pass) and the result.
-      // The edit and the stale marking commit together.
-      // Only what actually changes: saving a field back unchanged (a blur on an untouched box, a re-save of the same
-      // style) leaves the stages as they were, instead of asking for a re-render that would produce the same image
-      const stale = new Set<StageName>();
-      const newSource = body.source_text !== undefined && body.source_text !== (block.source_text ?? "") ? body.source_text : undefined;
-      const newTranslation = body.translated_text !== undefined && body.translated_text !== (block.translated_text ?? "") ? body.translated_text : undefined;
-      if (newSource !== undefined) stale.add("translate").add("render");
-      if (newTranslation !== undefined) stale.add("render");
-      // A text somebody typed is theirs, and a run over the whole page leaves it alone; clearing it gives it back to the
-      // machine. A hand-written translation stays when the source text under it changes: the block then says it needs
-      // translating, and a person decides. One nobody knows the author of counts as the machine's from here on, or
-      // correcting the text of an older page would never get it translated again
-      const sourceEdited = newSource === undefined ? undefined : newSource.trim() !== "";
-      const translationEdited = newTranslation !== undefined
-        ? newTranslation.trim() !== ""
-        : newSource !== undefined && block.translation_edited === undefined ? false : undefined;
-      // An empty style is the automatic layout: stored as none
-      const style = body.style === undefined ? undefined : body.style && Object.keys(body.style).length > 0 ? body.style : null;
-      // Lettering changes only need the text burned again
-      if (style !== undefined && !sameStyle(style, block.style ?? null)) stale.add("render");
-      // `include` is sent when a person decides, and nothing else sends it: keeping a block in is as much their choice as
-      // taking it out, and a level then leaves it either way. Only a change outdates anything
-      const includeEdited = body.include !== undefined ? true : undefined;
-      if (body.include !== undefined && body.include !== block.include) {
-        for (const s of block.kind === "sfx" ? (["clean_sfx", "render"] as const) : (["clean_text", "clean_sfx", "render"] as const)) stale.add(s);
-      }
-      const fields = { sourceText: body.source_text, translatedText: body.translated_text, include: body.include, includeEdited, style, sourceEdited, translationEdited };
-      if (!(await PageStore.updateBlock(params.id, params.idx, fields, [...stale]))) return status(404, { error: "block not found" });
+      // The edit and the stale marking commit together
+      const { fields, stale } = planBlockEdit(block, body);
+      if (!(await PageStore.updateBlock(params.id, params.idx, fields, stale))) return status(404, { error: "block not found" });
       return (await pageDetail(params.id)) ?? status(404, { error: "page not found" });
     }),
     {
@@ -451,6 +403,12 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
         include: t.Optional(t.Boolean()),
         /** Lettering overrides, replacing the stored ones; null or {} resets to automatic. */
         style: t.Optional(t.Nullable(StyleSchema)),
+        /**
+         * Whether a person wrote the text sent with this edit; taken to be so (when it isn't empty) when left out. An
+         * undo sends it to give a machine's text back to the machine. Only alongside that text.
+         */
+        source_edited: t.Optional(t.Boolean()),
+        translation_edited: t.Optional(t.Boolean()),
       }),
       response: { 200: PageDetail, 404: ErrBody, 409: ErrBody, 422: ErrBody },
     },
