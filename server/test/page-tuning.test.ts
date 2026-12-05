@@ -47,6 +47,8 @@ describe("the rules", () => {
     expect(tuningError("detect_confidence", 0.35)).toBeNull();
     expect(tuningError("detect_confidence", 0)).toContain("between 0.05 and 0.95");
     expect(tuningError("flat_tolerance", Number.NaN)).not.toBeNull();
+    expect(tuningError("gradient_tolerance", 0)).toBeNull();
+    expect(tuningError("gradient_tolerance", 33)).toContain("between 0 and 32");
   });
 
   test("a number sets, null clears, and a key left out is kept", () => {
@@ -72,6 +74,16 @@ describe("the route", () => {
     expect(tuned.body.tuning).toEqual({ flat_tolerance: 40 });
     expect(await stale(pageId)).toEqual(["clean_text", "clean_sfx", "render"]);
     expect(await PageStore.repository(pageId).tuning!()).toEqual({ flat_tolerance: 40 });
+  });
+
+  test("the gradient fill's tolerance is stored and outdates the cleaning, as flat fill's does", async () => {
+    const { cookie } = await signedIn("contributor");
+    const pageId = await studioPage(cookie);
+    const tuned = await tune(pageId, cookie, { gradient_tolerance: 12 });
+    expect(tuned.status).toBe(200);
+    expect(tuned.body.tuning).toEqual({ gradient_tolerance: 12 });
+    expect(await stale(pageId)).toEqual(["clean_text", "clean_sfx", "render"]);
+    expect((await tune(pageId, cookie, { gradient_tolerance: 40 })).status).toBe(422);
   });
 
   test("saving the same value again outdates nothing", async () => {
