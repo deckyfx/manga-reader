@@ -29,10 +29,14 @@ const server = Bun.serve({ hostname: "127.0.0.1", port, fetch(request) {
 `);
 
 const servers: LlamaServer[] = [];
-function server(options: { idleMs?: number; args?: string[]; startTimeoutMs?: number } = {}): LlamaServer {
+let spawned = 0;
+function server(options: { idleMs?: number; args?: string[]; startTimeoutMs?: number; logFile?: string } = {}): LlamaServer {
   const made = new LlamaServer({
-    command: () => [process.execPath, program, ...(options.args ?? [])],
-    logFile: () => join(dir, "logs", "out.log"),
+    command: () => {
+      spawned++;
+      return [process.execPath, program, ...(options.args ?? [])];
+    },
+    logFile: () => options.logFile ?? join(dir, "logs", "out.log"),
     idleMs: () => options.idleMs ?? 60_000,
     stopGraceMs: 200,
     ...(options.startTimeoutMs ? { startTimeoutMs: options.startTimeoutMs } : {}),
@@ -151,6 +155,29 @@ describe("the language model's process", () => {
     await until(() => !slow.running);
     const absent = new LlamaServer({ command: () => [join(dir, "not-there")], logFile: () => join(dir, "out.log"), idleMs: () => 1_000 });
     await expect(absent.use((at) => ask(at))).rejects.toThrow(/couldn't be started/);
+  });
+
+  test("that couldn't start is tried again on the next use, once what was in the way is gone", async () => {
+    // A file where its log folder should be
+    const blocked = join(dir, "blocked");
+    writeFileSync(blocked, "");
+    const llama = server({ logFile: join(blocked, "out.log") });
+    await expect(llama.use((at) => ask(at))).rejects.toThrow(/ENOTDIR|not a directory|EEXIST/i);
+    rmSync(blocked);
+    expect((await llama.use((at) => ask(at))).pid).toBeGreaterThan(0);
+  });
+
+  test("stopped while it is still starting starts nothing", async () => {
+    for (const end of ["stop", "kill"] as const) {
+      const llama = server();
+      const before = spawned;
+      const using = llama.use((at) => ask(at));
+      if (end === "stop") await llama.stop();
+      else llama.kill();
+      await expect(using).rejects.toThrow(/stopped before it started/);
+      expect(spawned).toBe(before);
+      expect(llama.running).toBe(false);
+    }
   });
 
   test("is gone when stopping it is over, even one that doesn't listen", async () => {

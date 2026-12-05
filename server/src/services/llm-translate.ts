@@ -161,6 +161,12 @@ async function ask(address: LlamaAddress & { model?: string }, messages: readonl
 
 /** Kana and kanji: an English line has none, whatever else it keeps of the original. */
 const JAPANESE = /[ぁ-ゖァ-ヺ㐀-鿿]/;
+/** Kana alone, for Chinese: its own lines are written in the same Han characters, but never in kana. */
+const KANA = /[ぁ-ゖァ-ヺ]/;
+
+/** What gives a line away as left in Japanese, in a translation into this language; null when Japanese is the target. */
+const untranslated = (targetLang: string): RegExp | null =>
+  targetLang === "ja" ? null : targetLang.toLowerCase().startsWith("zh") ? KANA : JAPANESE;
 
 /**
  * The lines an answer translated, by place. Each is found by its own key and nothing else, so what isn't there, is
@@ -175,10 +181,11 @@ function readAnswer(content: string, lines: readonly Line[], targetLang: string)
   } catch {
     return found;
   }
+  const leftInJapanese = untranslated(targetLang);
   for (const line of lines) {
     const text = parsed?.[keyOf(line)];
     if (typeof text !== "string" || !text.trim()) continue;
-    if (targetLang !== "ja" && JAPANESE.test(text)) continue;
+    if (leftInJapanese?.test(text)) continue;
     found.set(line.place, text.trim());
   }
   return found;

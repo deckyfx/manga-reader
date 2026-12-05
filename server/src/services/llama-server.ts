@@ -58,6 +58,8 @@ export class LlamaServer {
   private users = 0;
   /** Whether it should end as soon as nobody uses it, rather than after a while. */
   private unwanted = false;
+  /** Moved on by every stop, so that a start still finding its port knows it was given up on. */
+  private generation = 0;
   private idle: ReturnType<typeof setTimeout> | undefined;
   private readonly atExit = (): void => this.kill();
 
@@ -101,6 +103,7 @@ export class LlamaServer {
   /** Ends it and waits until it has. */
   async stop(): Promise<void> {
     clearTimeout(this.idle);
+    this.generation++;
     this.current = null;
     await Promise.all([...this.alive].map(async (child) => {
       child.kill();
@@ -113,6 +116,7 @@ export class LlamaServer {
   /** Ends it without waiting: for a server that is itself ending, where nothing that waits would be waited for. */
   kill(): void {
     clearTimeout(this.idle);
+    this.generation++;
     this.current = null;
     for (const child of this.alive) child.kill("SIGKILL");
   }
@@ -128,14 +132,27 @@ export class LlamaServer {
     this.idle.unref();
   }
 
-  private async start(): Promise<Run> {
+  /**
+   * Starts a run. One that fails, or is given up on, is forgotten — unless another has replaced it by then, which it
+   * mustn't undo — so the next use tries again rather than being handed the same failure.
+   */
+  private start(): Promise<Run> {
+    const generation = this.generation;
+    const attempt: Promise<Run> = this.launch(
+      () => generation === this.generation,
+      () => this.current === attempt,
+    ).catch((err: unknown) => {
+      if (this.current === attempt) this.current = null;
+      throw err;
+    });
+    return attempt;
+  }
+
+  private async launch(wanted: () => boolean, inUse: () => boolean): Promise<Run> {
     const began = Date.now();
     const port = await freePort();
-    // What `use` made of this call, so that a start which was given up on can't undo the one that replaced it
-    const run = this.current;
-    const forget = (): void => {
-      if (this.current === run) this.current = null;
-    };
+    // Stopped while a port was being found: there is nothing to end yet, so it is this start's to not begin
+    if (!wanted()) throw new Error("The language model was stopped before it started");
     // Anybody on this machine can reach a loopback port. The key keeps the model to this server, and is passed in the
     // environment because the command line is there for everybody to read
     const key = crypto.randomUUID();
@@ -151,7 +168,6 @@ export class LlamaServer {
         stderr: output,
       });
     } catch (err) {
-      forget();
       throw new Error(`The language model couldn't be started: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       closeSync(output);
@@ -163,7 +179,7 @@ export class LlamaServer {
       this.alive.delete(child);
       if (this.alive.size === 0) process.off("exit", this.atExit);
       // One that didn't get this far is reported by whoever is waiting for it
-      if (!loaded || this.current !== run) return;
+      if (!loaded || !inUse()) return;
       // Nobody asked it to end. Whoever is using it finds out by its request failing, and tries again with a new one
       this.current = null;
       log.warn({ code, signal: child.signalCode, logFile }, "The language model ended by itself; the next page starts it again");
@@ -174,7 +190,6 @@ export class LlamaServer {
       await this.answers(child, port, logFile);
     } catch (err) {
       child.kill("SIGKILL");
-      forget();
       throw err;
     }
     loaded = true;

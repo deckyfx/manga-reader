@@ -5,6 +5,8 @@
  * itself is in llama-server.test.ts, and nothing here needs one.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bootState } from "@/boot-state";
 import { inferenceHandlers, inferenceQueue } from "@/queue/inference-queue";
@@ -51,7 +53,9 @@ const model = Bun.serve({
   },
 });
 
-const NAMES = ["LLM_URL", "LLM_MODEL", "LLM_API_KEY", "LLM_TIMEOUT_MS", "SUGOI_URL", "DEEPL_API_KEY"] as const;
+const NAMES = ["LLM_URL", "LLM_MODEL", "LLM_API_KEY", "LLM_TIMEOUT_MS", "LLM_MODELS_DIR", "LLAMA_DIR", "SUGOI_URL", "DEEPL_API_KEY"] as const;
+// Nothing installed, whatever this machine has in its own data folder: without LLM_URL, that is where the model is looked for
+const empty = mkdtempSync(join(tmpdir(), "llm-translate-"));
 const before = { env: NAMES.map((name) => [name, Bun.env[name]] as const), preferred: runtimeSettings.preferredTranslationEngine, ocr: bootState.ocrReady, handler: inferenceHandlers.ocr };
 const reset = (): void => {
   for (const name of NAMES) delete Bun.env[name];
@@ -61,6 +65,8 @@ beforeEach(() => {
   asked = [];
   script = [];
   Bun.env.LLM_URL = `http://127.0.0.1:${model.port}/v1/`;
+  Bun.env.LLM_MODELS_DIR = join(empty, "models");
+  Bun.env.LLAMA_DIR = join(empty, "llama");
   runtimeSettings.preferredTranslationEngine = "llm";
 });
 afterEach(() => {
@@ -72,6 +78,7 @@ afterAll(async () => {
   for (const [name, value] of before.env) if (value !== undefined) Bun.env[name] = value;
   runtimeSettings.preferredTranslationEngine = before.preferred;
   await model.stop(true);
+  rmSync(empty, { recursive: true, force: true });
 });
 
 // ── Pages ────────────────────────────────────────────────────────────────────
@@ -253,6 +260,12 @@ describe("an answer", () => {
     expect(asked[1]!.keys).toEqual(["02 二つ", "03 三つ"]);
   });
 
+  test("in Chinese is written in Han characters too: only kana gives a line away as left in Japanese", async () => {
+    script = [(keys) => answer([[keys[0]!, "你好"], [keys[1]!, "ふたつ"]]), (keys) => answer([[keys[0]!, "两个"]])];
+    expect((await translateTexts({ texts: ["一つ", "二つ"], targetLang: "zh" })).translations).toEqual(["你好", "两个"]);
+    expect(asked[1]!.keys).toEqual(["02 二つ"]);
+  });
+
   test("with lines missing twice is an error that names one, and the page keeps what it had", async () => {
     const page = await loosePage([block(1, "一つ", { translated_text: "before", translation_edited: false }), block(2, "二つ")]);
     script = [(keys) => answer([[keys[0]!, "One"]]), () => answer([])];
@@ -339,6 +352,22 @@ describe("choosing it", () => {
     bootState.ocrReady = true;
     expect(enginesNotReady()).toBeNull();
     expect((await translateTexts({ texts: ["一", "", "二"] })).translations).toEqual([english("01 一"), "", english("03 二")]);
+  });
+});
+
+describe("any engine", () => {
+  test("answering with more or fewer translations than texts is an error, so a route never takes the wrong one", async () => {
+    const was = inferenceHandlers.translate;
+    runtimeSettings.preferredTranslationEngine = "deepl";
+    Bun.env.DEEPL_API_KEY = "key:fx";
+    try {
+      for (const translations of [[], ["one", "two"]]) {
+        inferenceHandlers.translate = async () => ({ translations, engine: "deepl", processingTimeMs: 0 });
+        await expect(translateTexts({ texts: ["一"] })).rejects.toThrow(/deepl translator answered with \d translations for 1 texts/);
+      }
+    } finally {
+      inferenceHandlers.translate = was;
+    }
   });
 });
 

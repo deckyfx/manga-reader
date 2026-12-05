@@ -11,8 +11,18 @@ import { translateWithLlm } from "@/services/llm-translate";
 import type { TranslateManyInput, TranslateManyOutput } from "@/services/translate-service";
 import { resolveTranslationEngine, type TranslationEngine } from "@/services/translation-engine";
 
-/** Translates several texts, answering in the same order. */
+/**
+ * Translates several texts, answering in the same order. An answer with more or fewer translations than texts is an
+ * error, whichever engine gave it: position is all that ties a translation to its text, so there is no telling which.
+ */
 export async function translateTexts(input: TranslateManyInput): Promise<TranslateManyOutput> {
+  const out = await translatedBy(input);
+  if (out.translations.length !== input.texts.length)
+    throw new Error(`The ${out.engine} translator answered with ${out.translations.length} translations for ${input.texts.length} texts`);
+  return out;
+}
+
+async function translatedBy(input: TranslateManyInput): Promise<TranslateManyOutput> {
   if (resolveTranslationEngine(input.engine) !== "llm") return inferenceQueue.enqueue<TranslateManyInput, TranslateManyOutput>("translate", input);
   const start = Date.now();
   const translations = await translateWithLlm(input);
