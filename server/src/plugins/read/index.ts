@@ -26,7 +26,8 @@ import { ChapterStore, SeriesStore, SERIES_STATUSES, VolumeStore, type SeriesWit
 import { pageDir, PageStore } from "@/stores/page-store";
 import type { Chapter, Page, ReviewTarget, Series, Volume } from "@/db/schema";
 import { hasRole, type Principal } from "@/services/auth";
-import { isReaderSize, READER_SIZES, readerImage } from "@/services/reader-images";
+import { readerImage } from "@/services/reader-images";
+import { isReaderSize, READER_SIZES } from "@/shared/reader-sizes";
 
 export const READING_DIRECTIONS = ["rtl", "ltr"] as const;
 

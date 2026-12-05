@@ -16,18 +16,9 @@ import { basename, join } from "node:path";
 import { childLogger } from "@/lib/logger";
 import sharp from "@/lib/sharp";
 import { pageDir } from "@/stores/page-store";
+import type { ReaderSize } from "@/shared/reader-sizes";
 
 const log = childLogger("reader-images");
-
-/** The widths a page is offered at, besides its own. A screen's `srcset` picks among them. */
-export const READER_WIDTHS = [720, 1080, 1600] as const;
-
-/** What a request may ask for: one of the widths, or the page at its own size. */
-export const READER_SIZES = ["720", "1080", "1600", "full"] as const;
-export type ReaderSize = (typeof READER_SIZES)[number];
-
-/** Whether a request's `w` is one of the sizes offered. */
-export const isReaderSize = (value: string): value is ReaderSize => READER_SIZES.some((size) => size === value);
 
 /**
  * Lossy at 80. On seven published pages (about 1100 × 1600) the page at its own width came to 30% of the PNG and at
