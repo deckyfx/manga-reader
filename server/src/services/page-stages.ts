@@ -38,12 +38,13 @@ export function appliedSfxLevel(page: Page, hasPass = false): SfxLevel | null {
 }
 
 /**
- * {@link appliedSfxLevel} with what the page's stages say of a pass run from the Studio: one that made its image. A pass
- * that failed, before it made anything or since, says nothing of how the page now is.
+ * {@link appliedSfxLevel} with what the page's stages say of a pass run from the Studio: one whose image is there. A pass
+ * that failed before it made one is no evidence; a later one that failed is no evidence against, since a failed pass
+ * leaves the earlier image (and the result burned from it) as they were. Re-cleaning the text is what removes it.
  */
 export async function recordedSfxLevel(page: Page): Promise<SfxLevel | null> {
   const row = (await PageStore.listStages(page.id)).find((s) => s.stage === "clean_sfx");
-  const hasPass = !!row && row.status !== "error" && existsSync(join(pageDir(page.id), STAGE_FILES.clean_sfx!));
+  const hasPass = !!row && existsSync(join(pageDir(page.id), STAGE_FILES.clean_sfx!));
   return appliedSfxLevel(page, hasPass);
 }
 

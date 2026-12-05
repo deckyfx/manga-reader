@@ -21,6 +21,7 @@ import { awaitsStartOver, batchRun, needsRun, startBatchRun, STARTS_OVER_SOON } 
 import { pageEngines } from "@/services/page-engines";
 import { publishPage } from "@/services/page-publish";
 import { submitPageJob } from "@/services/page-jobs";
+import { recordedSfxLevel } from "@/services/page-stages";
 import { PagePipeline } from "@/services/page-pipeline";
 import type { SfxLevel } from "@/shared/sfx-level";
 import { inpaintModelPath } from "@/services/inpaint-service";
@@ -350,7 +351,7 @@ describe("sound effects", () => {
     expect((await PageStore.findById(id))?.sfxLevel).toBe("off");
   });
 
-  test("a pass from before the levels counts as one only when it made its image: a failed one is no evidence", async () => {
+  test("a pass from before the levels counts as one while its image is there, whether or not a later one failed", async () => {
     const image = Buffer.from(await png("#fefefc", WIDTH, HEIGHT));
     const send = async (sfxLevel: SfxLevel) => {
       const sent = await submitPageJob(async () => image, { source: "upload", sfxLevel, force: false });
@@ -362,6 +363,13 @@ describe("sound effects", () => {
     const { job_id: id } = await send("aggressive");
     await db.update(pages).set({ sfxLevel: null, cleanSfx: false }).where(eq(pages.id, id));
     expect(await send("aggressive")).toMatchObject({ job_id: id, cached: true });
+    // A later one that failed leaves the earlier image, and the result burned from it: still cleaned, so "off" isn't
+    // answered with it, and "aggressive" still is
+    await db.update(pages).set({ sfxLevel: null, cleanSfx: false }).where(eq(pages.id, id));
+    await PageStore.setStage(id, "clean_sfx", "error", "unknown block id");
+    expect(await recordedSfxLevel((await PageStore.findById(id))!)).toBe("aggressive");
+    expect(await send("aggressive")).toMatchObject({ job_id: id, cached: true });
+    expect(await send("off")).toMatchObject({ job_id: id, cached: false });
     // One that failed before it made anything: the result has none cleaned, whatever the stage row says
     await db.update(pages).set({ sfxLevel: null, cleanSfx: false }).where(eq(pages.id, id));
     await rm(join(pageDir(id), "clean-sfx.png"), { force: true });
