@@ -18,6 +18,8 @@ CREATE TABLE `reading_progress` (
 	`page` integer NOT NULL,
 	`finished` integer DEFAULT false NOT NULL,
 	`updated_at` text DEFAULT (datetime('now')) NOT NULL,
+	`client_tab` text,
+	`client_seq` integer,
 	FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`chapter_id`) REFERENCES `chapters`(`id`) ON UPDATE no action ON DELETE cascade
 );

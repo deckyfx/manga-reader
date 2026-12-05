@@ -138,7 +138,7 @@ describe("marking by hand", () => {
 });
 
 describe("saves out of order", () => {
-  const put = (cookie: string, chapterId: number, body: { page: number; tab?: string; seq?: number }) =>
+  const put = (cookie: string, chapterId: number, body: { page: number; account_id?: number; tab?: string; seq?: number }) =>
     call<Progress>("PUT", `/read/api/progress/chapters/${chapterId}`, body, { cookie });
 
   test("a save from a tab older than the last one applied from it is left out, and says where things stand", async () => {
@@ -165,6 +165,25 @@ describe("saves out of order", () => {
     expect((await put(reader.cookie, chapterId, { page: 2, tab: "tab-a", seq: 2 })).body.page).toBe(2);
     expect((await put(reader.cookie, chapterId, { page: 1, tab: "tab-b", seq: 0 })).body.page).toBe(1);
     expect((await put(reader.cookie, chapterId, { page: 3 })).body.page).toBe(3);
+  });
+
+  test("a save made for another account than the session's is refused with 409, and writes nothing", async () => {
+    const owner = await signedIn("contributor");
+    const mine = await signedIn("reader");
+    const theirs = await signedIn("reader");
+    const seriesId = await aSeries(owner.cookie);
+    const chapterId = await aChapter(owner.cookie, seriesId, 5);
+
+    // The page still thinks it is `mine`; another tab has signed this browser in as `theirs`
+    const refused = await put(theirs.cookie, chapterId, { page: 3, account_id: mine.id, tab: "tab-a", seq: 1 });
+    expect(refused.status).toBe(409);
+    for (const who of [mine, theirs]) {
+      expect((await call<Progress[]>("GET", `/read/api/progress/series/${seriesId}`, undefined, { cookie: who.cookie })).body).toEqual([]);
+      expect(await historyOf(who.cookie, chapterId)).toEqual([]);
+    }
+    // Named as itself, it is saved
+    expect((await put(theirs.cookie, chapterId, { page: 3, account_id: theirs.id } as { page: number })).body.page).toBe(3);
+    expect((await call("PUT", `/read/api/progress/chapters/${chapterId}`, { page: 1, account_id: 0 }, { cookie: theirs.cookie })).status).toBe(422);
   });
 
   test("a tab or count given badly is refused", async () => {

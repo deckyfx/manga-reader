@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "e7245a9b-6ad3-4ad5-ad4b-0d52eab5ffbd",
+  "id": "2b8590e0-fe06-40bb-9ce1-35d55ff48580",
   "prevId": "62d69f3c-3829-4425-a47a-e0628c9ae24e",
   "tables": {
     "api_keys": {
@@ -1454,6 +1454,20 @@
           "notNull": true,
           "autoincrement": false,
           "default": "(datetime('now'))"
+        },
+        "client_tab": {
+          "name": "client_tab",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "client_seq": {
+          "name": "client_seq",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         }
       },
       "indexes": {

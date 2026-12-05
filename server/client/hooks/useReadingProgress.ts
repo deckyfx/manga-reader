@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "../auth/AuthProvider";
-import { getContinueReading, getSeriesProgress, mergeProgress, saveChapterProgress, setChapterFinished } from "../api";
+import { ApiError, getContinueReading, getSeriesProgress, mergeProgress, saveChapterProgress, setChapterFinished } from "../api";
 import { ProgressSaver } from "../lib/progress-saver";
 import { carryLocalProgress, localPlace, markLocalFinished, saveLocalProgress, type Place } from "../lib/read-progress";
 import { sessionEpoch } from "../lib/session-epoch";
@@ -28,11 +28,20 @@ export function useSaveReadingProgress(chapterId: number, pageNumber: number, pa
   const { account, loading } = useAuth();
   const qc = useQueryClient();
   const saver = useMemo(
-    () => new ProgressSaver(saveChapterProgress, SAVE_DELAY_MS, {
+    () => new ProgressSaver(
+      (save) => saveChapterProgress(save).catch((error: unknown) => {
+        // Refused as somebody else's: the cookie changed under this page (another tab switched accounts). The save
+        // is dropped, and asking who is signed in brings the page up to date
+        if (error instanceof ApiError && error.status === 409) void qc.invalidateQueries({ queryKey: ["me"] });
+        throw error;
+      }),
+      SAVE_DELAY_MS,
+      {
       // A save made for one session is dropped if it would go out with another's cookie
       session: sessionEpoch,
       onSaved: () => void qc.invalidateQueries({ queryKey: [PROGRESS_KEY] }),
-    }),
+      },
+    ),
     [qc],
   );
   const accountId = account?.id ?? null;
@@ -46,7 +55,7 @@ export function useSaveReadingProgress(chapterId: number, pageNumber: number, pa
     }
     // Until we know who this is, saving anywhere could put a place in the wrong one
     if (!ready || loading) return;
-    if (accountId !== null) saver.at(chapterId, pageNumber);
+    if (accountId !== null) saver.at(chapterId, pageNumber, accountId);
     else saveLocalProgress(chapterId, pageNumber, pages);
   }, [saver, ready, loading, accountId, chapterId, pageNumber, pages]);
 

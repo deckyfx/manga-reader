@@ -10,13 +10,18 @@
  * number, so it still counts.
  *
  * Each save also notes the session it was made in (`lib/session-epoch.ts`) and is dropped if the session has changed
- * by the time it would be sent: the browser sends whatever cookie it holds then, which could be somebody else's.
+ * by the time it would be sent: the browser sends whatever cookie it holds then, which could be somebody else's. That
+ * covers a switch made in this tab. One made in another tab changes the cookie without this tab knowing, so each save
+ * also names the account it was made for, and the server refuses it (409) when the session is another's; a refused
+ * save is dropped like any failed one.
  *
  * Kept free of React so it can be tested on its own; `hooks/useReadingProgress.ts` drives it from the reader.
  */
 export interface SaveRequest {
   chapterId: number;
   page: number;
+  /** The account the page was reached as. */
+  accountId: number;
   /** The page is going away: the browser should finish the request after it has gone. */
   keepalive: boolean;
   tab: string;
@@ -45,6 +50,7 @@ export const TAB_ORDER: TabOrder = { tab: tabId(), seq: 0 };
 interface Waiting {
   chapterId: number;
   page: number;
+  accountId: number;
   /** The session the page was reached in. */
   session: number;
 }
@@ -76,11 +82,14 @@ export class ProgressSaver {
     this.onSaved = options.onSaved;
   }
 
-  /** The reader is at this page now. A page of another chapter sends the one waiting first, at once. */
-  at(chapterId: number, page: number): void {
+  /**
+   * The reader, signed in as `accountId`, is at this page now. A page of another chapter sends the one waiting
+   * first, at once.
+   */
+  at(chapterId: number, page: number, accountId: number): void {
     if (this.waiting && this.waiting.chapterId !== chapterId) this.flush();
     if (!this.waiting && this.sent?.chapterId === chapterId && this.sent.page === page) return;
-    this.waiting = { chapterId, page, session: this.session() };
+    this.waiting = { chapterId, page, accountId, session: this.session() };
     this.clearTimer();
     this.timer = setTimeout(() => this.flush(), this.delay);
   }
@@ -98,7 +107,8 @@ export class ProgressSaver {
     this.sent = { chapterId: waiting.chapterId, page: waiting.page };
     const seq = this.order.seq++;
     // A failed save is let go: the next page turn saves again, and the place is only ever a convenience
-    this.send({ chapterId: waiting.chapterId, page: waiting.page, keepalive, tab: this.order.tab, seq }).then(
+    const { chapterId, page, accountId } = waiting;
+    this.send({ chapterId, page, accountId, keepalive, tab: this.order.tab, seq }).then(
       () => this.onSaved?.(),
       () => undefined,
     );

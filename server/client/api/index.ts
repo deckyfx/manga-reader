@@ -456,11 +456,12 @@ export const getSeriesProgress = (seriesId: number) => unwrap(api.read.api.progr
 /**
  * Saves the page the reader is at. `keepalive` lets the request finish after the tab is closed or hidden, which is
  * the last chance to save a place the debounce hadn't sent yet. `tab` and `seq` put it in order among this tab's
- * saves, so the server can tell an older one that arrives late (see `lib/progress-saver.ts`).
+ * saves, so the server can tell an older one that arrives late (see `lib/progress-saver.ts`). `accountId` is who the
+ * page thinks is signed in; the server refuses the save (409) when the session is somebody else's.
  */
-export const saveChapterProgress = (save: { chapterId: number; page: number; keepalive: boolean; tab: string; seq: number }) =>
+export const saveChapterProgress = (save: { chapterId: number; page: number; accountId: number; keepalive: boolean; tab: string; seq: number }) =>
   unwrap(api.read.api.progress.chapters({ id: save.chapterId }).put(
-    { page: save.page, tab: save.tab, seq: save.seq },
+    { page: save.page, account_id: save.accountId, tab: save.tab, seq: save.seq },
     save.keepalive ? { fetch: { keepalive: true } } : undefined,
   ));
 

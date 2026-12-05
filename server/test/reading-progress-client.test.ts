@@ -99,9 +99,9 @@ describe("sending a signed-in reader's place", () => {
 
   test("turns close together send only the page reached", async () => {
     const { sent, saver } = recorder();
-    saver.at(1, 1);
-    saver.at(1, 2);
-    saver.at(1, 3);
+    saver.at(1, 1, 1);
+    saver.at(1, 2, 1);
+    saver.at(1, 3, 1);
     expect(sent).toEqual([]);
     await Bun.sleep(DELAY * 3);
     expect(sent).toEqual([[1, 3, false, 0]]);
@@ -109,19 +109,19 @@ describe("sending a signed-in reader's place", () => {
 
   test("the same page again is not sent twice, but going back to an earlier one is, numbered after it", async () => {
     const { sent, saver } = recorder();
-    saver.at(1, 5);
+    saver.at(1, 5, 1);
     saver.flush();
-    saver.at(1, 5);
+    saver.at(1, 5, 1);
     await Bun.sleep(DELAY * 3);
-    saver.at(1, 2);
+    saver.at(1, 2, 1);
     await Bun.sleep(DELAY * 3);
     expect(sent).toEqual([[1, 5, false, 0], [1, 2, false, 1]]);
   });
 
   test("a page of another chapter sends the one waiting at once", async () => {
     const { sent, saver } = recorder();
-    saver.at(1, 9);
-    saver.at(2, 1);
+    saver.at(1, 9, 1);
+    saver.at(2, 1, 1);
     expect(sent).toEqual([[1, 9, false, 0]]);
     await Bun.sleep(DELAY * 3);
     expect(sent).toEqual([[1, 9, false, 0], [2, 1, false, 1]]);
@@ -130,7 +130,7 @@ describe("sending a signed-in reader's place", () => {
   test("hiding the page sends what is waiting with keepalive; nothing waiting sends nothing", async () => {
     const { sent, saver } = recorder();
     saver.flush(true);
-    saver.at(1, 4);
+    saver.at(1, 4, 1);
     saver.flush(true);
     await Bun.sleep(DELAY * 3);
     expect(sent).toEqual([[1, 4, true, 0]]);
@@ -143,9 +143,9 @@ describe("sending a signed-in reader's place", () => {
       // Never answers, like a request still in flight
       await new Promise(() => undefined);
     }, DELAY, { order: { tab: "t", seq: 0 } });
-    saver.at(1, 3);
+    saver.at(1, 3, 1);
     saver.flush();
-    saver.at(1, 4);
+    saver.at(1, 4, 1);
     saver.flush(true);
     expect(sent).toEqual([[3, false, 0], [4, true, 1]]);
   });
@@ -155,18 +155,18 @@ describe("sending a signed-in reader's place", () => {
     const seqs: number[] = [];
     const send = async (save: { seq: number }) => void seqs.push(save.seq);
     const first = new ProgressSaver(send, DELAY, { order });
-    first.at(1, 2);
+    first.at(1, 2, 1);
     first.flush();
     // The reader left and came back: a new saver, the same tab
     const second = new ProgressSaver(send, DELAY, { order });
-    second.at(1, 3);
+    second.at(1, 3, 1);
     second.flush();
     expect(seqs).toEqual([0, 1]);
   });
 
   test("a save made in one session is not sent in another, even after its reader has gone", async () => {
     const { sent, saver, session } = recorder();
-    saver.at(1, 4);
+    saver.at(1, 4, 1);
     // Signed out and in as somebody else before the pause ran out; the reader's last act is the flush on leaving
     session.epoch++;
     saver.flush();
@@ -175,9 +175,17 @@ describe("sending a signed-in reader's place", () => {
     expect(sent).toEqual([]);
   });
 
+  test("each save names the account its page was reached as", () => {
+    const accounts: number[] = [];
+    const saver = new ProgressSaver(async (save) => void accounts.push(save.accountId), DELAY, { order: { tab: "t", seq: 0 } });
+    saver.at(1, 2, 42);
+    saver.flush();
+    expect(accounts).toEqual([42]);
+  });
+
   test("cancel drops what is waiting (the account changed)", async () => {
     const { sent, saver } = recorder();
-    saver.at(1, 4);
+    saver.at(1, 4, 1);
     saver.cancel();
     await Bun.sleep(DELAY * 3);
     expect(sent).toEqual([]);

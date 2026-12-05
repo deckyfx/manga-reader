@@ -6,7 +6,7 @@
  * GET  /read/api/progress/continue             per series, the chapter read last, when it stopped short of the end
  * GET  /read/api/progress/history              when what was read, newest first
  * GET  /read/api/progress/series/:id           the account's progress in each chapter of one series
- * PUT  /read/api/progress/chapters/:id         { page, tab?, seq? }: the reader is at this page now (latest wins)
+ * PUT  /read/api/progress/chapters/:id         { page, account_id?, tab?, seq? }: the reader is at this page now
  * PUT  /read/api/progress/chapters/:id/finished  { finished }: mark a chapter read or unread by hand
  * POST /read/api/progress/merge                a browser's progress, carried into the account on sign-in
  *
@@ -21,6 +21,9 @@ import { ChapterStore } from "@/stores/library-store";
 import { PageStore } from "@/stores/page-store";
 import { isoTime, LIST_LIMIT, ProgressStore } from "@/stores/progress-store";
 import type { ReadingProgress } from "@/db/schema";
+
+/** The 409 for a save made for another account than the session's. */
+export const ACCOUNT_CHANGED = "this save was made for another account than the one signed in";
 
 /** The most entries one merge carries; a browser holding more sends the newest. */
 export const MERGE_LIMIT = 2000;
@@ -131,6 +134,11 @@ export const progressPlugin = new Elysia({ prefix: "/read/api/progress" })
     "/chapters/:id",
     async ({ params, body, principal, status }) => {
       if (!principal) return status(401, { error: "sign in to keep your place" });
+      // Checked first, and before anything is written: a save meant for one account arriving with another's cookie
+      // (somebody switched accounts in another tab) belongs to neither
+      if (body.account_id !== undefined && body.account_id !== principal.user.id) {
+        return status(409, { error: ACCOUNT_CHANGED });
+      }
       if (!(await visibleChapter(params.id, principal))) return status(404, { error: "chapter not found" });
       const pages = await pagesOf(params.id);
       if (pages === 0) return status(409, { error: "this chapter has no pages to be at" });
@@ -141,6 +149,11 @@ export const progressPlugin = new Elysia({ prefix: "/read/api/progress" })
       params: t.Object({ id: IdParam }),
       body: t.Object({
         page: t.Integer({ minimum: 1, maximum: 100_000 }),
+        /**
+         * The account the reader believes it is signed in as. When it isn't the session's, nothing is written and
+         * the answer is 409: the browser's cookie has changed under the page, and the save is for somebody else.
+         */
+        account_id: t.Optional(IdParam),
         /**
          * The browser tab saving, and how many saves it had sent before this one. Given together, a save older than
          * the last one applied from the same tab is not applied: it answers with the progress as it stands.
