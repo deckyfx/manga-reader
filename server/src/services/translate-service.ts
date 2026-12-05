@@ -4,7 +4,8 @@ import { join } from "path";
 import { env } from "@/env";
 import { inferenceHandlers } from "@/queue/inference-queue";
 import { bootState } from "@/boot-state";
-import { resolveTranslationEngine } from "@/services/translation-engine";
+import { resolveTranslationEngine, type TranslationEngine } from "@/services/translation-engine";
+import { LLM_BATCH } from "@/services/llm-translate";
 import { contextAround, type TranslationContext } from "@/services/translation-context";
 import { childLogger } from "@/lib/logger";
 import { retryAfterMs, Transient, withRetry } from "@/lib/retry";
@@ -31,14 +32,14 @@ export interface TranslateManyInput extends TranslateOptions {
 
 export interface TranslateOutput {
   translatedText: string;
-  engine: "local" | "deepl" | "sugoi";
+  engine: TranslationEngine;
   processingTimeMs: number;
 }
 
 /** Several texts translated in one go, in the order they were given. */
 export interface TranslateManyOutput {
   translations: string[];
-  engine: "local" | "deepl" | "sugoi";
+  engine: TranslationEngine;
   processingTimeMs: number;
 }
 
@@ -56,6 +57,7 @@ export function translationBatchSize(): number {
   switch (resolveTranslationEngine()) {
     case "deepl": return DEEPL_BATCH;
     case "sugoi": return 64; // tools/sugoi caps a request at 128 sentences
+    case "llm": return LLM_BATCH;
     default: return 1;
   }
 }
@@ -149,6 +151,8 @@ async function runTranslate(input: unknown, signal?: AbortSignal): Promise<Trans
     many ? result : { translatedText: result.translations[0] ?? "", engine: result.engine, processingTimeMs: result.processingTimeMs };
 
   const resolved = resolveTranslationEngine(engine);
+  // It would hold up every other model while it writes a page, and run into the queue's own time limit (see translator.ts)
+  if (resolved === "llm") throw new Error("the language model doesn't translate through the inference queue");
   if (resolved === "sugoi") return one(await runSugoi(texts, signal));
   if (resolved === "deepl") return one(await runDeepL(texts, { sourceLang, targetLang, context }, signal));
 

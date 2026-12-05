@@ -23,7 +23,7 @@ import { leftoverInk } from "@/services/clean-check";
 import { getTypesetter, isDarkBackground, separateAreas, textAreaFor, type TextArea } from "@/services/typeset-service";
 import { childLogger } from "@/lib/logger";
 import { blockExclusion, readsAsNothing } from "@/services/block-filter";
-import { pageContext, type TranslationContext } from "@/services/translation-context";
+import { pageContext, type TranslatedLine, type TranslationContext } from "@/services/translation-context";
 import { rectArea, shiftArea, storedArea, typesetPage, type StoredArea, type TextStyle, type TypesetEntry } from "@/shared/typeset";
 
 export type PageStage = "detecting" | "ocr" | "translating" | "cleaning" | "typesetting";
@@ -208,6 +208,8 @@ export interface JobRepository {
   tuning?(): Promise<PageTuning>;
   /** The blocks of the page read before this one, for a translator's context; without it, the page stands alone. */
   previousBlocks?(): Promise<PageBlock[]>;
+  /** The translated lines of every page read before this one, first page first; without it, there are none. */
+  earlierLines?(): Promise<TranslatedLine[][]>;
 }
 
 /** Stores the job as blocks.json inside the job directory. */
@@ -379,7 +381,7 @@ export class PagePipeline {
     this.report({ stage: "translating", message: `Translating ${targets.length} text blocks…`, fraction: 0 });
     let engine: string | null = null;
     // The whole page whatever is being translated: one bubble done again needs its neighbours as much as the first time
-    const contextOf = pageContext(job.blocks, await this.repository.previousBlocks?.());
+    const contextOf = pageContext(job.blocks, await this.repository.previousBlocks?.(), async () => (await this.repository.earlierLines?.()) ?? []);
     const size = Math.max(1, engines.batchSize());
     for (let from = 0; from < targets.length; from += size) {
       const batch = targets.slice(from, from + size);
@@ -390,7 +392,7 @@ export class PagePipeline {
         fraction: from / targets.length,
         detail: true,
       });
-      const out = await engines.translate(batch.map((b) => b.source_text ?? ""), contextOf(batch));
+      const out = await engines.translate(batch.map((b) => b.source_text ?? ""), contextOf(batch, targets.slice(upto)));
       // Position is what ties a translation to its block, so anything else is a mismatch rather than a guess
       if (out.texts.length !== batch.length) throw new Error(`the translator answered with ${out.texts.length} translations for ${batch.length} blocks`);
       for (const [i, b] of batch.entries()) {

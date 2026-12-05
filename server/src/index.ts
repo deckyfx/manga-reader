@@ -160,6 +160,9 @@ async function loadModels(): Promise<void> {
     }
   }
 
+  // Not waited for, and not one of the things that make the server ready: it is gigabytes, and only pages need it
+  (await import("@/services/translator")).installLlmIfChosen();
+
   if (loadErrors.length > 0) {
     for (const e of loadErrors) bootLog.error(e);
     return;

@@ -1,25 +1,27 @@
 import { bootState } from "@/boot-state";
 import { inferenceQueue } from "@/queue/inference-queue";
 import type { PipelineEngines } from "@/services/page-pipeline";
-import { translationBatchSize, type TranslateManyInput, type TranslateManyOutput } from "@/services/translate-service";
+import { translationBatchSize } from "@/services/translate-service";
 import { PAGE_LANGUAGE } from "@/services/translation-context";
 import { resolveTranslationEngine } from "@/services/translation-engine";
+import { translateTexts, translatorNotReady } from "@/services/translator";
 
-/** OCR and translation go through the inference queue so page work doesn't race single bubble requests. */
+/** Both go where single bubble requests go too, so page work doesn't race them for the same model. */
 export const pageEngines: PipelineEngines = {
   ocr: async (image) => (await inferenceQueue.enqueue<{ imageBuffer: Buffer }, { text: string }>("ocr", { imageBuffer: image })).text,
   translate: async (texts, context) => {
-    const out = await inferenceQueue.enqueue<TranslateManyInput, TranslateManyOutput>("translate", { texts, sourceLang: PAGE_LANGUAGE, context });
+    const out = await translateTexts({ texts, sourceLang: PAGE_LANGUAGE, context });
     return { texts: out.translations, engine: out.engine };
   },
   batchSize: translationBatchSize,
 };
 
-/** Message for a 503 when OCR or translation models aren't loaded yet, or null when both are ready. */
+/** Message for a 503 when reading or translating can't be done yet, or null when both can. */
 export function enginesNotReady(): string | null {
   if (!bootState.ocrReady) return "Server not ready — models still loading";
-  // Only the built-in model has anything to wait for: a server translating through DeepL or Sugoi is ready to work
-  // on pages whether or not it ever loaded one
-  if (resolveTranslationEngine() === "local" && !bootState.translateReady) return "Server not ready — models still loading";
-  return null;
+  // A server translating through DeepL or Sugoi is ready to work on pages whether or not it ever loaded a model
+  const engine = resolveTranslationEngine();
+  const notReady = translatorNotReady(engine);
+  // The language model has its own reasons, and the person reading this is the one who can do something about them
+  return notReady && (engine === "llm" ? notReady : "Server not ready — models still loading");
 }
