@@ -215,6 +215,16 @@ export function StudioPageEditor() {
     setCanvasImage(next);
     saveToolset(toolScope, { canvasImage: next });
   };
+  /**
+   * Shows the cleaned page, for what is judged or painted against it (lettering, the retouch brushes). A page not cleaned
+   * yet keeps its background rather than pointing at an image that doesn't exist.
+   */
+  const showCleaned = (): void => {
+    if (canvasImage === "clean-text.png" || canvasImage === "clean-sfx.png") return;
+    const status = (name: string) => pageQ.data?.stages.find((s) => s.stage === name)?.status;
+    if (status("clean_sfx") === "fresh") chooseImage("clean-sfx.png");
+    else if (status("clean_text") !== undefined) chooseImage("clean-text.png");
+  };
   const here = neighbours.findIndex((neighbour) => neighbour.id === id);
   const previousPage = here > 0 ? neighbours[here - 1] : undefined;
   const nextPage = here >= 0 ? neighbours[here + 1] : undefined;
@@ -634,13 +644,10 @@ export function StudioPageEditor() {
             onToolsetChange={(patch) => saveToolset(toolScope, patch)}
             onTurnPage={turnPage}
             onModeChange={(mode) => {
-              // Lettering is judged against the cleaned page, where it will be burned; a page not cleaned yet keeps its
-              // background rather than pointing at an image that doesn't exist
-              if (mode === "lettering" && canvasImage !== "clean-text.png" && canvasImage !== "clean-sfx.png") {
-                if (stageStatus("clean_sfx") === "fresh") chooseImage("clean-sfx.png");
-                else if (stageStatus("clean_text") !== undefined) chooseImage("clean-text.png");
-              }
+              // Lettering is judged against the cleaned page, where it will be burned
+              if (mode === "lettering") showCleaned();
             }}
+            onWantsCleaned={showCleaned}
             renderLetteringPanel={(blockId) => {
               const block = blocks.find((b) => b.id === blockId);
               return block ? (

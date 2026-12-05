@@ -2,9 +2,11 @@
  * The page canvas's settings and vocabulary: tools and modes, zoom and brush limits, the hints each tool shows, and the
  * actions the toolbar and keyboard ask of the canvas. Split out of PageCanvas.tsx so the component holds behaviour.
  */
+import type { RetouchBrush } from "../../api";
 import type { RegionKind } from "./geometry";
 
-export type Tool = "select" | "rect" | "ellipse" | "polygon" | "brush";
+/** `brush` paints the text mask; `retouch` paints the page itself (remove, clone, restore). */
+export type Tool = "select" | "rect" | "ellipse" | "polygon" | "brush" | "retouch";
 
 /** Regions: detection areas and the mask. Lettering: the translated text floating on the page. */
 export type EditMode = "regions" | "lettering";
@@ -15,6 +17,9 @@ export type WheelMode = (typeof WHEEL_MODES)[number];
 
 /** The tools that draw a new region: they need to see the ones already there. */
 export const drawsRegions = (tool: Tool): boolean => tool === "rect" || tool === "ellipse" || tool === "polygon";
+
+/** The tools that paint strokes with a round brush: they paint over regions rather than picking them. */
+export const paints = (tool: Tool): boolean => tool === "brush" || tool === "retouch";
 
 export const SHOW_BOXES_KEY = "studio-canvas-show-boxes";
 
@@ -49,7 +54,7 @@ export const WHEEL_ZOOM_RATE = Math.log(1.1) / 100;
 export const WHEEL_MAX_DELTA = 300;
 /** Drawn regions smaller than this (page pixels) are treated as accidental clicks. */
 export const MIN_REGION = 5;
-/** Mask brush diameter range and default, in page pixels. */
+/** Brush diameter range and default, in page pixels (the mask brush and the retouch brushes share it). */
 export const MIN_BRUSH = 2;
 export const MAX_BRUSH = 200;
 export const DEFAULT_BRUSH = 24;
@@ -60,6 +65,14 @@ export const TOOL_HINTS: Record<Tool, string> = {
   ellipse: "Drag on empty space to draw an ellipse",
   polygon: "Click to add points; Enter, double-click or the first point to finish; Esc to cancel",
   brush: "Add paints text the detector missed, Erase paints art it caught; X swaps, [ ] resize; then Re-clean",
+  retouch: "Remove (J), Clone (S) or Restore (Y) over the cleaned page; [ ] resize",
+};
+
+/** The retouch tool's hint for each brush, in place of the tool's own. */
+export const RETOUCH_HINTS: Record<RetouchBrush, string> = {
+  remove: "Paint over a leftover: only the painted spot is cleaned again when you let go; [ ] resize",
+  clone: "Alt+click picks where to copy from, then paint: the copy follows at the same distance; [ ] resize",
+  restore: "Paint the original page back over a spot; [ ] resize",
 };
 
 /** Instead of the select tool's hint, or Lettering mode's, while the boxes are hidden: nothing on the page can be picked. */
