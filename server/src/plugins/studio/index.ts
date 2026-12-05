@@ -24,7 +24,7 @@
  * GET   /studio/api/pages/:id/history/:revision  a snapshot image
  * POST  /studio/api/pages/:id/rollback           publish an earlier snapshot again
  *
- * Workspaces live in ./workspaces.ts.
+ * Workspaces live in ./workspaces.ts, and the checks before publishing in ./checks.ts.
  *
  * Mutations of one page (edit, run, publish, rollback) run under a per-page lock so their steps never interleave.
  */
@@ -56,6 +56,7 @@ import { imageSize, maskFromImage, maskToPng } from "@/lib/mask";
 import { pageDir, PageStore, type StageName } from "@/stores/page-store";
 import { PageSummary, toSummary } from "@/plugins/studio/page-summary";
 import { workspacesPlugin } from "@/plugins/studio/workspaces";
+import { checksPlugin } from "@/plugins/studio/checks";
 import { requestedSfxLevel, SfxRequest, sfxLevelWhenOn } from "@/lib/sfx-request";
 
 const log = childLogger("studio");
@@ -279,6 +280,7 @@ async function editablePage(id: string, { redo = false } = {}): Promise<{ page: 
 
 export const studioPlugin = new Elysia({ prefix: "/studio/api" })
   .use(workspacesPlugin)
+  .use(checksPlugin)
 
   .get(
     "/pages",
