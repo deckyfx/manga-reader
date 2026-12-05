@@ -11,7 +11,10 @@
  * GET /read/api/chapters/:id       one chapter with its pages, in reading order
  * GET /read/api/series/:id/reviews what readers made of it, with the average
  * GET /read/api/chapters/:id/reviews  the same for one chapter
- * GET /read/api/pages/:id/image    a page image: the published result, else the original; `?w=` for a WebP that wide
+ * GET /read/api/pages/:id/image    a page image: the published result, else the original; `?w=` for a WebP that wide,
+ *                                  `?src=original` for the page as it was before it was translated
+ * GET /read/api/chapters/:id/bubbles  each page's published bubbles: box, reading order, Japanese and English
+ * GET /read/api/search             published dialogue containing some text, in either language
  */
 import Elysia, { t } from "elysia";
 import { existsSync } from "node:fs";
@@ -28,6 +31,8 @@ import type { Chapter, Page, ReviewTarget, Series, Volume } from "@/db/schema";
 import { hasRole, type Principal } from "@/services/auth";
 import { readerImage } from "@/services/reader-images";
 import { isReaderSize, READER_SIZES } from "@/shared/reader-sizes";
+import { PageBubbleStore, TRIGRAM_MIN, type BubbleHit } from "@/stores/bubble-store";
+import type { PageBubble } from "@/db/schema";
 
 export const READING_DIRECTIONS = ["rtl", "ltr"] as const;
 
@@ -125,6 +130,8 @@ export const ReadPageSchema = t.Object({
   published: t.Boolean(),
   /** result.png holds work newer than the last publish — the Studio has edits readers can't see yet. */
   has_edits: t.Boolean(),
+  /** The untranslated page is still kept, so a reader can switch to it (`?src=original`). */
+  has_original: t.Boolean(),
   revision: t.Integer(),
   updated_at: t.String(),
 });
@@ -146,11 +153,78 @@ export const ChapterDetail = t.Object({
   pages: t.Array(ReadPageSchema),
 });
 
+/** Where a page's original image is kept, while it is. */
+const originalPath = (pageId: string): string => join(pageDir(pageId), "original.png");
+
 /** What the reader is actually served for this page: a translation, or the original (or nothing at all). */
 export const hasResult = (page: Page): boolean => {
   const file = pageImagePath(page.id);
-  return file !== null && file !== join(pageDir(page.id), "original.png");
+  return file !== null && file !== originalPath(page.id);
 };
+
+/** One bubble as a reader gets it: the box in the page's own pixels, its place in reading order and both texts. */
+export const BubbleSchema = t.Object({
+  place: t.Integer(),
+  x: t.Integer(),
+  y: t.Integer(),
+  w: t.Integer(),
+  h: t.Integer(),
+  ja: t.String(),
+  en: t.Nullable(t.String()),
+});
+
+export const ChapterBubbles = t.Object({
+  pages: t.Array(t.Object({
+    page_id: t.String(),
+    /** The publish these are of; 0 for a page nobody has published, which has none. */
+    revision: t.Integer(),
+    bubbles: t.Array(BubbleSchema),
+  })),
+});
+
+const toBubble = (row: PageBubble) => ({
+  place: row.place, x: row.x, y: row.y, w: row.w, h: row.h, ja: row.sourceText, en: row.translatedText,
+});
+
+/** How many hits a search returns at most. */
+export const SEARCH_LIMIT = 50;
+
+export const SearchResult = t.Object({
+  hits: t.Array(t.Object({
+    series_id: t.Integer(),
+    series_title: t.String(),
+    chapter_id: t.Integer(),
+    chapter_title: t.String(),
+    chapter_number: t.Nullable(t.String()),
+    page_id: t.String(),
+    /** The page's number in its chapter, from 1, as the reader's address has it. */
+    page_number: t.Integer(),
+    bubble: BubbleSchema,
+  })),
+  /** There were more than these; a narrower search finds the rest. */
+  more: t.Boolean(),
+  /** "index" for three characters or more, "scan" for a shorter search, which can't use the trigram index. */
+  method: t.UnionEnum(["index", "scan"]),
+});
+
+/** Search hits with each page's number in its chapter, which the reader's address needs. */
+async function withPageNumbers(hits: readonly BubbleHit[]) {
+  const chapterIds = [...new Set(hits.map((hit) => hit.chapterId))];
+  const numbers = new Map<string, number>();
+  for (const chapterId of chapterIds) {
+    (await PageStore.listByChapter(chapterId)).forEach((page, i) => numbers.set(page.id, i + 1));
+  }
+  return hits.map((hit) => ({
+    series_id: hit.seriesId,
+    series_title: hit.seriesTitle,
+    chapter_id: hit.chapterId,
+    chapter_title: hit.chapterTitle,
+    chapter_number: hit.chapterNumber,
+    page_id: hit.pageId,
+    page_number: numbers.get(hit.pageId) ?? 1,
+    bubble: toBubble(hit.bubble),
+  }));
+}
 
 export const toPage = (page: Page) => ({
   id: page.id,
@@ -163,6 +237,7 @@ export const toPage = (page: Page) => ({
   has_result: hasResult(page),
   published: publishedFile(page.id) !== null,
   has_edits: hasUnpublishedEdits(page),
+  has_original: existsSync(originalPath(page.id)),
   revision: page.revision,
   updated_at: page.updatedAt,
 });
@@ -305,7 +380,7 @@ export async function chapterDetail(id: number) {
 export function pageImagePath(pageId: string): string | null {
   const published = publishedFile(pageId);
   if (published) return published;
-  const original = join(pageDir(pageId), "original.png");
+  const original = originalPath(pageId);
   return existsSync(original) ? original : null;
 }
 
@@ -341,7 +416,7 @@ async function visibleSeries(id: number, principal: Principal | null | undefined
 }
 
 /** A chapter of a hidden series is hidden with it. */
-async function visibleChapter(id: number, principal: Principal | null | undefined, library = false): Promise<Chapter | undefined> {
+export async function visibleChapter(id: number, principal: Principal | null | undefined, library = false): Promise<Chapter | undefined> {
   const chapter = await ChapterStore.findById(id);
   if (!chapter) return undefined;
   return (await visibleSeries(chapter.seriesId, principal, library)) ? chapter : undefined;
@@ -459,6 +534,51 @@ export const readPlugin = new Elysia({ prefix: "/read/api" })
   )
 
   .get(
+    "/chapters/:id/bubbles",
+    async ({ params, query, principal, status }) => {
+      if (!(await visibleChapter(params.id, principal, asLibrary(query)))) return status(404, { error: "chapter not found" });
+      const list = await PageStore.listByChapter(params.id);
+      const bubbles = await PageBubbleStore.current(list);
+      return {
+        pages: list.map((page) => ({
+          page_id: page.id,
+          revision: page.revision,
+          bubbles: (bubbles.get(page.id) ?? []).map(toBubble),
+        })),
+      };
+    },
+    { params: t.Object({ id: IdParam }), query: LibraryQuery, response: { 200: ChapterBubbles, 404: ErrBody } },
+  )
+
+  .get(
+    "/search",
+    async ({ query, principal, status }) => {
+      const text = query.q.trim();
+      if (text.length === 0) return status(422, { error: "say what to look for" });
+      if (query.series_id !== undefined && !(await visibleSeries(query.series_id, principal))) {
+        return status(404, { error: "series not found" });
+      }
+      const found = await PageBubbleStore.search(text, {
+        hideAdult: !seesAdult(principal),
+        seriesId: query.series_id,
+        limit: SEARCH_LIMIT + 1,
+      });
+      return {
+        hits: await withPageNumbers(found.slice(0, SEARCH_LIMIT)),
+        more: found.length > SEARCH_LIMIT,
+        method: [...text].length >= TRIGRAM_MIN ? ("index" as const) : ("scan" as const),
+      };
+    },
+    {
+      query: t.Object({
+        q: t.String({ maxLength: 100 }),
+        series_id: t.Optional(t.Integer({ minimum: 1 })),
+      }),
+      response: { 200: SearchResult, 404: ErrBody, 422: ErrBody },
+    },
+  )
+
+  .get(
     "/pages/:id/image",
     async ({ params, query, principal, request, status }) => {
       const page = await PageStore.findById(params.id);
@@ -468,10 +588,12 @@ export const readPlugin = new Elysia({ prefix: "/read/api" })
       if (page.chapterId !== null && !(await visibleChapter(page.chapterId, principal, asLibrary(query)))) {
         return status(404, { error: "page not found" });
       }
-      // Sized images are for reading, so only pages of a chapter have them; the Studio's drafts are seen in the Studio
-      if (query.w !== undefined && page.chapterId === null) return status(404, { error: "page not found" });
-      const file = pageImagePath(params.id);
-      if (!file) return status(404, { error: "this page has no image yet" });
+      // Sized images and originals are for reading, so only pages of a chapter have them; the Studio's drafts are seen
+      // in the Studio
+      const original = query.src === "original";
+      if ((query.w !== undefined || original) && page.chapterId === null) return status(404, { error: "page not found" });
+      const file = original ? (existsSync(originalPath(params.id)) ? originalPath(params.id) : null) : pageImagePath(params.id);
+      if (!file) return status(404, { error: original ? "this page's original isn't kept" : "this page has no image yet" });
       if (query.w === undefined || !isReaderSize(query.w)) {
         return new Response(Bun.file(file), { headers: { "content-type": "image/png", "cache-control": "no-cache" } });
       }
@@ -496,6 +618,8 @@ export const readPlugin = new Elysia({ prefix: "/read/api" })
            * request into a sized one.
            */
           w: t.Optional(t.String({ pattern: `^(${READER_SIZES.join("|")})$` })),
+          /** `original`: the page before it was translated, for comparing; absent, what readers are served. */
+          src: t.Optional(t.String({ pattern: "^original$" })),
         }),
       ]),
     },

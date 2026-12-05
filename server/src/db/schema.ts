@@ -377,6 +377,68 @@ export const pageBlocks = sqliteTable("page_blocks", {
   pageBlockIdx: uniqueIndex("page_blocks_page_idx_idx").on(table.pageId, table.idx),
 }));
 
+/**
+ * What a publish put in front of readers, bubble by bubble: each included text block's box, its place in reading
+ * order, and both texts, as they stood when the page was published. The reader's study mode, "this line is wrong" and
+ * the dialogue search read these, never `page_blocks`: blocks are the Studio's working state, they change before
+ * anybody publishes, and finalizing a page deletes them.
+ *
+ * Kept per revision, as the published images are, so rolling back to a revision puts its bubbles back with it; the
+ * reader is served the rows of the page's current `revision`. `page_bubbles_fts` (migration 0027) indexes the two
+ * texts for search, kept in step by triggers, which is why the row has an integer id of its own.
+ */
+export const pageBubbles = sqliteTable("page_bubbles", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  pageId: text("page_id").notNull().references(() => pages.id, { onDelete: "cascade" }),
+  /** The publish these belong to (`pages.revision` at the time). */
+  revision: integer("revision").notNull(),
+  /** Where it stands in reading order on the page, from 1. */
+  place: integer("place").notNull(),
+  /** The Studio block it was published from (`page_blocks.idx`), so a report can land on it. */
+  blockIdx: integer("block_idx").notNull(),
+  x: integer("x").notNull(),
+  y: integer("y").notNull(),
+  w: integer("w").notNull(),
+  h: integer("h").notNull(),
+  sourceText: text("source_text").notNull(),
+  translatedText: text("translated_text"),
+}, (table) => ({
+  pageBubblePlaceIdx: uniqueIndex("page_bubbles_page_revision_place_idx").on(table.pageId, table.revision, table.place),
+}));
+
+export const LINE_REPORT_STATUSES = ["open", "resolved"] as const;
+export type LineReportStatus = (typeof LINE_REPORT_STATUSES)[number];
+
+/**
+ * "This line is wrong": a signed-in reader's note on one published bubble, for contributors to see in the Studio on
+ * that block. It keeps both texts as the reader saw them, because the page may be edited and published again before
+ * anybody looks, and the report has to still say what it was about.
+ */
+export const lineReports = sqliteTable("line_reports", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  pageId: text("page_id").notNull().references(() => pages.id, { onDelete: "cascade" }),
+  /** The Studio block (`page_blocks.idx`) the bubble was published from. */
+  blockIdx: integer("block_idx").notNull(),
+  /** The bubble's place in reading order and the revision the reader was looking at. */
+  place: integer("place").notNull(),
+  revision: integer("revision").notNull(),
+  sourceText: text("source_text").notNull(),
+  translatedText: text("translated_text"),
+  /** What the reader said, if anything: a short note, not a review. */
+  note: text("note"),
+  /** Who reported it. Kept when the account goes, as an anonymous report rather than a lost one. */
+  userId: integer("user_id").references((): AnySQLiteColumn => users.id, { onDelete: "set null" }),
+  /** open | resolved */
+  status: text("status").$type<LineReportStatus>().notNull().default("open"),
+  resolvedBy: integer("resolved_by").references((): AnySQLiteColumn => users.id, { onDelete: "set null" }),
+  resolvedAt: text("resolved_at"),
+  createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+}, (table) => ({
+  lineReportsPageIdx: index("line_reports_page_status_idx").on(table.pageId, table.status),
+  // Counting what one account sent lately (the rate limit) and whether it already reported a line
+  lineReportsUserIdx: index("line_reports_user_created_idx").on(table.userId, table.createdAt),
+}));
+
 // ── Type exports ─────────────────────────────────────────────────────────────
 
 export type Page = typeof pages.$inferSelect;
@@ -577,3 +639,8 @@ export type NewWorkspace = typeof workspaces.$inferInsert;
 
 export type RegionScan = typeof regionScans.$inferSelect;
 export type NewRegionScan = typeof regionScans.$inferInsert;
+
+export type PageBubble = typeof pageBubbles.$inferSelect;
+export type NewPageBubble = typeof pageBubbles.$inferInsert;
+export type LineReport = typeof lineReports.$inferSelect;
+export type NewLineReport = typeof lineReports.$inferInsert;

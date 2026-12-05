@@ -81,15 +81,24 @@ async function encode(pageId: string, source: string, size: ReaderSize, origin: 
   return image;
 }
 
+/** Variants of the original are named after it; every other source is a published snapshot, named by its revision. */
+const fromOriginal = (name: string): boolean => name.startsWith("original-");
+
 /**
  * Removes variants made from an earlier version of the page's image — a publish since, or a replaced original. Those
  * can't be asked for again: their tag no longer matches anything the page serves.
+ *
+ * The original and the published page are served side by side (a reader switching between them), so each only
+ * replaces its own kind: making the original's variants must not throw away the translation's, or the two would
+ * take turns deleting each other.
  */
 async function pruneOtherVersions(pageId: string, origin: string): Promise<void> {
+  const original = fromOriginal(origin);
   try {
     for (const name of await readdir(cacheDir(pageId))) {
       // Leftover parts of an encode that is still running are another request's business
-      if (name.endsWith(".webp") && !name.startsWith(`${origin}-`)) await rm(join(cacheDir(pageId), name), { force: true });
+      if (!name.endsWith(".webp") || name.startsWith(`${origin}-`) || fromOriginal(name) !== original) continue;
+      await rm(join(cacheDir(pageId), name), { force: true });
     }
   } catch (err) {
     // Only disk space is at stake; the next new variant tries again

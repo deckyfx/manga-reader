@@ -49,6 +49,8 @@ const POLICY: { prefix: string; needs: UserRole | "public"; sessionOnly?: boolea
   { prefix: "/manage/api/publish-backfill", needs: "admin", sessionOnly: true },
   // Reviews are readers' business, so the lowest role is enough — but a person, not a tool's key
   { prefix: "/manage/api/reviews", needs: "reader", sessionOnly: true },
+  // So is saying a line is wrong; the Studio's list of them is a contributor's (under /studio/api)
+  { prefix: "/manage/api/reports", needs: "reader", sessionOnly: true },
 
   // Building the library and editing pages
   { prefix: "/manage/api", needs: "contributor" },
