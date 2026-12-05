@@ -69,6 +69,14 @@ describe("finalizing", () => {
     expect(detail.body.blocks).toEqual([]);
   });
 
+  test("keeps what the page said and its English, for the translator of the pages after it", async () => {
+    const { cookie } = await signedIn("contributor");
+    const pageId = await workedPage(cookie);
+    expect((await PageStore.findById(pageId))?.transcriptJson).toBeNull();
+    await finalize(cookie, [pageId]);
+    expect(JSON.parse((await PageStore.findById(pageId))?.transcriptJson ?? "null")).toEqual([{ place: 1, ja: "a", en: "b" }]);
+  });
+
   test("a finalized page can't be edited, but one that kept its original can be redone", async () => {
     const { cookie } = await signedIn("contributor");
     const pageId = await workedPage(cookie);

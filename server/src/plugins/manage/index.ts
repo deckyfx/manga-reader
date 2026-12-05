@@ -9,6 +9,8 @@
  * DELETE /manage/api/series/:id/covers/pin      stop pinning, so the newest shows again
  * DELETE /manage/api/series/:id/covers/:coverId  remove one cover
  * DELETE /manage/api/series/:id                 delete a series with its volumes and chapters (pages → Inbox)
+ * GET    /manage/api/series/:id/notes           what the translator is told about it: notes, character sheet, glossary
+ * PUT    /manage/api/series/:id/notes           replace all three
  * POST   /manage/api/volumes                    add a volume to a series
  * PUT    /manage/api/volumes/:id                rename / renumber / reorder it
  * DELETE /manage/api/volumes/:id                delete it (its chapters stay in the series, unsorted)
@@ -45,7 +47,7 @@
  */
 import Elysia, { t } from "elysia";
 import { childLogger } from "@/lib/logger";
-import { ErrBody, optionalEnum } from "@/lib/schemas";
+import { ErrBody, optionalEnum, requiredEnum } from "@/lib/schemas";
 import { MAX_SERIES_TAGS, MAX_TAG_LENGTH } from "@/shared/tags";
 import { chapterRun, pagesToRun, startChapterRun } from "@/services/chapter-batch";
 import { exportChapter } from "@/services/chapter-export";
@@ -59,6 +61,7 @@ import { CoverTooLargeError, deleteCover, saveCover } from "@/services/library-c
 import { CoverStore } from "@/stores/cover-store";
 import { copyPageIntoChapter } from "@/services/page-copy";
 import { ChapterStore, SeriesStore, SERIES_STATUSES, VolumeStore } from "@/stores/library-store";
+import { SeriesNotesStore } from "@/stores/series-notes-store";
 import { holdsHandEdits } from "@/services/hand-edits";
 import { SessionStore, UserStore } from "@/stores/user-store";
 import { hashSecret, SESSION_COOKIE } from "@/services/auth";
@@ -68,7 +71,7 @@ import { ReviewStore } from "@/stores/review-store";
 import { ScanStore } from "@/stores/scan-store";
 import { backfillPublishes, backfillRanAt, pagesBlockedFromPublish, pagesNeedingPublish } from "@/services/publish-backfill";
 import { authContext, SessionSchema, toUser, UserSchema } from "@/plugins/auth/index";
-import { REVIEW_TARGETS, USER_ROLES } from "@/db/schema";
+import { CHARACTER_PRONOUNS, REVIEW_TARGETS, USER_ROLES } from "@/db/schema";
 import { PageStore } from "@/stores/page-store";
 import {
   chapterDetail,
@@ -91,6 +94,28 @@ const log = childLogger("manage");
 
 const Title = t.String({ minLength: 1, maxLength: 200 });
 const Tags = t.Array(t.String({ maxLength: MAX_TAG_LENGTH }), { maxItems: MAX_SERIES_TAGS });
+
+/** A field of the character sheet or glossary: short, and absent or null when nobody filled it in. */
+const NoteField = t.Optional(t.Nullable(t.String({ maxLength: 300 })));
+const Name = t.String({ minLength: 1, maxLength: 100 });
+
+/** What the translator is told about a series; the limits keep it to what a model reads with every page. */
+const SeriesNotesSchema = t.Object({
+  notes: t.String({ maxLength: 4000 }),
+  characters: t.Array(
+    t.Object({
+      ja_name: Name,
+      en_name: Name,
+      pronoun: t.Optional(t.Nullable(requiredEnum(CHARACTER_PRONOUNS))),
+      speech: NoteField,
+      first_person: t.Optional(t.Nullable(t.String({ maxLength: 20 }))),
+      calls_others: NoteField,
+      note: NoteField,
+    }),
+    { maxItems: 100 },
+  ),
+  terms: t.Array(t.Object({ ja: Name, en: Name, note: NoteField }), { maxItems: 300 }),
+});
 
 /** Progress of a chapter batch run (in memory; a restart cancels it). */
 const ServerPolicySchema = t.Object({
@@ -270,6 +295,38 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
       return { deleted: true };
     },
     { params: t.Object({ id: IdParam }), response: { 200: t.Object({ deleted: t.Boolean() }), 404: ErrBody } },
+  )
+
+  .get(
+    "/series/:id/notes",
+    async ({ params, status }) => {
+      if (!(await SeriesStore.findById(params.id))) return status(404, { error: "series not found" });
+      return SeriesNotesStore.read(params.id);
+    },
+    { params: t.Object({ id: IdParam }), response: { 200: SeriesNotesSchema, 404: ErrBody } },
+  )
+
+  .put(
+    "/series/:id/notes",
+    async ({ params, body, status }) => {
+      if (!(await SeriesStore.findById(params.id))) return status(404, { error: "series not found" });
+      // Read by the language model from the next page it translates; pages translated already keep what they have
+      SeriesNotesStore.replace(params.id, {
+        notes: body.notes,
+        characters: body.characters.map((c) => ({
+          ja_name: c.ja_name,
+          en_name: c.en_name,
+          pronoun: c.pronoun ?? null,
+          speech: c.speech ?? null,
+          first_person: c.first_person ?? null,
+          calls_others: c.calls_others ?? null,
+          note: c.note ?? null,
+        })),
+        terms: body.terms.map((term) => ({ ja: term.ja, en: term.en, note: term.note ?? null })),
+      });
+      return SeriesNotesStore.read(params.id);
+    },
+    { params: t.Object({ id: IdParam }), body: SeriesNotesSchema, response: { 200: SeriesNotesSchema, 404: ErrBody } },
   )
 
   // ── Volumes ────────────────────────────────────────────────────────────────
