@@ -52,3 +52,45 @@ describe("a path with a parameter in it, served", () => {
     expect(status).toBeLessThan(500);
   });
 });
+
+describe("the Komga API, served", () => {
+  test("a password over Basic, then the cookie it set: a list, a book's pages and a page image", async () => {
+    const { ChapterStore, SeriesStore } = await import("@/stores/library-store");
+    const { PageStore, pageDir } = await import("@/stores/page-store");
+    const { historyFile } = await import("@/services/page-history");
+    const { UserStore } = await import("@/stores/user-store");
+    const { hashPassword } = await import("@/services/auth");
+    const { join } = await import("node:path");
+
+    const word = `served${crypto.randomUUID().slice(0, 8)}`;
+    const series = await SeriesStore.insert({ title: `${word} series` });
+    const chapter = await ChapterStore.insert({ seriesId: series.id, title: "One", number: "1", sortOrder: 1 });
+    const page = await PageStore.createInChapter(crypto.randomUUID(), "test", chapter.id, 1, null);
+    await Bun.write(join(pageDir(page.id), "original.png"), await png());
+    await Bun.write(historyFile(page.id, 1), await png("#00aa00"));
+    const username = `served-komga-${process.pid}`;
+    await UserStore.insert({ username, passwordHash: await hashPassword("a long enough password"), role: "reader" });
+
+    // As the extension does it: no credentials first, then Basic once the server says 401
+    const anonymous = await fetch(`${base}/api/v1/libraries`);
+    expect(anonymous.status).toBe(401);
+    const basic = `Basic ${Buffer.from(`${username}:a long enough password`).toString("base64")}`;
+    const signedIn = await fetch(`${base}/api/v1/libraries`, { headers: { authorization: basic } });
+    expect(signedIn.status).toBe(200);
+    const cookie = /^[^;]+/.exec(signedIn.headers.get("set-cookie") ?? "")?.[0] ?? "";
+    expect(cookie).toStartWith(`${SESSION_COOKIE}=`);
+
+    const list = await fetch(`${base}/api/v1/series/list?page=0&sort=metadata.titleSort,asc`, {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ condition: { allOf: [{ deleted: { operator: "isFalse" } }] }, fullTextSearch: word }),
+    });
+    expect(list.status).toBe(200);
+    expect(((await list.json()) as { content: { id: string }[] }).content.map((entry) => entry.id)).toEqual([String(series.id)]);
+
+    const pages = await fetch(`${base}/api/v1/books/${chapter.id}/pages`, { headers: { cookie } });
+    expect(await pages.json()).toMatchObject([{ number: 1, mediaType: "image/png" }]);
+    const image = await fetch(`${base}/api/v1/books/${chapter.id}/pages/1`, { headers: { cookie, accept: "image/*,*/*;q=0.8" } });
+    expect([image.status, image.headers.get("content-type")]).toEqual([200, "image/png"]);
+  });
+});

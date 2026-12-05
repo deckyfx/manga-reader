@@ -313,6 +313,16 @@ export class ChapterStore {
     return db.select().from(chapters).where(eq(chapters.seriesId, seriesId)).orderBy(asc(chapters.sortOrder), asc(chapters.id));
   }
 
+  /** The chapters of several series at once, each series' in the order {@link listBySeries} gives them. */
+  static async listBySeriesIds(seriesIds: readonly number[]): Promise<Chapter[]> {
+    if (seriesIds.length === 0) return [];
+    return db
+      .select()
+      .from(chapters)
+      .where(inArray(chapters.seriesId, [...seriesIds]))
+      .orderBy(asc(chapters.seriesId), asc(chapters.sortOrder), asc(chapters.id));
+  }
+
   /** Chapters of a series with no volume: shown as "unsorted" in the series. */
   static async listUnsorted(seriesId: number): Promise<Chapter[]> {
     return db

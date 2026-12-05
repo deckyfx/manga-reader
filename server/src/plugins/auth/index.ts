@@ -220,6 +220,65 @@ function writeSessionCookie(cookie: Record<string, { set: (options: Record<strin
   });
 }
 
+/**
+ * The user name and password of an `Authorization: Basic` header, or null when it isn't one. OkHttp, which Mihon
+ * uses, encodes them as ISO-8859-1 by default and most other clients as UTF-8: bytes that aren't valid UTF-8 are
+ * read as the former.
+ */
+export function basicCredentials(header: string | undefined): { username: string; password: string } | null {
+  const match = /^Basic\s+([A-Za-z0-9+/=]+)\s*$/i.exec(header ?? "");
+  if (!match?.[1]) return null;
+  const bytes = Buffer.from(match[1], "base64");
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    text = bytes.toString("latin1");
+  }
+  const colon = text.indexOf(":");
+  if (colon <= 0) return null;
+  return { username: text.slice(0, colon), password: text.slice(colon + 1) };
+}
+
+/**
+ * Signs in from an `Authorization: Basic` header, for a client that knows no other way: Mihon's Komga extension
+ * (plugins/komga). Like Komga, a good password starts a session and sets its cookie, so the client sends the cookie
+ * from then on and only its first request pays for the password hash.
+ *
+ * The same limits as `/auth/api/login` apply, counted in the same windows. An account with a second factor is
+ * refused: the password alone would get past it here, which the sign-in screen never allows. Such an account can
+ * use an API key instead. Neither the password nor the header is ever logged.
+ */
+export async function signInWithBasic(
+  header: string | undefined,
+  request: Request,
+  server: Server,
+  cookie: Record<string, { set: (options: Record<string, unknown>) => void; remove: () => void }>,
+): Promise<Principal | null> {
+  const credentials = basicCredentials(header);
+  if (!credentials) return null;
+  const address = clientAddress(request, server);
+  const accountKey = `${address}|${normaliseUsername(credentials.username)}`;
+  if (!loginsPerAddress.take(address) || !loginsPerAccount.take(accountKey)) {
+    log.warn({ address, username: credentials.username }, "Basic sign-in attempts limited");
+    return null;
+  }
+  const user = await authenticate(credentials.username, credentials.password);
+  if (!user) {
+    log.warn({ username: credentials.username }, "Failed Basic sign-in");
+    return null;
+  }
+  loginsPerAccount.reset(accountKey);
+  if ((await secondFactors(user)).length > 0) {
+    log.warn({ userId: user.id }, "Basic sign-in refused: the account has a second factor");
+    return null;
+  }
+  const { token, expiresAt } = await startSession(user.id, request.headers.get("user-agent"));
+  writeSessionCookie(cookie, request, token, expiresAt);
+  await UserStore.touch(user.id);
+  return { user, via: "session" };
+}
+
 export const authPlugin = new Elysia({ prefix: "/auth/api" })
   // Marks requests arriving from a configured proxy, before any handler reads a forwarded header
   .onRequest(({ request, server }) => {
