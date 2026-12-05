@@ -169,6 +169,8 @@ export interface CleanPlan extends Pick<InpaintResult, "methods" | "redrawn"> {
   rgb: Buffer;
   /** The pixels LaMa has to redraw. */
   pending: Uint8Array;
+  /** Per region, the box it reaches: the region, and an outline taken with its letters that runs past it. */
+  reach: Box[];
 }
 
 /**
@@ -191,11 +193,21 @@ export function planClean(
   const methods: CleanMethod[] = regions.map((region) => (flatFill(rgb, result, width, height, pending, ring, region, tuning) ? "flat" : "lama"));
   // The regions with something left for LaMa
   const redrawn = methods.map((method) => method === "lama");
+  const reach = regions.map((region) => ({ ...region }));
   // Only where the background isn't plain: an outline the colour of the bubble it is in is gone with the fill
   for (const [i, region] of regions.entries()) {
     if (!lettering || i >= lettering.blocks || methods[i] === "flat") continue;
     const surround = findSurround(rgb, width, height, lettering.strokes, region, lettering.keep);
-    if (surround?.kind === "outline") for (const p of surround.pixels) pending[p] = 1;
+    if (surround?.kind === "outline") {
+      let [x0, y0, x1, y1] = [region.x, region.y, region.x + region.w, region.y + region.h];
+      for (const p of surround.pixels) {
+        pending[p] = 1;
+        const x = p % width, y = Math.floor(p / width);
+        [x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x + 1), Math.max(y1, y + 1)];
+      }
+      // LaMa is shown the region and what is round it; a wide outline can run further than that
+      reach[i] = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+    }
     if (surround?.kind !== "box" || !flatFill(rgb, result, width, height, pending, ring, region, tuning, surround.pixels)) continue;
     // The mask's growth over the box's edge: the edge stays as it is, rather than being redrawn. The mask itself is
     // another letter there, or something painted
@@ -204,7 +216,7 @@ export function planClean(
     // A letter running over the edge is still LaMa's
     redrawn[i] = !surround.whole;
   }
-  return { rgb: result, pending, methods, redrawn };
+  return { rgb: result, pending, methods, redrawn, reach };
 }
 
 export class MangaInpainter {
@@ -245,8 +257,8 @@ export class MangaInpainter {
     tuning: CleanTuning = {},
     lettering?: Lettering,
   ): Promise<InpaintResult> {
-    const { rgb: result, pending, methods, redrawn } = planClean(rgb, width, height, mask, regions, tuning, lettering);
-    const lamaRegions = regions.filter((_, i) => redrawn[i]);
+    const { rgb: result, pending, methods, redrawn, reach } = planClean(rgb, width, height, mask, regions, tuning, lettering);
+    const lamaRegions = reach.filter((_, i) => redrawn[i]);
     const windows = mergeWindows(lamaRegions.map((region) => expand(region, CONTEXT_MARGIN, width, height)));
 
     for (const win of windows) {

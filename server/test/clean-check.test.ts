@@ -125,6 +125,25 @@ describe("how the block was cleaned", () => {
     }
   });
 
+  test("a residual stroke is held against the art right round it, not against a line elsewhere in the block", async () => {
+    const stroke = (x: number, y: number) => x >= 70 && x < 130 && y === 80;
+    const marked = image((x, y) => (stroke(x, y) ? 255 : 0));
+    // A line of the drawing longer than the stroke, far from where the letters were
+    const line = (x: number, y: number) => y === 115 && x >= 55 && x < 145;
+    const cleaned = image((x, y) => (stroke(x, y) || line(x, y) ? 0 : 255));
+    expect((await leftoverInk(await cleaned, await marked, [{ ...block, method: "lama" }]))[0]!.ink).toBe(1);
+  });
+
+  test("a neighbour's strokes left on the page don't make a redrawn block's own look inked", async () => {
+    const mine = (x: number, y: number) => x >= 70 && x < 130 && y >= 76 && y < 81;
+    const theirs = (x: number, y: number) => x >= 70 && x < 130 && y >= 81 && y < 86;
+    const marked = image((x, y) => (mine(x, y) || theirs(x, y) ? 255 : 0));
+    const owners = Int32Array.from({ length: W * H }, (_, p) => (mine(p % W, Math.floor(p / W)) ? 1 : theirs(p % W, Math.floor(p / W)) ? 2 : 0));
+    // Its own cleaned away, the neighbour's still there
+    const cleaned = image((x, y) => (theirs(x, y) ? 0 : 255));
+    expect((await leftoverInk(await cleaned, await marked, [{ ...block, method: "lama" }], owners))[0]!.ink).toBe(0);
+  });
+
   test("letters filled on a box are held against the box, though more of the block is art", async () => {
     const inBox = (x: number, y: number) => x >= 62 && x < 138 && y >= 52 && y < 108;
     const box = (letters: number) => image((x, y) => (letter(x, y) ? letters : inBox(x, y) ? 20 : 240));

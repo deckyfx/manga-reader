@@ -71,7 +71,14 @@ export async function leftoverInk(
     if (w <= 0 || h <= 0) return { blockId: block.id, ink: 0, marked: 0 };
     const raw = Buffer.alloc(w * h * 3);
     for (let y = 0; y < h; y++) image.data.copy(raw, y * w * 3, ((y + top) * width + left) * 3, ((y + top) * width + left + w) * 3);
-    const rgb = block.method === "lama" ? averaged(raw, w, h, TONE_REACH) : raw;
+    // A neighbour's strokes reaching into this box are neither this block's lettering nor its background, nor part of
+    // what the art round its letters averages to
+    const foreign = new Uint8Array(w * h);
+    for (let p = 0; p < w * h; p++) {
+      const onPage = (Math.floor(p / w) + top) * width + (p % w) + left;
+      if (marks.data[onPage]! > 127 && owners && owners[onPage] !== block.id) foreign[p] = 1;
+    }
+    const rgb = block.method === "lama" ? averaged(raw, w, h, TONE_REACH, foreign) : raw;
 
     const letters = new Uint8Array(w * h);
     const marked: number[] = [];
@@ -80,8 +87,7 @@ export async function leftoverInk(
     for (let p = 0; p < w * h; p++) {
       const onPage = (Math.floor(p / w) + top) * width + (p % w) + left;
       if (marks.data[onPage]! > 127) {
-        // A neighbour's strokes reaching into this box are neither this block's lettering nor its background
-        if (owners && owners[onPage] !== block.id) continue;
+        if (foreign[p]) continue;
         marked.push(p);
         letters[p] = 1;
       } else {
@@ -114,11 +120,17 @@ function strokesLeft(raw: Buffer, width: number, height: number, letters: Uint8A
   const off = new Uint8Array(width * height);
   for (let p = 0; p < off.length; p++) if (colourDistance(raw, p, bg) > INK_DELTA) off[p] = 1;
   const { labels, areas } = labelComponents(off, width, height);
-  const onLetters = new Uint32Array(areas.length + 1);
-  for (let p = 0; p < labels.length; p++) if (labels[p] && letters[p]) onLetters[labels[p]!]!++;
-  // The largest thing the art has with no part on the letters
+  const onLetters = new Uint32Array(areas.length + 1), nearLetters = new Uint8Array(areas.length + 1);
+  const near = dilateMask(letters, width, height, NEAR);
+  for (let p = 0; p < labels.length; p++) {
+    if (!labels[p]) continue;
+    if (letters[p]) onLetters[labels[p]!]!++;
+    if (near[p]) nearLetters[labels[p]!] = 1;
+  }
+  // The largest thing the art has right round the letters with no part on them: what is further off says nothing of
+  // what the art is like where they were
   let art = 0;
-  for (let i = 0; i < areas.length; i++) if (onLetters[i + 1] === 0) art = Math.max(art, areas[i]!);
+  for (let i = 0; i < areas.length; i++) if (onLetters[i + 1] === 0 && nearLetters[i + 1]) art = Math.max(art, areas[i]!);
   let left = 0;
   for (let i = 0; i < areas.length; i++) {
     const area = areas[i]!, on = onLetters[i + 1]!;
@@ -127,16 +139,26 @@ function strokesLeft(raw: Buffer, width: number, height: number, letters: Uint8A
   return left;
 }
 
-/** The picture with every pixel the average of the square around it. */
-function averaged(rgb: Buffer, width: number, height: number, reach: number): Buffer<ArrayBuffer> {
+/** The picture with every pixel the average of the square around it, leaving out the pixels `skip` marks. */
+function averaged(rgb: Buffer, width: number, height: number, reach: number, skip: Uint8Array): Buffer<ArrayBuffer> {
   const out = Buffer.alloc(rgb.length);
   // Sums of everything above and to the left, so that a square is four of them whatever its size
   const sums = new Float64Array((width + 1) * (height + 1));
+  const counts = new Float64Array((width + 1) * (height + 1));
+  const square = (table: Float64Array, x0: number, y0: number, x1: number, y1: number): number =>
+    table[y1 * (width + 1) + x1]! - table[y0 * (width + 1) + x1]! - table[y1 * (width + 1) + x0]! + table[y0 * (width + 1) + x0]!;
+  for (let y = 0; y < height; y++) {
+    let row = 0;
+    for (let x = 0; x < width; x++) {
+      row += skip[y * width + x] ? 0 : 1;
+      counts[(y + 1) * (width + 1) + x + 1] = counts[y * (width + 1) + x + 1]! + row;
+    }
+  }
   for (let c = 0; c < 3; c++) {
     for (let y = 0; y < height; y++) {
       let row = 0;
       for (let x = 0; x < width; x++) {
-        row += rgb[(y * width + x) * 3 + c]!;
+        if (!skip[y * width + x]) row += rgb[(y * width + x) * 3 + c]!;
         sums[(y + 1) * (width + 1) + x + 1] = sums[y * (width + 1) + x + 1]! + row;
       }
     }
@@ -144,8 +166,8 @@ function averaged(rgb: Buffer, width: number, height: number, reach: number): Bu
       const y0 = Math.max(0, y - reach), y1 = Math.min(height, y + reach + 1);
       for (let x = 0; x < width; x++) {
         const x0 = Math.max(0, x - reach), x1 = Math.min(width, x + reach + 1);
-        const sum = sums[y1 * (width + 1) + x1]! - sums[y0 * (width + 1) + x1]! - sums[y1 * (width + 1) + x0]! + sums[y0 * (width + 1) + x0]!;
-        out[(y * width + x) * 3 + c] = Math.round(sum / ((y1 - y0) * (x1 - x0)));
+        const n = square(counts, x0, y0, x1, y1);
+        out[(y * width + x) * 3 + c] = n === 0 ? rgb[(y * width + x) * 3 + c]! : Math.round(square(sums, x0, y0, x1, y1) / n);
       }
     }
   }

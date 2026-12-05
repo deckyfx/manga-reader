@@ -1,7 +1,7 @@
 import Elysia, { t } from "elysia";
 import { env } from "@/env";
 import { bootState } from "@/boot-state";
-import { ErrBody, ModelInfoSchema } from "@/lib/schemas";
+import { ErrBody, ModelInfoSchema, requiredEnum } from "@/lib/schemas";
 import { llamaServer } from "@/services/llama-server";
 import { installLlm, llmStatus } from "@/services/llm-install";
 import { INPAINT_ENGINES, runtimeSettings, setRuntimeEngine, setSfxLevel, TRANSLATION_ENGINES } from "@/stores/settings-store";
@@ -121,7 +121,8 @@ export const routeSettings = new Elysia({ prefix: "/api/settings" })
       await setSfxLevel(body.sfx_level);
       return { sfx_level: body.sfx_level };
     },
-    { body: t.Object({ sfx_level: t.UnionEnum(SFX_LEVELS) }) },
+    // Not t.UnionEnum, whose default would make an empty body set "off"
+    { body: t.Object({ sfx_level: requiredEnum(SFX_LEVELS) }) },
   )
   .patch(
     "/inpaint-engine",

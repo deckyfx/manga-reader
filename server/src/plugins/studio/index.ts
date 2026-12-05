@@ -429,8 +429,10 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       const style = body.style === undefined ? undefined : body.style && Object.keys(body.style).length > 0 ? body.style : null;
       // Lettering changes only need the text burned again
       if (style !== undefined && !sameStyle(style, block.style ?? null)) stale.add("render");
-      const includeEdited = body.include !== undefined && body.include !== block.include ? true : undefined;
-      if (includeEdited) {
+      // `include` is sent when a person decides, and nothing else sends it: keeping a block in is as much their choice as
+      // taking it out, and a level then leaves it either way. Only a change outdates anything
+      const includeEdited = body.include !== undefined ? true : undefined;
+      if (body.include !== undefined && body.include !== block.include) {
         for (const s of block.kind === "sfx" ? (["clean_sfx", "render"] as const) : (["clean_text", "clean_sfx", "render"] as const)) stale.add(s);
       }
       const fields = { sourceText: body.source_text, translatedText: body.translated_text, include: body.include, includeEdited, style, sourceEdited, translationEdited };
@@ -442,7 +444,10 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       body: t.Object({
         source_text: t.Optional(t.String({ maxLength: 2000 })),
         translated_text: t.Optional(t.String({ maxLength: 2000 })),
-        /** Whether the clean pass removes this block's lettering. */
+        /**
+         * Whether the clean pass removes this block's lettering, as a person decided it: whatever it says is recorded as
+         * their choice (`include_edited`), which no sound-effect level changes. Leave it out of any other save.
+         */
         include: t.Optional(t.Boolean()),
         /** Lettering overrides, replacing the stored ones; null or {} resets to automatic. */
         style: t.Optional(t.Nullable(StyleSchema)),

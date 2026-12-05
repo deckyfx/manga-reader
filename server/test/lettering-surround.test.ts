@@ -115,6 +115,15 @@ describe("an outline", () => {
     }
   });
 
+  test("round letters in several inks is one too, though their median colour is the outline's", () => {
+    // Cyan, magenta and yellow: each far from white on one channel, and their median white
+    const inks: Colour[] = [[0, 255, 255], [255, 0, 255], [255, 255, 0]];
+    const ink = (x: number) => inks[Math.floor((x - 75) / 24) % 3]!;
+    const page = scene(tone, BLACK, outlined(7, WHITE));
+    for (let p = 0; p < page.strokes.length; p++) if (page.strokes[p]) page.rgb.set(ink(p % W), p * 3);
+    expect(findSurround(page.rgb, W, H, page.strokes, REGION)?.kind).toBe("outline");
+  });
+
   test("may be as wide as large lettering has it, but not round small lettering", () => {
     const wide = scene(tone, BLACK, outlined(13, WHITE), letters(2));
     const region = { x: 60, y: 50, w: 160, h: 100 };
@@ -161,7 +170,42 @@ describe("an outline", () => {
     });
     const { result } = await clean(page);
     expect(left(result, dash)).toBe(0);
-    expect(left(result, line)).toBe(3 * 90);
+    // The line is as it was, pixel for pixel: neither redrawn nor filled over
+    let changed = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (line(x, y) && at(result, x, y).join() !== at(page.rgb, x, y).join()) changed++;
+    expect(changed).toBe(0);
+  });
+
+  test("is redrawn to its edge though that is further from the block than LaMa is usually shown", async () => {
+    // Very large lettering with an outline nearly as wide as it may be, on grained paper, in a block drawn tight round
+    // the letters
+    const [w, h] = [620, 340];
+    const strokeAt = letters(6);
+    const strokes = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (strokeAt(x, y)) strokes[y * w + x] = 1;
+    // Distance to the letters, a 3–4 chamfer
+    const d = Float32Array.from(strokes, (v) => (v ? 0 : 1e9));
+    const relax = (p: number, q: number, cost: number) => { if (d[q]! + cost < d[p]!) d[p] = d[q]! + cost; };
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      if (x > 0) relax(p, p - 1, 3);
+      if (y > 0) { relax(p, p - w, 3); if (x > 0) relax(p, p - w - 1, 4); if (x < w - 1) relax(p, p - w + 1, 4); }
+    }
+    for (let y = h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--) {
+      const p = y * w + x;
+      if (x < w - 1) relax(p, p + 1, 3);
+      if (y < h - 1) { relax(p, p + w, 3); if (x < w - 1) relax(p, p + w + 1, 4); if (x > 0) relax(p, p + w - 1, 4); }
+    }
+    const ring = (p: number) => !strokes[p] && d[p]! / 3 <= 52;
+    const rgb = Buffer.alloc(w * h * 3);
+    // Paper with a grain to it, which a flat fill can't stand in for
+    const grain = (p: number): Colour => ((p % w) + Math.floor(p / w)) % 2 ? WHITE : [228, 228, 228];
+    for (let p = 0; p < strokes.length; p++) rgb.set(strokes[p] ? BLACK : ring(p) ? grain(p) : tone(p % w, Math.floor(p / w)), p * 3);
+    const region = { x: 75, y: 65, w: 432, h: 180 };
+    const { rgb: result } = await inpainter.inpaintRgb(rgb, w, h, strokes, [region], undefined, {}, { strokes, keep: new Uint8Array(w * h), blocks: 1 });
+    let left = 0;
+    for (let p = 0; p < strokes.length; p++) if (ring(p) && [...result.subarray(p * 3, p * 3 + 3)].join() !== REDRAWN.join()) left++;
+    expect(left).toBe(0);
   });
 
   test("shows a missed stroke when the outline is thin too, even one read as two pixels wide", () => {
@@ -193,8 +237,11 @@ describe("an outline", () => {
     const page = scene(tone, BLACK, outlined(7, WHITE));
     const { result } = await clean(page, { blocks: 0 });
     expect(left(result, (x, y) => page.near(x, y, 1))).toBe(0);
-    // The outline's outer half, past the mask's growth of 4
-    expect(left(result, (x, y) => page.near(x, y, 7) && !page.near(x, y, 6))).toBeGreaterThan(100);
+    // Past the mask's growth of 4 (a square, so up to six pixels off on a diagonal) nothing is touched: the outline's
+    // outer half included
+    let changed = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (!page.near(x, y, 6) && at(result, x, y).join() !== at(page.rgb, x, y).join()) changed++;
+    expect(changed).toBe(0);
   });
 });
 

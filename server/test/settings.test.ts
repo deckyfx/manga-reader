@@ -54,6 +54,8 @@ describe("choosing an engine", () => {
     const usual = runtimeSettings.sfxLevel;
     expect((await call("PATCH", "/api/settings/sfx-level", { sfx_level: "mild" }, { cookie })).status).toBe(403);
     expect((await call("PATCH", "/api/settings/sfx-level", { sfx_level: "some" }, { cookie: admin })).status).toBe(422);
+    // Saying nothing is no level: not the first one there is, which is "off"
+    expect((await call("PATCH", "/api/settings/sfx-level", {}, { cookie: admin })).status).toBe(422);
     expect(runtimeSettings.sfxLevel).toBe(usual);
     expect((await call("PATCH", "/api/settings/sfx-level", { sfx_level: "mild" }, { cookie: admin })).status).toBe(200);
     // As a restart reads it back

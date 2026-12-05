@@ -334,6 +334,22 @@ describe("sound effects", () => {
     }
   });
 
+  test("a page sent again asking for none isn't answered with a result that has them cleaned by a pass from before the levels", async () => {
+    const image = Buffer.from(await png("#fefefd", WIDTH, HEIGHT));
+    const send = async (sfxLevel: SfxLevel) => {
+      const sent = await submitPageJob(async () => image, { source: "upload", sfxLevel, force: false });
+      if (!sent.ok) throw new Error(sent.error);
+      while (!["done", "error"].includes(translationJobs.get(sent.job_id)!.status)) await Bun.sleep(5);
+      return sent;
+    };
+    const { job_id: id } = await send("aggressive");
+    expect((await statuses(id)).clean_sfx).toBe("fresh");
+    // As a page whose pass was run from the Studio before there were levels: the stage is all that says so
+    await db.update(pages).set({ sfxLevel: null, cleanSfx: false }).where(eq(pages.id, id));
+    expect(await send("off")).toMatchObject({ job_id: id, cached: false });
+    expect((await PageStore.findById(id))?.sfxLevel).toBe("off");
+  });
+
   test("the Studio says how a page's were cleaned, including by a pass run before there were levels", async () => {
     const [legacy, passed] = [await finishedPage(), await finishedPage()];
     // The Studio's own pass, from before there were levels: its image is all that says so
@@ -398,6 +414,20 @@ describe("sound effects", () => {
     await edit(id, 3, { include: true });
     await run(id, { sfxLevel: "off" });
     expect(await block(id, 3)).toMatchObject({ include: true, include_edited: true });
+  });
+
+  test("keeping one in is a choice too, though it was in already, and costs no stage", async () => {
+    const id = await finishedPage({ sfx: "aggressive" });
+    expect([(await block(id, 3)).include, (await block(id, 3)).include_edited ?? false]).toEqual([true, false]);
+    await edit(id, 3, { include: true });
+    expect(await block(id, 3)).toMatchObject({ include: true, include_edited: true });
+    expect(await statuses(id)).toMatchObject({ clean_sfx: "fresh", render: "fresh" });
+    // A level that would leave it, as "off" leaves every one nobody decided, leaves it in
+    await run(id, { sfxLevel: "off" });
+    expect((await block(id, 3)).include).toBe(true);
+    // …and a text saved elsewhere on the page decides nothing about the others
+    await edit(id, 1, { translated_text: "By hand" });
+    expect((await block(id, 1)).include_edited ?? false).toBe(false);
   });
 
   test("a choice made before it was recorded is known by not being what the filter makes of the block", async () => {

@@ -171,7 +171,10 @@ export function findSurround(
   if (beside.length === 0) return null;
   const letterColour = medianColour(rgb, inside);
   const colour = medianColour(rgb, beside);
-  if (Math.max(...colour.map((c, i) => Math.abs(c - letterColour[i]!))) < MIN_CONTRAST) return null;
+  // Each letter pixel against the surround, and the middle of those: letters in several inks have a median colour that
+  // may be none of them, and as like the surround as cyan, magenta and yellow together are like white
+  const contrasts = Uint8Array.from(inside, (q) => colourDistance(rgb, q, colour)).sort();
+  if (contrasts[Math.floor(contrasts.length / 2)]! < MIN_CONTRAST) return null;
   const isSurround = (p: number): boolean => colourDistance(rgb, onPage(p), colour) <= SURROUND_TOLERANCE;
   if (beside.filter((q) => colourDistance(rgb, q, colour) <= SURROUND_TOLERANCE).length / beside.length < MIN_UNIFORM) return null;
 

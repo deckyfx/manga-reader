@@ -84,3 +84,10 @@ export const ModelInfoSchema = t.Object({
 export const optionalEnum = <const T extends readonly [string, ...string[]]>(values: T) =>
   t.Optional(t.Union(values.map((value) => t.Literal(value)))) as unknown as
     import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TUnsafe<T[number]>>;
+
+/**
+ * A required enum field that fails validation when the caller omits it. `t.UnionEnum([...])` carries a default, its
+ * first value, which Elysia fills in for a field nobody sent: a request saying nothing would set the first option.
+ */
+export const requiredEnum = <const T extends readonly [string, ...string[]]>(values: T) =>
+  t.Union(values.map((value) => t.Literal(value))) as unknown as import("@sinclair/typebox").TUnsafe<T[number]>;

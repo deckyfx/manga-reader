@@ -12,7 +12,7 @@ import { runExclusiveResult, withPageLock } from "@/queue/page-queue";
 import { holdsHandEdits } from "@/services/hand-edits";
 import { enginesNotReady, pageEngines as engines } from "@/services/page-engines";
 import { missingPipelineModels, normalisePage, PagePipeline, type PageStage, type ProgressUpdate } from "@/services/page-pipeline";
-import { appliedSfxLevel, canResume, runDueStages, sfxLevelFor } from "@/services/page-stages";
+import { canResume, recordedSfxLevel, runDueStages, sfxLevelFor } from "@/services/page-stages";
 import { pageDir, PageStore, type StageName } from "@/stores/page-store";
 import { translationJobs, type PageJobEvent } from "@/stores/translation-job-store";
 import type { SfxLevel } from "@/shared/sfx-level";
@@ -286,7 +286,7 @@ export async function submitPageJob(load: () => Promise<Buffer>, options: Submit
       // since aren't in it, and aren't run here: burning them is a step somebody takes on purpose. Nor is a page cleaned
       // again because the server's level is another one by now: only a request that names a level gets that
       const resultPath = join(pageDir(id), "result.png");
-      if (!options.force && row.status === "done" && existsSync(resultPath) && (!options.sfxLevel || (appliedSfxLevel(row) ?? "off") === options.sfxLevel)) {
+      if (!options.force && row.status === "done" && existsSync(resultPath) && (!options.sfxLevel || ((await recordedSfxLevel(row)) ?? "off") === options.sfxLevel)) {
         const result = Buffer.from(await Bun.file(resultPath).arrayBuffer()).toString("base64");
         translationJobs.emit(id, { type: "done", stage: "done", message: "Loaded previous translation", progress: 1, result, result_url: resultUrl(id, row.revision), elapsed_ms: 0 });
         return { ok: true, job_id: id, cached: true };

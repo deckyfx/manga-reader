@@ -21,6 +21,8 @@ const ONE_INK = 0.5;
 /** Colours an effect is looked at in at most, and the share of its ink each further one has to match. */
 const MAX_INKS = 4;
 const MIN_INK_SHARE = 0.1;
+/** …and beside one that is most of it: past a soft edge's share. */
+const SECOND_INK_SHARE = 0.25;
 /** A line goes on when at least this much of it, against what the mask has of it, is outside. */
 const GOES_ON = 0.15;
 /**
@@ -54,10 +56,14 @@ export function joinedShare(
   }
 
   const edge = dilateMask(own, width, height, 1), near = dilateMask(own, width, height, 4);
-  const beside: number[] = [], marked: number[] = [];
+  const beside: number[] = [], marked: number[] = [], markedHere: number[] = [];
   for (let p = 0; p < own.length; p++) if (near[p] && !edge[p]) beside.push(onPage(p));
   const around = medianColour(rgb, beside);
-  for (let p = 0; p < own.length; p++) if (own[p] && colourDistance(rgb, onPage(p), around) > INK_CONTRAST) marked.push(onPage(p));
+  for (let p = 0; p < own.length; p++) {
+    if (!own[p] || colourDistance(rgb, onPage(p), around) <= INK_CONTRAST) continue;
+    marked.push(onPage(p));
+    markedHere.push(p);
+  }
   if (marked.length === 0) return 1;
 
   const colours = inkColours(rgb, marked);
@@ -71,7 +77,8 @@ export function joinedShare(
     }
   }
   const letters = dilateMask(own, width, height, EDGE);
-  let all = 0, joined = 0;
+  // Ink no colour was found for is still the effect's: it counts, as nothing known to go on
+  let all = markedHere.filter((p) => ink[p] === 0).length, joined = 0;
   for (let i = 1; i <= colours.length; i++) {
     const { labels, boxes } = labelComponents(ink.map((v) => (v === i ? 1 : 0)), width, height);
     const inside = new Uint32Array(boxes.length + 1), outside = new Uint32Array(boxes.length + 1);
@@ -90,16 +97,23 @@ export function joinedShare(
 }
 
 /**
- * The colours the ink of an effect is in. Usually one, the median of it. When that matches too little of the ink, the
- * effect is in several — red and blue letters have a magenta median that is neither — and each is taken from the ink
- * itself, the pixel nearest to the median of what no colour found yet matches.
+ * The colours the ink of an effect is in. Usually one, the median of it, with another only where a good part of the ink
+ * is in that: the soft edge of black letters is grey, and no ink of its own. When the median matches too little of the
+ * ink, the effect is in several — red and blue letters have a magenta median that is neither — and each is taken from
+ * the ink itself, the pixel nearest to the median of what no colour found yet matches.
  */
 function inkColours(rgb: Buffer, marked: readonly number[]): (readonly number[])[] {
   const first = medianColour(rgb, marked);
-  if (marked.filter((p) => colourDistance(rgb, p, first) <= INK_TOLERANCE).length >= marked.length * ONE_INK) return [first];
+  const matched = marked.filter((p) => colourDistance(rgb, p, first) <= INK_TOLERANCE).length;
   const colours: (readonly number[])[] = [];
   let left = marked;
-  while (left.length >= Math.max(1, marked.length * MIN_INK_SHARE) && colours.length < MAX_INKS) {
+  // A median that is ink is the first colour; the rest have to be enough of it to be one
+  if (matched >= marked.length * ONE_INK) {
+    colours.push(first);
+    left = marked.filter((p) => colourDistance(rgb, p, first) > INK_TOLERANCE);
+  }
+  const share = colours.length > 0 ? SECOND_INK_SHARE : MIN_INK_SHARE;
+  while (left.length >= Math.max(1, marked.length * share) && colours.length < MAX_INKS) {
     const middle = medianColour(rgb, left);
     let nearest = left[0]!;
     for (const p of left) if (colourDistance(rgb, p, middle) < colourDistance(rgb, nearest, middle)) nearest = p;

@@ -254,3 +254,40 @@ test("an effect in two inks is looked at in each: standing alone it is lettering
   expect(share(false)).toBe(0);
   expect(share(true)).toBeCloseTo(0.5, 1);
 });
+
+test("ink of a second colour counts though the first is most of it: a line of the first going on is only its share", () => {
+  const [w, h] = [300, 200];
+  const red = [220, 30, 30], blue = [30, 30, 220];
+  /** 600 pixels of red, which runs on to the page's edge, and `blueRows` rows of 20 blue standing alone. */
+  const share = (blueRows: number) => {
+    const rgb = Buffer.alloc(w * h * 3, 255);
+    const strokes = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const p = y * w + x;
+        const r = x >= 100 && x < 120 && y >= 90 && y < 120, b = x >= 130 && x < 150 && y >= 90 && y < 90 + blueRows;
+        if (r || b) strokes[p] = 1;
+        if (r || (y >= 100 && y < 105 && x < 100)) rgb.set(red, p * 3);
+        else if (b) rgb.set(blue, p * 3);
+      }
+    }
+    return joinedShare(rgb, w, h, strokes, { x: 90, y: 80, w: 70, h: 50 });
+  };
+  // Blue a colour of its own…
+  expect(share(20)).toBeCloseTo(0.6, 1);
+  // …and too little for that, still part of what the effect is
+  expect(share(5)).toBeCloseTo(600 / 700, 1);
+});
+
+test("mild plans again when it leaves one out: what that one's ink does to a fill beside it is part of the clean", async () => {
+  // A plain mark, and right beside it a line of the art the detector took for an effect, which mild leaves. Removed, the
+  // line was no part of what the mark's fill goes by; left, it is
+  const mark = (x: number, y: number) => x >= 125 && x < 135 && y >= 125 && y < 135;
+  const line = (x: number, y: number) => x >= 140 && x < 144 && y >= 100 && y < 400;
+  const lineMarked = (x: number, y: number) => line(x, y) && y < 190;
+  const effect = (id: number, box: Box) => ({ id, kind: "sfx" as const, ...box, source_text: null, translated_text: null, include: true, include_edited: false });
+  const { job } = await cleanPage(600, 600, (x, y) => (mark(x, y) || lineMarked(x, y) ? { ink: true } : line(x, y) ? { grey: 0 } : {}),
+    [effect(1, { x: 100, y: 100, w: 60, h: 60 }), effect(2, { x: 138, y: 98, w: 8, h: 94 })], "sfx", "mild");
+  expect(job.blocks[1]!.include).toBe(false);
+  for (const block of job.blocks.filter((b) => b.include)) expect(block.clean?.method).toBe("flat");
+});

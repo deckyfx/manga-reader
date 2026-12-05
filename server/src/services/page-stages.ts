@@ -37,11 +37,15 @@ export function appliedSfxLevel(page: Page, hasPass = false): SfxLevel | null {
   return page.status === "done" ? "off" : null;
 }
 
+/** {@link appliedSfxLevel} with what the page's stages say of a pass run from the Studio. */
+export async function recordedSfxLevel(page: Page): Promise<SfxLevel | null> {
+  const hasPass = (await PageStore.listStages(page.id)).some((s) => s.stage === "clean_sfx");
+  return appliedSfxLevel(page, hasPass);
+}
+
 /** The level a run takes a page at: the one it asks for, otherwise the page's own, otherwise the server's. */
 export async function sfxLevelFor(page: Page, asked?: SfxLevel): Promise<SfxLevel> {
-  if (asked) return asked;
-  const hasPass = (await PageStore.listStages(page.id)).some((s) => s.stage === "clean_sfx");
-  return appliedSfxLevel(page, hasPass) ?? runtimeSettings.sfxLevel;
+  return asked ?? (await recordedSfxLevel(page)) ?? runtimeSettings.sfxLevel;
 }
 
 const STAGE_ORDER: readonly RunnableStage[] = ["ocr", "translate", "clean_text", "clean_sfx", "render"];

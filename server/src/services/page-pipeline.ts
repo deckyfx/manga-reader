@@ -550,15 +550,24 @@ export class PagePipeline {
     const { data: rgb } = await sharp(this.path("clean-text.png")).removeAlpha().toColourspace("srgb").raw().toBuffer({ resolveWithObject: true });
     const layers = await this.effectiveMask();
     const { mask, width, height } = layers;
-    // Planned as the clean will be done, with the effects somebody chose beside these: their strokes are removed too, and
-    // what is round them is part of what a fill near them goes by
-    const regions = job.blocks.filter((b) => b.kind === "sfx" && b.include);
-    const { target, strokes, keep } = letteringOf(layers, job.blocks.map((b) => ({ ...b, include: regions.includes(b) })));
-    const { redrawn } = planClean(rgb, width, height, target, regions, await this.cleanTuning(), { strokes, keep, blocks: regions.length });
+    const tuning = await this.cleanTuning();
     const owners = blockOwnerMask(mask, width, height, job.blocks);
-    for (const block of candidates) {
-      const joined = joinedShare(rgb, width, height, strokes, block, { owners, id: block.id });
-      block.include = levelTakes(level, block, Math.min(width, height), { redrawn: redrawn[regions.indexOf(block)]!, joined });
+    const { strokes: all } = letteringOf(layers, job.blocks.map((b) => ({ ...b, include: b.kind === "sfx" && b.include })));
+    const joined = new Map(candidates.map((block) => [block, joinedShare(rgb, width, height, all, block, { owners, id: block.id })]));
+    // Planned as the clean will be done, with the effects somebody chose beside these: their strokes are removed too, and
+    // what is round them is part of what a fill near them goes by. So is every effect left out: one that goes changes
+    // what the fill of another goes by, so the plan is made again until what it takes is all it can take
+    for (let changed = true; changed;) {
+      changed = false;
+      const regions = job.blocks.filter((b) => b.kind === "sfx" && b.include);
+      const { target, strokes, keep } = letteringOf(layers, job.blocks.map((b) => ({ ...b, include: regions.includes(b) })));
+      const { redrawn } = planClean(rgb, width, height, target, regions, tuning, { strokes, keep, blocks: regions.length });
+      for (const block of candidates) {
+        if (!block.include) continue;
+        if (levelTakes(level, block, Math.min(width, height), { redrawn: redrawn[regions.indexOf(block)]!, joined: joined.get(block)! })) continue;
+        block.include = false;
+        changed = true;
+      }
     }
   }
 
