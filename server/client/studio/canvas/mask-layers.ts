@@ -1,14 +1,9 @@
 import { FabricImage, type Canvas } from "fabric";
 import { pageFileUrl, type MaskLayerName } from "../../api";
+import { strokeBounds, type Area } from "./brush";
 import type { PageSize } from "./geometry";
 
-/** A box in page pixels. */
-export interface Area {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
+export type { Area } from "./brush";
 
 /** Overlay colours: blue for the detector's mask, green for painted-in text, red for erased pixels. */
 const LAYER_COLORS = { detector: "#38bdf8", add: "#22c55e", erase: "#ef4444" } as const;
@@ -29,14 +24,16 @@ export interface StrokeRecord {
   touched: Record<MaskLayerName, boolean>;
 }
 
-function pageCanvas(page: PageSize): HTMLCanvasElement {
+/** An offscreen canvas the size of the page. */
+export function pageCanvas(page: PageSize): HTMLCanvasElement {
   const canvas = document.createElement("canvas");
   canvas.width = page.width;
   canvas.height = page.height;
   return canvas;
 }
 
-function context(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
+/** A canvas's 2D context, set up for reading pixels back often. */
+export function context(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) throw new Error("Canvas 2D is not available");
   return ctx;
@@ -47,12 +44,26 @@ function rgb(hex: string): [number, number, number] {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
-function sameData(a: ImageData, b: ImageData): boolean {
+/** What was painted on a page-size canvas, as the server takes a painted mask: a PNG data URL, white where painted on black. */
+export function paintedPng(painted: HTMLCanvasElement, page: PageSize): string {
+  const { width, height } = page;
+  const out = pageCanvas(page);
+  const ctx = context(out);
+  ctx.drawImage(painted, 0, 0);
+  ctx.globalCompositeOperation = "source-in";
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, width, height);
+  ctx.globalCompositeOperation = "destination-over";
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, width, height);
+  return out.toDataURL("image/png");
+}
+
+/** Whether two pixel boxes hold the same pixels. */
+export function sameData(a: ImageData, b: ImageData): boolean {
   for (let i = 0; i < a.data.length; i++) if (a.data[i] !== b.data[i]) return false;
   return true;
 }
-
-const clamp = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, value));
 
 /**
  * The page's text mask as editable overlay layers: the detector's mask (read only) and the painted add / erase layers.
@@ -151,16 +162,7 @@ export class MaskLayers {
     const stroke = this.stroke;
     if (!stroke) return null;
     this.stroke = null;
-    const { width, height } = this.page;
-    const pad = Math.ceil(stroke.size / 2) + 2;
-    const x = clamp(Math.floor(stroke.minX - pad), 0, width - 1);
-    const y = clamp(Math.floor(stroke.minY - pad), 0, height - 1);
-    const area = {
-      x,
-      y,
-      w: clamp(Math.ceil(stroke.maxX + pad) - x, 1, width - x),
-      h: clamp(Math.ceil(stroke.maxY + pad) - y, 1, height - y),
-    };
+    const area = strokeBounds({ x: stroke.minX, y: stroke.minY }, { x: stroke.maxX, y: stroke.maxY }, stroke.size, this.page);
     const read = (canvas: HTMLCanvasElement) => context(canvas).getImageData(area.x, area.y, area.w, area.h);
     const before = { add: read(this.snapshots.add), erase: read(this.snapshots.erase) };
     const after = { add: read(this.layers.add), erase: read(this.layers.erase) };
@@ -176,17 +178,7 @@ export class MaskLayers {
 
   /** A painted layer as the server stores it: a page-size PNG data URL, white where painted on black. */
   exportLayer(name: MaskLayerName): string {
-    const { width, height } = this.page;
-    const out = pageCanvas(this.page);
-    const ctx = context(out);
-    ctx.drawImage(this.layers[name], 0, 0);
-    ctx.globalCompositeOperation = "source-in";
-    ctx.fillStyle = "#fff";
-    ctx.fillRect(0, 0, width, height);
-    ctx.globalCompositeOperation = "destination-over";
-    ctx.fillStyle = "#000";
-    ctx.fillRect(0, 0, width, height);
-    return out.toDataURL("image/png");
+    return paintedPng(this.layers[name], this.page);
   }
 
   /** Draws one brush segment onto the stroke's layer and clears the same pixels from the other painted layer. */
