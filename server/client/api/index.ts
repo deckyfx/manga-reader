@@ -316,7 +316,8 @@ export const updateBlock = (
   idx: number,
   fields: {
     source_text?: string; translated_text?: string; include?: boolean; style?: TextStyle | null; confirmed?: boolean;
-    expected_source_text?: string; expected_translated_text?: string; base_source_text?: string; base_translated_text?: string;
+    /** The text revision the sender read; the server refuses the save when the block holds another. */
+    rev?: number;
   },
 ) => unwrap(api.studio.api.pages({ id }).blocks({ idx }).patch(fields));
 

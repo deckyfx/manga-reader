@@ -9,7 +9,7 @@ import { chapters, pageBlocks, pages, workspaces, type PageBlockRow } from "@/db
 /** What the script shows of a block. */
 export type ScriptBlockRow = Pick<
   PageBlockRow,
-  "pageId" | "idx" | "x" | "y" | "w" | "h" | "include" | "sourceText" | "translatedText" | "needsTranslate" | "sourceEdited" | "translationEdited" | "confirmed"
+  "pageId" | "idx" | "x" | "y" | "w" | "h" | "include" | "sourceText" | "translatedText" | "needsTranslate" | "sourceEdited" | "translationEdited" | "confirmed" | "textRev"
 >;
 
 /** A line translated elsewhere in a series. */
@@ -39,6 +39,7 @@ export class ScriptStore {
         sourceEdited: pageBlocks.sourceEdited,
         translationEdited: pageBlocks.translationEdited,
         confirmed: pageBlocks.confirmed,
+        textRev: pageBlocks.textRev,
       })
       .from(pageBlocks)
       .where(and(inArray(pageBlocks.pageId, pageIds), eq(pageBlocks.kind, "text")));

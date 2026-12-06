@@ -10,11 +10,11 @@ import {
 
 const line = (id: number, ja: string | null, en: string | null, extra: Partial<ScriptLine> = {}): ScriptLine => ({
   id, x: 0, y: id * 10, w: 40, h: 30, include: true, source_text: ja, translated_text: en,
-  needs_translate: false, source_edited: false, translation_edited: false, confirmed: false, ...extra,
+  needs_translate: false, source_edited: false, translation_edited: false, confirmed: false, text_rev: 1, ...extra,
 });
 
 const page = (id: string, number: number, lines: ScriptLine[], extra: Partial<ScriptPage> = {}): ScriptPage => ({
-  id, number, name: null, width: 400, height: 600, status: "done", finalized: false, has_original: true, read_only: null, lines, ...extra,
+  id, number, name: null, width: 400, height: 600, status: "done", finalized: false, has_original: true, read_only: null, awaits_start_over: false, lines, ...extra,
 });
 
 /** Two pages: p1 has a confirmed line, an excluded one and an open one; p2 is read-only; p3 has two open lines. */
@@ -107,12 +107,12 @@ describe("offering a translation", () => {
 
 describe("folding answers back in", () => {
   test("a saved block updates its own line only, leaving the page's other lines as they are", () => {
-    const block = { id: 3, kind: "text", x: 1, y: 2, w: 3, h: 4, include: true, source_text: "いいえ", translated_text: "No way", needs_translate: false, source_edited: false, translation_edited: true, confirmed: true } as unknown as StudioPageDetail["blocks"][number];
+    const block = { id: 3, kind: "text", x: 1, y: 2, w: 3, h: 4, include: true, source_text: "いいえ", translated_text: "No way", needs_translate: false, source_edited: false, translation_edited: true, confirmed: true, text_rev: 4 } as unknown as StudioPageDetail["blocks"][number];
     // The other lines hold edits the answer knows nothing of
     const edited = withLine(script, "p1", 1, { translated_text: "Newer" });
     const next = withSavedBlock(edited, "p1", block);
     expect(next.pages[0]!.lines.map((l) => l.translated_text)).toEqual(["Newer", null, "No way"]);
-    expect(next.pages[0]!.lines[2]).toEqual(line(3, "いいえ", "No way", { x: 1, y: 2, w: 3, h: 4, translation_edited: true, confirmed: true }));
+    expect(next.pages[0]!.lines[2]).toEqual(line(3, "いいえ", "No way", { x: 1, y: 2, w: 3, h: 4, translation_edited: true, confirmed: true, text_rev: 4 }));
     expect(next.pages[0]!.lines[0]).toBe(edited.pages[0]!.lines[0]);
     expect(next.pages[1]).toBe(script.pages[1]);
   });

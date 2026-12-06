@@ -362,6 +362,8 @@ export const pages = sqliteTable("pages", {
    * first. Pages worked on before this was recorded read false — see services/hand-edits.ts, which looks further.
    */
   handEdited: integer("hand_edited", { mode: "boolean" }).notNull().default(false),
+  /** The last block text revision handed out on this page (see `page_blocks.text_rev`); only ever goes up. */
+  textSeq: integer("text_seq").notNull().default(0),
   /** Bumped on every publish so open extension tabs reload the result. */
   revision: integer("revision").notNull().default(0),
   /**
@@ -503,6 +505,13 @@ export const pageBlocks = sqliteTable("page_blocks", {
    * is: any change to the source text or the translation, by a person or a run, takes it back.
    */
   confirmed: integer("confirmed", { mode: "boolean" }).notNull().default(false),
+  /**
+   * The revision of this block's texts: a new one, from the page's `text_seq`, whenever the source text or the
+   * translation changes by any path — an edit, a run, a block recreated by detection. A writer names the revision it
+   * read, and is refused when the block has moved on, so nobody overwrites text they never saw. Taken from the page's
+   * counter rather than counted per block, so a block made again under an old number never repeats an old revision.
+   */
+  textRev: integer("text_rev").notNull().default(0),
   updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
 }, (table) => ({
   pageBlockIdx:uniqueIndex("page_blocks_page_idx_idx").on(table.pageId, table.idx),

@@ -74,6 +74,7 @@ const blockOfRow = (r: PageBlockRow): PageBlock => ({
   ...(r.sourceEdited ? { source_edited: true } : {}),
   ...(r.translationEdited === null ? {} : { translation_edited: r.translationEdited }),
   ...(r.confirmed ? { confirmed: true } : {}),
+  text_rev: r.textRev,
 });
 
 /** A write transaction (bun-sqlite transactions are synchronous). */
@@ -87,6 +88,19 @@ function markStaleIn(tx: Tx, pageId: string, stages: readonly StageName[]): void
     .where(and(eq(pageStages.pageId, pageId), inArray(pageStages.stage, [...stages])))
     .run();
 }
+
+/**
+ * A new text revision for one of the page's blocks, from the page's counter (`pages.text_seq`), which only goes up: a
+ * block made again under an old number can never come back to a revision somebody read before.
+ */
+function nextTextRev(tx: Tx, pageId: string): number {
+  const row = tx.update(pages).set({ textSeq: sql`${pages.textSeq} + 1` }).where(eq(pages.id, pageId)).returning({ seq: pages.textSeq }).get();
+  if (!row) throw new Error("page not found");
+  return row.seq;
+}
+
+/** Whether two texts differ as stored text (null and "" both say nothing). */
+const textDiffers = (a: string | null | undefined, b: string | null | undefined): boolean => (a ?? "") !== (b ?? "");
 
 /** Told of every edit as it is saved, while they listen: see `PageStore.onHandEdit`. */
 const handEditListeners = new Set<(pageId: string) => void>();
@@ -197,7 +211,8 @@ export class PageStore {
         tx.insert(pageStages).values({ ...stage, pageId: toId }).run();
       }
       for (const block of blocks) {
-        tx.insert(pageBlocks).values({ ...block, pageId: toId }).run();
+        // Revisions are the target page's own: what a reader of it saw at some revision is not this text
+        tx.insert(pageBlocks).values({ ...block, pageId: toId, textRev: nextTextRev(tx, toId) }).run();
       }
       const finalized = tx.select({ at: pages.finalizedAt }).from(pages).where(eq(pages.id, toId)).get()?.at != null;
       if (finalized) tx.update(pages).set({ transcriptJson: JSON.stringify(transcriptOf(blocks.map(blockOfRow))) }).where(eq(pages.id, toId)).run();
@@ -493,17 +508,29 @@ export class PageStore {
     };
   }
 
-  /** Replaces the page's blocks and size in one transaction. */
+  /**
+   * Replaces the page's blocks and size in one transaction. A block keeps its text revision only when it is the same
+   * block (same number, kind and box) saying the same thing; any other — new text from a run, or a block detection
+   * made again — gets a new one.
+   */
   static writeJob(pageId: string, job: PageJob): void {
     db.transaction((tx) => {
       tx.update(pages)
         .set({ width: job.width, height: job.height, updatedAt: sql`(datetime('now'))` })
         .where(eq(pages.id, pageId))
         .run();
+      const before = new Map(tx.select().from(pageBlocks).where(eq(pageBlocks.pageId, pageId)).all().map((row) => [row.idx, row]));
+      const revOf = (b: PageBlock): number => {
+        const old = before.get(b.id);
+        const same = old !== undefined && old.kind === b.kind && old.x === b.x && old.y === b.y && old.w === b.w && old.h === b.h
+          && !textDiffers(old.sourceText, b.source_text) && !textDiffers(old.translatedText, b.translated_text);
+        return same ? old.textRev : nextTextRev(tx, pageId);
+      };
+      const revs = job.blocks.map(revOf);
       tx.delete(pageBlocks).where(eq(pageBlocks.pageId, pageId)).run();
       if (job.blocks.length === 0) return;
       tx.insert(pageBlocks)
-        .values(job.blocks.map((b) => ({
+        .values(job.blocks.map((b, i) => ({
           pageId,
           idx: b.id,
           kind: b.kind,
@@ -526,6 +553,7 @@ export class PageStore {
           sourceEdited: b.source_edited ?? false,
           translationEdited: b.translation_edited ?? null,
           confirmed: b.confirmed ?? false,
+          textRev: revs[i] ?? 0,
         })))
         .run();
     });
@@ -553,13 +581,17 @@ export class PageStore {
     const needsRender = staleStages.includes("render") ? true : undefined;
     return db.transaction((tx) => {
       const current = tx
-        .select({ includeEdited: pageBlocks.includeEdited, confirmed: pageBlocks.confirmed })
+        .select({ includeEdited: pageBlocks.includeEdited, confirmed: pageBlocks.confirmed, sourceText: pageBlocks.sourceText, translatedText: pageBlocks.translatedText })
         .from(pageBlocks)
         .where(and(eq(pageBlocks.pageId, pageId), eq(pageBlocks.idx, idx)))
         .get();
       // A choice about cleaning newly made is a person's work, though it may change nothing yet; so is a line newly
       // confirmed, which a start over would lose
       const newChoice = (fields.includeEdited === true && !current?.includeEdited) || (fields.confirmed === true && current?.confirmed === false);
+      // New text is a new revision of it, whoever wrote it
+      const textChanged = current !== undefined
+        && ((fields.sourceText !== undefined && textDiffers(fields.sourceText, current.sourceText))
+          || (fields.translatedText !== undefined && textDiffers(fields.translatedText, current.translatedText)));
       const rows = tx
         .update(pageBlocks)
         .set({
@@ -573,6 +605,7 @@ export class PageStore {
           sourceEdited: fields.sourceEdited,
           translationEdited: fields.translationEdited,
           confirmed: fields.confirmed,
+          textRev: textChanged ? nextTextRev(tx, pageId) : undefined,
           styleJson: fields.style === undefined ? undefined : fields.style === null ? null : JSON.stringify(fields.style),
           updatedAt: sql`(datetime('now'))`,
         })
@@ -629,6 +662,7 @@ export class PageStore {
           needsTranslate: kind === "text" && Boolean(content.sourceText?.trim()) && !content.translatedText?.trim(),
           sourceEdited: Boolean(content.sourceText?.trim()) && (content.sourceEdited ?? true),
           translationEdited: Boolean(content.translatedText?.trim()) && (content.translationEdited ?? true),
+          textRev: nextTextRev(tx, pageId),
         })
         .run();
       markStaleIn(tx, pageId, staleStages);

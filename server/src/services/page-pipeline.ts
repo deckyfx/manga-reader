@@ -76,6 +76,8 @@ export interface PageBlock extends Box {
    * translation that changes the text takes it back.
    */
   confirmed?: boolean;
+  /** The revision of its texts as stored (see `page_blocks.text_rev`); the store gives every new text a new one. */
+  text_rev?: number;
 }
 
 /**

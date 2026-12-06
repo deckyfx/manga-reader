@@ -255,6 +255,8 @@ const BlockSchema = t.Object({
   translation_edited: t.Boolean(),
   /** A person confirmed this line in the chapter's script; a change to its text takes that back. */
   confirmed: t.Boolean(),
+  /** The revision of its texts; a writer names the one it read (see `rev` on PATCH). */
+  text_rev: t.Integer(),
 });
 
 /** A page's threshold overrides (shared/page-tuning.ts); a key left out is the default. */
@@ -337,6 +339,7 @@ function toBlock(block: PageBlock, page: { width: number; height: number }) {
     source_edited: block.source_edited ?? false,
     translation_edited: block.translation_edited ?? false,
     confirmed: block.confirmed ?? false,
+    text_rev: block.text_rev ?? 0,
   };
 }
 
@@ -484,26 +487,14 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       }
       const block = (await PageStore.readJob(params.id))?.blocks.find((b) => b.id === params.idx);
       if (!block) return status(404, { error: "block not found" });
-      // A text sent with its base (what the field held when its sender started typing) replaces only that: a field
-      // changed since — by the canvas, a run, or a page started over whose new block took the same number — is theirs
-      // to look at first, not to overwrite unseen
-      const moved = (sent: string | undefined, base: string | undefined, stored: string | null) =>
-        sent !== undefined && base !== undefined && base !== (stored ?? "");
-      if (moved(body.source_text, body.base_source_text, block.source_text) || moved(body.translated_text, body.base_translated_text, block.translated_text)) {
-        return status(409, { error: "this line changed since you started typing — look at it again before saving" });
+      // A writer that names the text revision it read (the script always does) is refused when the block has moved on
+      // since — an edit on the canvas, a run, a block detection made again — rather than overwriting text it never
+      // saw. A confirmation names it always: it approves both texts exactly as they were at that revision
+      if (body.confirmed === true && body.rev === undefined) {
+        return status(422, { error: "a confirmation says which text revision it approves (rev)" });
       }
-      // A confirmation approves the text its sender read. Any text it doesn't bring along itself has to be what is
-      // stored now: an edit or a run since then would otherwise be confirmed unseen
-      if (body.confirmed === true) {
-        if (body.translated_text === undefined && body.expected_translated_text === undefined) {
-          return status(422, { error: "a confirmation says which translation it approves (expected_translated_text)" });
-        }
-        const differs = (sent: string | undefined, expected: string | undefined, stored: string | null) =>
-          sent === undefined && expected !== undefined && expected !== (stored ?? "");
-        if (differs(body.translated_text, body.expected_translated_text, block.translated_text)
-          || differs(body.source_text, body.expected_source_text, block.source_text)) {
-          return status(409, { error: "this line changed since it was read — look at it again before confirming" });
-        }
+      if (body.rev !== undefined && body.rev !== (block.text_rev ?? 0)) {
+        return status(409, { error: "this line changed since it was read — look at it again" });
       }
       // A new source text makes its translation stale too; a new translation only needs typesetting again; toggling
       // whether a block is cleaned affects its clean pass (text cleaning also feeds the sfx pass) and the result.
@@ -559,18 +550,11 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
          */
         confirmed: t.Optional(t.Boolean()),
         /**
-         * With `confirmed: true`: the texts the confirmation approves, as its sender saw them. A text the request doesn't
-         * set itself must still be this, or the confirmation is refused (409). The translation is required unless the
-         * request sets it.
+         * The block's text revision (`text_rev`) its sender read. Given, the request is refused (409) when the block
+         * holds another revision now. Required with `confirmed: true`, which approves both texts at that revision.
+         * The canvas sends none, and writes over whatever is there.
          */
-        expected_translated_text: t.Optional(t.String({ maxLength: 2000 })),
-        expected_source_text: t.Optional(t.String({ maxLength: 2000 })),
-        /**
-         * With a text: what that field held when its sender started typing. When the field holds something else now,
-         * the save is refused (409) rather than overwriting a change its sender never saw.
-         */
-        base_source_text: t.Optional(t.String({ maxLength: 2000 })),
-        base_translated_text: t.Optional(t.String({ maxLength: 2000 })),
+        rev: t.Optional(t.Integer({ minimum: 0 })),
       }),
       response: { 200: PageDetail, 404: ErrBody, 409: ErrBody, 422: ErrBody },
     },

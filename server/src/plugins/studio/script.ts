@@ -15,6 +15,7 @@ import type { Page } from "@/db/schema";
 import { ErrBody } from "@/lib/schemas";
 import { readingOrder } from "@/lib/mask";
 import { editBlocker } from "@/plugins/studio/editable";
+import { awaitsStartOver } from "@/services/page-batch";
 import { lineKey, type RememberedTranslation } from "@/shared/script-line";
 import { ChapterStore } from "@/stores/library-store";
 import { pageDir, PageStore } from "@/stores/page-store";
@@ -40,6 +41,8 @@ const ScriptLine = t.Object({
   source_edited: t.Boolean(),
   translation_edited: t.Boolean(),
   confirmed: t.Boolean(),
+  /** The revision of its texts, which a save or confirmation from the script names (see `rev` on the block PATCH). */
+  text_rev: t.Integer(),
 });
 
 const ScriptPage = t.Object({
@@ -55,6 +58,8 @@ const ScriptPage = t.Object({
   has_original: t.Boolean(),
   /** Why its lines can't be changed now (running, finalized, about to start over); null when they can. */
   read_only: t.Nullable(t.String()),
+  /** A forced run has claimed it and will start it over: read-only for now, and worth asking again soon. */
+  awaits_start_over: t.Boolean(),
   /** Its text lines in reading order, excluded ones included. A finalized page shows none, whatever blocks it still holds. */
   lines: t.Array(ScriptLine),
 });
@@ -90,6 +95,7 @@ function scriptPage(page: Page, number: number, blocks: ScriptBlockRow[]) {
     source_edited: b.sourceEdited,
     translation_edited: b.translationEdited ?? false,
     confirmed: b.confirmed,
+    text_rev: b.textRev,
   }));
   return {
     id: page.id,
@@ -101,6 +107,7 @@ function scriptPage(page: Page, number: number, blocks: ScriptBlockRow[]) {
     finalized: page.finalizedAt !== null,
     has_original: existsSync(join(pageDir(page.id), "original.png")),
     read_only: editBlocker(page)?.error ?? null,
+    awaits_start_over: awaitsStartOver(page.id),
     lines,
   };
 }

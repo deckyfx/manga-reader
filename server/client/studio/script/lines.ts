@@ -165,16 +165,13 @@ export function cropView(box: { x: number; y: number; w: number; h: number }, pa
   };
 }
 
-/** The body of a line's save: the texts it sets, its confirmation, and the texts a confirmation approves. */
+/** The body of a line's save: the texts it sets, its confirmation, and the text revision it was written over. */
 export interface BlockSave {
   source_text?: string;
   translated_text?: string;
   confirmed?: boolean;
-  expected_source_text?: string;
-  expected_translated_text?: string;
-  /** What each text sent replaced when its typist started: the server refuses a field that has changed since. */
-  base_source_text?: string;
-  base_translated_text?: string;
+  /** The block's text revision its sender read: the server refuses the save when the block holds another. */
+  rev?: number;
 }
 
 /** Whether a line's offer is shown, and so whether `a` takes it: a confirmed line offers nothing. */
@@ -192,5 +189,6 @@ export function withSavedBlock<S extends Pick<Script, "pages">>(script: S, pageI
     source_edited: block.source_edited,
     translation_edited: block.translation_edited,
     confirmed: block.confirmed,
+    text_rev: block.text_rev,
   });
 }

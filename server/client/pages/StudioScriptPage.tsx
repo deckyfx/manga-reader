@@ -37,8 +37,10 @@ interface Editor {
   field: Field;
   /** What the line showed when they opened: a field still equal to it wasn't touched. */
   opened: Draft;
-  /** The server's text then, which a save of a changed field says it replaces (see edit-store). */
-  base: Draft;
+  /** The revision of the text it showed, which its save names (see edit-store). */
+  rev: number;
+  /** The session it was opened in: a new one retires it, and what it would submit is ignored. */
+  epoch: number;
   draft: Draft;
 }
 
@@ -93,13 +95,15 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
     // Coming back from the canvas shows what was done there
     staleTime: 0,
     // A page still in the pipeline gets its lines when it finishes
-    refetchInterval: (query) => (query.state.data?.pages.some((page) => page.status === "queued" || page.status === "running") ? 3000 : false),
+    // A page still in the pipeline, or claimed by a run that will start it over, gets its lines when that is done
+    refetchInterval: (query) => (query.state.data?.pages.some((page) => page.status === "queued" || page.status === "running" || page.awaits_start_over) ? 3000 : false),
   });
   const script = scriptQ.data;
   const stored = useMemo(() => (script ? flattenScript(script) : []), [script]);
 
   // Edits live in the session's store, not here: leaving for the canvas and coming back finds them as they were
   const edits = useSyncExternalStore(scriptEdits.subscribe, scriptEdits.getSnapshot);
+  const epoch = useSyncExternalStore(scriptEdits.subscribe, scriptEdits.getEpoch);
   useEffect(() => {
     scriptEdits.connect({
       send: async (pageId, lineId, body) => {
@@ -135,6 +139,7 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
   const lines = useMemo(() => withEdits(stored, edits), [stored, edits]);
   /** The server's text of each line, without what was typed: what typing starts from, and what a conflict is shown against. */
   const storedText = useMemo(() => new Map(stored.map((entry) => [entry.key, { source: entry.line.source_text ?? "", translation: entry.line.translated_text ?? "" }])), [stored]);
+  const indexOfStored = useMemo(() => new Map(stored.map((entry, i) => [entry.key, i])), [stored]);
   /** Typed text whose line isn't on its page any more (deleted, or the page started over): kept to copy or discard. */
   const orphans = useMemo(() => {
     const pages = new Map(script?.pages.map((page) => [page.id, page.number]) ?? []);
@@ -170,6 +175,10 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
    * typed, and what the line showed when they opened — a field still equal to that wasn't touched, and isn't sent.
    */
   const [editor, setEditor] = useState<Editor | null>(null);
+  // Another session (signed out, or in as somebody else) retires the open fields: what they hold isn't this session's
+  if (editor && editor.epoch !== epoch) setEditor(null);
+  /** The last line was confirmed: say so once the server has taken it and nothing is left to confirm. */
+  const [announceDone, setAnnounceDone] = useState(false);
   const [skipExcluded, setSkipExcluded] = useState(true);
   const [showKeys, setShowKeys] = useState(false);
 
@@ -192,12 +201,12 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
     if (!entry || !editable(entry)) {
       if (!changed) return;
       const reason = entry ? `page ${entry.page.number} can't be changed now: ${entry.page.read_only}` : "this line is no longer on its page";
-      scriptEdits.hold(editor.pageId, editor.lineId, texts, editor.base, reason);
+      scriptEdits.hold(editor.epoch, editor.pageId, editor.lineId, texts, editor.rev, reason);
       toast.error(`Not saved — ${reason}. What you typed is kept ${entry ? "on the line" : "at the top of the script"}.`);
       return;
     }
-    if (options.confirm) scriptEdits.submit(editor.pageId, editor.lineId, texts, editor.base, { kind: "confirm", seen: editor.draft });
-    else if (changed) scriptEdits.submit(editor.pageId, editor.lineId, texts, editor.base, { kind: "save" });
+    if (options.confirm) scriptEdits.submit(editor.epoch, editor.pageId, editor.lineId, texts, editor.rev, { kind: "confirm", rev: editor.rev });
+    else if (changed) scriptEdits.submit(editor.epoch, editor.pageId, editor.lineId, texts, editor.rev, { kind: "save" });
   }, [editor, lines, indexOf, toast]);
 
   /** Opens a line's fields, starting from what it shows (or from `translation`, an offer being taken). */
@@ -208,10 +217,12 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
       return;
     }
     const opened = { source: entry.line.source_text ?? "", translation: entry.line.translated_text ?? "" };
-    // The base is the server's text as typing starts; a field already typed keeps the base it was first typed over
-    const base = storedText.get(entry.key) ?? opened;
-    setEditor({ key: entry.key, pageId: entry.page.id, lineId: entry.line.id, field, opened, base, draft: { ...opened, translation: translation ?? opened.translation } });
-  }, [lines, storedText, toast]);
+    // The revision of the text shown: the server's, or, over typed text, the one that text is written over
+    setEditor({
+      key: entry.key, pageId: entry.page.id, lineId: entry.line.id, field, opened, rev: entry.line.text_rev, epoch: scriptEdits.getEpoch(),
+      draft: { ...opened, translation: translation ?? opened.translation },
+    });
+  }, [lines, toast]);
 
   /** Goes to another line; open fields are closed (and saved) first, and with `keepEditing` open on the new one. */
   const moveTo = useCallback((index: number, keepEditing = false) => {
@@ -233,19 +244,33 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
     if (wasEditing !== null) closeEditor({ confirm: true });
     else {
       closeEditor();
-      // What the reviewer is looking at is what they confirm
-      const seen = { source: entry.line.source_text ?? "", translation: entry.line.translated_text ?? "" };
-      if (!entry.line.confirmed) scriptEdits.submit(entry.page.id, entry.line.id, {}, {}, { kind: "confirm", seen });
+      // What the reviewer is looking at is what they confirm: both texts, at the revision shown
+      const rev = entry.line.text_rev;
+      if (!entry.line.confirmed) scriptEdits.submit(scriptEdits.getEpoch(), entry.page.id, entry.line.id, {}, rev, { kind: "confirm", rev });
     }
     const next = nextAwaiting(lines, active);
     if (next === null) {
-      toast.success("Every line is confirmed");
+      // Said once the server has taken the last of them, and nothing is left to confirm (see the effect below)
+      setAnnounceDone(true);
       return;
     }
     setActive(next);
     // Typing goes on into the next line, as it would in a translation grid
     if (wasEditing !== null) startEditing(next, wasEditing);
   }, [lines, active, editor, closeEditor, setActive, startEditing, toast]);
+
+  // "Every line is confirmed" only once nothing is on its way and nothing is left to confirm; a failure says otherwise
+  useEffect(() => {
+    if (!announceDone) return;
+    const pending = [...edits.values()];
+    if (pending.some((edit) => edit.failed !== null)) {
+      setAnnounceDone(false);
+      return;
+    }
+    if (pending.some((edit) => edit.busy)) return;
+    setAnnounceDone(false);
+    if (nextAwaiting(lines, -1) === null) toast.success("Every line is confirmed");
+  }, [announceDone, edits, lines, toast]);
 
   const offers = useMemo(() => {
     const remembered = script?.remembered ?? [];
@@ -291,7 +316,7 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
           }
           case "u":
             // Typed text not saved yet goes along with it, as with every request about the line
-            if (editable(entry) && (entry.line.confirmed || edits.has(entry.key))) scriptEdits.submit(entry.page.id, entry.line.id, {}, {}, { kind: "unconfirm" });
+            if (editable(entry) && (entry.line.confirmed || edits.has(entry.key))) scriptEdits.submit(scriptEdits.getEpoch(), entry.page.id, entry.line.id, {}, entry.line.text_rev, { kind: "unconfirm" });
             return true;
           case "o": if (entry) openOnCanvas(entry); return true;
           case "x": return setSkipExcluded((skip) => !skip), true;
@@ -340,9 +365,9 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
 
   // What the rows call, kept the same object from render to render so a row is drawn again only when its own line
   // changes: typing into one line must not redraw the hundreds of others. Each call reaches the latest state.
-  const latest = useRef({ lines, active, storedText, moveTo, startEditing, closeEditor, openOnCanvas, onFieldKeyDown });
+  const latest = useRef({ lines, active, stored, indexOfStored, moveTo, startEditing, closeEditor, openOnCanvas, onFieldKeyDown });
   useLayoutEffect(() => {
-    latest.current = { lines, active, storedText, moveTo, startEditing, closeEditor, openOnCanvas, onFieldKeyDown };
+    latest.current = { lines, active, stored, indexOfStored, moveTo, startEditing, closeEditor, openOnCanvas, onFieldKeyDown };
   });
   // Leaving the view with a line open hands what was typed to the store, as leaving the field does
   useEffect(() => () => latest.current.closeEditor(), []);
@@ -364,7 +389,8 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
     retry: (index) => {
       const entry = latest.current.lines[index];
       // After a conflict the reviewer is shown the line's new text beside theirs: saving is over that text only
-      if (entry) scriptEdits.retry(entry.page.id, entry.line.id, latest.current.storedText.get(entry.key));
+      const server = entry && latest.current.stored[latest.current.indexOfStored.get(entry.key) ?? -1];
+      if (entry) scriptEdits.retry(entry.page.id, entry.line.id, server?.line.text_rev);
     },
     discard: (index) => {
       const entry = latest.current.lines[index];
