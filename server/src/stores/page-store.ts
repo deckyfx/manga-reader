@@ -212,6 +212,12 @@ export class PageStore {
     return db.select().from(pages).where(eq(pages.chapterId, chapterId)).orderBy(pages.sortOrder, pages.createdAt, pages.id);
   }
 
+  /** The pages of several chapters at once, each chapter's in the order {@link listByChapter} gives them. */
+  static async listByChapters(chapterIds: readonly number[]): Promise<Page[]> {
+    if (chapterIds.length === 0) return [];
+    return db.select().from(pages).where(inArray(pages.chapterId, [...chapterIds])).orderBy(pages.chapterId, pages.sortOrder, pages.createdAt, pages.id);
+  }
+
   /**
    * The page read just before this one, by the same order as {@link listByChapter}. A loose page has none: the Inbox
    * is in no order anybody reads.
