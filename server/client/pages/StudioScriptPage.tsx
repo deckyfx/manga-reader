@@ -6,7 +6,7 @@
  * Long chapters stay quick because only the line being edited holds text fields; every other line is plain text, and
  * pages scrolled out of view are skipped by the browser's rendering (`content-visibility`).
  */
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, CheckCircle2, Circle, ExternalLink, Keyboard, Loader2, Lock, PencilLine, TriangleAlert } from "lucide-react";
@@ -16,14 +16,29 @@ import { Toggle } from "../components/Toggle";
 import { useToast } from "../components/Toast";
 import { isTyping } from "../studio/canvas/config";
 import {
-  cropView, findLine, flattenScript, lineRef, LineQueue, nextAwaiting, offeredTranslation, saveRequest, scriptProgress, settles,
-  stepLine, stepPage, withSavedBlock, withUnsaved, type FlatLine, type LineDraft, type OfferedTranslation, type SaveIntent,
+  cropView, flattenScript, lineRef, nextAwaiting, offerShown, offeredTranslation, scriptProgress, stepLine, stepPage, withSavedBlock,
+  type FlatLine, type OfferedTranslation,
 } from "../studio/script/lines";
+import { scriptEdits, withEdits, type Texts } from "../studio/script/edit-store";
 
 type Field = "source" | "translation";
 
 /** The text being typed into the line that is open. */
-type Draft = LineDraft;
+interface Draft {
+  source: string;
+  translation: string;
+}
+
+/** The open line's fields, tied to their line by key. */
+interface Editor {
+  key: string;
+  pageId: string;
+  lineId: number;
+  field: Field;
+  /** What the line showed when they opened: a field still equal to it wasn't touched. */
+  opened: Draft;
+  draft: Draft;
+}
 
 /** The largest a line's picture is drawn, in CSS pixels. */
 const CROP_WIDTH = 168;
@@ -74,20 +89,34 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
   const script = scriptQ.data;
   const stored = useMemo(() => (script ? flattenScript(script) : []), [script]);
 
-  /**
-   * Text typed into a line and not yet accepted by the server, by line, with why its last save failed (null while it
-   * is on its way). It is what the line shows, and what every request about the line sends, until a save of exactly
-   * it succeeds or somebody discards it. The ref is read by saves already queued; the state draws the rows.
-   */
-  const [unsaved, setUnsavedState] = useState<ReadonlyMap<string, LineDraft & { error: string | null }>>(() => new Map());
-  const unsavedRef = useRef(unsaved);
-  const changeUnsaved = useCallback((change: (map: Map<string, LineDraft & { error: string | null }>) => void) => {
-    const next = new Map(unsavedRef.current);
-    change(next);
-    unsavedRef.current = next;
-    setUnsavedState(next);
-  }, []);
-  const lines = useMemo(() => withUnsaved(stored, unsaved), [stored, unsaved]);
+  // Edits live in the session's store, not here: leaving for the canvas and coming back finds them as they were
+  const edits = useSyncExternalStore(scriptEdits.subscribe, scriptEdits.getSnapshot);
+  useEffect(() => {
+    scriptEdits.connect({
+      send: async (pageId, lineId, body) => {
+        const detail = await updateBlock(pageId, lineId, body);
+        const block = detail.blocks.find((b) => b.id === lineId);
+        if (!block) throw new Error("this line is no longer on its page");
+        return block;
+      },
+      saved: async (pageId, block) => {
+        // A fetch of the script that started before the save would land after it with the old line
+        await qc.cancelQueries({ queryKey: ["script"] });
+        qc.setQueriesData<Script>({ queryKey: ["script"] }, (current) => current && withSavedBlock(current, pageId, block));
+        // The canvas's copy of the page gets the same block, and is read again when it is next shown
+        qc.setQueryData<StudioPageDetail>(["studio-page", pageId], (current) =>
+          current && { ...current, blocks: current.blocks.map((b) => (b.id === block.id ? block : b)) });
+        void qc.invalidateQueries({ queryKey: ["studio-page", pageId] });
+      },
+      isConflict: (error) => error instanceof ApiError && error.status === 409,
+      conflict: (_pageId, message) => {
+        toast.error(message);
+        void qc.invalidateQueries({ queryKey: ["script"] });
+      },
+    });
+  }, [qc, toast]);
+
+  const lines = useMemo(() => withEdits(stored, edits), [stored, edits]);
   const indexOf = useMemo(() => new Map(lines.map((entry, i) => [entry.key, i])), [lines]);
 
   // The line the keyboard is on lives in the address, so the canvas's back button lands on it again
@@ -111,125 +140,76 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
     setActive(first ?? 0);
   }, [lines, active, setActive]);
 
-  const [editing, setEditing] = useState<Field | null>(null);
-  const [draft, setDraft] = useState<Draft>({ source: "", translation: "" });
+  /**
+   * The open line's fields: which line they belong to (by key, never by place), the field with the keyboard, what is
+   * typed, and what the line showed when they opened — a field still equal to that wasn't touched, and isn't sent.
+   */
+  const [editor, setEditor] = useState<Editor | null>(null);
   const [skipExcluded, setSkipExcluded] = useState(true);
   const [showKeys, setShowKeys] = useState(false);
-  const [saving, setSaving] = useState<ReadonlySet<string>>(() => new Set());
-  const queue = useRef(new LineQueue()).current;
-
-  /**
-   * Saves a line, after any save of it still going (one at a time per line, so none is overtaken). The request is made
-   * when its turn comes, from the server's line and the text typed into it then.
-   */
-  const send = useCallback((pageId: string, lineId: number, intent: SaveIntent) => {
-    const key = lineRef(pageId, lineId);
-    setSaving((current) => new Set(current).add(key));
-    void queue.run(key, async () => {
-      const line = findLine(qc.getQueryData<Script>(queryKey), pageId, lineId);
-      const typed = unsavedRef.current.get(key);
-      const request = line ? saveRequest(line, typed, intent) : null;
-      if (!request) return;
-      try {
-        const detail = await updateBlock(pageId, lineId, request);
-        const block = detail.blocks.find((b) => b.id === lineId);
-        if (block) {
-          qc.setQueryData<Script>(queryKey, (current) => current && withSavedBlock(current, pageId, block));
-          // The canvas's copy of the page gets the same block, and is read again when it is next shown
-          qc.setQueryData<StudioPageDetail>(["studio-page", pageId], (current) =>
-            current && { ...current, blocks: current.blocks.map((b) => (b.id === lineId ? block : b)) });
-          void qc.invalidateQueries({ queryKey: ["studio-page", pageId] });
-        } else {
-          void qc.invalidateQueries({ queryKey });
-        }
-        // Saved, unless more was typed into the line while this was on its way: that goes with the next save
-        if (settles(unsavedRef.current.get(key), request)) changeUnsaved((map) => map.delete(key));
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (error instanceof ApiError && error.status === 409) {
-          // The line changed since it was read: show it as it is now, and confirm nothing blind. Typed text stays
-          toast.error(message);
-          void qc.invalidateQueries({ queryKey });
-        } else if (!typed) {
-          toast.error(`Not saved: ${message}`);
-        }
-        const now = unsavedRef.current.get(key);
-        if (now) changeUnsaved((map) => map.set(key, { ...now, error: message }));
-      }
-    }).finally(() => {
-      if (queue.busy(key)) return;
-      setSaving((current) => {
-        const next = new Set(current);
-        next.delete(key);
-        return next;
-      });
-    });
-  }, [qc, queryKey, queue, changeUnsaved, toast]);
 
   /** Whether a line can be changed now; a line of a page in the pipeline, finalized or about to start over can't. */
   const editable = (entry: FlatLine | undefined): entry is FlatLine & { page: { read_only: null } } => entry !== undefined && entry.page.read_only === null;
 
   /**
-   * Leaves the open line: what was typed becomes the line's unsaved text and is saved; with `confirm`, the line is
-   * confirmed as it now shows. A line whose last save failed isn't sent again just for being left — Retry does that.
+   * Closes the open fields. What was changed in them goes to the store — to be saved, or, when the line can't be
+   * changed now or is gone, kept with the reason — and with `confirm`, the line is confirmed as it was shown.
    */
-  const commit = useCallback((options: { confirm?: boolean } = {}) => {
-    const entry = lines[active];
-    if (!editable(entry)) return;
-    const typedNow = editing !== null && (draft.source !== (entry.line.source_text ?? "") || draft.translation !== (entry.line.translated_text ?? ""));
-    if (typedNow) changeUnsaved((map) => map.set(entry.key, { ...draft, error: null }));
-    if (options.confirm) send(entry.page.id, entry.line.id, "confirm");
-    else if (typedNow) send(entry.page.id, entry.line.id, "save");
-  }, [lines, active, editing, draft, send, changeUnsaved]);
+  const closeEditor = useCallback((options: { confirm?: boolean } = {}) => {
+    if (!editor) return;
+    setEditor(null);
+    const texts: Texts = {
+      ...(editor.draft.source !== editor.opened.source ? { source: editor.draft.source } : {}),
+      ...(editor.draft.translation !== editor.opened.translation ? { translation: editor.draft.translation } : {}),
+    };
+    const changed = texts.source !== undefined || texts.translation !== undefined;
+    const entry = lines[indexOf.get(editor.key) ?? -1];
+    if (!entry || !editable(entry)) {
+      if (!changed) return;
+      const reason = entry ? `page ${entry.page.number} can't be changed now: ${entry.page.read_only}` : "this line is no longer on its page";
+      scriptEdits.hold(editor.pageId, editor.lineId, texts, reason);
+      toast.error(`Not saved — ${reason}. What you typed is kept on the line.`);
+      return;
+    }
+    if (options.confirm) scriptEdits.submit(editor.pageId, editor.lineId, texts, { kind: "confirm", seen: editor.draft });
+    else if (changed) scriptEdits.submit(editor.pageId, editor.lineId, texts, { kind: "save" });
+  }, [editor, lines, indexOf, toast]);
 
-  /** Sends a line's unsaved text again, or gives it up for what the server holds. */
-  const retry = useCallback((index: number) => {
-    const entry = lines[index];
-    if (entry) send(entry.page.id, entry.line.id, "save");
-  }, [lines, send]);
-  const discard = useCallback((index: number) => {
-    const entry = lines[index];
-    if (!entry) return;
-    changeUnsaved((map) => map.delete(entry.key));
-    if (index === active) setEditing(null);
-    void qc.invalidateQueries({ queryKey });
-  }, [lines, active, changeUnsaved, qc, queryKey]);
-
-  /** Opens a line's fields, starting from what it holds (or from `translation`, an offer being taken). */
+  /** Opens a line's fields, starting from what it shows (or from `translation`, an offer being taken). */
   const startEditing = useCallback((index: number, field: Field, translation?: string) => {
     const entry = lines[index];
     if (!editable(entry)) {
       if (entry !== undefined) toast.info(`Page ${entry.page.number} can't be changed now: ${entry.page.read_only}`);
       return;
     }
-    setDraft({ source: entry.line.source_text ?? "", translation: translation ?? entry.line.translated_text ?? "" });
-    setEditing(field);
+    const opened = { source: entry.line.source_text ?? "", translation: entry.line.translated_text ?? "" };
+    setEditor({ key: entry.key, pageId: entry.page.id, lineId: entry.line.id, field, opened, draft: { ...opened, translation: translation ?? opened.translation } });
   }, [lines, toast]);
 
-  const stopEditing = useCallback(() => {
-    commit();
-    setEditing(null);
-  }, [commit]);
-
-  /** Goes to another line; an open line is saved first, and with `keepEditing` the same field opens on the new one. */
+  /** Goes to another line; open fields are closed (and saved) first, and with `keepEditing` open on the new one. */
   const moveTo = useCallback((index: number, keepEditing = false) => {
     if (index === active || index < 0) return;
-    const field = editing;
-    commit();
-    setEditing(null);
+    const field = editor?.field ?? null;
+    closeEditor();
     setActive(index);
     if (keepEditing && field !== null) startEditing(index, field);
-  }, [active, editing, commit, setActive, startEditing]);
+  }, [active, editor, closeEditor, setActive, startEditing]);
 
   const confirmAndNext = useCallback(() => {
     const entry = lines[active];
     if (!editable(entry)) {
+      closeEditor();
       if (entry !== undefined) toast.info(`Page ${entry.page.number} can't be changed now: ${entry.page.read_only}`);
       return;
     }
-    const wasEditing = editing;
-    commit({ confirm: true });
-    setEditing(null);
+    const wasEditing = editor?.key === entry.key ? editor.field : null;
+    if (wasEditing !== null) closeEditor({ confirm: true });
+    else {
+      closeEditor();
+      // What the reviewer is looking at is what they confirm
+      const seen = { source: entry.line.source_text ?? "", translation: entry.line.translated_text ?? "" };
+      if (!entry.line.confirmed) scriptEdits.submit(entry.page.id, entry.line.id, {}, { kind: "confirm", seen });
+    }
     const next = nextAwaiting(lines, active);
     if (next === null) {
       toast.success("Every line is confirmed");
@@ -238,7 +218,7 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
     setActive(next);
     // Typing goes on into the next line, as it would in a translation grid
     if (wasEditing !== null) startEditing(next, wasEditing);
-  }, [lines, active, editing, commit, setActive, startEditing, toast]);
+  }, [lines, active, editor, closeEditor, setActive, startEditing, toast]);
 
   const offers = useMemo(() => {
     const remembered = script?.remembered ?? [];
@@ -246,10 +226,15 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
   }, [lines, script?.remembered]);
 
   const openOnCanvas = useCallback((entry: FlatLine) => {
-    commit();
-    setEditing(null);
+    closeEditor();
     void navigate(`/studio/pages/${entry.page.id}?block=${entry.line.id}`);
-  }, [commit, navigate]);
+  }, [closeEditor, navigate]);
+
+  // A refresh that takes away the open line's row closes its fields: what was typed is kept on that line, in the
+  // store, and never shown in another row
+  useEffect(() => {
+    if (editor && !indexOf.has(editor.key)) closeEditor();
+  }, [editor, indexOf, closeEditor]);
 
   // The keys, while no field has the keyboard (a field handles its own: see onFieldKeyDown)
   useEffect(() => {
@@ -272,13 +257,14 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
           case "]": return moveTo(stepPage(lines, active, 1, options)), true;
           case "[": return moveTo(stepPage(lines, active, -1, options)), true;
           case "a": {
+            // Only what the row shows: a confirmed line offers nothing
             const offer = offers[active];
-            if (offer) startEditing(active, "translation", offer.en);
+            if (entry && offerShown(offer, entry.line)) startEditing(active, "translation", offer.en);
             return true;
           }
           case "u":
             // Typed text not saved yet goes along with it, as with every request about the line
-            if (editable(entry) && (entry.line.confirmed || unsaved.has(entry.key))) send(entry.page.id, entry.line.id, "unconfirm");
+            if (editable(entry) && (entry.line.confirmed || edits.has(entry.key))) scriptEdits.submit(entry.page.id, entry.line.id, {}, { kind: "unconfirm" });
             return true;
           case "o": if (entry) openOnCanvas(entry); return true;
           case "x": return setSkipExcluded((skip) => !skip), true;
@@ -290,7 +276,7 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [lines, active, skipExcluded, offers, confirmAndNext, moveTo, startEditing, openOnCanvas, send, unsaved]);
+  }, [lines, active, skipExcluded, offers, edits, confirmAndNext, moveTo, startEditing, openOnCanvas]);
 
   /** Keys inside the open line's fields: everything else is typing. */
   const onFieldKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
@@ -300,7 +286,7 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
       confirmAndNext();
     } else if (e.key === "Escape") {
       e.preventDefault();
-      stopEditing();
+      closeEditor();
     } else if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
       e.preventDefault();
       moveTo(stepLine(lines, active, e.key === "ArrowDown" ? 1 : -1, { skipExcluded }), true);
@@ -310,14 +296,15 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
   // The keyboard follows the line: its row, or the field being typed into
   const rowRefs = useRef(new Map<string, HTMLLIElement>());
   const activeEntry = lines[active];
+  const editingField = editor && editor.key === activeEntry?.key ? editor.field : null;
   useEffect(() => {
     if (!activeEntry) return;
     const row = rowRefs.current.get(activeEntry.key);
     if (!row) return;
     row.scrollIntoView({ block: "nearest" });
-    const field = editing !== null ? row.querySelector<HTMLTextAreaElement>(`textarea[data-field="${editing}"]`) : null;
+    const field = editingField !== null ? row.querySelector<HTMLTextAreaElement>(`textarea[data-field="${editingField}"]`) : null;
     (field ?? row).focus({ preventScroll: true });
-  }, [activeEntry?.key, editing]);
+  }, [activeEntry?.key, editingField]);
 
   const registerRow = useCallback((key: string, element: HTMLLIElement | null) => {
     if (element) rowRefs.current.set(key, element);
@@ -326,12 +313,12 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
 
   // What the rows call, kept the same object from render to render so a row is drawn again only when its own line
   // changes: typing into one line must not redraw the hundreds of others. Each call reaches the latest state.
-  const latest = useRef({ lines, active, moveTo, startEditing, stopEditing, openOnCanvas, onFieldKeyDown, retry, discard });
+  const latest = useRef({ lines, active, moveTo, startEditing, closeEditor, openOnCanvas, onFieldKeyDown });
   useLayoutEffect(() => {
-    latest.current = { lines, active, moveTo, startEditing, stopEditing, openOnCanvas, onFieldKeyDown, retry, discard };
+    latest.current = { lines, active, moveTo, startEditing, closeEditor, openOnCanvas, onFieldKeyDown };
   });
-  // Leaving the view while a line is open (the browser's back button, say) saves what was typed, as leaving the field does
-  useEffect(() => () => latest.current.stopEditing(), []);
+  // Leaving the view with a line open hands what was typed to the store, as leaving the field does
+  useEffect(() => () => latest.current.closeEditor(), []);
   const rowActions = useMemo<RowActions>(() => ({
     choose: (index) => latest.current.moveTo(index),
     edit: (index, field) => {
@@ -343,13 +330,22 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
       const entry = latest.current.lines[index];
       if (entry) latest.current.openOnCanvas(entry);
     },
-    leave: () => latest.current.stopEditing(),
+    leave: () => latest.current.closeEditor(),
     fieldKeyDown: (e) => latest.current.onFieldKeyDown(e),
-    draft: setDraft,
+    draft: (key, draft) => setEditor((current) => (current && current.key === key ? { ...current, draft } : current)),
     register: registerRow,
-    retry: (index) => latest.current.retry(index),
-    discard: (index) => latest.current.discard(index),
-  }), [registerRow]);
+    retry: (index) => {
+      const entry = latest.current.lines[index];
+      if (entry) scriptEdits.retry(entry.page.id, entry.line.id);
+    },
+    discard: (index) => {
+      const entry = latest.current.lines[index];
+      if (!entry) return;
+      setEditor((current) => (current?.key === entry.key ? null : current));
+      scriptEdits.discard(entry.page.id, entry.line.id);
+      void qc.invalidateQueries({ queryKey: ["script"] });
+    },
+  }), [registerRow, qc]);
 
   if (!validScope) {
     return (
@@ -443,11 +439,11 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
                       index={index}
                       entry={lines[index]!}
                       active={isActive}
-                      editing={isActive ? editing : null}
-                      draft={isActive && editing !== null ? draft : null}
+                      editing={editor?.key === key ? editor.field : null}
+                      draft={editor?.key === key ? editor.draft : null}
                       offer={offers[index] ?? null}
-                      saving={saving.has(key)}
-                      failure={unsaved.get(key)?.error ?? null}
+                      saving={edits.get(key)?.busy ?? false}
+                      failure={edits.get(key)?.busy ? null : (edits.get(key)?.failed?.message ?? null)}
                       actions={rowActions}
                     />
                   );
@@ -469,7 +465,7 @@ interface RowActions {
   /** The keyboard left the open line's fields: save and close them. */
   leave: () => void;
   fieldKeyDown: (e: ReactKeyboardEvent<HTMLTextAreaElement>) => void;
-  draft: (draft: Draft) => void;
+  draft: (key: string, draft: Draft) => void;
   register: (key: string, element: HTMLLIElement | null) => void;
   retry: (index: number) => void;
   discard: (index: number) => void;
@@ -510,7 +506,7 @@ const ScriptRow = memo(function ScriptRow({ index, entry, active, editing, draft
         lang={which === "source" ? "ja" : "en"}
         value={value}
         aria-label={which === "source" ? "Japanese" : "Translation"}
-        onChange={(e) => draft && actions.draft(which === "source" ? { ...draft, source: e.target.value } : { ...draft, translation: e.target.value })}
+        onChange={(e) => draft && actions.draft(entry.key, which === "source" ? { ...draft, source: e.target.value } : { ...draft, translation: e.target.value })}
         onKeyDown={actions.fieldKeyDown}
         rows={3}
         maxLength={2000}
@@ -562,7 +558,7 @@ const ScriptRow = memo(function ScriptRow({ index, entry, active, editing, draft
           {line.needs_translate && <span className="ml-1 text-amber-400" title="Its Japanese changed since it was translated">· Japanese changed</span>}
         </div>
         {editing !== null ? field("translation") : text(line.translated_text, "translation", line.include ? "Not translated" : "Left out")}
-        {offer && !line.confirmed && (
+        {offerShown(offer, line) && (
           <p className="text-xs text-sky-300/90" title={offer.page !== null ? `The same Japanese on page ${offer.page}` : "The same Japanese elsewhere in the series"}>
             <span className="text-gray-500">{offer.page !== null ? `p. ${offer.page}` : "series"}{offer.confirmed ? " (confirmed)" : ""}:</span> {offer.en}
             {active && <kbd className="ml-1 rounded border border-gray-700 px-1 text-[10px] text-gray-400">a</kbd>}

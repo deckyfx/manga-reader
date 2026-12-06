@@ -5,8 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ScriptLine, ScriptPage, StudioPageDetail } from "../client/api";
 import {
-  cropView, findLine, flattenScript, LineQueue, nextAwaiting, offeredTranslation, saveRequest, scriptProgress, settles, stepLine, stepPage, withLine,
-  withSavedBlock, withUnsaved,
+  cropView, flattenScript, nextAwaiting, offerShown, offeredTranslation, scriptProgress, stepLine, stepPage, withLine, withSavedBlock,
 } from "../client/studio/script/lines";
 
 const line = (id: number, ja: string | null, en: string | null, extra: Partial<ScriptLine> = {}): ScriptLine => ({
@@ -60,6 +59,11 @@ describe("walking the lines", () => {
     const excludedFirst = flattenScript({ pages: [page("a", 1, [line(1, "x", "x")]), page("b", 2, [line(1, "……", null, { include: false }), line(2, "y", null)])] });
     expect(excludedFirst[stepPage(excludedFirst, 0, 1, skip)]!.key).toBe("b:2");
     expect(excludedFirst[stepPage(excludedFirst, 2, -1, skip)]!.key).toBe("a:1");
+    // Back past a page that has only excluded lines when skipping them; onto it when not
+    const middle = flattenScript({ pages: [page("a", 1, [line(1, "x", "x")]), page("b", 2, [line(1, "……", null, { include: false })]), page("c", 3, [line(1, "y", null)])] });
+    expect(middle[stepPage(middle, 2, -1, skip)]!.key).toBe("a:1");
+    expect(middle[stepPage(middle, 2, -1, { skipExcluded: false })]!.key).toBe("b:1");
+    expect(middle[stepPage(middle, 0, 1, skip)]!.key).toBe("c:1");
   });
 });
 
@@ -80,6 +84,13 @@ describe("offering a translation", () => {
     expect(offeredTranslation(lines, 5, remembered)).toEqual({ en: "Who?", confirmed: true, page: null });
     expect(offeredTranslation(lines, 2, remembered)).toEqual({ en: "Nope", confirmed: false, page: null });
     expect(offeredTranslation(lines, 1, remembered)).toBeNull();
+  });
+
+  test("is shown, and taken with a, only on a line that isn't confirmed", () => {
+    const offer = { en: "Yes", confirmed: true, page: 1 };
+    expect(offerShown(offer, line(1, "はい", "Yeah"))).toBe(true);
+    expect(offerShown(offer, line(1, "はい", "Yeah", { confirmed: true }))).toBe(false);
+    expect(offerShown(null, line(1, "はい", "Yeah"))).toBe(false);
   });
 
   test("among the chapter's own unconfirmed lines, an earlier one before a later one, then the nearest", () => {
@@ -114,72 +125,6 @@ describe("folding answers back in", () => {
 
   test("progress counts the lines there is something to do about", () => {
     expect(scriptProgress(lines)).toEqual({ open: 4, confirmed: 1, untranslated: 1 });
-  });
-});
-
-describe("what saving a line sends", () => {
-  const stored = line(7, "あ", "Ah");
-  const typed = { source: "あ", translation: "Oh" };
-
-  test("typed text goes whole with every request about the line, even a field that equals the server's", () => {
-    expect(saveRequest(stored, typed, "save")).toEqual({ source_text: "あ", translated_text: "Oh" });
-    expect(saveRequest(stored, typed, "confirm")).toEqual({ source_text: "あ", translated_text: "Oh", confirmed: true });
-    // Taking a confirmation back doesn't leave the typed text behind
-    expect(saveRequest({ ...stored, confirmed: true }, typed, "unconfirm")).toEqual({ source_text: "あ", translated_text: "Oh", confirmed: false });
-    expect(saveRequest(stored, typed, "unconfirm")).toEqual({ source_text: "あ", translated_text: "Oh", confirmed: false });
-  });
-
-  test("without typed text: a confirmation names the server's texts it approves; nothing else is sent for nothing", () => {
-    expect(saveRequest(stored, undefined, "confirm")).toEqual({ confirmed: true, expected_source_text: "あ", expected_translated_text: "Ah" });
-    expect(saveRequest(line(7, "あ", null), undefined, "confirm")?.expected_translated_text).toBe("");
-    expect(saveRequest({ ...stored, confirmed: true }, undefined, "confirm")).toBeNull();
-    expect(saveRequest({ ...stored, confirmed: true }, undefined, "unconfirm")).toEqual({ confirmed: false });
-    expect(saveRequest(stored, undefined, "unconfirm")).toBeNull();
-    expect(saveRequest(stored, undefined, "save")).toBeNull();
-  });
-
-  test("a save settles the typed text only when it carried exactly what is typed now", () => {
-    expect(settles(typed, { source_text: "あ", translated_text: "Oh" })).toBe(true);
-    expect(settles({ source: "あ", translation: "Oh!" }, { source_text: "あ", translated_text: "Oh" })).toBe(false);
-    expect(settles(typed, { confirmed: false })).toBe(false);
-    expect(settles(undefined, { source_text: "あ", translated_text: "Oh" })).toBe(false);
-  });
-
-  test("the lines show typed text in place of the server's, and leave the others as they were", () => {
-    const shown = withUnsaved(lines, new Map([["p3:2", { source: "誰？", translation: "Who?" }]]));
-    expect(shown[5]!.line).toMatchObject({ source_text: "誰？", translated_text: "Who?" });
-    expect(shown[4]).toBe(lines[4]);
-    expect(withUnsaved(lines, new Map())).toBe(lines);
-    expect(findLine(script, "p3", 2)?.translated_text).toBeNull();
-    expect(findLine(script, "p3", 99)).toBeUndefined();
-  });
-});
-
-describe("one save in flight per line", () => {
-  /** A task that records when it starts and finishes, and ends when told to (failing if asked). */
-  function task(log: string[], name: string) {
-    let finish!: () => void;
-    let fail!: () => void;
-    const ended = new Promise<void>((resolve, reject) => { finish = resolve; fail = () => reject(new Error(name)); });
-    return { run: async () => { log.push(`${name} start`); await ended; log.push(`${name} end`); }, finish, fail };
-  }
-
-  test("a line's next save starts only once the one before has settled, failed or not; other lines don't wait", async () => {
-    const queue = new LineQueue();
-    const log: string[] = [];
-    const old = task(log, "old"), next = task(log, "new"), other = task(log, "other");
-    const done = [queue.run("a", old.run), queue.run("a", next.run), queue.run("b", other.run)];
-    await Bun.sleep(0);
-    expect(log).toEqual(["old start", "other start"]);
-    expect(queue.busy("a")).toBe(true);
-    next.finish();
-    other.finish();
-    await Bun.sleep(0);
-    expect(log).toEqual(["old start", "other start", "other end"]);
-    old.fail();
-    await Promise.all(done);
-    expect(log).toEqual(["old start", "other start", "other end", "new start", "new end"]);
-    expect([queue.busy("a"), queue.busy("b")]).toEqual([false, false]);
   });
 });
 

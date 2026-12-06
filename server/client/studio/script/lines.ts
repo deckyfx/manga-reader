@@ -67,14 +67,16 @@ export function stepPage(lines: readonly FlatLine[], from: number, step: 1 | -1,
     }
     return from;
   }
-  // Back to the first walkable line of the page before this one
+  // Back to the first walkable line of the nearest earlier page that has one
   let i = from;
   while (i >= 0 && lines[i]!.page.id === here) i--;
-  if (i < 0) return from;
-  const previous = lines[i]!.page.id;
-  let first = -1;
-  for (; i >= 0 && lines[i]!.page.id === previous; i--) if (walkable(lines[i]!, options)) first = i;
-  return first >= 0 ? first : from;
+  while (i >= 0) {
+    const previous = lines[i]!.page.id;
+    let first = -1;
+    for (; i >= 0 && lines[i]!.page.id === previous; i--) if (walkable(lines[i]!, options)) first = i;
+    if (first >= 0) return first;
+  }
+  return from;
 }
 
 /** A translation offered for a line, from another line with the same Japanese. */
@@ -163,16 +165,7 @@ export function cropView(box: { x: number; y: number; w: number; h: number }, pa
   };
 }
 
-/** The texts typed into a line and not yet accepted by the server. */
-export interface LineDraft {
-  source: string;
-  translation: string;
-}
-
-/** What a request to save a line asks for. */
-export type SaveIntent = "save" | "confirm" | "unconfirm";
-
-/** The body of a line's save: its texts, its confirmation, and the texts a confirmation approves. */
+/** The body of a line's save: the texts it sets, its confirmation, and the texts a confirmation approves. */
 export interface BlockSave {
   source_text?: string;
   translated_text?: string;
@@ -181,72 +174,9 @@ export interface BlockSave {
   expected_translated_text?: string;
 }
 
-/**
- * What a save of a line sends, or null when there is nothing to send. Typed text that isn't saved yet goes with every
- * request about the line — a save, a confirmation, a confirmation taken back — and goes whole: what the line shows is
- * what is sent, whether or not a field equals what the server holds. Without typed text, a confirmation names the
- * texts it approves as the server holds them (and the line shows them).
- */
-export function saveRequest(stored: ScriptLine, typed: LineDraft | undefined, intent: SaveIntent): BlockSave | null {
-  const texts: BlockSave = typed ? { source_text: typed.source, translated_text: typed.translation } : {};
-  switch (intent) {
-    case "save":
-      return typed ? texts : null;
-    case "confirm":
-      if (typed) return { ...texts, confirmed: true };
-      return stored.confirmed ? null : { confirmed: true, expected_source_text: stored.source_text ?? "", expected_translated_text: stored.translated_text ?? "" };
-    case "unconfirm":
-      return typed || stored.confirmed ? { ...texts, confirmed: false } : null;
-  }
-}
-
-/** Whether a save that was accepted carried exactly the typed text the line has now, so nothing is left unsaved. */
-export function settles(typedNow: LineDraft | undefined, sent: BlockSave): boolean {
-  return typedNow !== undefined && sent.source_text === typedNow.source && sent.translated_text === typedNow.translation;
-}
-
-/** The lines as they are shown: typed text not yet saved in place of the server's, every other line as it was. */
-export function withUnsaved(lines: readonly FlatLine[], unsaved: ReadonlyMap<string, LineDraft>): FlatLine[] {
-  if (unsaved.size === 0) return lines as FlatLine[];
-  return lines.map((entry) => {
-    const typed = unsaved.get(entry.key);
-    return typed ? { ...entry, line: { ...entry.line, source_text: typed.source, translated_text: typed.translation } } : entry;
-  });
-}
-
-/** A line of the script as the server last said, if it is still there. */
-export function findLine(script: Pick<Script, "pages"> | undefined, pageId: string, lineId: number): ScriptLine | undefined {
-  return script?.pages.find((page) => page.id === pageId)?.lines.find((line) => line.id === lineId);
-}
-
-/**
- * One save in flight per line: a line's next save starts when its previous one has settled, so answers and failures
- * arrive in the order the saves were made and none is overtaken. Lines don't wait for each other.
- */
-export class LineQueue {
-  private readonly tails = new Map<string, Promise<void>>();
-  private readonly waiting = new Map<string, number>();
-
-  /** Runs `task` after every earlier task of `key`; a task that fails doesn't stop the ones after it. */
-  run(key: string, task: () => Promise<void>): Promise<void> {
-    this.waiting.set(key, (this.waiting.get(key) ?? 0) + 1);
-    const done = (this.tails.get(key) ?? Promise.resolve()).then(task).catch(() => {}).finally(() => {
-      const left = (this.waiting.get(key) ?? 1) - 1;
-      if (left > 0) this.waiting.set(key, left);
-      else {
-        this.waiting.delete(key);
-        this.tails.delete(key);
-      }
-    });
-    this.tails.set(key, done);
-    return done;
-  }
-
-  /** Whether a save of this line is going or waiting. */
-  busy(key: string): boolean {
-    return this.waiting.has(key);
-  }
-}
+/** Whether a line's offer is shown, and so whether `a` takes it: a confirmed line offers nothing. */
+export const offerShown = (offer: OfferedTranslation | null | undefined, line: ScriptLine): offer is OfferedTranslation =>
+  offer != null && !line.confirmed;
 
 /** The fields of a block as the server saved it, for one line of the script; the other lines are left as they are. */
 export function withSavedBlock<S extends Pick<Script, "pages">>(script: S, pageId: string, block: StudioPageDetail["blocks"][number]): S {
