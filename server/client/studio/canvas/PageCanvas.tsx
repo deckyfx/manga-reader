@@ -115,6 +115,11 @@ export function PageCanvas({
   const maskRef = useRef<MaskLayers | null>(null);
   /** The retouch layer over the cleaned page, which the remove, clone and restore brushes paint. */
   const retouchRef = useRef<RetouchLayer | null>(null);
+  /**
+   * What undo and redo showed while the page's retouch layer was loading: put on it once it's loaded, since the
+   * snapshot it read may be from before them. Each entry writes a whole box, so one already in the snapshot does no harm.
+   */
+  const retouchReplay = useRef<{ pageId: string; shown: { record: RetouchRecord; state: "before" | "after" }[] } | null>(null);
   /** The cleaned page the background shows, for the clone brush, or why it shows none (see RetouchLayer.showCleaned). */
   const cleanedRef = useRef<CanvasImageSource | string>("Loading the page image…");
   const offerCleaned = (cleaned: CanvasImageSource | string) => {
@@ -357,6 +362,8 @@ export function PageCanvas({
     if (layer?.pageId === pageId) {
       layer.apply(record, state);
       canvasRef.current?.requestRenderAll();
+    } else if (retouchReplay.current?.pageId === pageId) {
+      retouchReplay.current.shown.push({ record, state });
     }
     const detail = await saveRetouchPatch(pageId, record.area.x, record.area.y, patchOf(record[state]));
     if (live.current.pageId !== pageId) return;
@@ -1013,9 +1020,13 @@ export function PageCanvas({
     if (!canvas || !page.width || !page.height) return;
     const controller = new AbortController();
     const layer = new RetouchLayer(pageId, { width: page.width, height: page.height });
+    const replay: NonNullable<typeof retouchReplay.current> = { pageId, shown: [] };
+    retouchReplay.current = replay;
     layer.load(controller.signal)
       .then(() => {
         if (controller.signal.aborted || canvasRef.current !== canvas) return;
+        for (const { record, state } of replay.shown) layer.apply(record, state);
+        if (retouchReplay.current === replay) retouchReplay.current = null;
         layer.attach(canvas);
         layer.setVisible(live.current.textPreviewAvailable);
         retouchRef.current = layer;
@@ -1028,6 +1039,7 @@ export function PageCanvas({
       });
     return () => {
       controller.abort();
+      if (retouchReplay.current === replay) retouchReplay.current = null;
       if (retouchRef.current === layer) {
         layer.detach(canvas);
         retouchRef.current = null;
