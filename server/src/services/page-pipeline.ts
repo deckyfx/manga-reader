@@ -154,6 +154,7 @@ export interface CleanResult {
   regions: number;
   total: number;
   flat: number;
+  gradient: number;
   lama: number;
 }
 
@@ -282,7 +283,7 @@ export class PagePipeline {
   /** The page's threshold overrides, as the cleaning stages take them. */
   private async cleanTuning(): Promise<CleanTuning> {
     const tuning = (await this.repository.tuning?.()) ?? {};
-    return { maskDilate: tuning.mask_dilate, flatTolerance: tuning.flat_tolerance };
+    return { maskDilate: tuning.mask_dilate, flatTolerance: tuning.flat_tolerance, gradientTolerance: tuning.gradient_tolerance };
   }
 
   /** Path of a file inside the job directory. */
@@ -532,7 +533,7 @@ export class PagePipeline {
     }
 
     const inpainter = await getInpainter();
-    const { rgb: cleaned, flat, lama, methods } = await inpainter.inpaintRgb(
+    const { rgb: cleaned, flat, gradient, lama, methods } = await inpainter.inpaintRgb(
       rgb, width, height, target, [...regions, ...paintedRegions], undefined, await this.cleanTuning(), { strokes, keep, blocks: regions.length },
     );
     await sharp(cleaned, { raw: { width, height, channels: 3 } }).png().toFile(staged);
@@ -551,9 +552,9 @@ export class PagePipeline {
     // The other stages save the job themselves; this one has the self-check to record
     await this.writeJob(job);
     const painted = paintedRegions.length > 0 ? ` and ${paintedRegions.length} painted area${paintedRegions.length === 1 ? "" : "s"}` : "";
-    this.report({ stage: "cleaning", message: `Cleaned ${regions.length} ${label}${painted} (${flat} flat fill, ${lama} LaMa)`, fraction: 1 });
+    this.report({ stage: "cleaning", message: `Cleaned ${regions.length} ${label}${painted} (${flat} flat fill, ${gradient} gradient fill, ${lama} LaMa)`, fraction: 1 });
     // Painted areas count as cleaned regions too (a page may have nothing but painted areas)
-    return { output, regions: regions.length + paintedRegions.length, total: total + paintedRegions.length, flat, lama };
+    return { output, regions: regions.length + paintedRegions.length, total: total + paintedRegions.length, flat, gradient, lama };
   }
 
   /**
@@ -671,10 +672,10 @@ export class PagePipeline {
     }
 
     const inpainter = await getInpainter();
-    const { rgb: cleaned, flat, lama } = await inpainter.inpaintRgb(rgb, width, height, target, clipped, undefined, await this.cleanTuning());
+    const { rgb: cleaned, flat, gradient, lama } = await inpainter.inpaintRgb(rgb, width, height, target, clipped, undefined, await this.cleanTuning());
     await sharp(cleaned, { raw: { width, height, channels: 3 } }).png().toFile(this.path(output));
-    this.report({ stage: "cleaning", message: `Re-cleaned ${clipped.length} area${clipped.length === 1 ? "" : "s"} (${flat} flat fill, ${lama} LaMa)`, fraction: 1 });
-    return { output, regions: clipped.length, total: clipped.length, flat, lama };
+    this.report({ stage: "cleaning", message: `Re-cleaned ${clipped.length} area${clipped.length === 1 ? "" : "s"} (${flat} flat fill, ${gradient} gradient fill, ${lama} LaMa)`, fraction: 1 });
+    return { output, regions: clipped.length, total: clipped.length, flat, gradient, lama };
   }
 
   /**

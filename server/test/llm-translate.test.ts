@@ -15,7 +15,7 @@ import { CONTEXT_TOKENS } from "@/services/llama-server";
 import { briefTokens, SERIES_BRIEF_TOKENS, seriesBrief, textTokens } from "@/shared/series-brief";
 import { enginesNotReady, pageEngines } from "@/services/page-engines";
 import { PagePipeline, type PageBlock, type PageJob } from "@/services/page-pipeline";
-import { translationBatchSize } from "@/services/translate-service";
+import { registerTranslateHandler, translationBatchSize } from "@/services/translate-service";
 import { resolveTranslationEngine } from "@/services/translation-engine";
 import { translateTexts } from "@/services/translator";
 import { eq } from "drizzle-orm";
@@ -546,8 +546,15 @@ describe("another engine chosen", () => {
   });
 
   test("to be the model while a page waits in the shared queue fails it with the reason, not on another engine", async () => {
-    // What a page queued under DeepL meets when its turn comes after the model was chosen
-    await expect(inferenceHandlers.translate({ texts: ["一"] }, new AbortController().signal)).rejects.toThrow(/changed in Settings while this waited/);
+    // What a page queued under DeepL meets when its turn comes after the model was chosen. The handler is the one boot
+    // installs; without installing it here the test only passed when another file had done so first.
+    const was = inferenceHandlers.translate;
+    registerTranslateHandler();
+    try {
+      await expect(inferenceHandlers.translate({ texts: ["一"] }, new AbortController().signal)).rejects.toThrow(/changed in Settings while this waited/);
+    } finally {
+      inferenceHandlers.translate = was;
+    }
     expect(asked).toHaveLength(0);
   });
 });
