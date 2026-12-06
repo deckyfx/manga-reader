@@ -979,13 +979,20 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       const outcome = await publishDraft(check.page);
       if (!outcome.ok) return status(outcome.code, { error: outcome.error });
       // Open checks never hold a publish back: the Studio warns before, and this says what went out with it
-      const checks = await checkPage(check.page.id);
-      return { revision: outcome.revision, notified: outcome.notified, open_checks: checks?.open ?? 0 };
+      // The publish has happened by now: a failure to count them is logged, and the count is unknown (null)
+      const openChecks = await checkPage(check.page.id).then(
+        (checks) => checks?.open ?? 0,
+        (err: unknown) => {
+          log.warn({ err, pageId: check.page.id }, "Couldn't count the open checks of a published page");
+          return null;
+        },
+      );
+      return { revision: outcome.revision, notified: outcome.notified, open_checks: openChecks };
     }),
     {
       params: IdParams,
       response: {
-        200: t.Composite([PublishResult, t.Object({ /** Checks nobody dismissed on the page as it was published. */ open_checks: t.Integer() })]),
+        200: t.Composite([PublishResult, t.Object({ /** Checks nobody dismissed on the page as it was published; null when they couldn't be worked out. */ open_checks: t.Nullable(t.Integer()) })]),
         404: ErrBody,
         409: ErrBody,
       },

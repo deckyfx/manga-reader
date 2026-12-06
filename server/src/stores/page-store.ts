@@ -7,6 +7,7 @@ import { db } from "@/db/index";
 import { env } from "@/env";
 import { childLogger } from "@/lib/logger";
 import { noteEditUnderLock, pagesBeingEdited } from "@/queue/page-queue";
+import { CheckStore } from "@/stores/check-store";
 import { pageBlocks, pages, pageStages, type NewPage, type Page, type PageBlockRow, type PageStageRow } from "@/db/schema";
 import type { BlockShape, JobRepository, PageBlock, PageJob } from "@/services/page-pipeline";
 import { pageLines, pageSpokenLines, transcriptLines, transcriptOf, transcriptSpokenLines, type TranscriptLine, type TranslatedLine } from "@/services/translation-context";
@@ -310,6 +311,8 @@ export class PageStore {
 
   static async update(id: string, data: Partial<Omit<NewPage, "id" | "imageHash">>): Promise<void> {
     await db.update(pages).set({ ...data, updatedAt: sql`(datetime('now'))` }).where(eq(pages.id, id));
+    // A failed run let stand is over once the page runs again (or is done): the next failure is a new one
+    if (data.status !== undefined && data.status !== "error") await CheckStore.forgetStageChecks(id, ["run"]);
   }
 
   /**
@@ -447,6 +450,8 @@ export class PageStore {
       .insert(pageStages)
       .values({ pageId, stage, ...values })
       .onConflictDoUpdate({ target: [pageStages.pageId, pageStages.stage], set: values });
+    // A stale or failed stage let stand is over once it is fresh: when it goes stale again, that is a new finding
+    if (status === "fresh") await CheckStore.forgetStageChecks(pageId, [stage]);
   }
 
   /** Marks stages that already ran as stale, e.g. `render` after a translation was edited. */
@@ -475,6 +480,7 @@ export class PageStore {
   /** Drops all stage state, before a page is run from scratch. */
   static async clearStages(pageId: string): Promise<void> {
     await db.delete(pageStages).where(eq(pageStages.pageId, pageId));
+    await CheckStore.forgetStageChecks(pageId, "all");
   }
 
   // ── Blocks ─────────────────────────────────────────────────────────────────

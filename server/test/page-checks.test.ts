@@ -3,9 +3,10 @@
  * reload and lapses when its block changes; the chapter and workspace lists; a publish goes ahead with checks open and
  * says how many; and only a contributor may see or dismiss them.
  */
-import { beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
 import type { PageBlock } from "@/services/page-pipeline";
+import * as pageChecks from "@/services/page-checks";
 import { chapterLines, findIssues, type CheckInput } from "@/services/page-checks";
 import { getTypesetter } from "@/services/typeset-service";
 import { doubledWords, houseInterrobang, japaneseLeft, sourceKey, wrongInterrobangs, type CheckKind } from "@/shared/page-checks";
@@ -138,10 +139,25 @@ describe("each check on a page", () => {
     expect(raised([...usual, big])).toEqual(["4:odd_size"]);
   });
 
-  test("two blocks' lettering on top of each other, said once", () => {
+  test("two blocks' lettering on top of each other, said on each of them", () => {
     const issues = raised([block(1, { x: 0 }), block(2, { x: 40, translated_text: "Goodbye now." })]);
-    expect(only("overlap", issues)).toEqual(["1:overlap"]);
+    expect(only("overlap", issues)).toEqual(["1:overlap", "2:overlap"]);
     expect(only("overlap", raised([block(1), block(2)]))).toEqual([]);
+  });
+
+  test("a block running into several is one issue naming them all, whose fingerprint covers every one", () => {
+    const blocks = [block(1, { x: 40 }), block(2, { x: 0, translated_text: "Goodbye now." }), block(3, { x: 80, translated_text: "See you later." })];
+    const overlaps = (list: PageBlock[]) => findIssues({ page: PAGE, blocks: list, stages: [] }, typesetter).filter((issue) => issue.check === "overlap");
+    const first = overlaps(blocks).filter((issue) => issue.block_id === 1);
+    expect(first.map((issue) => issue.message)).toEqual(["Its lettering runs into #2's and #3's"]);
+    // Another of them changing is a new finding for this block too
+    const changed = overlaps([blocks[0]!, blocks[1]!, { ...blocks[2]!, translated_text: "See you much later." }]).find((issue) => issue.block_id === 1)!;
+    expect(changed.fingerprint).not.toBe(first[0]!.fingerprint);
+  });
+
+  test("lettering placed off the page, which the burn leaves out", () => {
+    expect(only("overflow", raised([block(1, { style: { offset: { x: 5000, y: 0 } } })]))).toEqual(["1:overflow"]);
+    expect(only("overflow", raised([block(1, { style: { offset: { x: 20, y: 0 } } })]))).toEqual([]);
   });
 
   test("a stage out of date or failed, and a run that failed", () => {
@@ -276,6 +292,14 @@ describe("the routes", () => {
     const chapterChecks = await call<{ open: number }>("GET", `/studio/api/chapters/${chapterId}/checks`, undefined, { cookie });
     expect([chapterChecks.status, chapterChecks.body.open]).toEqual([200, 2]);
     expect((await call("GET", "/studio/api/chapters/999999/checks", undefined, { cookie })).status).toBe(404);
+
+    // A workspace page filed into that chapter is compared with the chapter in the workspace's list, as on its own
+    const filed = await workspacePage(cookie, [block(1, { source_text: line, translated_text: "Hello" })]);
+    expect((await call<{ open: number }>("GET", `/studio/api/workspaces/${filed.workspaceId}/checks`, undefined, { cookie })).body.open).toBe(0);
+    await PageStore.update(filed.pageId, { chapterId, sortOrder: 3 });
+    const inWorkspace = await call<{ pages: { issues: Issue[] }[] }>("GET", `/studio/api/workspaces/${filed.workspaceId}/checks`, undefined, { cookie });
+    expect(inWorkspace.body.pages.map((page) => page.issues.map((i) => i.check))).toEqual([["inconsistent"]]);
+    expect((await checksOf(filed.pageId, cookie)).body.issues.map((i) => i.check)).toEqual(["inconsistent"]);
     expect((await call("GET", "/studio/api/workspaces/999999/checks", undefined, { cookie })).status).toBe(404);
   });
 
@@ -295,6 +319,49 @@ describe("the routes", () => {
     await call("PUT", `/studio/api/pages/${pageId}/checks/dismissals`, { key: issue!.key, block_id: issue!.block_id, fingerprint: issue!.fingerprint }, { cookie });
     await PageStore.noteResultChanged(pageId);
     expect((await call<{ open_checks: number }>("POST", `/studio/api/pages/${pageId}/publish`, undefined, { cookie })).body.open_checks).toBe(1);
+  });
+
+  test("a stage let stand while stale shows again when it goes stale after running fresh", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { pageId } = await workspacePage(cookie, [block(1)]);
+    await PageStore.setStage(pageId, "render", "fresh");
+    await PageStore.markStale(pageId, ["render"]);
+    const [stale] = (await checksOf(pageId, cookie)).body.issues;
+    expect(stale!.key).toBe("stage:render");
+    await call("PUT", `/studio/api/pages/${pageId}/checks/dismissals`, { key: stale!.key, block_id: null, fingerprint: stale!.fingerprint }, { cookie });
+    expect((await checksOf(pageId, cookie)).body.open).toBe(0);
+    // Still stale: still let stand
+    await PageStore.markStale(pageId, ["render"]);
+    expect((await checksOf(pageId, cookie)).body.open).toBe(0);
+    // Burned, then edited again: a new finding
+    await PageStore.setStage(pageId, "render", "fresh");
+    await PageStore.markStale(pageId, ["render"]);
+    expect((await checksOf(pageId, cookie)).body.issues.map((i) => [i.key, i.dismissed])).toEqual([["stage:render", false]]);
+
+    // A failed run let stand is over once the page runs again
+    await PageStore.update(pageId, { status: "error", errorMessage: "boom" });
+    const failed = (await checksOf(pageId, cookie)).body.issues.find((i) => i.key === "stage:run")!;
+    await call("PUT", `/studio/api/pages/${pageId}/checks/dismissals`, { key: failed.key, block_id: null, fingerprint: failed.fingerprint }, { cookie });
+    expect((await checksOf(pageId, cookie)).body.issues.find((i) => i.key === "stage:run")!.dismissed).toBe(true);
+    await PageStore.update(pageId, { status: "done" });
+    await PageStore.update(pageId, { status: "error", errorMessage: "boom" });
+    expect((await checksOf(pageId, cookie)).body.issues.find((i) => i.key === "stage:run")!.dismissed).toBe(false);
+  });
+
+  test("a publish still succeeds when its checks can't be worked out, with the count unknown", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { pageId } = await workspacePage(cookie, [block(1, { translated_text: "Huh!?" })]);
+    await Bun.write(join(pageDir(pageId), "result.png"), await png("#334455", 1200, 1600));
+    await PageStore.noteResultChanged(pageId);
+    await PageStore.setStage(pageId, "render", "fresh");
+    const failing = spyOn(pageChecks, "checkPage").mockRejectedValueOnce(new Error("no fonts"));
+    try {
+      const published = await call<{ revision: number; open_checks: number | null }>("POST", `/studio/api/pages/${pageId}/publish`, undefined, { cookie });
+      expect([published.status, published.body.revision, published.body.open_checks]).toEqual([200, 1, null]);
+      expect(failing).toHaveBeenCalled();
+    } finally {
+      failing.mockRestore();
+    }
   });
 
   test("checks are a contributor's business: a reader is refused, and so is nobody", async () => {

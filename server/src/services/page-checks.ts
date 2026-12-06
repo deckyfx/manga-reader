@@ -240,6 +240,9 @@ function letteringIssues(input: CheckInput, typesetter: Typesetter, onBlock: OnB
     const fixed = plan.style.font_size !== undefined;
     if (!result.layout.fits) {
       onBlock(block, "overflow", fixed ? `Its text doesn't fit at the ${size}px it is set to` : "Its text doesn't fit its area, even at the smallest size");
+    } else if (!result.patch && result.layout.lines.length > 0) {
+      // Laid out, but where nothing of it is on the page (moved off it): the burn draws nothing
+      onBlock(block, "overflow", "Its lettering is placed off the page, so nothing of it is burned");
     } else if (!fixed && size <= MIN_FONT_SIZE) {
       onBlock(block, "smallest_size", `Lettered at the smallest size there is (${size}px) to fit`);
     } else if (usual !== null && result.emphasis === null && (size < usual * ODD_SIZE_RATIO || (fixed && size > usual / ODD_SIZE_RATIO))) {
@@ -256,14 +259,19 @@ function letteringIssues(input: CheckInput, typesetter: Typesetter, onBlock: OnB
     const plan = planned.find((p) => p.block.id === result.id)!;
     return result.paths ? [{ block: plan.block, box: pageBox(result.paths.bounds, plan.area.bound, plan.style.rotation ?? 0) }] : [];
   });
-  for (const [i, a] of boxes.entries()) {
-    for (const b of boxes.slice(i + 1)) {
+  // One issue per block, naming every block it runs into: a dismissal is per block and check, so it has to cover them
+  // all, and lapses when any of them changes
+  for (const a of boxes) {
+    const neighbours = boxes.filter((b) => {
+      if (b === a) return false;
       const w = Math.min(a.box.x2, b.box.x2) - Math.max(a.box.x1, b.box.x1);
       const h = Math.min(a.box.y2, b.box.y2) - Math.max(a.box.y1, b.box.y1);
-      if (w < OVERLAP_MIN || h < OVERLAP_MIN) continue;
-      const [first, second] = a.block.id < b.block.id ? [a.block, b.block] : [b.block, a.block];
-      onBlock(first, "overlap", `Its lettering runs into #${second.id}'s`, prints.get(second.id));
-    }
+      return w >= OVERLAP_MIN && h >= OVERLAP_MIN;
+    }).map((b) => b.block).sort((x, y) => x.id - y.id);
+    if (neighbours.length === 0) continue;
+    const named = neighbours.map((b) => `#${b.id}'s`);
+    const list = named.length === 1 ? named[0] : `${named.slice(0, -1).join(", ")} and ${named.at(-1)}`;
+    onBlock(a.block, "overlap", `Its lettering runs into ${list}`, neighbours.map((b) => `${b.id}:${prints.get(b.id)}`).join("|"));
   }
 }
 
@@ -340,7 +348,21 @@ export interface ListedPageChecks extends PageChecks {
 /** The checks of pages read together, in that order (a chapter's, a workspace's), and how many are open across them. */
 export async function checkPages(pages: readonly Page[]): Promise<{ pages: ListedPageChecks[]; open: number }> {
   const [blocks, typesetter, dismissed] = await Promise.all([blocksOf(pages), getTypesetter(), CheckStore.dismissed(pages.map((p) => p.id))]);
-  const lines = chapterLines(pages.map((p) => ({ id: p.id, blocks: blocks.get(p.id) ?? [] })));
+  const listedLines = chapterLines(pages.map((p) => ({ id: p.id, blocks: blocks.get(p.id) ?? [] })));
+  // A page filed into a chapter is compared with that chapter, as it is on its own (see readWith): a workspace's list
+  // then says what the page's own does. Each chapter is read once
+  const byChapter = new Map<number, ChapterLines>();
+  const linesFor = async (page: Page): Promise<ChapterLines> => {
+    if (page.chapterId === null) return listedLines;
+    let lines = byChapter.get(page.chapterId);
+    if (!lines) {
+      const chapter = await PageStore.listByChapter(page.chapterId);
+      const missing = await blocksOf(chapter.filter((p) => !blocks.has(p.id)));
+      lines = chapterLines(chapter.map((p) => ({ id: p.id, blocks: blocks.get(p.id) ?? missing.get(p.id) ?? [] })));
+      byChapter.set(page.chapterId, lines);
+    }
+    return lines;
+  };
   const listed: ListedPageChecks[] = [];
   for (const [i, page] of pages.entries()) {
     const where = { name: page.name, index: i + 1 };
@@ -351,7 +373,7 @@ export async function checkPages(pages: readonly Page[]): Promise<{ pages: Liste
     // Lettering a page takes tens of milliseconds, and a chapter is dozens of pages: let other requests in between
     if (i > 0) await Bun.sleep(0);
     const stages = await PageStore.listStages(page.id);
-    const issues = findIssues({ page, blocks: blocks.get(page.id) ?? [], stages, lines }, typesetter);
+    const issues = findIssues({ page, blocks: blocks.get(page.id) ?? [], stages, lines: await linesFor(page) }, typesetter);
     listed.push({ ...withDismissals(page.id, issues, dismissed.get(page.id)), ...where });
   }
   return { pages: listed, open: listed.reduce((sum, page) => sum + page.open, 0) };
