@@ -35,7 +35,10 @@ function parse(chapterId: number, raw: string | null): LocalPlace | null {
   try {
     const value: { page?: unknown; finished?: unknown; at?: unknown } = JSON.parse(raw);
     if (!isPage(value.page)) return null;
-    return { chapterId, page: value.page, finished: value.finished === true, at: typeof value.at === "number" ? value.at : 0 };
+    // A time is a whole, non-negative number of milliseconds; anything else is as good as unknown (the server would
+    // refuse it, and with it the whole batch it came in)
+    const at = typeof value.at === "number" && Number.isSafeInteger(value.at) && value.at >= 0 ? value.at : 0;
+    return { chapterId, page: value.page, finished: value.finished === true, at };
   } catch {
     return null;
   }
@@ -98,14 +101,31 @@ export function clearLocalProgress(chapterIds: number[]): void {
 }
 
 /**
- * Forgets these places, each only if this browser still holds exactly it. A place saved again since — a guest who
- * read on after the list was taken — is newer than what was sent, and stays.
+ * Takes these chapters' places out of this browser for sending: read and removed in one go, so no other carry — in
+ * this tab or another — can see them while they are on the way. What isn't stored is left out.
  */
-export function clearLocalProgressIfUnchanged(places: LocalPlace[]): void {
+export function takeLocalProgress(chapterIds: number[]): LocalPlace[] {
+  const taken: LocalPlace[] = [];
+  for (const id of chapterIds) {
+    const place = localPlace(id);
+    if (!place) continue;
+    taken.push(place);
+    clearLocalProgress([id]);
+  }
+  return taken;
+}
+
+/**
+ * Puts places taken for sending back, as they were, time included. A chapter read again here meanwhile already has a
+ * newer place, which stays.
+ */
+export function putBackLocalProgress(places: LocalPlace[]): void {
   for (const place of places) {
-    const now = localPlace(place.chapterId);
-    if (now && now.page === place.page && now.finished === place.finished && now.at === place.at) {
-      clearLocalProgress([place.chapterId]);
+    if (localPlace(place.chapterId)) continue;
+    try {
+      localStorage.setItem(progressKey(place.chapterId), JSON.stringify({ page: place.page, finished: place.finished, at: place.at }));
+    } catch {
+      // Storage unavailable: nothing to put it back into
     }
   }
 }
@@ -129,23 +149,35 @@ export interface MergeAnswer {
 
 /**
  * Carries every place this browser holds into the signed-in account, in batches the server accepts, newest first.
- * After each batch, a place is forgotten here only if the server took it (or its chapter is gone for good) and it is
- * still what was sent; one the server skipped — a chapter this account can't see now — stays for later. Stops before
- * a batch once `stillSameAccount` says no, and on a failed request (which rejects), leaving what wasn't sent where it
- * was. Answers whether every batch was sent.
+ *
+ * Each batch is taken out of storage before it is sent (an outbox in memory), so a second carry — another account
+ * signing in, in another tab — can't send the same places too. Afterwards, what the server took or whose chapter is
+ * gone is dropped; the rest — skipped for now, like a chapter this account can't see — goes back. On a failed or
+ * refused request the whole batch goes back and the carry stops, rejecting. It also stops before a batch once
+ * `stillSameAccount` says no. Answers whether every batch was sent.
+ *
+ * A tab closed while a batch is on the way loses that batch from this browser; the server will most likely have
+ * taken it already, and keeping it safe across a closed tab isn't worth what it would take.
  */
 export async function carryLocalProgress(
   merge: (entries: MergeEntry[]) => Promise<MergeAnswer>,
   stillSameAccount: () => boolean,
   batch = MERGE_BATCH,
 ): Promise<boolean> {
-  const places = allLocalProgress();
-  for (let start = 0; start < places.length; start += batch) {
+  const ids = allLocalProgress().map((place) => place.chapterId);
+  for (let start = 0; start < ids.length; start += batch) {
     if (!stillSameAccount()) return false;
-    const chunk = places.slice(start, start + batch);
-    const answer = await merge(chunk.map((place) => ({ chapter_id: place.chapterId, page: place.page, finished: place.finished, read_at: place.at })));
+    const outbox = takeLocalProgress(ids.slice(start, start + batch));
+    if (outbox.length === 0) continue;
+    let answer: MergeAnswer;
+    try {
+      answer = await merge(outbox.map((place) => ({ chapter_id: place.chapterId, page: place.page, finished: place.finished, read_at: place.at })));
+    } catch (error) {
+      putBackLocalProgress(outbox);
+      throw error;
+    }
     const done = new Set([...answer.accepted, ...answer.gone]);
-    clearLocalProgressIfUnchanged(chunk.filter((place) => done.has(place.chapterId)));
+    putBackLocalProgress(outbox.filter((place) => !done.has(place.chapterId)));
   }
   return true;
 }

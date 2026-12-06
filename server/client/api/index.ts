@@ -465,9 +465,13 @@ export const saveChapterProgress = (save: { chapterId: number; page: number; acc
     save.keepalive ? { fetch: { keepalive: true } } : undefined,
   ));
 
-/** Marks a chapter read (its place moves to the end) or unread (its place is forgotten). */
-export const setChapterFinished = (chapterId: number, finished: boolean) =>
-  unwrap(api.read.api.progress.chapters({ id: chapterId }).finished.put({ finished }));
+/**
+ * Marks a chapter read (its place moves to the end) or unread (its place is forgotten), for the account the page
+ * shows — refused (409) when the session has become somebody else's. `issued` is this tab's save order so far, so an
+ * unread mark outranks the tab's saves still on the way.
+ */
+export const setChapterFinished = (chapterId: number, finished: boolean, accountId: number, issued?: { tab: string; seq: number }) =>
+  unwrap(api.read.api.progress.chapters({ id: chapterId }).finished.put({ finished, account_id: accountId, ...issued }));
 
 /**
  * Carries this browser's progress into the account it was started for. The server refuses it (409) when the session

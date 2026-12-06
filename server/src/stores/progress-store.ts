@@ -10,7 +10,7 @@
  * API alike call these with the caller's own id, and none of them says whether the chapter is visible to that
  * account — that is the caller's check (adult series, see `plugins/read/progress.ts`).
  */
-import { and, desc, eq, inArray, lt } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, sql } from "drizzle-orm";
 import { db } from "@/db/index";
 import { chapters, readingHistory, readingProgress, readingTabOrder, series, type ReadingHistoryEntry, type ReadingProgress } from "@/db/schema";
 import { PageStore } from "@/stores/page-store";
@@ -90,7 +90,7 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
  * Puts one reading into the history: it extends the chapter's newest sitting when that ended less than
  * {@link SITTING_GAP_MS} before, keeping when the sitting started, and starts a new one otherwise.
  */
-function recordSitting(tx: Tx, userId: number, chapterId: number, page: number, reachedEnd: boolean, at: Date): void {
+function recordSitting(tx: Tx, userId: number, chapterId: number, page: number, reachedEnd: boolean, at: Date, keepPage = false): void {
   const when = storedTime(at);
   const sitting = tx
     .select()
@@ -103,7 +103,7 @@ function recordSitting(tx: Tx, userId: number, chapterId: number, page: number, 
   const since = sitting ? at.getTime() - parseStoredTime(sitting.readAt).getTime() : -1;
   if (sitting && since >= 0 && since < SITTING_GAP_MS) {
     tx.update(readingHistory)
-      .set({ page, finished: sitting.finished || reachedEnd, readAt: when })
+      .set({ page: keepPage ? sitting.page : page, finished: sitting.finished || reachedEnd, readAt: when })
       .where(eq(readingHistory.id, sitting.id))
       .run();
   } else {
@@ -184,6 +184,8 @@ export class ProgressStore {
               .where(and(eq(readingProgress.userId, userId), eq(readingProgress.chapterId, chapterId)))
               .returning()
               .get();
+            // The finish goes into the history too; the sitting keeps the newer page it is at
+            recordSitting(tx, userId, chapterId, clamped, true, at, true);
             return { row, applied: false };
           }
           return { row: before, applied: false };
@@ -211,18 +213,41 @@ export class ProgressStore {
 
   /**
    * Marks a chapter read or unread by hand. Read puts the place at the last page, so the chapter leaves the
-   * continue-reading row and opens from the start next time; unread forgets the place altogether, and notes how far
-   * each tab's saves had got, so a save made before the mark and arriving after it can't mark the chapter read again.
-   * Neither is a reading, so neither touches the history. Answers with the progress now (none, after unread).
+   * continue-reading row and opens from the start next time; unread forgets the place altogether. Neither is a
+   * reading, so neither touches the history. Answers with the progress now (none, after unread).
+   *
+   * Unread also outranks the saves made before it, so one still in flight can't bring the place back or mark the
+   * chapter read again. Each tab's saves up to the highest number it had applied are outranked; for the tab the mark
+   * came from, `issued` is the highest number that tab had *sent*, which covers its saves not yet arrived. Another
+   * tab's save still in flight can't be ordered against the mark, and is treated as coming after it.
    */
-  static async setFinished(userId: number, chapterId: number, finished: boolean, pages: number): Promise<ReadingProgress | undefined> {
+  static async setFinished(
+    userId: number,
+    chapterId: number,
+    finished: boolean,
+    pages: number,
+    issued?: SaveOrder,
+  ): Promise<ReadingProgress | undefined> {
     if (!finished) {
+      const now = storedTime(new Date());
       db.transaction((tx) => {
         tx.delete(readingProgress).where(and(eq(readingProgress.userId, userId), eq(readingProgress.chapterId, chapterId))).run();
         tx.update(readingTabOrder)
           .set({ unreadFloor: readingTabOrder.seq })
           .where(and(eq(readingTabOrder.userId, userId), eq(readingTabOrder.chapterId, chapterId)))
           .run();
+        if (issued) {
+          // The mark's own tab: everything it had sent is older, arrived or not. Raising `seq` makes those late, so
+          // their pages aren't applied; the floor keeps them from marking the chapter read
+          const floor = sql`max(${readingTabOrder.seq}, ${issued.seq})`;
+          tx.insert(readingTabOrder)
+            .values({ userId, chapterId, tab: issued.tab, seq: issued.seq, unreadFloor: issued.seq, updatedAt: now })
+            .onConflictDoUpdate({
+              target: [readingTabOrder.userId, readingTabOrder.chapterId, readingTabOrder.tab],
+              set: { seq: floor, unreadFloor: floor, updatedAt: now },
+            })
+            .run();
+        }
       });
       return undefined;
     }
@@ -274,6 +299,8 @@ export class ProgressStore {
               .set({ finished: true })
               .where(and(eq(readingProgress.userId, userId), eq(readingProgress.chapterId, entry.chapterId)))
               .run();
+            // The browser is about to forget this reading, so the history keeps it
+            recordSitting(tx, userId, entry.chapterId, page, finished, readAt);
             merged++;
           }
           continue;

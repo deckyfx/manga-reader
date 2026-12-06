@@ -47,6 +47,14 @@ function tabId(): string {
 /** One per page load: a reload is a new tab as far as ordering goes, and starts counting again. */
 export const TAB_ORDER: TabOrder = { tab: tabId(), seq: 0 };
 
+/**
+ * The tab and the highest number its saves have been given so far, or nothing before its first save. Marking a
+ * chapter unread sends this, so the mark outranks every save the tab had sent, arrived or not.
+ */
+export function issuedOrder(order: TabOrder = TAB_ORDER): { tab: string; seq: number } | undefined {
+  return order.seq > 0 ? { tab: order.tab, seq: order.seq - 1 } : undefined;
+}
+
 interface Waiting {
   chapterId: number;
   page: number;
@@ -66,6 +74,8 @@ export interface SaverOptions {
 export class ProgressSaver {
   private waiting: Waiting | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** The last save sent and not yet answered, with the session it was made in. */
+  private unanswered: { request: SaveRequest; session: number } | null = null;
   /** The last place handed to `send`, so opening the same page twice doesn't save twice. */
   private sent: { chapterId: number; page: number } | null = null;
   private readonly session: () => number;
@@ -97,20 +107,39 @@ export class ProgressSaver {
   /**
    * Sends what is waiting now — with `keepalive` when the page is going away (hidden, closed), so the request outlives
    * it. Nothing is sent when the session has changed since the page was reached.
+   *
+   * Going away with nothing waiting, the last save sent but not yet answered goes again with keepalive: an ordinary
+   * request may be cut off with the page. It goes with the same number, so whichever copy lands second is late and
+   * changes nothing.
    */
   flush(keepalive = false): void {
     this.clearTimer();
     const waiting = this.waiting;
-    if (!waiting) return;
+    if (!waiting) {
+      const unanswered = this.unanswered;
+      if (keepalive && unanswered && unanswered.session === this.session()) {
+        this.unanswered = null;
+        this.send({ ...unanswered.request, keepalive: true }).then(() => this.onSaved?.(), () => undefined);
+      }
+      return;
+    }
     this.waiting = null;
     if (waiting.session !== this.session()) return;
     this.sent = { chapterId: waiting.chapterId, page: waiting.page };
-    const seq = this.order.seq++;
-    // A failed save is let go: the next page turn saves again, and the place is only ever a convenience
     const { chapterId, page, accountId } = waiting;
-    this.send({ chapterId, page, accountId, keepalive, tab: this.order.tab, seq }).then(
-      () => this.onSaved?.(),
-      () => undefined,
+    const request: SaveRequest = { chapterId, page, accountId, keepalive, tab: this.order.tab, seq: this.order.seq++ };
+    const entry = { request, session: waiting.session };
+    this.unanswered = entry;
+    const answered = () => {
+      if (this.unanswered === entry) this.unanswered = null;
+    };
+    // A failed save is let go: the next page turn saves again, and the place is only ever a convenience
+    this.send(request).then(
+      () => {
+        answered();
+        this.onSaved?.();
+      },
+      answered,
     );
   }
 
@@ -119,6 +148,7 @@ export class ProgressSaver {
     this.clearTimer();
     this.waiting = null;
     this.sent = null;
+    this.unanswered = null;
   }
 
   private clearTimer(): void {

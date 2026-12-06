@@ -478,6 +478,66 @@ describe("carrying a browser's progress: whose", () => {
   });
 });
 
+describe("the third review", () => {
+  const finishedPut = (cookie: string, chapterId: number, body: { finished: boolean; account_id?: number; tab?: string; seq?: number }) =>
+    call<{ progress: Progress | null }>("PUT", `/read/api/progress/chapters/${chapterId}/finished`, body, { cookie });
+
+  test("a mark made for another account than the session's is refused with 409, and changes nothing", async () => {
+    const owner = await signedIn("contributor");
+    const mine = await signedIn("reader");
+    const theirs = await signedIn("reader");
+    const seriesId = await aSeries(owner.cookie);
+    const chapterId = await aChapter(owner.cookie, seriesId, 3);
+    await save(theirs.cookie, chapterId, 2);
+
+    expect((await finishedPut(theirs.cookie, chapterId, { finished: true, account_id: mine.id })).status).toBe(409);
+    expect((await finishedPut(theirs.cookie, chapterId, { finished: false, account_id: mine.id })).status).toBe(409);
+    const places = (await call<Progress[]>("GET", `/read/api/progress/series/${seriesId}`, undefined, { cookie: theirs.cookie })).body;
+    expect(places).toMatchObject([{ page: 2, finished: false }]);
+    expect((await finishedPut(theirs.cookie, chapterId, { finished: true, account_id: theirs.id })).body.progress).toMatchObject({ finished: true });
+  });
+
+  test("unread outranks every save its tab had sent, even one not yet arrived", async () => {
+    const owner = await signedIn("contributor");
+    const reader = await signedIn("reader");
+    const chapterId = await aChapter(owner.cookie, await aSeries(owner.cookie), 5);
+
+    await putProgress(reader.cookie, chapterId, { page: 2, tab: "tab-a", seq: 5 });
+    // Seq 6 (the last page) is still on the way when the tab marks the chapter unread, having given out up to 6
+    expect((await finishedPut(reader.cookie, chapterId, { finished: false, tab: "tab-a", seq: 6 })).status).toBe(200);
+    const late = await putProgress(reader.cookie, chapterId, { page: 5, tab: "tab-a", seq: 6 });
+    expect(late.applied).toBe(false);
+    expect(late.body).toBeNull();
+    // The tab's next save counts
+    expect((await putProgress(reader.cookie, chapterId, { page: 1, tab: "tab-a", seq: 7 })).body).toMatchObject({ page: 1, finished: false });
+  });
+
+  test("a late save that finished the chapter goes into the history, the sitting keeping its newer page", async () => {
+    const owner = await signedIn("contributor");
+    const reader = await signedIn("reader");
+    const chapterId = await aChapter(owner.cookie, await aSeries(owner.cookie), 5);
+
+    await putProgress(reader.cookie, chapterId, { page: 3, tab: "tab-a", seq: 8 });
+    await putProgress(reader.cookie, chapterId, { page: 5, tab: "tab-a", seq: 7 });
+    expect((await historyOf(reader.cookie, chapterId)).map(({ page, finished }) => ({ page, finished }))).toEqual([{ page: 3, finished: true }]);
+  });
+
+  test("a read-through carried in where the account read more recently goes into the history too", async () => {
+    const owner = await signedIn("contributor");
+    const reader = await signedIn("reader");
+    const chapterId = await aChapter(owner.cookie, await aSeries(owner.cookie), 4);
+    const now = Date.now();
+    await ProgressStore.save(reader.id, chapterId, 2, 4, new Date(now - 1_000));
+
+    await call("POST", "/read/api/progress/merge", {
+      entries: [{ chapter_id: chapterId, page: 4, finished: true, read_at: now - 3 * SITTING_GAP_MS }],
+    }, { cookie: reader.cookie });
+    const entries = await historyOf(reader.cookie, chapterId);
+    expect(entries.map(({ page, finished }) => ({ page, finished }))).toEqual([{ page: 2, finished: false }, { page: 4, finished: true }]);
+    expect(new Date(entries[1]!.read_at).getTime()).toBe(now - 3 * SITTING_GAP_MS);
+  });
+});
+
 describe("deleting", () => {
   const rowsFor = async (chapterId: number) => ({
     progress: (await db.select().from(readingProgress).where(eq(readingProgress.chapterId, chapterId))).length,

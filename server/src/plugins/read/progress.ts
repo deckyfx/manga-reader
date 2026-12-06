@@ -7,7 +7,7 @@
  * GET  /read/api/progress/history              when what was read, newest first
  * GET  /read/api/progress/series/:id           the account's progress in each chapter of one series
  * PUT  /read/api/progress/chapters/:id         { page, account_id?, tab?, seq? }: the reader is at this page now
- * PUT  /read/api/progress/chapters/:id/finished  { finished }: mark a chapter read or unread by hand
+ * PUT  /read/api/progress/chapters/:id/finished  { finished, account_id?, tab?, seq? }: mark read or unread by hand
  * POST /read/api/progress/merge                a browser's progress, carried into the account on sign-in
  *
  * Adult series are hidden here exactly as in the rest of the reader: a chapter of one this account doesn't see
@@ -175,14 +175,29 @@ export const progressPlugin = new Elysia({ prefix: "/read/api/progress" })
     "/chapters/:id/finished",
     async ({ params, body, principal, status }) => {
       if (!principal) return status(401, { error: "sign in to keep your place" });
+      // As for a save: a mark meant for one account, arriving with another's cookie, is for neither
+      if (body.account_id !== undefined && body.account_id !== principal.user.id) {
+        return status(409, { error: ACCOUNT_CHANGED });
+      }
       if (!(await visibleChapter(params.id, principal))) return status(404, { error: "chapter not found" });
-      const row = await ProgressStore.setFinished(principal.user.id, params.id, body.finished, await pagesOf(params.id));
+      const issued = body.tab !== undefined && body.seq !== undefined ? { tab: body.tab, seq: body.seq } : undefined;
+      const row = await ProgressStore.setFinished(principal.user.id, params.id, body.finished, await pagesOf(params.id), issued);
       return { progress: row ? toProgress(row) : null };
     },
     {
       params: t.Object({ id: IdParam }),
-      body: t.Object({ finished: t.Boolean() }),
-      response: { 200: ProgressAnswer, 401: ErrBody, 404: ErrBody },
+      body: t.Object({
+        finished: t.Boolean(),
+        /** The account the page believes is signed in; another session's cookie gets 409 and nothing is written. */
+        account_id: t.Optional(IdParam),
+        /**
+         * The tab marking, and the highest number its saves have been given so far. Marking unread outranks every one
+         * of them, including those still on the way.
+         */
+        tab: t.Optional(t.String({ minLength: 1, maxLength: 64 })),
+        seq: t.Optional(t.Integer({ minimum: 0 })),
+      }),
+      response: { 200: ProgressAnswer, 401: ErrBody, 404: ErrBody, 409: ErrBody },
     },
   )
 

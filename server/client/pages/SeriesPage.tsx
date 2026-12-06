@@ -4,7 +4,8 @@ import { ArrowLeft, BookOpen, Check, CircleDashed, Loader2, RotateCw, Settings2 
 import { RatingBadge, Reviews } from "../components/Reviews";
 import { getSeries, seriesCoverUrl, type ChapterSummary } from "../api";
 import { useToast } from "../components/Toast";
-import { useChapterPlaces, type PlacesState } from "../hooks/useReadingProgress";
+import { useChapterPlaces } from "../hooks/useReadingProgress";
+import type { PlacesState } from "../lib/progress-gates";
 import { chapterLink, resumePage, type Place } from "../lib/read-progress";
 import { libraryUrl } from "./ReadPage";
 

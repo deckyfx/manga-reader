@@ -3,7 +3,8 @@
  * signed-in reader's place is sent as pages turn (client/lib/progress-saver.ts).
  */
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { ProgressSaver } from "../client/lib/progress-saver";
+import { CarryGate, ownerKnown, placesState } from "../client/lib/progress-gates";
+import { issuedOrder, ProgressSaver } from "../client/lib/progress-saver";
 import {
   allLocalProgress,
   carryLocalProgress,
@@ -249,5 +250,128 @@ describe("carrying a guest's places into an account", () => {
     }, () => true, 2)).rejects.toThrow("another account");
     expect(calls).toBe(2);
     expect(allLocalProgress().map((place) => place.chapterId)).toEqual([2, 1]);
+  });
+});
+
+describe("the third review", () => {
+  const placed = (chapterId: number, page: number, at: number) =>
+    storage.setItem(`read-progress-${chapterId}`, JSON.stringify({ page, finished: false, at }));
+
+  test("a stored time that isn't a whole, non-negative number reads as unknown (0)", () => {
+    for (const at of [-1, 1.5, "100", null, 1e300]) {
+      storage.setItem("read-progress-9", JSON.stringify({ page: 2, finished: false, at }));
+      expect(localPlace(9)?.at).toBe(0);
+    }
+  });
+
+  test("places on the way are out of storage, so a second carry meanwhile can't send them too", async () => {
+    placed(1, 2, 100);
+    placed(2, 3, 200);
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const first = carryLocalProgress(async (entries) => {
+      await held;
+      return { accepted: entries.map((entry) => entry.chapter_id), gone: [] };
+    }, () => true);
+    const seenBySecond: number[] = [];
+    await carryLocalProgress(async (entries) => {
+      seenBySecond.push(...entries.map((entry) => entry.chapter_id));
+      return { accepted: [], gone: [] };
+    }, () => true);
+    expect(seenBySecond).toEqual([]);
+    release();
+    await first;
+    expect(allLocalProgress()).toEqual([]);
+  });
+
+  test("a failed batch goes back as it was, unless the chapter was read again meanwhile", async () => {
+    placed(1, 2, 100);
+    placed(2, 3, 200);
+    await expect(carryLocalProgress(async () => {
+      saveLocalProgress(2, 9, 20);
+      throw new Error("offline");
+    }, () => true)).rejects.toThrow("offline");
+    expect(localPlace(1)).toEqual({ chapterId: 1, page: 2, finished: false, at: 100 });
+    expect(localPlace(2)).toMatchObject({ page: 9 });
+  });
+
+  test("closing the tab sends the last unanswered save again with keepalive, same number; an answered one isn't", async () => {
+    const sent: [number, boolean, number][] = [];
+    const answers: (() => void)[] = [];
+    const saver = new ProgressSaver(async (save) => {
+      sent.push([save.page, save.keepalive, save.seq]);
+      if (!save.keepalive) await new Promise<void>((resolve) => answers.push(resolve));
+    }, 20, { order: { tab: "t", seq: 0 } });
+    saver.at(1, 3, 1);
+    saver.flush();
+    saver.flush(true);
+    // Hidden and then closed: sent again once, not twice
+    saver.flush(true);
+    expect(sent).toEqual([[3, false, 0], [3, true, 0]]);
+
+    saver.at(1, 4, 1);
+    saver.flush();
+    answers[1]!();
+    await Bun.sleep(0);
+    saver.flush(true);
+    expect(sent).toEqual([[3, false, 0], [3, true, 0], [4, false, 1]]);
+  });
+
+  test("an unanswered save isn't sent again once the session has changed", () => {
+    const sent: number[] = [];
+    const session = { epoch: 0 };
+    const saver = new ProgressSaver(async (save) => {
+      sent.push(save.page);
+      await new Promise(() => undefined);
+    }, 20, { order: { tab: "t", seq: 0 }, session: () => session.epoch });
+    saver.at(1, 3, 1);
+    saver.flush();
+    session.epoch++;
+    saver.flush(true);
+    expect(sent).toEqual([3]);
+  });
+
+  test("an unread mark names the highest number the tab has given out, or nothing before the first save", () => {
+    const order = { tab: "t", seq: 0 };
+    expect(issuedOrder(order)).toBeUndefined();
+    order.seq = 7;
+    expect(issuedOrder(order)).toEqual({ tab: "t", seq: 6 });
+  });
+
+  test("a guest is known only when the server said so; a failed /me is neither guest nor ready", () => {
+    expect(ownerKnown({ accountId: null, loading: false, failed: false })).toBe(true);
+    expect(ownerKnown({ accountId: null, loading: true, failed: false })).toBe(false);
+    expect(ownerKnown({ accountId: null, loading: false, failed: true })).toBe(false);
+    // An account the server named stays known through a failed refresh: a changed session is refused by the server
+    expect(ownerKnown({ accountId: 4, loading: false, failed: true })).toBe(true);
+
+    const idle = { isError: false, isSuccess: false };
+    expect(placesState({ accountId: null, loading: false, failed: true }, idle)).toBe("error");
+    expect(placesState({ accountId: null, loading: true, failed: false }, idle)).toBe("loading");
+    expect(placesState({ accountId: null, loading: false, failed: false }, idle)).toBe("ready");
+    expect(placesState({ accountId: 4, loading: false, failed: false }, idle)).toBe("loading");
+    expect(placesState({ accountId: 4, loading: false, failed: false }, { isError: false, isSuccess: true })).toBe("ready");
+    expect(placesState({ accountId: 4, loading: false, failed: false }, { isError: true, isSuccess: false })).toBe("error");
+  });
+
+  test("reads wait for a carry under way, and progress is asked again when it settles, failed or not", async () => {
+    const gate = new CarryGate();
+    const order: string[] = [];
+    let finish: (ok: boolean) => void = () => undefined;
+    const carry = gate.run(
+      () => new Promise<void>((resolve, reject) => { finish = (ok) => (ok ? resolve() : reject(new Error("refused"))); }),
+      () => order.push("settled"),
+    );
+    const read = gate.after(async () => void order.push("read"))();
+    await Bun.sleep(0);
+    expect(order).toEqual([]);
+    finish(false);
+    await carry;
+    await read;
+    expect(order).toEqual(["settled", "read"]);
+
+    const ok = gate.run(async () => undefined, () => order.push("settled again"));
+    await ok;
+    expect(order.at(-1)).toBe("settled again");
   });
 });
