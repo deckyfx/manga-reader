@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BookOpen, Download, Inbox, Layers, Loader2, Play, RefreshCw, ScrollText, Send, SquarePen, Upload, X, Link2 } from "lucide-react";
+import { ArrowLeft, BookOpen, Download, Inbox, Languages, Layers, Loader2, Play, RefreshCw, ScrollText, Send, SquarePen, Upload, X, Link2 } from "lucide-react";
 import {
   chapterExportUrl,
   copyPageIntoChapter,
@@ -218,6 +218,14 @@ export function ManageChapterPage() {
         {error && <span className="truncate text-xs text-red-400">{error.message}</span>}
 
         <div className="ml-auto flex flex-wrap items-center gap-2">
+          <Link
+            to={`/manage/series/${series.id}/notes`}
+            title="The series' characters, terms and notes, which the language model is given with every page"
+            aria-label="Translation notes"
+            className="rounded-lg p-2 text-gray-400 hover:bg-gray-800 hover:text-gray-50"
+          >
+            <Languages size={15} />
+          </Link>
           <SfxLevelSelect value={sfxLevel} onChange={setSfxLevel} className="text-xs text-gray-400" />
           <button
             onClick={() => runM.mutate(false)}

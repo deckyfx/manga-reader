@@ -189,8 +189,8 @@ const BlockSchema = t.Object({
   /** Where the last render placed the text (run-length mask), for the live preview; null before a render. */
   area: t.Nullable(StoredAreaSchema),
   /**
-   * The self-check from the last clean: how this block was cleaned ("flat" fill or "lama"), and how much of its
-   * lettering still shows (0–1). Null for a block that hasn't been cleaned.
+   * The self-check from the last clean: how this block was cleaned ("flat" fill, "gradient" fill or "lama"), and how
+   * much of its lettering still shows (0–1). Null for a block that hasn't been cleaned.
    */
   clean: t.Nullable(t.Object({ method: t.String(), ink: t.Number() })),
   /** Its source text changed since it was last translated. */
@@ -207,6 +207,7 @@ const BlockSchema = t.Object({
 /** A page's threshold overrides (shared/page-tuning.ts); a key left out is the default. */
 const TuningSchema = t.Object({
   flat_tolerance: t.Optional(t.Number()),
+  gradient_tolerance: t.Optional(t.Number()),
   mask_dilate: t.Optional(t.Number()),
   detect_confidence: t.Optional(t.Number()),
 });
@@ -754,6 +755,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       params: IdParams,
       body: t.Object({
         flat_tolerance: t.Optional(t.Nullable(t.Number())),
+        gradient_tolerance: t.Optional(t.Nullable(t.Number())),
         mask_dilate: t.Optional(t.Nullable(t.Number())),
         detect_confidence: t.Optional(t.Nullable(t.Number())),
       }),

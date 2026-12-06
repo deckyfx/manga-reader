@@ -97,6 +97,16 @@ function left(result: Buffer, test: (x: number, y: number) => boolean): number {
 }
 
 describe("an outline", () => {
+  test("on a smooth shading still goes with its letters, rather than the shading being filled in round it", async () => {
+    // Just wider than the mask's growth: little enough of it is in the ring that the gradient fill would take the
+    // block, and leave the rest of the outline standing
+    const shading = (x: number, y: number): Colour => [60 + 0.5 * x, 90 + 0.3 * y, 120];
+    const page = scene(shading, BLACK, outlined(5.5, WHITE));
+    const { result, method } = await clean(page);
+    expect(method).toBe("lama");
+    expect(left(result, (x, y) => page.near(x, y, 5.5))).toBe(0);
+  });
+
   test("goes with its letters, and the art past it stays as it was", async () => {
     const page = scene(tone, BLACK, outlined(7, WHITE));
     const { result, method } = await clean(page);

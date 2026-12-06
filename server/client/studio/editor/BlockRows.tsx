@@ -228,6 +228,13 @@ export function SfxBlockRow({ pageId, block, disabled, onChanged, trackSave, sel
   );
 }
 
+/** How the self-check's methods read in a sentence; an unknown one is taken for LaMa, as the server records it. */
+const CLEANED_BY: Readonly<Record<string, string>> = {
+  flat: "filled with the background colour",
+  gradient: "filled with the shading around it",
+  lama: "redrawn by LaMa",
+};
+
 /** Share of a block's lettering that may still show after a clean before it is worth a look. */
 const INK_LEFT = 0.12;
 
@@ -240,7 +247,7 @@ export function blockCheck(block: StudioBlock): { label: string; detail: string 
     return {
       label: "ink left",
       detail: `About ${Math.round(block.clean.ink * 100)}% of this block's lettering still shows after the clean (${
-        block.clean.method === "flat" ? "filled with the background colour" : "redrawn by LaMa"
+        CLEANED_BY[block.clean.method] ?? "redrawn by LaMa"
       }). Paint the missed strokes with the mask brush and re-clean, or check the region.`,
     };
   }

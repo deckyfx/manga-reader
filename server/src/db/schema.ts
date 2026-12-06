@@ -1,6 +1,7 @@
 import { sqliteTable, text, integer, real, index, uniqueIndex, type AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
 import type { SfxLevel } from "../shared/sfx-level";
+import type { CharacterPronoun } from "../shared/series-brief";
 
 // ── OCR / Translate logs (mirrors C# OcrLog / TranslateLog) ────────────────
 
@@ -105,6 +106,52 @@ export const seriesTags = sqliteTable("series_tags", {
 }, (table) => ({
   seriesTagIdx: uniqueIndex("series_tags_series_tag_idx").on(table.seriesId, table.tag),
   tagIdx: index("series_tags_tag_idx").on(table.tag),
+}));
+
+/**
+ * What a translator should know about a series, written by the people translating it: free notes, then a character
+ * sheet and a glossary (the next two tables). The language model is given all of it with every page of the series
+ * (services/llm-translate.ts); the other engines have nowhere to put it.
+ *
+ * Its own table rather than columns on `series`, so nothing that reads a series for the reader can hand it out.
+ */
+export const seriesNotes = sqliteTable("series_notes", {
+  seriesId: integer("series_id").primaryKey().references(() => series.id, { onDelete: "cascade" }),
+  notes: text("notes").notNull().default(""),
+  updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+});
+
+/** One character of a series, as the translator should render them. Kept in the order they were written. */
+export const seriesCharacters = sqliteTable("series_characters", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  seriesId: integer("series_id").notNull().references(() => series.id, { onDelete: "cascade" }),
+  sortOrder: integer("sort_order").notNull().default(0),
+  /** The name as the page writes it (美香, ミカ). */
+  jaName: text("ja_name").notNull(),
+  enName: text("en_name").notNull(),
+  /** he | she | they | it; null when nobody said. */
+  pronoun: text("pronoun").$type<CharacterPronoun>(),
+  /** How they talk: "rough, clipped", "polite keigo", "old-fashioned". */
+  speech: text("speech"),
+  /** The word they call themselves: 俺, 私, 僕, わし… */
+  firstPerson: text("first_person"),
+  /** What they call others: "お兄ちゃん for Kuro", "-san to everyone". */
+  callsOthers: text("calls_others"),
+  note: text("note"),
+}, (table) => ({
+  seriesCharacterIdx: index("series_characters_series_idx").on(table.seriesId, table.sortOrder),
+}));
+
+/** A term of a series and the English it is always given. */
+export const seriesTerms = sqliteTable("series_terms", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  seriesId: integer("series_id").notNull().references(() => series.id, { onDelete: "cascade" }),
+  sortOrder: integer("sort_order").notNull().default(0),
+  ja: text("ja").notNull(),
+  en: text("en").notNull(),
+  note: text("note"),
+}, (table) => ({
+  seriesTermIdx: index("series_terms_series_idx").on(table.seriesId, table.sortOrder),
 }));
 
 /** A volume groups chapters of a series; chapters may also sit directly under the series. */
@@ -266,6 +313,13 @@ export const pages = sqliteTable("pages", {
    * image hash, so the same image sent again starts a new page. With the original kept, "Redo job" runs it again.
    */
   rawDeleted: integer("raw_deleted", { mode: "boolean" }).notNull().default(false),
+  /**
+   * What a finalized page said, kept when its blocks go: a JSON array of `{ place, ja, en }`, one per block it was
+   * taken to say something with, in reading order (services/translation-context.ts, `TranscriptLine`). The pages after
+   * it read it as they would its blocks, for the translator's context. Null for a working page, and for one finalized
+   * before this was kept.
+   */
+  transcriptJson: text("transcript_json"),
   /**
    * The Studio workspace this page is being worked on in; null = loose. Deleting a workspace never deletes its pages:
    * they fall back to loose. Within a workspace, `sortOrder` is the order the pages were imported in.
@@ -539,6 +593,8 @@ export type TranslateLog = typeof translateLogs.$inferSelect;
 export type NewTranslateLog = typeof translateLogs.$inferInsert;
 
 export type Series = typeof series.$inferSelect;
+export type SeriesCharacter = typeof seriesCharacters.$inferSelect;
+export type SeriesTerm = typeof seriesTerms.$inferSelect;
 export type NewSeries = typeof series.$inferInsert;
 export type Review = typeof reviews.$inferSelect;
 export type NewReview = typeof reviews.$inferInsert;

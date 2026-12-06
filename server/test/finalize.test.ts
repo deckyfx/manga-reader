@@ -69,6 +69,14 @@ describe("finalizing", () => {
     expect(detail.body.blocks).toEqual([]);
   });
 
+  test("keeps what the page said and its English, for the translator of the pages after it", async () => {
+    const { cookie } = await signedIn("contributor");
+    const pageId = await workedPage(cookie);
+    expect((await PageStore.findById(pageId))?.transcriptJson).toBeNull();
+    await finalize(cookie, [pageId]);
+    expect(JSON.parse((await PageStore.findById(pageId))?.transcriptJson ?? "null")).toEqual([{ place: 1, ja: "a", en: "b" }]);
+  });
+
   test("a finalized page can't be edited, but one that kept its original can be redone", async () => {
     const { cookie } = await signedIn("contributor");
     const pageId = await workedPage(cookie);
@@ -147,6 +155,30 @@ describe("finalizing", () => {
     const result = await finalize(cookie, [copy!.id]);
     expect(result.body.pages[0]).toMatchObject({ ok: false });
     expect(result.body.pages[0]?.reason).toContain("nobody has published");
+  });
+
+  test("a draft published over a finalized chapter page gives that page's transcript the draft's lines", async () => {
+    const { cookie } = await signedIn("contributor");
+    const series = await call<{ series: { id: number } }>("POST", "/manage/api/series", { title: `Transcript ${crypto.randomUUID()}` }, { cookie });
+    const chapter = await call<{ chapter_id: number }>("POST", "/manage/api/chapters", { series_id: series.body.series.id, title: "One" }, { cookie });
+    const form = new FormData();
+    form.append("files", new File([await png()], "1.png", { type: "image/png" }));
+    await call("POST", `/manage/api/chapters/${chapter.body.chapter_id}/pages`, form, { cookie });
+    const [origin] = await PageStore.listByChapter(chapter.body.chapter_id);
+    const job = (await PageStore.readJob(origin!.id))!;
+    PageStore.writeJob(origin!.id, { ...job, blocks: [{ id: 1, kind: "text", x: 1, y: 1, w: 20, h: 20, include: true, source_text: "古い", translated_text: "Old" }] });
+    const sent = await call<{ workspace_id: number }>("POST", `/manage/api/chapters/${chapter.body.chapter_id}/to-studio`, undefined, { cookie });
+    const [draft] = (await WorkspaceStore.pages(sent.body.workspace_id)).filter((page) => page.originPageId === origin!.id);
+    PageStore.markFinalized(origin!.id, false);
+    expect(JSON.parse((await PageStore.findById(origin!.id))!.transcriptJson!)).toEqual([{ place: 1, ja: "古い", en: "Old" }]);
+
+    // Worked on in the Studio and burnt, then published over the chapter page
+    PageStore.writeJob(draft!.id, { ...job, blocks: [{ id: 1, kind: "text", x: 1, y: 1, w: 20, h: 20, include: true, source_text: "新しい", translated_text: "New" }] });
+    await copyFile(join(pageDir(draft!.id), "original.png"), join(pageDir(draft!.id), "result.png"));
+    await PageStore.noteResultChanged(draft!.id);
+    const published = await call("POST", `/studio/api/pages/${draft!.id}/publish`, undefined, { cookie });
+    expect(published.status).toBe(200);
+    expect(JSON.parse((await PageStore.findById(origin!.id))!.transcriptJson!)).toEqual([{ place: 1, ja: "新しい", en: "New" }]);
   });
 
   test("batch runs pass finalized pages by, even when forced", async () => {

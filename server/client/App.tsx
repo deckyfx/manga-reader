@@ -13,6 +13,7 @@ import { StudioScriptPage } from "./pages/StudioScriptPage";
 import { ReadPage } from "./pages/ReadPage";
 import { ManagePage } from "./pages/ManagePage";
 import { ManageSeriesPage } from "./pages/ManageSeriesPage";
+import { ManageSeriesNotesPage } from "./pages/ManageSeriesNotesPage";
 import { ManageChapterPage } from "./pages/ManageChapterPage";
 import { SeriesPage } from "./pages/SeriesPage";
 import { ReaderPage } from "./pages/ReaderPage";
@@ -70,6 +71,7 @@ export function App() {
             <Route path="read/chapters/:id/pages/:n" element={<ReaderPage />} />
             <Route path="manage" element={<ManagePage />} />
             <Route path="manage/series/:id" element={<ManageSeriesPage />} />
+            <Route path="manage/series/:id/notes" element={<ManageSeriesNotesPage />} />
             <Route path="manage/chapters/:id" element={<ManageChapterPage />} />
             {/* Each of these pages has a menu of sections, one URL each; no section redirects to the first */}
             <Route path="settings/:section?" element={<SettingsPage />} />
