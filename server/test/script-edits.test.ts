@@ -195,6 +195,11 @@ describe("failures and holds", () => {
 describe("a new session", () => {
   test("forgets every edit; nothing still out from before, and nothing an editor opened before submits, touches it", async () => {
     const { s, edits, e } = store();
+    // A save this session made, moving line 4 from 5 to 6
+    edits.submit(e, "p", 4, { translation: "Earlier" }, 5, { kind: "save" });
+    s.sent[0]!.answer(6);
+    await settle();
+    s.sent.length = 0;
     edits.submit(e, "p", 1, { translation: "A" }, 5, { kind: "save" });
     edits.submit(e, "p", 1, { translation: "B" }, 5, { kind: "save" });
     edits.submit(e, "p", 2, { translation: "Failing" }, 5, { kind: "save" });
@@ -206,15 +211,15 @@ describe("a new session", () => {
     await settle();
     // B, queued behind A, never went; A's answer wrote nothing; the failure left nothing to retry
     expect(s.sent).toHaveLength(2);
-    expect(s.saved).toEqual([]);
+    expect(s.saved).toEqual([4]);
     expect(edits.getSnapshot().size).toBe(0);
     // An editor left open from the old session closes: what it submits, or holds, is ignored
     edits.submit(e, "p", 3, { translation: "Old draft" }, 5, { kind: "save" });
     edits.hold(e, "p", 3, { translation: "Old draft" }, 5, "read-only");
     expect(s.sent).toHaveLength(2);
     expect(edits.getSnapshot().size).toBe(0);
-    // A revision chain from the old session is gone too: a new editor's revision is its own
-    edits.submit(edits.getEpoch(), "p", 1, { translation: "New" }, 5, { kind: "save" });
+    // What the old session's saves moved is forgotten too: a new editor's revision is its own
+    edits.submit(edits.getEpoch(), "p", 4, { translation: "New" }, 5, { kind: "save" });
     expect(s.sent[2]!.body).toEqual({ translated_text: "New", rev: 5 });
   });
 });
