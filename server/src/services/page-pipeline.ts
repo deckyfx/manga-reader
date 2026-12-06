@@ -27,6 +27,7 @@ import { blockExclusion, readsAsNothing } from "@/services/block-filter";
 import { joinedShare, levelTakes } from "@/services/sfx-choice";
 import type { SfxLevel } from "@/shared/sfx-level";
 import { pageContext, type TranslatedLine, type TranslationContext } from "@/services/translation-context";
+import type { SeriesNotes } from "@/stores/series-notes-store";
 import { rectArea, shiftArea, storedArea, typesetPage, type StoredArea, type TextStyle, type TypesetEntry } from "@/shared/typeset";
 
 export type PageStage = "detecting" | "ocr" | "translating" | "cleaning" | "typesetting";
@@ -250,10 +251,12 @@ export interface JobRepository {
   resultChanged?(): Promise<void>;
   /** The page's own thresholds (shared/page-tuning.ts); without it, every default. */
   tuning?(): Promise<PageTuning>;
-  /** The blocks of the page read before this one, for a translator's context; without it, the page stands alone. */
-  previousBlocks?(): Promise<PageBlock[]>;
+  /** What the page read before this one says, a line each, for a translator's context; without it, the page stands alone. */
+  previousLines?(): Promise<string[]>;
   /** The translated lines of every page read before this one, first page first; without it, there are none. */
   earlierLines?(): Promise<TranslatedLine[][]>;
+  /** What is written down about the page's series for its translator; without it, or for a page with no series, nothing. */
+  seriesNotes?(): Promise<SeriesNotes | null>;
 }
 
 /** Stores the job as blocks.json inside the job directory. */
@@ -426,7 +429,11 @@ export class PagePipeline {
     this.report({ stage: "translating", message: `Translating ${targets.length} text blocks…`, fraction: 0 });
     let engine: string | null = null;
     // The whole page whatever is being translated: one bubble done again needs its neighbours as much as the first time
-    const contextOf = pageContext(job.blocks, await this.repository.previousBlocks?.(), async () => (await this.repository.earlierLines?.()) ?? []);
+    const contextOf = pageContext(job.blocks, {
+      previous: (await this.repository.previousLines?.()) ?? [],
+      earlier: async () => (await this.repository.earlierLines?.()) ?? [],
+      notes: async () => (await this.repository.seriesNotes?.()) ?? null,
+    });
     const size = Math.max(1, engines.batchSize());
     for (let from = 0; from < targets.length; from += size) {
       const batch = targets.slice(from, from + size);

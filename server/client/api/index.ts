@@ -452,6 +452,19 @@ export const updateSeries = (id: number, body: {
   tags?: string[];
 }) => unwrap(api.manage.api.series({ id }).put(body));
 
+// ── Translation notes: what the language model is told with every page of a series ──
+
+/** The series' notes, character sheet and glossary. Contributors only: readers are never served them. */
+export const getSeriesNotes = (id: number) => unwrap(api.manage.api.series({ id }).notes.get());
+
+/** Replaces all three at once; the next page translated reads the new ones. */
+export const saveSeriesNotes = (id: number, body: Parameters<ReturnType<typeof api.manage.api.series>["notes"]["put"]>[0]) =>
+  unwrap(api.manage.api.series({ id }).notes.put(body));
+
+export type SeriesNotes = Awaited<ReturnType<typeof getSeriesNotes>>;
+export type CharacterEntry = SeriesNotes["characters"][number];
+export type TermEntry = SeriesNotes["terms"][number];
+
 // ── Cover art: a series may hold several; the pinned one shows, else the newest ──
 
 export const listSeriesCovers = (id: number, library = false) => unwrap(api.read.api.series({ id }).covers.get({ query: libraryQuery(library) }));
