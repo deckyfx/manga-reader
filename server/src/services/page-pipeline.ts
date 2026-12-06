@@ -27,6 +27,7 @@ import { blockExclusion, readsAsNothing } from "@/services/block-filter";
 import { joinedShare, levelTakes } from "@/services/sfx-choice";
 import type { SfxLevel } from "@/shared/sfx-level";
 import { pageContext, type TranslatedLine, type TranslationContext } from "@/services/translation-context";
+import type { SeriesNotes } from "@/stores/series-notes-store";
 import { rectArea, shiftArea, storedArea, typesetPage, type StoredArea, type TextStyle, type TypesetEntry } from "@/shared/typeset";
 
 export type PageStage = "detecting" | "ocr" | "translating" | "cleaning" | "typesetting";
@@ -153,6 +154,7 @@ export interface CleanResult {
   regions: number;
   total: number;
   flat: number;
+  gradient: number;
   lama: number;
 }
 
@@ -249,10 +251,12 @@ export interface JobRepository {
   resultChanged?(): Promise<void>;
   /** The page's own thresholds (shared/page-tuning.ts); without it, every default. */
   tuning?(): Promise<PageTuning>;
-  /** The blocks of the page read before this one, for a translator's context; without it, the page stands alone. */
-  previousBlocks?(): Promise<PageBlock[]>;
+  /** What the page read before this one says, a line each, for a translator's context; without it, the page stands alone. */
+  previousLines?(): Promise<string[]>;
   /** The translated lines of every page read before this one, first page first; without it, there are none. */
   earlierLines?(): Promise<TranslatedLine[][]>;
+  /** What is written down about the page's series for its translator; without it, or for a page with no series, nothing. */
+  seriesNotes?(): Promise<SeriesNotes | null>;
 }
 
 /** Stores the job as blocks.json inside the job directory. */
@@ -279,7 +283,7 @@ export class PagePipeline {
   /** The page's threshold overrides, as the cleaning stages take them. */
   private async cleanTuning(): Promise<CleanTuning> {
     const tuning = (await this.repository.tuning?.()) ?? {};
-    return { maskDilate: tuning.mask_dilate, flatTolerance: tuning.flat_tolerance };
+    return { maskDilate: tuning.mask_dilate, flatTolerance: tuning.flat_tolerance, gradientTolerance: tuning.gradient_tolerance };
   }
 
   /** Path of a file inside the job directory. */
@@ -425,7 +429,11 @@ export class PagePipeline {
     this.report({ stage: "translating", message: `Translating ${targets.length} text blocks…`, fraction: 0 });
     let engine: string | null = null;
     // The whole page whatever is being translated: one bubble done again needs its neighbours as much as the first time
-    const contextOf = pageContext(job.blocks, await this.repository.previousBlocks?.(), async () => (await this.repository.earlierLines?.()) ?? []);
+    const contextOf = pageContext(job.blocks, {
+      previous: (await this.repository.previousLines?.()) ?? [],
+      earlier: async () => (await this.repository.earlierLines?.()) ?? [],
+      notes: async () => (await this.repository.seriesNotes?.()) ?? null,
+    });
     const size = Math.max(1, engines.batchSize());
     for (let from = 0; from < targets.length; from += size) {
       const batch = targets.slice(from, from + size);
@@ -525,7 +533,7 @@ export class PagePipeline {
     }
 
     const inpainter = await getInpainter();
-    const { rgb: cleaned, flat, lama, methods } = await inpainter.inpaintRgb(
+    const { rgb: cleaned, flat, gradient, lama, methods } = await inpainter.inpaintRgb(
       rgb, width, height, target, [...regions, ...paintedRegions], undefined, await this.cleanTuning(), { strokes, keep, blocks: regions.length },
     );
     await sharp(cleaned, { raw: { width, height, channels: 3 } }).png().toFile(staged);
@@ -544,9 +552,9 @@ export class PagePipeline {
     // The other stages save the job themselves; this one has the self-check to record
     await this.writeJob(job);
     const painted = paintedRegions.length > 0 ? ` and ${paintedRegions.length} painted area${paintedRegions.length === 1 ? "" : "s"}` : "";
-    this.report({ stage: "cleaning", message: `Cleaned ${regions.length} ${label}${painted} (${flat} flat fill, ${lama} LaMa)`, fraction: 1 });
+    this.report({ stage: "cleaning", message: `Cleaned ${regions.length} ${label}${painted} (${flat} flat fill, ${gradient} gradient fill, ${lama} LaMa)`, fraction: 1 });
     // Painted areas count as cleaned regions too (a page may have nothing but painted areas)
-    return { output, regions: regions.length + paintedRegions.length, total: total + paintedRegions.length, flat, lama };
+    return { output, regions: regions.length + paintedRegions.length, total: total + paintedRegions.length, flat, gradient, lama };
   }
 
   /**
@@ -664,10 +672,10 @@ export class PagePipeline {
     }
 
     const inpainter = await getInpainter();
-    const { rgb: cleaned, flat, lama } = await inpainter.inpaintRgb(rgb, width, height, target, clipped, undefined, await this.cleanTuning());
+    const { rgb: cleaned, flat, gradient, lama } = await inpainter.inpaintRgb(rgb, width, height, target, clipped, undefined, await this.cleanTuning());
     await sharp(cleaned, { raw: { width, height, channels: 3 } }).png().toFile(this.path(output));
-    this.report({ stage: "cleaning", message: `Re-cleaned ${clipped.length} area${clipped.length === 1 ? "" : "s"} (${flat} flat fill, ${lama} LaMa)`, fraction: 1 });
-    return { output, regions: clipped.length, total: clipped.length, flat, lama };
+    this.report({ stage: "cleaning", message: `Re-cleaned ${clipped.length} area${clipped.length === 1 ? "" : "s"} (${flat} flat fill, ${gradient} gradient fill, ${lama} LaMa)`, fraction: 1 });
+    return { output, regions: clipped.length, total: clipped.length, flat, gradient, lama };
   }
 
   /**

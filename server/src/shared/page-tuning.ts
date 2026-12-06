@@ -10,6 +10,11 @@
 export interface PageTuning {
   /** How far (per colour channel, 0–255) a pixel may be from a bubble's background and still count as background. */
   flat_tolerance?: number;
+  /**
+   * How far (per colour channel, 0–255) a pixel round the text may be from a smooth shading fitted there and still
+   * count as part of it; 0 turns the gradient fill off.
+   */
+  gradient_tolerance?: number;
   /** How many pixels the text mask is grown before cleaning, to take anti-aliased edges too. */
   mask_dilate?: number;
   /** The lowest score a detected text box may have and still count, for whichever detector groups the text. */
@@ -37,6 +42,8 @@ export interface TuningKnob {
 
 /** The default flat-fill tolerance; inpaint-service uses this one. */
 export const DEFAULT_FLAT_TOLERANCE = 24;
+/** The default gradient-fill tolerance; inpaint-service uses this one. */
+export const DEFAULT_GRADIENT_TOLERANCE = 8;
 /** The default mask growth; inpaint-service uses this one. */
 export const DEFAULT_MASK_DILATE = 4;
 
@@ -49,6 +56,16 @@ export const TUNING_KNOBS: readonly TuningKnob[] = [
     max: 96,
     step: 1,
     default: DEFAULT_FLAT_TOLERANCE,
+    stale: ["clean_text", "clean_sfx", "render"],
+  },
+  {
+    key: "gradient_tolerance",
+    label: "Gradient-fill tolerance",
+    hint: "Higher fills more soft shading smoothly instead of redrawing it; too high smooths over tone and texture. 0 turns it off",
+    min: 0,
+    max: 32,
+    step: 1,
+    default: DEFAULT_GRADIENT_TOLERANCE,
     stale: ["clean_text", "clean_sfx", "render"],
   },
   {

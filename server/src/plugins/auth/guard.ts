@@ -16,6 +16,9 @@ import type { UserRole } from "@/db/schema";
  * OCR, not to hand out accounts. `exact` matches that one path only; without it an entry covers its whole subtree.
  */
 const POLICY: { prefix: string; needs: UserRole | "public"; sessionOnly?: boolean; exact?: boolean }[] = [
+  // Where you are in what you read is your own, kept for an account in a browser (a guest's stays in theirs). Listed
+  // before the reader's own rule, which would leave it open
+  { prefix: "/read/api/progress", needs: "reader", sessionOnly: true },
   // Reading is open to everyone, signed in or not
   { prefix: "/read/api", needs: "public" },
   // Signing in, setting up, registering and asking who you are. Listed one by one rather than as all of /auth/api,
