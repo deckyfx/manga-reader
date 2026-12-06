@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BookOpen, Check, FolderPlus, Layers, Loader2, Plus, SquarePen, Trash2, X } from "lucide-react";
+import { ArrowLeft, BookOpen, Check, FolderPlus, Languages, Layers, Loader2, Plus, SquarePen, Trash2, X } from "lucide-react";
 import {
   createChapter,
   createVolume,
@@ -126,6 +126,14 @@ export function ManageSeriesPage() {
             <SquarePen size={14} />
             Edit
           </button>
+          <Link
+            to={`/manage/series/${series.id}/notes`}
+            title="Characters, terms and notes the language model is given with every page of this series"
+            className="flex items-center gap-2 rounded-lg bg-gray-800 px-3 py-1.5 text-sm text-gray-200 hover:bg-gray-700"
+          >
+            <Languages size={14} />
+            Translation notes
+          </Link>
           <Link to={`/read/series/${series.id}`} className="flex items-center gap-2 rounded-lg bg-gray-800 px-3 py-1.5 text-sm text-gray-200 hover:bg-gray-700">
             <BookOpen size={14} />
             Read

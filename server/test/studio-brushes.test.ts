@@ -29,7 +29,7 @@ let restoreInpainter: () => void = () => {};
 beforeAll(async () => {
   const stand = spyOn(inpaint.MangaInpainter.prototype, "inpaintRgb").mockImplementation(async (rgb, width, height, mask, regions, _signal, tuning, lettering) => {
     const { rgb: filled, methods, redrawn } = inpaint.planClean(rgb, width, height, mask, regions, tuning, lettering);
-    return { rgb: filled, methods, redrawn, flat: methods.filter((m) => m === "flat").length, lama: 0 };
+    return { rgb: filled, methods, redrawn, flat: methods.filter((m) => m === "flat").length, gradient: methods.filter((m) => m === "gradient").length, lama: 0 };
   });
   const model = inpaint.inpaintModelPath();
   const made = !(await Bun.file(model).exists());
