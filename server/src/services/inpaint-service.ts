@@ -15,7 +15,7 @@ import { childLogger } from "@/lib/logger";
 import { colourDistance, medianColour } from "@/lib/colour";
 import { dilateMask, type Box } from "@/lib/mask";
 import { fitSurface } from "@/lib/surface-fit";
-import { findSurround } from "@/services/lettering-surround";
+import { findSurround, type Surround } from "@/services/lettering-surround";
 import { DEFAULT_FLAT_TOLERANCE, DEFAULT_GRADIENT_TOLERANCE, DEFAULT_MASK_DILATE } from "@/shared/page-tuning";
 
 const log = childLogger("inpaint");
@@ -176,7 +176,8 @@ export function flatFill(
  * once to the whole ring, then again to the share of it closest to the first fit, so a bubble's outline or a stray
  * line in the ring doesn't bend it. It is taken only when nearly all of the ring is within `gradientTolerance` of it —
  * which screentone is not: its dots sit on either side of any smooth surface, however fine they are, and so does any
- * busy art. Exported for its tests.
+ * busy art. `keep` (see Lettering) is left as it is when it is only in the ring: before the fill, such a block went to
+ * LaMa, which redraws nothing but the mask. Exported for its tests.
  */
 export function gradientFill(
   source: Buffer,
@@ -187,6 +188,7 @@ export function gradientFill(
   ring: Uint8Array,
   region: Box,
   { maskDilate = DEFAULT_MASK_DILATE, flatTolerance = DEFAULT_FLAT_TOLERANCE, gradientTolerance = DEFAULT_GRADIENT_TOLERANCE }: CleanTuning = {},
+  keep?: Uint8Array,
 ): boolean {
   if (gradientTolerance <= 0) return false;
   const area = expand(region, maskDilate + RING, width, height);
@@ -217,7 +219,7 @@ export function gradientFill(
     for (let x = area.x; x < area.x + area.w; x++) {
       const p = y * width + x;
       // A halo is anything in the ring close enough to the shading to pass for background, as flat fill has it
-      if (!pending[p] && !(ring[p] && surface.distance(source, p) <= flatTolerance)) continue;
+      if (!pending[p] && (keep?.[p] || !(ring[p] && surface.distance(source, p) <= flatTolerance))) continue;
       result.set(surface.colour(p), p * 3);
       pending[p] = 0;
     }
@@ -252,18 +254,24 @@ export function planClean(
   const ring = dilateMask(pending, width, height, RING);
   const result = Buffer.from(rgb);
 
-  // Flat first, as it is exact; then a smooth shading; LaMa for the rest
-  const methods: CleanMethod[] = regions.map((region) =>
-    flatFill(rgb, result, width, height, pending, ring, region, tuning) ? "flat"
-    : gradientFill(rgb, result, width, height, pending, ring, region, tuning) ? "gradient"
-    : "lama");
+  // Flat first, as it is exact; then a smooth shading; LaMa for the rest. What is round the letters is looked for only
+  // where the background isn't plain: an outline the colour of the bubble it is in is gone with the fill
+  const surrounds: (Surround | null)[] = [];
+  const methods: CleanMethod[] = regions.map((region, i) => {
+    if (flatFill(rgb, result, width, height, pending, ring, region, tuning)) return "flat";
+    const surround = lettering && i < lettering.blocks ? findSurround(rgb, width, height, lettering.strokes, region, lettering.keep) : null;
+    surrounds[i] = surround;
+    // An outline of their own goes with the letters, which the shading fill can't take: it reaches past the ring, and
+    // what of it is in the ring is off the shading
+    if (surround?.kind !== "outline" && gradientFill(rgb, result, width, height, pending, ring, region, tuning, lettering?.keep)) return "gradient";
+    return "lama";
+  });
   // The regions with something left for LaMa
   const redrawn = methods.map((method) => method === "lama");
   const reach = regions.map((region) => ({ ...region }));
-  // Only where the background isn't plain or smooth: an outline the colour of the bubble it is in is gone with the fill
   for (const [i, region] of regions.entries()) {
-    if (!lettering || i >= lettering.blocks || methods[i] !== "lama") continue;
-    const surround = findSurround(rgb, width, height, lettering.strokes, region, lettering.keep);
+    if (methods[i] !== "lama") continue;
+    const surround = surrounds[i];
     if (surround?.kind === "outline") {
       let [x0, y0, x1, y1] = [region.x, region.y, region.x + region.w, region.y + region.h];
       for (const p of surround.pixels) {

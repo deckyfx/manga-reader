@@ -107,7 +107,8 @@ export async function leftoverInk(
     // from its median than any ink threshold
     const shading = block.method === "gradient" ? fitSurface(rgb, w, against) : null;
     const bg = medianColour(rgb, against);
-    const inked = marked.filter((p) => (shading ? shading.distance(rgb, p) : colourDistance(rgb, p, bg)) > INK_DELTA).length;
+    // Against the colour the fill could write: past 0 or 255 the surface runs on where no pixel can follow it
+    const inked = marked.filter((p) => colourDistance(rgb, p, shading ? shading.colour(p) : bg) > INK_DELTA).length;
     // Averaged, a stroke a pixel or two wide is too faint to count: looked at as it is, it is a line the art round it
     // doesn't have
     const stroked = block.method === "lama" ? strokesLeft(raw, w, h, letters, medianColour(raw, against)) : 0;
