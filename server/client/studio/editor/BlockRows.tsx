@@ -8,7 +8,7 @@ import { Languages, Loader2, PencilLine, ScanText, Trash2, TriangleAlert } from 
 import { runStage, updateBlock, type TextStyle, type StudioBlock, type StudioPageDetail } from "../../api";
 import { Toggle } from "../../components/Toggle";
 import { StyleEditor, IconButton } from "./StyleEditor";
-import { INK_LEFT } from "../../../src/shared/page-checks";
+import { CLEANED_BY, INK_LEFT } from "../../../src/shared/page-checks";
 
 /** A textarea that saves when it loses focus, and follows the server value when that changes. */
 export function useSavedText(saved: string) {
@@ -233,7 +233,7 @@ export function blockCheck(block: StudioBlock): { label: string; detail: string 
     return {
       label: "ink left",
       detail: `About ${Math.round(block.clean.ink * 100)}% of this block's lettering still shows after the clean (${
-        block.clean.method === "flat" ? "filled with the background colour" : "redrawn by LaMa"
+        CLEANED_BY[block.clean.method] ?? "redrawn by LaMa"
       }). Paint the missed strokes with the mask brush and re-clean, or check the region.`,
     };
   }

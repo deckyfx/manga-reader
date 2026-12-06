@@ -1,11 +1,12 @@
 /**
- * The page canvas's keyboard: tool keys, undo / redo, delete, polygon finish / cancel, fit and zoom, the brush keys,
- * hiding the boxes, and Space to pan. Split out of PageCanvas.tsx; registered once per history, reading the latest state through `live`.
+ * The page canvas's keyboard: tool keys, undo / redo, delete, polygon finish / cancel, fit and zoom, the brush keys
+ * (the retouch brushes' too), hiding the boxes, and Space to pan. Split out of PageCanvas.tsx; registered once per history, reading the latest state through `live`.
  */
 import { useEffect, type MutableRefObject, type RefObject } from "react";
 import type { Canvas } from "fabric";
 import { useCanvasStore } from "../../stores/canvas";
-import { isTyping, ZOOM_STEP, type CanvasActions, type Tool } from "./config";
+import type { RetouchBrush } from "../../api";
+import { isTyping, paints, ZOOM_STEP, type CanvasActions, type Tool } from "./config";
 import type { CommandHistory } from "./history";
 
 interface ShortcutDeps {
@@ -23,7 +24,7 @@ interface ShortcutDeps {
 
 export function useCanvasShortcuts({ enqueue, history, canvasRef, spaceRef, actionsRef, live, focusLetteringText }: ShortcutDeps): void {
   useEffect(() => {
-    const { setMode, setTool, setBrushLayer, setBrushSize, setShowMask, setShowBoxes } = useCanvasStore.getState();
+    const { setMode, setTool, setBrushLayer, setRetouchBrush, setBrushSize, setShowMask, setShowBoxes } = useCanvasStore.getState();
     const undo = () => enqueue(() => history.undo());
     const redo = () => enqueue(() => history.redo());
     const onKeyDown = (e: KeyboardEvent) => {
@@ -62,6 +63,12 @@ export function useCanvasShortcuts({ enqueue, history, canvasRef, spaceRef, acti
       else if (key === "e") pickTool("ellipse");
       else if (key === "p") pickTool("polygon");
       else if (key === "b") pickTool("brush");
+      // The retouch brushes, on the keys image editors give them: J heals, S stamps a clone, Y paints from history
+      else if (key === "j" || key === "s" || key === "y") {
+        const brushes: Record<string, RetouchBrush> = { j: "remove", s: "clone", y: "restore" };
+        pickTool("retouch");
+        setRetouchBrush(brushes[key]!);
+      }
       else if (key === "l") setMode((current) => (current === "lettering" ? "regions" : "lettering"));
       else if (key === "enter" && useCanvasStore.getState().mode === "lettering" && live.current.selectedId !== null) {
         e.preventDefault();
@@ -88,7 +95,7 @@ export function useCanvasShortcuts({ enqueue, history, canvasRef, spaceRef, acti
       spaceRef.current = false;
       const canvas = canvasRef.current;
       if (canvas) {
-        canvas.skipTargetFind = useCanvasStore.getState().mode === "regions" && useCanvasStore.getState().tool === "brush";
+        canvas.skipTargetFind = useCanvasStore.getState().mode === "regions" && paints(useCanvasStore.getState().tool);
         canvas.setCursor(useCanvasStore.getState().mode === "regions" && useCanvasStore.getState().tool !== "select" ? "crosshair" : "default");
       }
     };

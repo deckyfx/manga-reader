@@ -23,6 +23,7 @@ import {
   doubledWords,
   houseInterrobang,
   HOUSE_INTERROBANG,
+  CLEANED_BY,
   INK_LEFT,
   japaneseLeft,
   sourceKey,
@@ -282,7 +283,7 @@ function cleaningIssues(blocks: readonly PageBlock[], onBlock: OnBlock): void {
   for (const block of blocks) {
     if (!block.clean || !block.include) continue;
     if (block.clean.ink > INK_LEFT) {
-      const how = block.clean.method === "flat" ? "filled with the background colour" : "redrawn by LaMa";
+      const how = CLEANED_BY[block.clean.method] ?? "redrawn by LaMa";
       onBlock(block, "ink_left", `About ${Math.round(block.clean.ink * 100)}% of its lettering still shows after the clean (${how})`);
     }
     // One with Japanese and no translation is already said: no translation

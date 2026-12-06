@@ -12,6 +12,7 @@
 import sharp from "@/lib/sharp";
 import { colourDistance, medianColour } from "@/lib/colour";
 import { dilateMask, labelComponents, type Box } from "@/lib/mask";
+import { fitSurface } from "@/lib/surface-fit";
 import type { CleanMethod } from "@/services/inpaint-service";
 
 /**
@@ -47,7 +48,7 @@ export interface InkReport {
  * detector saw lettering).
  *
  * A block's `method` says what to hold it against. Filled letters have the background's colour now, and theirs is the one
- * right beside them. Redrawn ones have to look like the art around, on average: an outline left standing doesn't.
+ * right beside them; letters filled with a shading have that shading, as it runs right beside them. Redrawn ones have to look like the art around, on average: an outline left standing doesn't.
  */
 export async function leftoverInk(
   cleaned: string | Buffer,
@@ -96,14 +97,18 @@ export async function leftoverInk(
       everything.push(p);
     }
     if (marked.length === 0) return { blockId: block.id, ink: 0, marked: 0 };
-    if (block.method === "flat") {
+    if (block.method === "flat" || block.method === "gradient") {
       const near = dilateMask(letters, w, h, NEAR);
       const beside = background.filter((p) => near[p]);
       if (beside.length >= MIN_BACKGROUND_PIXELS) background = beside;
     }
     const against = background.length >= MIN_BACKGROUND_PIXELS ? background : everything;
+    // A shading filled in is held against the shading round it, pixel by pixel: across a bubble it can run further
+    // from its median than any ink threshold
+    const shading = block.method === "gradient" ? fitSurface(rgb, w, against) : null;
     const bg = medianColour(rgb, against);
-    const inked = marked.filter((p) => colourDistance(rgb, p, bg) > INK_DELTA).length;
+    // Against the colour the fill could write: past 0 or 255 the surface runs on where no pixel can follow it
+    const inked = marked.filter((p) => colourDistance(rgb, p, shading ? shading.colour(p) : bg) > INK_DELTA).length;
     // Averaged, a stroke a pixel or two wide is too faint to count: looked at as it is, it is a line the art round it
     // doesn't have
     const stroked = block.method === "lama" ? strokesLeft(raw, w, h, letters, medianColour(raw, against)) : 0;

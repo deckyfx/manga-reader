@@ -17,6 +17,7 @@ import { retryAfterMs, Transient, withRetry } from "@/lib/retry";
 import { llamaServer, type LlamaAddress } from "@/services/llama-server";
 import { llmNotReady } from "@/services/llm-install";
 import type { TranslatedLine, TranslatedStory } from "@/services/translation-context";
+import { seriesBrief, textTokens } from "@/shared/series-brief";
 
 const log = childLogger("llm");
 
@@ -81,12 +82,7 @@ const settledTurn = (lines: readonly TranslatedLine[]): Message[] =>
   lines.length === 0 ? [] : [question(lines), { role: "assistant", content: asJson(lines.map((line) => [keyOf(line), flat(line.en)])) }];
 
 /** Roughly what a turn costs. Over rather than under: it decides what fits. */
-const tokensOf = (messages: readonly Message[]): number =>
-  Math.ceil(messages.reduce((sum, { content }) => {
-    // A character of Japanese is about one token, and so are three or four letters
-    const wide = content.replace(/[\u0000-ɏ]/g, "").length;
-    return sum + wide + (content.length - wide) / 3 + 8;
-  }, 0));
+const tokensOf = (messages: readonly Message[]): number => Math.ceil(messages.reduce((sum, { content }) => sum + textTokens(content) + 8, 0));
 
 /**
  * The pages to bring along, as many of the latest as fit in `budget`.
@@ -203,7 +199,8 @@ async function translate(address: LlamaAddress & { model?: string }, texts: read
   const work = texts.map((ja, i): Line => ({ place: before?.places[i] ?? i + 1, ja })).filter((line) => line.ja.trim());
   // A conversation in reading order, whatever order they are stored in
   work.sort((a, b) => a.place - b.place);
-  const system: Message = { role: "system", content: instructions(targetLang) };
+  // Everything that is the same for every page of the series first, so the model's reading of it is kept from page to page
+  const system: Message = { role: "system", content: instructions(targetLang) + seriesBrief(await before?.notes()) };
   const pages = ((await before?.earlier()) ?? []).map(settledTurn).filter((turn) => turn.length > 0);
   let story = pages.slice(storyStart(pages.map(tokensOf), STORY_TOKENS));
 

@@ -28,6 +28,13 @@ export function checkGroup(kind: CheckKind): CheckGroup {
  */
 export const INK_LEFT = 0.12;
 
+/** How a clean's methods (`block.clean.method`) read in a sentence; an unknown one is taken for LaMa, as the server records it. */
+export const CLEANED_BY: Readonly<Record<string, string>> = {
+  flat: "filled with the background colour",
+  gradient: "filled with the shading around it",
+  lama: "redrawn by LaMa",
+};
+
 /**
  * The house order for a question and an exclamation together: `?!`, as the lettering's own tests write it ("HUH?!").
  * `!?` is the same thing typed the other way round, and so is `⁉`. One order throughout a chapter reads as one hand.
