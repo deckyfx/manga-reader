@@ -16,6 +16,7 @@ import { maskToPng } from "@/lib/mask";
 import * as inpaint from "@/services/inpaint-service";
 import { holdsHandEdits } from "@/services/hand-edits";
 import { fileJobRepository, PagePipeline, type PageJob } from "@/services/page-pipeline";
+import * as retouch from "@/services/retouch";
 import { changedBox, decodedBytes, readRaw, RETOUCH_FILE, undoablePatch, type RawImage } from "@/services/retouch";
 import { PageStore, pageDir, type StageName } from "@/stores/page-store";
 import { call, png, signedIn } from "./harness";
@@ -204,6 +205,26 @@ describe("re-cleaning what was painted, and undoing it", () => {
       expect(failing).toHaveBeenCalledTimes(2);
     } finally {
       failing.mockRestore();
+    }
+  });
+
+  test("the route sends no patch back for a change over the upload limit, and says so", async () => {
+    const { cookie } = await signedIn("contributor");
+    const pageId = await studioPage(cookie);
+    // The limit is the upload limit, 15 MiB: a page that large is slow to make, so the check is given a small one
+    const real = retouch.undoablePatch;
+    const limits: number[] = [];
+    const small = spyOn(retouch, "undoablePatch").mockImplementation((patch, limit) => {
+      limits.push(limit);
+      return real(patch, 10);
+    });
+    try {
+      const cleaned = await call("POST", `/studio/api/pages/${pageId}/reclean`, { areas: [{ x: 14, y: 14, w: 18, h: 18 }], mask: await paintedMask([{ x: 18, y: 18, w: 10, h: 10 }]) }, { cookie });
+      expect([cleaned.status, cleaned.body.patch, cleaned.body.undo_too_large]).toEqual([200, null, true]);
+      expect(limits).toEqual([15 * 1024 * 1024]);
+      expect(pixel(await readRaw(join(pageDir(pageId), "clean-text.png")), 22, 22)).toEqual([255, 255, 255]);
+    } finally {
+      small.mockRestore();
     }
   });
 
