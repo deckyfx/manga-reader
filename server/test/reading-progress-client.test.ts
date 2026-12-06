@@ -375,3 +375,42 @@ describe("the third review", () => {
     expect(order.at(-1)).toBe("settled again");
   });
 });
+
+describe("the fourth review", () => {
+  test("a read that waited on a carry is refused when the session changed meanwhile, or while it was asked", async () => {
+    const session = { epoch: 0 };
+    const gate = new CarryGate(() => session.epoch);
+    let finish: () => void = () => undefined;
+    void gate.run(() => new Promise<void>((resolve) => { finish = resolve; }), () => undefined);
+    const waiting = gate.after(async () => "first account's places")();
+    session.epoch++;
+    finish();
+    await expect(waiting).rejects.toThrow("somebody else");
+
+    const during = gate.after(async () => {
+      session.epoch++;
+      return "answered for the old session";
+    })();
+    await expect(during).rejects.toThrow("somebody else");
+    expect(await gate.after(async () => "same session")()).toBe("same session");
+  });
+
+  test("a guest reading a chapter again while its place is on the way keeps the read mark, if the carry fails", async () => {
+    storage.setItem("read-progress-5", JSON.stringify({ page: 10, finished: true, at: 100 }));
+    await expect(carryLocalProgress(async () => {
+      // Signed out while the merge was pending, and opened the chapter again at page 2
+      saveLocalProgress(5, 2, 10);
+      throw new Error("offline");
+    }, () => true)).rejects.toThrow("offline");
+    expect(localPlace(5)).toMatchObject({ page: 2, finished: true });
+  });
+
+  test("marked unread while its place is on the way, it doesn't come back when the carry fails", async () => {
+    storage.setItem("read-progress-6", JSON.stringify({ page: 10, finished: true, at: 100 }));
+    await expect(carryLocalProgress(async () => {
+      markLocalFinished(6, false, 10);
+      throw new Error("offline");
+    }, () => true)).rejects.toThrow("offline");
+    expect(localPlace(6)).toBeNull();
+  });
+});

@@ -25,6 +25,9 @@ export type PlacesState = "ready" | "loading" | "error";
 
 /** The state of a series' places, from who is signed in and how the account's places query stands. */
 export function placesState(auth: AuthView, query: { isError: boolean; isSuccess: boolean }): PlacesState {
+  // `auth.failed` is deliberately not read here. Once the server has named the account, a failed refresh of `/me`
+  // doesn't make the owner unknown, and it mustn't lock the reader out: saves still name the account (`account_id`),
+  // and the server refuses one made for an account that is no longer the session's (409)
   if (auth.accountId !== null) return query.isError ? "error" : query.isSuccess ? "ready" : "loading";
   if (auth.loading) return "loading";
   // Not a guest until the server says so: a failed `/me` is asked again, not read as "nobody"
@@ -38,6 +41,9 @@ export function placesState(auth: AuthView, query: { isError: boolean; isSuccess
 export class CarryGate {
   private settled: Promise<void> = Promise.resolve();
 
+  /** @param session the session marker now (`lib/session-epoch.ts`); a read that outlives its session is refused */
+  constructor(private readonly session: () => number = () => 0) {}
+
   /** Runs a carry. Reads made through {@link after} meanwhile wait for it; `onSettled` runs when it ends, either way. */
   run(carry: () => Promise<unknown>, onSettled: () => void): Promise<void> {
     const running = carry().then(() => undefined, () => undefined).finally(onSettled);
@@ -45,11 +51,19 @@ export class CarryGate {
     return running;
   }
 
-  /** A read that waits for a carry under way before it asks. */
+  /**
+   * A read that waits for a carry under way before it asks. It rejects, rather than answer, when the session has
+   * changed since it started: its answer would be another account's, cached under the first one's key.
+   */
   after<T>(read: () => Promise<T>): () => Promise<T> {
     return async () => {
+      const started = this.session();
       await this.settled;
-      return read();
+      const stale = () => new Error("signed in as somebody else while this was being read");
+      if (this.session() !== started) throw stale();
+      const answer = await read();
+      if (this.session() !== started) throw stale();
+      return answer;
     };
   }
 }

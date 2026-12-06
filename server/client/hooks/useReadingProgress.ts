@@ -21,7 +21,7 @@ const SAVE_DELAY_MS = 1500;
 export const PROGRESS_KEY = "progress";
 
 /** One per tab: reads of the account's places wait for a carry under way. */
-const carryGate = new CarryGate();
+const carryGate = new CarryGate(sessionEpoch);
 
 /**
  * Passes a request's failure on; when it was a 409 — refused as meant for another account, because another tab

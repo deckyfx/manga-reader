@@ -22,6 +22,13 @@ export interface LocalPlace extends Place {
   at: number;
 }
 
+/**
+ * Chapters whose place a carry has taken out of storage and not yet settled, with their read mark. While a place is
+ * on its way it is still this browser's: a guest reading the chapter again meanwhile keeps its read mark, and a mark
+ * of unread takes it off the way, so a failed carry doesn't put it back.
+ */
+const inTransit = new Map<number, boolean>();
+
 const isPage = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 1;
 
 /**
@@ -63,14 +70,20 @@ export function localPlace(chapterId: number): LocalPlace | null {
 
 /** Remembers the page a chapter is being read at; the last page marks it read. */
 export function saveLocalProgress(chapterId: number, pageNumber: number, pages: number): void {
-  const finished = (pages > 0 && pageNumber >= pages) || (localPlace(chapterId)?.finished ?? false);
+  // A place on its way to an account is out of storage, but still this browser's: its read mark carries on
+  const read = localPlace(chapterId)?.finished ?? inTransit.get(chapterId) ?? false;
+  const finished = (pages > 0 && pageNumber >= pages) || read;
   write(chapterId, { page: pageNumber, finished });
 }
 
 /** Marks a chapter read (its place moves to the end) or unread (its place is forgotten), in this browser. */
 export function markLocalFinished(chapterId: number, finished: boolean, pages: number): void {
   if (finished) write(chapterId, { page: Math.max(1, pages), finished: true });
-  else clearLocalProgress([chapterId]);
+  else {
+    clearLocalProgress([chapterId]);
+    // Unread here outranks a place on its way to an account: if the carry fails, it doesn't come back
+    inTransit.delete(chapterId);
+  }
 }
 
 /** Every place this browser holds, newest first. */
@@ -111,8 +124,14 @@ export function takeLocalProgress(chapterIds: number[]): LocalPlace[] {
     if (!place) continue;
     taken.push(place);
     clearLocalProgress([id]);
+    inTransit.set(id, place.finished);
   }
   return taken;
+}
+
+/** Places a carry took that the server has settled (taken, or chapter gone): they are no longer on their way. */
+export function releaseLocalProgress(places: LocalPlace[]): void {
+  for (const place of places) inTransit.delete(place.chapterId);
 }
 
 /**
@@ -121,7 +140,9 @@ export function takeLocalProgress(chapterIds: number[]): LocalPlace[] {
  */
 export function putBackLocalProgress(places: LocalPlace[]): void {
   for (const place of places) {
-    if (localPlace(place.chapterId)) continue;
+    // Marked unread meanwhile (no longer in transit), or read again (a newer place, which kept the read mark)
+    const pending = inTransit.delete(place.chapterId);
+    if (!pending || localPlace(place.chapterId)) continue;
     try {
       localStorage.setItem(progressKey(place.chapterId), JSON.stringify({ page: place.page, finished: place.finished, at: place.at }));
     } catch {
@@ -177,6 +198,7 @@ export async function carryLocalProgress(
       throw error;
     }
     const done = new Set([...answer.accepted, ...answer.gone]);
+    releaseLocalProgress(outbox.filter((place) => done.has(place.chapterId)));
     putBackLocalProgress(outbox.filter((place) => !done.has(place.chapterId)));
   }
   return true;
