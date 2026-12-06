@@ -7,9 +7,10 @@ import { db } from "@/db/index";
 import { env } from "@/env";
 import { childLogger } from "@/lib/logger";
 import { noteEditUnderLock, pagesBeingEdited } from "@/queue/page-queue";
-import { pageBlocks, pages, pageStages, type NewPage, type Page, type PageStageRow } from "@/db/schema";
+import { pageBlocks, pages, pageStages, type NewPage, type Page, type PageBlockRow, type PageStageRow } from "@/db/schema";
 import type { BlockShape, JobRepository, PageBlock, PageJob } from "@/services/page-pipeline";
-import { pageLines, type TranslatedLine } from "@/services/translation-context";
+import { pageLines, pageSpokenLines, transcriptLines, transcriptOf, transcriptSpokenLines, type TranscriptLine, type TranslatedLine } from "@/services/translation-context";
+import { SeriesNotesStore } from "@/stores/series-notes-store";
 import type { StoredArea, TextStyle } from "@/shared/typeset";
 import type { PageTuning } from "@/shared/page-tuning";
 
@@ -49,6 +50,30 @@ export const STAGE_FILES: Record<StageName, string | null> = {
 export const pageDir = (id: string): string => join(PAGE_JOBS_DIR, id);
 
 type RenderInfo = NonNullable<PageBlock["render"]>;
+
+/** A stored block as the pipeline works with it. */
+const blockOfRow = (r: PageBlockRow): PageBlock => ({
+  id: r.idx,
+  kind: r.kind === "sfx" ? "sfx" : "text",
+  x: r.x,
+  y: r.y,
+  w: r.w,
+  h: r.h,
+  include: r.include,
+  ...(r.includeEdited === null ? {} : { include_edited: r.includeEdited }),
+  source_text: r.sourceText,
+  translated_text: r.translatedText,
+  ...(r.renderJson ? { render: JSON.parse(r.renderJson) as RenderInfo } : {}),
+  ...(r.shapeJson ? { shape: JSON.parse(r.shapeJson) as BlockShape } : {}),
+  ...(r.styleJson ? { style: JSON.parse(r.styleJson) as TextStyle } : {}),
+  ...(r.areaJson ? { area: JSON.parse(r.areaJson) as StoredArea } : {}),
+  ...(r.cleanJson ? { clean: JSON.parse(r.cleanJson) as PageBlock["clean"] } : {}),
+  ...(r.needsTranslate ? { needs_translate: true } : {}),
+  ...(r.needsRender ? { needs_render: true } : {}),
+  ...(r.needsOcr ? { needs_ocr: true } : {}),
+  ...(r.sourceEdited ? { source_edited: true } : {}),
+  ...(r.translationEdited === null ? {} : { translation_edited: r.translationEdited }),
+});
 
 /** A write transaction (bun-sqlite transactions are synchronous). */
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -153,7 +178,12 @@ export class PageStore {
       .limit(options.limit ?? 100);
   }
 
-  /** Copies a page's stage state and blocks onto another page, replacing whatever that one had. */
+  /**
+   * Copies a page's stage state and blocks onto another page, replacing whatever that one had.
+   *
+   * A finalized page given blocks this way — a draft published over a chapter page that was finalized — now says what
+   * they say, so its transcript is made again from them: the pages after it would otherwise go on reading the old one.
+   */
   static async copyStagesAndBlocks(fromId: string, toId: string): Promise<void> {
     const [stages, blocks] = await Promise.all([
       db.select().from(pageStages).where(eq(pageStages.pageId, fromId)),
@@ -168,6 +198,8 @@ export class PageStore {
       for (const block of blocks) {
         tx.insert(pageBlocks).values({ ...block, pageId: toId }).run();
       }
+      const finalized = tx.select({ at: pages.finalizedAt }).from(pages).where(eq(pages.id, toId)).get()?.at != null;
+      if (finalized) tx.update(pages).set({ transcriptJson: JSON.stringify(transcriptOf(blocks.map(blockOfRow))) }).where(eq(pages.id, toId)).run();
     });
   }
 
@@ -348,18 +380,35 @@ export class PageStore {
   /**
    * Finalizes a page's row: flagged, and its blocks and stage state gone with the working files they described — in one
    * transaction, so nothing ever sees a finalized page that still claims to have stages to run.
+   *
+   * What its blocks said is kept as a transcript first, for the translator's context of the pages after it. A page
+   * finalized already (and now losing its original too) has no blocks left to say it, so its transcript stays as it is.
    */
   static markFinalized(id: string, rawDeleted: boolean): void {
     db.transaction((tx) => {
-      tx.update(pages).set({ finalizedAt: sql`(datetime('now'))`, rawDeleted, handEdited: false, updatedAt: sql`(datetime('now'))` }).where(eq(pages.id, id)).run();
+      const finalized = tx.select({ at: pages.finalizedAt }).from(pages).where(eq(pages.id, id)).get()?.at != null;
+      const transcript = finalized ? undefined : JSON.stringify(transcriptOf(tx.select().from(pageBlocks).where(eq(pageBlocks.pageId, id)).all().map(blockOfRow)));
+      tx.update(pages)
+        .set({ finalizedAt: sql`(datetime('now'))`, rawDeleted, handEdited: false, transcriptJson: transcript, updatedAt: sql`(datetime('now'))` })
+        .where(eq(pages.id, id))
+        .run();
       tx.delete(pageBlocks).where(eq(pageBlocks.pageId, id)).run();
       tx.delete(pageStages).where(eq(pageStages.pageId, id)).run();
     });
   }
 
-  /** A finalized page (original kept) being redone: it is a working page again. */
+  /** A finalized page (original kept) being redone: it is a working page again, and its blocks say what it says. */
   static async clearFinalized(id: string): Promise<void> {
-    await db.update(pages).set({ finalizedAt: null, updatedAt: sql`(datetime('now'))` }).where(eq(pages.id, id));
+    await db.update(pages).set({ finalizedAt: null, transcriptJson: null, updatedAt: sql`(datetime('now'))` }).where(eq(pages.id, id));
+  }
+
+  /**
+   * What a page said, for the translator's context of the pages after it: its transcript once it is finalized, and its
+   * blocks while it is worked on. Undefined for a finalized page that has no transcript (finalized before one was kept).
+   */
+  private static async sayings(page: Page): Promise<{ blocks: PageBlock[] } | { transcript: TranscriptLine[] } | undefined> {
+    if (page.finalizedAt !== null) return page.transcriptJson ? { transcript: JSON.parse(page.transcriptJson) as TranscriptLine[] } : undefined;
+    return { blocks: (await PageStore.readJob(page.id))?.blocks ?? [] };
   }
 
   /** Pages whose publish state was never recorded: every page of a library from before it was, and none after. */
@@ -433,28 +482,7 @@ export class PageStore {
       source: page.source,
       width: page.width,
       height: page.height,
-      blocks: rows.map((r) => ({
-        id: r.idx,
-        kind: r.kind === "sfx" ? "sfx" : "text",
-        x: r.x,
-        y: r.y,
-        w: r.w,
-        h: r.h,
-        include: r.include,
-        ...(r.includeEdited === null ? {} : { include_edited: r.includeEdited }),
-        source_text: r.sourceText,
-        translated_text: r.translatedText,
-        ...(r.renderJson ? { render: JSON.parse(r.renderJson) as RenderInfo } : {}),
-        ...(r.shapeJson ? { shape: JSON.parse(r.shapeJson) as BlockShape } : {}),
-        ...(r.styleJson ? { style: JSON.parse(r.styleJson) as TextStyle } : {}),
-        ...(r.areaJson ? { area: JSON.parse(r.areaJson) as StoredArea } : {}),
-        ...(r.cleanJson ? { clean: JSON.parse(r.cleanJson) as PageBlock["clean"] } : {}),
-        ...(r.needsTranslate ? { needs_translate: true } : {}),
-        ...(r.needsRender ? { needs_render: true } : {}),
-        ...(r.needsOcr ? { needs_ocr: true } : {}),
-        ...(r.sourceEdited ? { source_edited: true } : {}),
-        ...(r.translationEdited === null ? {} : { translation_edited: r.translationEdited }),
-      })),
+      blocks: rows.map(blockOfRow),
     };
   }
 
@@ -649,14 +677,23 @@ export class PageStore {
       write: async (job) => PageStore.writeJob(pageId, job),
       resultChanged: () => PageStore.noteResultChanged(pageId),
       tuning: () => PageStore.tuning(pageId),
-      previousBlocks: async () => {
+      previousLines: async () => {
         const previous = await PageStore.previousPage(pageId);
-        return (previous && (await PageStore.readJob(previous.id))?.blocks) ?? [];
+        const said = previous && (await PageStore.sayings(previous));
+        if (!said) return [];
+        return "transcript" in said ? transcriptSpokenLines(said.transcript) : pageSpokenLines(said.blocks);
       },
       earlierLines: async () => {
         const lines: TranslatedLine[][] = [];
-        for (const page of await PageStore.earlierPages(pageId)) lines.push(pageLines((await PageStore.readJob(page.id))?.blocks ?? []));
+        for (const page of await PageStore.earlierPages(pageId)) {
+          const said = await PageStore.sayings(page);
+          lines.push(!said ? [] : "transcript" in said ? transcriptLines(said.transcript) : pageLines(said.blocks));
+        }
         return lines;
+      },
+      seriesNotes: async () => {
+        const seriesId = await SeriesNotesStore.seriesOfPage(pageId);
+        return seriesId === null ? null : SeriesNotesStore.read(seriesId);
       },
     };
   }
