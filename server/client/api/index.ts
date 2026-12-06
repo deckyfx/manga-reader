@@ -308,13 +308,25 @@ export type { FontVariant, LetteringPaths, TextAlign, TextPatch, TextStyle } fro
 
 /**
  * Edits a block's text, whether the clean pass removes its lettering (`include`), or its lettering style (`style`
- * replaces the stored overrides; null or {} resets to automatic).
+ * replaces the stored overrides; null or {} resets to automatic). `confirmed` confirms the line (with any text sent
+ * along) or takes that back; a text changed without it takes back an earlier confirmation.
  */
 export const updateBlock = (
   id: string,
   idx: number,
-  fields: { source_text?: string; translated_text?: string; include?: boolean; style?: TextStyle | null },
+  fields: { source_text?: string; translated_text?: string; include?: boolean; style?: TextStyle | null; confirmed?: boolean },
 ) => unwrap(api.studio.api.pages({ id }).blocks({ idx }).patch(fields));
+
+/** Which pages a script covers: a Studio workspace's, or a chapter's. */
+export type ScriptScope = { workspace_id: number } | { chapter_id: number };
+
+/** Every line of a workspace's or a chapter's pages in reading order, and what the rest of its series translated them as. */
+export const getScript = (scope: ScriptScope) => unwrap(api.studio.api.script.get({ query: scope }));
+
+export type Script = Awaited<ReturnType<typeof getScript>>;
+export type ScriptPage = Script["pages"][number];
+export type ScriptLine = ScriptPage["lines"][number];
+export type { RememberedTranslation } from "../../src/shared/script-line";
 
 /**
  * Sets the page's threshold overrides: a number sets one, null puts it back to the default, a key left out is kept.
