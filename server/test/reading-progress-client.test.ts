@@ -420,3 +420,27 @@ describe("the fourth review", () => {
     expect(localPlace(6)).toBeNull();
   });
 });
+
+describe("the fifth review", () => {
+  test("a carry settling its own place leaves a later carry's place of the same chapter alone", async () => {
+    storage.setItem("read-progress-5", JSON.stringify({ page: 10, finished: true, at: 100 }));
+    let acceptA: () => void = () => undefined;
+    const carryA = carryLocalProgress(async (entries) => {
+      await new Promise<void>((resolve) => { acceptA = resolve; });
+      return { accepted: entries.map((entry) => entry.chapter_id), gone: [] };
+    }, () => true);
+    // A has page 10 on the way; the guest reads the chapter again, and carry B takes page 2
+    saveLocalProgress(5, 2, 10);
+    let failB: () => void = () => undefined;
+    const carryB = carryLocalProgress(async () => {
+      await new Promise<void>((resolve) => { failB = resolve; });
+      throw new Error("offline");
+    }, () => true);
+    await Bun.sleep(0);
+    acceptA();
+    await carryA;
+    failB();
+    await expect(carryB).rejects.toThrow("offline");
+    expect(localPlace(5)).toMatchObject({ page: 2, finished: true });
+  });
+});
