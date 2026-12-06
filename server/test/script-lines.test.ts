@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ScriptLine, ScriptPage, StudioPageDetail } from "../client/api";
 import {
-  cropView, flattenScript, nextAwaiting, offeredTranslation, scriptProgress, stepLine, stepPage, withLine, withPageDetail,
+  cropView, flattenScript, lineSave, nextAwaiting, offeredTranslation, owedSave, scriptProgress, stepLine, stepPage, withLine, withSavedBlock,
 } from "../client/studio/script/lines";
 
 const line = (id: number, ja: string | null, en: string | null, extra: Partial<ScriptLine> = {}): ScriptLine => ({
@@ -94,15 +94,14 @@ describe("offering a translation", () => {
 });
 
 describe("folding answers back in", () => {
-  test("the page editor's answer updates that page's lines in place, drops a deleted one, and adds nothing", () => {
-    const detail = {
-      blocks: [
-        { id: 3, kind: "text", x: 1, y: 2, w: 3, h: 4, include: true, source_text: "いいえ", translated_text: "No way", needs_translate: false, source_edited: false, translation_edited: true, confirmed: true },
-        { id: 9, kind: "sfx", x: 0, y: 0, w: 5, h: 5, include: true, source_text: null, translated_text: null, needs_translate: false, source_edited: false, translation_edited: false, confirmed: false },
-      ],
-    } as unknown as Pick<StudioPageDetail, "blocks">;
-    const next = withPageDetail(script, "p1", detail);
-    expect(next.pages[0]!.lines).toEqual([line(3, "いいえ", "No way", { x: 1, y: 2, w: 3, h: 4, translation_edited: true, confirmed: true })]);
+  test("a saved block updates its own line only, leaving the page's other lines as they are", () => {
+    const block = { id: 3, kind: "text", x: 1, y: 2, w: 3, h: 4, include: true, source_text: "いいえ", translated_text: "No way", needs_translate: false, source_edited: false, translation_edited: true, confirmed: true } as unknown as StudioPageDetail["blocks"][number];
+    // The other lines hold edits the answer knows nothing of
+    const edited = withLine(script, "p1", 1, { translated_text: "Newer" });
+    const next = withSavedBlock(edited, "p1", block);
+    expect(next.pages[0]!.lines.map((l) => l.translated_text)).toEqual(["Newer", null, "No way"]);
+    expect(next.pages[0]!.lines[2]).toEqual(line(3, "いいえ", "No way", { x: 1, y: 2, w: 3, h: 4, translation_edited: true, confirmed: true }));
+    expect(next.pages[0]!.lines[0]).toBe(edited.pages[0]!.lines[0]);
     expect(next.pages[1]).toBe(script.pages[1]);
   });
 
@@ -114,6 +113,39 @@ describe("folding answers back in", () => {
 
   test("progress counts the lines there is something to do about", () => {
     expect(scriptProgress(lines)).toEqual({ open: 4, confirmed: 1, untranslated: 1 });
+  });
+});
+
+describe("what saving a line sends", () => {
+  const shown = line(7, "あ", "Ah");
+  const p = { id: "p" };
+
+  test("only the texts the draft changes, and nothing when it changes none", () => {
+    expect(lineSave(p, shown, { source: "あ", translation: "Oh" }, false)).toEqual({ pageId: "p", lineId: 7, translated_text: "Oh" });
+    expect(lineSave(p, shown, { source: "あ", translation: "Ah" }, false)).toBeNull();
+    expect(lineSave(p, shown, null, false)).toBeNull();
+  });
+
+  test("a confirmation carries the texts it approves, as shown, and isn't sent for a line already confirmed", () => {
+    expect(lineSave(p, shown, null, true)).toEqual({ pageId: "p", lineId: 7, confirmed: true, expected_source_text: "あ", expected_translated_text: "Ah" });
+    expect(lineSave(p, line(7, "あ", null), null, true)?.expected_translated_text).toBe("");
+    expect(lineSave(p, { ...shown, confirmed: true }, null, true)).toBeNull();
+    expect(lineSave(p, { ...shown, confirmed: true }, { source: "あ", translation: "Oh" }, true)).toMatchObject({ translated_text: "Oh", confirmed: true });
+  });
+
+  test("texts a failed save owed go out with the next one, the draft winning where both changed a text", () => {
+    const failed = { pageId: "p", lineId: 7, translated_text: "Typed before", source_text: "い" };
+    // The line shows what was typed, so a draft left as it is changes nothing — the owed texts still go
+    const showing = line(7, "い", "Typed before");
+    expect(lineSave(p, showing, { source: "い", translation: "Typed before" }, false, failed)).toEqual({ pageId: "p", lineId: 7, source_text: "い", translated_text: "Typed before" });
+    expect(lineSave(p, showing, { source: "い", translation: "Typed now" }, false, failed)?.translated_text).toBe("Typed now");
+  });
+
+  test("a failed save keeps its texts; a confirmation refused because the line changed isn't sent again", () => {
+    const save = { pageId: "p", lineId: 7, translated_text: "Oh", confirmed: true, expected_source_text: "あ", expected_translated_text: "Ah" };
+    expect(owedSave(save, 500)).toBe(save);
+    expect(owedSave(save, 409)).toEqual({ pageId: "p", lineId: 7, translated_text: "Oh" });
+    expect(owedSave({ pageId: "p", lineId: 7, confirmed: true, expected_translated_text: "Ah" }, 409)).toBeNull();
   });
 });
 

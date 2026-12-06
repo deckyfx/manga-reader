@@ -221,7 +221,8 @@ describe("confirming a line", () => {
     const pageId = pageIds[0]!;
     await finishedPage(pageId, [text(1, 20, 20, "あ", "Ah")]);
     const stale409 = await edit(pageId, 1, { confirmed: true, expected_translated_text: "Old English" });
-    expect([stale409.status, stale409.body]).toEqual([409, { error: "this line changed since it was read — look at it again before confirming" }]);
+    expect(stale409.status).toBe(409);
+    expect((stale409.body as unknown as { error: string }).error).toEqual("this line changed since it was read — look at it again before confirming");
     expect((await edit(pageId, 1, { confirmed: true, expected_translated_text: "Ah", expected_source_text: "前" })).status).toBe(409);
     expect((await edit(pageId, 1, { confirmed: true })).status).toBe(422);
     expect((await PageStore.readJob(pageId))?.blocks[0]?.confirmed).toBeUndefined();

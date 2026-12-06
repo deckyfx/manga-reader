@@ -135,36 +135,6 @@ export function scriptProgress(lines: readonly FlatLine[]): ScriptProgress {
   return { open, confirmed, untranslated };
 }
 
-/**
- * The script with one page's lines brought up to date from the page editor's answer to an edit. Lines keep their
- * order; one the answer doesn't mention (deleted meanwhile) goes, and a block that isn't a line of the script (a sound
- * effect, or one drawn since) isn't added — the next fetch of the script places it.
- */
-export function withPageDetail<S extends Pick<Script, "pages">>(script: S, pageId: string, detail: Pick<StudioPageDetail, "blocks">): S {
-  const blocks = new Map(detail.blocks.map((block) => [block.id, block]));
-  return {
-    ...script,
-    pages: script.pages.map((page) => page.id !== pageId ? page : {
-      ...page,
-      lines: page.lines.flatMap((line) => {
-        const block = blocks.get(line.id);
-        if (!block) return [];
-        return [{
-          ...line,
-          x: block.x, y: block.y, w: block.w, h: block.h,
-          include: block.include,
-          source_text: block.source_text,
-          translated_text: block.translated_text,
-          needs_translate: block.needs_translate,
-          source_edited: block.source_edited,
-          translation_edited: block.translation_edited,
-          confirmed: block.confirmed,
-        }];
-      }),
-    }),
-  };
-}
-
 /** The script with one line changed in place, for showing an edit before the server has answered it. */
 export function withLine<S extends Pick<Script, "pages">>(script: S, pageId: string, lineId: number, change: Partial<ScriptLine>): S {
   return {
@@ -191,4 +161,69 @@ export function cropView(box: { x: number; y: number; w: number; h: number }, pa
     left: -Math.round(box.x * scale),
     top: -Math.round(box.y * scale),
   };
+}
+
+/** A save of one line: the texts that changed, and the confirmation with the texts it approves. */
+export interface LineSave {
+  pageId: string;
+  lineId: number;
+  source_text?: string;
+  translated_text?: string;
+  confirmed?: boolean;
+  /** With `confirmed`: the texts as they were shown, which the server checks are still what it holds. */
+  expected_source_text?: string;
+  expected_translated_text?: string;
+}
+
+/** The texts being typed into a line. */
+export interface LineDraft {
+  source: string;
+  translation: string;
+}
+
+/**
+ * What saving a line sends, or null when there is nothing to send: the texts of an earlier save that failed (they
+ * still have to reach the server), then whatever the draft changes from what the line shows, and a confirmation when
+ * asked and needed, carrying the texts it approves as they were shown.
+ */
+export function lineSave(page: Pick<ScriptPage, "id">, line: ScriptLine, draft: LineDraft | null, confirm: boolean, failed?: LineSave): LineSave | null {
+  const save: LineSave = { pageId: page.id, lineId: line.id };
+  if (failed?.source_text !== undefined) save.source_text = failed.source_text;
+  if (failed?.translated_text !== undefined) save.translated_text = failed.translated_text;
+  if (draft) {
+    if (draft.source !== (line.source_text ?? "")) save.source_text = draft.source;
+    if (draft.translation !== (line.translated_text ?? "")) save.translated_text = draft.translation;
+  }
+  const textChanged = save.source_text !== undefined || save.translated_text !== undefined;
+  if (confirm && (textChanged || !line.confirmed)) {
+    save.confirmed = true;
+    save.expected_source_text = line.source_text ?? "";
+    save.expected_translated_text = line.translated_text ?? "";
+  }
+  return textChanged || save.confirmed !== undefined ? save : null;
+}
+
+/**
+ * What of a failed save is still owed to the server. Its texts are what somebody typed, and stay to be sent again; a
+ * confirmation refused because the line changed meanwhile (409) is not sent again blind — the line is read again
+ * and confirmed anew.
+ */
+export function owedSave(save: LineSave, status: number): LineSave | null {
+  if (status !== 409) return save;
+  const { confirmed: _confirmed, expected_source_text: _source, expected_translated_text: _translation, ...texts } = save;
+  return texts.source_text !== undefined || texts.translated_text !== undefined ? texts : null;
+}
+
+/** The fields of a block as the server saved it, for one line of the script; the other lines are left as they are. */
+export function withSavedBlock<S extends Pick<Script, "pages">>(script: S, pageId: string, block: StudioPageDetail["blocks"][number]): S {
+  return withLine(script, pageId, block.id, {
+    x: block.x, y: block.y, w: block.w, h: block.h,
+    include: block.include,
+    source_text: block.source_text,
+    translated_text: block.translated_text,
+    needs_translate: block.needs_translate,
+    source_edited: block.source_edited,
+    translation_edited: block.translation_edited,
+    confirmed: block.confirmed,
+  });
 }

@@ -155,8 +155,10 @@ export function StudioPageEditor() {
   const selectedAsked = useRef(false);
   useEffect(() => {
     if (selectedAsked.current || !pageQ.data || !Number.isInteger(askedBlock) || askedBlock < 1) return;
+    // A cached copy of the page may not have the block yet (a region drawn since): wait for the fetch that does
+    if (!pageQ.data.blocks.some((b) => b.id === askedBlock)) return;
     selectedAsked.current = true;
-    if (pageQ.data.blocks.some((b) => b.id === askedBlock)) selectBlock(askedBlock);
+    selectBlock(askedBlock);
   }, [pageQ.data, askedBlock]);
 
   const [published, setPublished] = useState<{ revision: number; notified: number } | null>(null);

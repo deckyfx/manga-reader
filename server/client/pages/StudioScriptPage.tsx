@@ -10,32 +10,20 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, CheckCircle2, Circle, ExternalLink, Keyboard, Loader2, Lock, PencilLine, TriangleAlert } from "lucide-react";
-import { getScript, pageFileUrl, updateBlock, type Script, type ScriptScope, type StudioPageDetail } from "../api";
+import { ApiError, getScript, pageFileUrl, updateBlock, type Script, type ScriptScope, type StudioPageDetail } from "../api";
 import { LoadFailure } from "../components/LoadFailure";
 import { Toggle } from "../components/Toggle";
 import { useToast } from "../components/Toast";
 import { isTyping } from "../studio/canvas/config";
 import {
-  cropView, flattenScript, lineRef, nextAwaiting, offeredTranslation, scriptProgress, stepLine, stepPage,
-  withLine, withPageDetail, type FlatLine, type OfferedTranslation,
+  cropView, flattenScript, lineRef, lineSave, nextAwaiting, offeredTranslation, owedSave, scriptProgress, stepLine, stepPage,
+  withLine, withSavedBlock, type FlatLine, type LineDraft, type LineSave, type OfferedTranslation,
 } from "../studio/script/lines";
 
 type Field = "source" | "translation";
 
 /** The text being typed into the line that is open. */
-interface Draft {
-  source: string;
-  translation: string;
-}
-
-/** A save of one line: the texts that changed, and the confirmation, if it changes. */
-interface LineSave {
-  pageId: string;
-  lineId: number;
-  source_text?: string;
-  translated_text?: string;
-  confirmed?: boolean;
-}
+type Draft = LineDraft;
 
 /** The largest a line's picture is drawn, in CSS pixels. */
 const CROP_WIDTH = 168;
@@ -73,10 +61,11 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
   const toast = useToast();
   const navigate = useNavigate();
 
+  const validScope = Number.isInteger(scopeId) && scopeId > 0;
   const scriptQ = useQuery({
     queryKey,
     queryFn: () => getScript(scope),
-    enabled: Number.isInteger(scopeId) && scopeId > 0,
+    enabled: validScope,
     // Coming back from the canvas shows what was done there
     staleTime: 0,
     // A page still in the pipeline gets its lines when it finishes
@@ -112,12 +101,26 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
   const [skipExcluded, setSkipExcluded] = useState(true);
   const [showKeys, setShowKeys] = useState(false);
   const [saving, setSaving] = useState<ReadonlySet<string>>(() => new Set());
+  /** Saves the server refused or never got, by line: what was typed stays shown and is sent again with Retry. */
+  const [unsaved, setUnsaved] = useState<ReadonlyMap<string, { save: LineSave; message: string }>>(() => new Map());
+  /** The newest save of each line: an older one answering late must not put back what it replaced. */
+  const latestSave = useRef(new Map<string, number>());
+  const saveSeq = useRef(0);
 
   const saveM = useMutation({
     mutationFn: ({ pageId, lineId, ...fields }: LineSave) => updateBlock(pageId, lineId, fields),
     onMutate: ({ pageId, lineId, ...fields }) => {
       const key = lineRef(pageId, lineId);
+      const seq = ++saveSeq.current;
+      latestSave.current.set(key, seq);
       setSaving((current) => new Set(current).add(key));
+      // This save carries whatever an earlier failed one owed (see lineSave)
+      setUnsaved((current) => {
+        if (!current.has(key)) return current;
+        const next = new Map(current);
+        next.delete(key);
+        return next;
+      });
       // Shown at once, the way the server will answer: a text changed without a confirmation takes it back
       const textChanged = fields.source_text !== undefined || fields.translated_text !== undefined;
       qc.setQueryData<Script>(queryKey, (current) => current && withLine(current, pageId, lineId, {
@@ -125,16 +128,35 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
         ...(fields.translated_text !== undefined ? { translated_text: fields.translated_text } : {}),
         ...(fields.confirmed !== undefined ? { confirmed: fields.confirmed } : textChanged ? { confirmed: false } : {}),
       }));
+      return { seq };
     },
-    onSuccess: (detail: StudioPageDetail, { pageId }) => {
-      qc.setQueryData<Script>(queryKey, (current) => current && withPageDetail(current, pageId, detail));
-      // The canvas reads the same page: it opens on what was just saved
-      qc.setQueryData(["studio-page", pageId], detail);
+    onSuccess: (detail: StudioPageDetail, { pageId, lineId }, context) => {
+      // Only this line, and only if no newer save of it has gone out since: every answer carries the whole page, and
+      // an earlier save answering late would otherwise put back other lines' old text
+      if (latestSave.current.get(lineRef(pageId, lineId)) !== context.seq) return;
+      const block = detail.blocks.find((b) => b.id === lineId);
+      if (!block) {
+        void qc.invalidateQueries({ queryKey });
+        return;
+      }
+      qc.setQueryData<Script>(queryKey, (current) => current && withSavedBlock(current, pageId, block));
+      // The canvas's copy of the page gets the same block, and is read again when it is next shown
+      qc.setQueryData<StudioPageDetail>(["studio-page", pageId], (current) =>
+        current && { ...current, blocks: current.blocks.map((b) => (b.id === lineId ? block : b)) });
+      void qc.invalidateQueries({ queryKey: ["studio-page", pageId] });
     },
-    onError: (error) => {
-      toast.error(`Not saved: ${error.message}`);
-      // What the server has is the truth again
-      void qc.invalidateQueries({ queryKey });
+    onError: (error, save) => {
+      const status = error instanceof ApiError ? error.status : 0;
+      const owed = owedSave(save, status);
+      if (status === 409) {
+        // The line changed since it was read: show it as it is now. What was typed (if anything) waits to be sent again
+        toast.error(error.message);
+        void qc.invalidateQueries({ queryKey });
+      }
+      if (owed) {
+        const key = lineRef(save.pageId, save.lineId);
+        setUnsaved((current) => new Map(current).set(key, { save: owed, message: error.message }));
+      }
     },
     onSettled: (_data, _error, { pageId, lineId }) => {
       setSaving((current) => {
@@ -152,15 +174,23 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
   const commit = useCallback((options: { confirm?: boolean } = {}) => {
     const entry = lines[active];
     if (!editable(entry)) return;
-    const save: LineSave = { pageId: entry.page.id, lineId: entry.line.id };
-    if (editing !== null) {
-      if (draft.source !== (entry.line.source_text ?? "")) save.source_text = draft.source;
-      if (draft.translation !== (entry.line.translated_text ?? "")) save.translated_text = draft.translation;
-    }
-    const textChanged = save.source_text !== undefined || save.translated_text !== undefined;
-    if (options.confirm && (textChanged || !entry.line.confirmed)) save.confirmed = true;
-    if (textChanged || save.confirmed !== undefined) saveM.mutate(save);
-  }, [lines, active, editing, draft, saveM]);
+    const save = lineSave(entry.page, entry.line, editing !== null ? draft : null, options.confirm ?? false, unsaved.get(entry.key)?.save);
+    if (save) saveM.mutate(save);
+  }, [lines, active, editing, draft, saveM, unsaved]);
+
+  /** Sends a failed save again, or gives up on it and shows what the server holds. */
+  const retry = useCallback((key: string) => {
+    const failed = unsaved.get(key);
+    if (failed) saveM.mutate(failed.save);
+  }, [unsaved, saveM]);
+  const discard = useCallback((key: string) => {
+    setUnsaved((current) => {
+      const next = new Map(current);
+      next.delete(key);
+      return next;
+    });
+    void qc.invalidateQueries({ queryKey });
+  }, [qc, queryKey]);
 
   /** Opens a line's fields, starting from what it holds (or from `translation`, an offer being taken). */
   const startEditing = useCallback((index: number, field: Field, translation?: string) => {
@@ -292,9 +322,9 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
 
   // What the rows call, kept the same object from render to render so a row is drawn again only when its own line
   // changes: typing into one line must not redraw the hundreds of others. Each call reaches the latest state.
-  const latest = useRef({ lines, active, moveTo, startEditing, stopEditing, openOnCanvas, onFieldKeyDown });
+  const latest = useRef({ lines, active, moveTo, startEditing, stopEditing, openOnCanvas, onFieldKeyDown, retry, discard });
   useLayoutEffect(() => {
-    latest.current = { lines, active, moveTo, startEditing, stopEditing, openOnCanvas, onFieldKeyDown };
+    latest.current = { lines, active, moveTo, startEditing, stopEditing, openOnCanvas, onFieldKeyDown, retry, discard };
   });
   // Leaving the view while a line is open (the browser's back button, say) saves what was typed, as leaving the field does
   useEffect(() => () => latest.current.stopEditing(), []);
@@ -313,8 +343,20 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
     fieldKeyDown: (e) => latest.current.onFieldKeyDown(e),
     draft: setDraft,
     register: registerRow,
+    retry: (key) => latest.current.retry(key),
+    discard: (key) => latest.current.discard(key),
   }), [registerRow]);
 
+  if (!validScope) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-gray-400">
+        <p>There is no {kind} {id ? `“${id}”` : ""} to show the script of.</p>
+        <Link to={kind === "workspace" ? "/studio" : "/manage"} className="text-indigo-300 hover:text-indigo-200">
+          {kind === "workspace" ? "Back to the Studio" : "Back to the library"}
+        </Link>
+      </div>
+    );
+  }
   if (scriptQ.error) return <LoadFailure message={scriptQ.error.message} onRetry={() => void scriptQ.refetch()} />;
   if (!script) {
     return <div className="flex h-full items-center justify-center text-gray-500"><Loader2 className="animate-spin" /></div>;
@@ -401,6 +443,7 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
                       draft={isActive && editing !== null ? draft : null}
                       offer={offers[index] ?? null}
                       saving={saving.has(key)}
+                      failure={unsaved.get(key)?.message ?? null}
                       actions={rowActions}
                     />
                   );
@@ -424,6 +467,8 @@ interface RowActions {
   fieldKeyDown: (e: ReactKeyboardEvent<HTMLTextAreaElement>) => void;
   draft: (draft: Draft) => void;
   register: (key: string, element: HTMLLIElement | null) => void;
+  retry: (key: string) => void;
+  discard: (key: string) => void;
 }
 
 interface RowProps {
@@ -434,6 +479,8 @@ interface RowProps {
   draft: Draft | null;
   offer: OfferedTranslation | null;
   saving: boolean;
+  /** Why the last save of this line failed; what was typed is still shown, and Retry sends it again. */
+  failure: string | null;
   actions: RowActions;
 }
 
@@ -443,12 +490,12 @@ interface RowProps {
  */
 function sameRow(a: RowProps, b: RowProps): boolean {
   return a.index === b.index && a.entry.line === b.entry.line && a.entry.page === b.entry.page
-    && a.active === b.active && a.editing === b.editing && a.draft === b.draft && a.saving === b.saving && a.actions === b.actions
+    && a.active === b.active && a.editing === b.editing && a.draft === b.draft && a.saving === b.saving && a.failure === b.failure && a.actions === b.actions
     && a.offer?.en === b.offer?.en && a.offer?.confirmed === b.offer?.confirmed && a.offer?.page === b.offer?.page;
 }
 
 /** One line: its picture, its Japanese, its English, and where it stands. Only the open line has text fields. */
-const ScriptRow = memo(function ScriptRow({ index, entry, active, editing, draft, offer, saving, actions }: RowProps) {
+const ScriptRow = memo(function ScriptRow({ index, entry, active, editing, draft, offer, saving, failure, actions }: RowProps) {
   const { page, line } = entry;
   const readOnly = page.read_only !== null;
   const field = (which: Field) => {
@@ -519,6 +566,15 @@ const ScriptRow = memo(function ScriptRow({ index, entry, active, editing, draft
         )}
       </div>
       <div id={`${entry.key}-status`} className="flex flex-col items-end gap-1 text-xs">
+        {failure !== null && !saving && (
+          <span role="alert" className="flex flex-col items-end gap-1 text-red-400" title={failure}>
+            Not saved
+            <span className="flex gap-2">
+              <button type="button" onClick={() => actions.retry(entry.key)} className="rounded border border-red-500/60 px-1.5 text-red-300 hover:bg-red-950">Retry</button>
+              <button type="button" onClick={() => actions.discard(entry.key)} className="text-gray-400 hover:text-gray-100" title="Show what the server holds instead">Discard</button>
+            </span>
+          </span>
+        )}
         {saving ? (
           <span className="flex items-center gap-1 text-gray-400"><Loader2 size={13} className="animate-spin" /> saving</span>
         ) : line.confirmed ? (

@@ -64,8 +64,8 @@ export function App() {
             <Route path="studio" element={<StudioPagesPage />} />
             <Route path="studio/pages/:id" element={<StudioPageEditorRoute />} />
             <Route path="studio/w/:id" element={<StudioWorkspacePage />} />
-            <Route path="studio/w/:id/script" element={<StudioScriptPage key="workspace" kind="workspace" />} />
-            <Route path="studio/chapters/:id/script" element={<StudioScriptPage key="chapter" kind="chapter" />} />
+            <Route path="studio/w/:id/script" element={<StudioScriptRoute kind="workspace" />} />
+            <Route path="studio/chapters/:id/script" element={<StudioScriptRoute kind="chapter" />} />
             <Route path="read" element={<ReadPage />} />
             <Route path="read/series/:id" element={<SeriesPage />} />
             <Route path="read/chapters/:id/pages/:n" element={<ReaderPage />} />
@@ -99,4 +99,13 @@ function AuthProviderWithRouter({ children }: { children: React.ReactNode }) {
 function StudioPageEditorRoute() {
   const { id = "" } = useParams();
   return <StudioPageEditor key={id} />;
+}
+
+/**
+ * The script view keyed by what it shows: another workspace or chapter mounts a fresh view, and the one left behind
+ * saves its open line against its own scope as it goes (see the unmount save in StudioScriptPage).
+ */
+function StudioScriptRoute({ kind }: { kind: "workspace" | "chapter" }) {
+  const { id = "" } = useParams();
+  return <StudioScriptPage key={`${kind}:${id}`} kind={kind} />;
 }
