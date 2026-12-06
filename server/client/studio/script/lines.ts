@@ -163,55 +163,89 @@ export function cropView(box: { x: number; y: number; w: number; h: number }, pa
   };
 }
 
-/** A save of one line: the texts that changed, and the confirmation with the texts it approves. */
-export interface LineSave {
-  pageId: string;
-  lineId: number;
-  source_text?: string;
-  translated_text?: string;
-  confirmed?: boolean;
-  /** With `confirmed`: the texts as they were shown, which the server checks are still what it holds. */
-  expected_source_text?: string;
-  expected_translated_text?: string;
-}
-
-/** The texts being typed into a line. */
+/** The texts typed into a line and not yet accepted by the server. */
 export interface LineDraft {
   source: string;
   translation: string;
 }
 
-/**
- * What saving a line sends, or null when there is nothing to send: the texts of an earlier save that failed (they
- * still have to reach the server), then whatever the draft changes from what the line shows, and a confirmation when
- * asked and needed, carrying the texts it approves as they were shown.
- */
-export function lineSave(page: Pick<ScriptPage, "id">, line: ScriptLine, draft: LineDraft | null, confirm: boolean, failed?: LineSave): LineSave | null {
-  const save: LineSave = { pageId: page.id, lineId: line.id };
-  if (failed?.source_text !== undefined) save.source_text = failed.source_text;
-  if (failed?.translated_text !== undefined) save.translated_text = failed.translated_text;
-  if (draft) {
-    if (draft.source !== (line.source_text ?? "")) save.source_text = draft.source;
-    if (draft.translation !== (line.translated_text ?? "")) save.translated_text = draft.translation;
-  }
-  const textChanged = save.source_text !== undefined || save.translated_text !== undefined;
-  if (confirm && (textChanged || !line.confirmed)) {
-    save.confirmed = true;
-    save.expected_source_text = line.source_text ?? "";
-    save.expected_translated_text = line.translated_text ?? "";
-  }
-  return textChanged || save.confirmed !== undefined ? save : null;
+/** What a request to save a line asks for. */
+export type SaveIntent = "save" | "confirm" | "unconfirm";
+
+/** The body of a line's save: its texts, its confirmation, and the texts a confirmation approves. */
+export interface BlockSave {
+  source_text?: string;
+  translated_text?: string;
+  confirmed?: boolean;
+  expected_source_text?: string;
+  expected_translated_text?: string;
 }
 
 /**
- * What of a failed save is still owed to the server. Its texts are what somebody typed, and stay to be sent again; a
- * confirmation refused because the line changed meanwhile (409) is not sent again blind — the line is read again
- * and confirmed anew.
+ * What a save of a line sends, or null when there is nothing to send. Typed text that isn't saved yet goes with every
+ * request about the line — a save, a confirmation, a confirmation taken back — and goes whole: what the line shows is
+ * what is sent, whether or not a field equals what the server holds. Without typed text, a confirmation names the
+ * texts it approves as the server holds them (and the line shows them).
  */
-export function owedSave(save: LineSave, status: number): LineSave | null {
-  if (status !== 409) return save;
-  const { confirmed: _confirmed, expected_source_text: _source, expected_translated_text: _translation, ...texts } = save;
-  return texts.source_text !== undefined || texts.translated_text !== undefined ? texts : null;
+export function saveRequest(stored: ScriptLine, typed: LineDraft | undefined, intent: SaveIntent): BlockSave | null {
+  const texts: BlockSave = typed ? { source_text: typed.source, translated_text: typed.translation } : {};
+  switch (intent) {
+    case "save":
+      return typed ? texts : null;
+    case "confirm":
+      if (typed) return { ...texts, confirmed: true };
+      return stored.confirmed ? null : { confirmed: true, expected_source_text: stored.source_text ?? "", expected_translated_text: stored.translated_text ?? "" };
+    case "unconfirm":
+      return typed || stored.confirmed ? { ...texts, confirmed: false } : null;
+  }
+}
+
+/** Whether a save that was accepted carried exactly the typed text the line has now, so nothing is left unsaved. */
+export function settles(typedNow: LineDraft | undefined, sent: BlockSave): boolean {
+  return typedNow !== undefined && sent.source_text === typedNow.source && sent.translated_text === typedNow.translation;
+}
+
+/** The lines as they are shown: typed text not yet saved in place of the server's, every other line as it was. */
+export function withUnsaved(lines: readonly FlatLine[], unsaved: ReadonlyMap<string, LineDraft>): FlatLine[] {
+  if (unsaved.size === 0) return lines as FlatLine[];
+  return lines.map((entry) => {
+    const typed = unsaved.get(entry.key);
+    return typed ? { ...entry, line: { ...entry.line, source_text: typed.source, translated_text: typed.translation } } : entry;
+  });
+}
+
+/** A line of the script as the server last said, if it is still there. */
+export function findLine(script: Pick<Script, "pages"> | undefined, pageId: string, lineId: number): ScriptLine | undefined {
+  return script?.pages.find((page) => page.id === pageId)?.lines.find((line) => line.id === lineId);
+}
+
+/**
+ * One save in flight per line: a line's next save starts when its previous one has settled, so answers and failures
+ * arrive in the order the saves were made and none is overtaken. Lines don't wait for each other.
+ */
+export class LineQueue {
+  private readonly tails = new Map<string, Promise<void>>();
+  private readonly waiting = new Map<string, number>();
+
+  /** Runs `task` after every earlier task of `key`; a task that fails doesn't stop the ones after it. */
+  run(key: string, task: () => Promise<void>): Promise<void> {
+    this.waiting.set(key, (this.waiting.get(key) ?? 0) + 1);
+    const done = (this.tails.get(key) ?? Promise.resolve()).then(task).catch(() => {}).finally(() => {
+      const left = (this.waiting.get(key) ?? 1) - 1;
+      if (left > 0) this.waiting.set(key, left);
+      else {
+        this.waiting.delete(key);
+        this.tails.delete(key);
+      }
+    });
+    this.tails.set(key, done);
+    return done;
+  }
+
+  /** Whether a save of this line is going or waiting. */
+  busy(key: string): boolean {
+    return this.waiting.has(key);
+  }
 }
 
 /** The fields of a block as the server saved it, for one line of the script; the other lines are left as they are. */

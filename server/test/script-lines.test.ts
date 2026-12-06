@@ -5,7 +5,8 @@
 import { describe, expect, test } from "bun:test";
 import type { ScriptLine, ScriptPage, StudioPageDetail } from "../client/api";
 import {
-  cropView, flattenScript, lineSave, nextAwaiting, offeredTranslation, owedSave, scriptProgress, stepLine, stepPage, withLine, withSavedBlock,
+  cropView, findLine, flattenScript, LineQueue, nextAwaiting, offeredTranslation, saveRequest, scriptProgress, settles, stepLine, stepPage, withLine,
+  withSavedBlock, withUnsaved,
 } from "../client/studio/script/lines";
 
 const line = (id: number, ja: string | null, en: string | null, extra: Partial<ScriptLine> = {}): ScriptLine => ({
@@ -117,35 +118,68 @@ describe("folding answers back in", () => {
 });
 
 describe("what saving a line sends", () => {
-  const shown = line(7, "あ", "Ah");
-  const p = { id: "p" };
+  const stored = line(7, "あ", "Ah");
+  const typed = { source: "あ", translation: "Oh" };
 
-  test("only the texts the draft changes, and nothing when it changes none", () => {
-    expect(lineSave(p, shown, { source: "あ", translation: "Oh" }, false)).toEqual({ pageId: "p", lineId: 7, translated_text: "Oh" });
-    expect(lineSave(p, shown, { source: "あ", translation: "Ah" }, false)).toBeNull();
-    expect(lineSave(p, shown, null, false)).toBeNull();
+  test("typed text goes whole with every request about the line, even a field that equals the server's", () => {
+    expect(saveRequest(stored, typed, "save")).toEqual({ source_text: "あ", translated_text: "Oh" });
+    expect(saveRequest(stored, typed, "confirm")).toEqual({ source_text: "あ", translated_text: "Oh", confirmed: true });
+    // Taking a confirmation back doesn't leave the typed text behind
+    expect(saveRequest({ ...stored, confirmed: true }, typed, "unconfirm")).toEqual({ source_text: "あ", translated_text: "Oh", confirmed: false });
+    expect(saveRequest(stored, typed, "unconfirm")).toEqual({ source_text: "あ", translated_text: "Oh", confirmed: false });
   });
 
-  test("a confirmation carries the texts it approves, as shown, and isn't sent for a line already confirmed", () => {
-    expect(lineSave(p, shown, null, true)).toEqual({ pageId: "p", lineId: 7, confirmed: true, expected_source_text: "あ", expected_translated_text: "Ah" });
-    expect(lineSave(p, line(7, "あ", null), null, true)?.expected_translated_text).toBe("");
-    expect(lineSave(p, { ...shown, confirmed: true }, null, true)).toBeNull();
-    expect(lineSave(p, { ...shown, confirmed: true }, { source: "あ", translation: "Oh" }, true)).toMatchObject({ translated_text: "Oh", confirmed: true });
+  test("without typed text: a confirmation names the server's texts it approves; nothing else is sent for nothing", () => {
+    expect(saveRequest(stored, undefined, "confirm")).toEqual({ confirmed: true, expected_source_text: "あ", expected_translated_text: "Ah" });
+    expect(saveRequest(line(7, "あ", null), undefined, "confirm")?.expected_translated_text).toBe("");
+    expect(saveRequest({ ...stored, confirmed: true }, undefined, "confirm")).toBeNull();
+    expect(saveRequest({ ...stored, confirmed: true }, undefined, "unconfirm")).toEqual({ confirmed: false });
+    expect(saveRequest(stored, undefined, "unconfirm")).toBeNull();
+    expect(saveRequest(stored, undefined, "save")).toBeNull();
   });
 
-  test("texts a failed save owed go out with the next one, the draft winning where both changed a text", () => {
-    const failed = { pageId: "p", lineId: 7, translated_text: "Typed before", source_text: "い" };
-    // The line shows what was typed, so a draft left as it is changes nothing — the owed texts still go
-    const showing = line(7, "い", "Typed before");
-    expect(lineSave(p, showing, { source: "い", translation: "Typed before" }, false, failed)).toEqual({ pageId: "p", lineId: 7, source_text: "い", translated_text: "Typed before" });
-    expect(lineSave(p, showing, { source: "い", translation: "Typed now" }, false, failed)?.translated_text).toBe("Typed now");
+  test("a save settles the typed text only when it carried exactly what is typed now", () => {
+    expect(settles(typed, { source_text: "あ", translated_text: "Oh" })).toBe(true);
+    expect(settles({ source: "あ", translation: "Oh!" }, { source_text: "あ", translated_text: "Oh" })).toBe(false);
+    expect(settles(typed, { confirmed: false })).toBe(false);
+    expect(settles(undefined, { source_text: "あ", translated_text: "Oh" })).toBe(false);
   });
 
-  test("a failed save keeps its texts; a confirmation refused because the line changed isn't sent again", () => {
-    const save = { pageId: "p", lineId: 7, translated_text: "Oh", confirmed: true, expected_source_text: "あ", expected_translated_text: "Ah" };
-    expect(owedSave(save, 500)).toBe(save);
-    expect(owedSave(save, 409)).toEqual({ pageId: "p", lineId: 7, translated_text: "Oh" });
-    expect(owedSave({ pageId: "p", lineId: 7, confirmed: true, expected_translated_text: "Ah" }, 409)).toBeNull();
+  test("the lines show typed text in place of the server's, and leave the others as they were", () => {
+    const shown = withUnsaved(lines, new Map([["p3:2", { source: "誰？", translation: "Who?" }]]));
+    expect(shown[5]!.line).toMatchObject({ source_text: "誰？", translated_text: "Who?" });
+    expect(shown[4]).toBe(lines[4]);
+    expect(withUnsaved(lines, new Map())).toBe(lines);
+    expect(findLine(script, "p3", 2)?.translated_text).toBeNull();
+    expect(findLine(script, "p3", 99)).toBeUndefined();
+  });
+});
+
+describe("one save in flight per line", () => {
+  /** A task that records when it starts and finishes, and ends when told to (failing if asked). */
+  function task(log: string[], name: string) {
+    let finish!: () => void;
+    let fail!: () => void;
+    const ended = new Promise<void>((resolve, reject) => { finish = resolve; fail = () => reject(new Error(name)); });
+    return { run: async () => { log.push(`${name} start`); await ended; log.push(`${name} end`); }, finish, fail };
+  }
+
+  test("a line's next save starts only once the one before has settled, failed or not; other lines don't wait", async () => {
+    const queue = new LineQueue();
+    const log: string[] = [];
+    const old = task(log, "old"), next = task(log, "new"), other = task(log, "other");
+    const done = [queue.run("a", old.run), queue.run("a", next.run), queue.run("b", other.run)];
+    await Bun.sleep(0);
+    expect(log).toEqual(["old start", "other start"]);
+    expect(queue.busy("a")).toBe(true);
+    next.finish();
+    other.finish();
+    await Bun.sleep(0);
+    expect(log).toEqual(["old start", "other start", "other end"]);
+    old.fail();
+    await Promise.all(done);
+    expect(log).toEqual(["old start", "other start", "other end", "new start", "new end"]);
+    expect([queue.busy("a"), queue.busy("b")]).toEqual([false, false]);
   });
 });
 

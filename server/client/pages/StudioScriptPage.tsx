@@ -8,7 +8,7 @@
  */
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, CheckCircle2, Circle, ExternalLink, Keyboard, Loader2, Lock, PencilLine, TriangleAlert } from "lucide-react";
 import { ApiError, getScript, pageFileUrl, updateBlock, type Script, type ScriptScope, type StudioPageDetail } from "../api";
 import { LoadFailure } from "../components/LoadFailure";
@@ -16,8 +16,8 @@ import { Toggle } from "../components/Toggle";
 import { useToast } from "../components/Toast";
 import { isTyping } from "../studio/canvas/config";
 import {
-  cropView, flattenScript, lineRef, lineSave, nextAwaiting, offeredTranslation, owedSave, scriptProgress, stepLine, stepPage,
-  withLine, withSavedBlock, type FlatLine, type LineDraft, type LineSave, type OfferedTranslation,
+  cropView, findLine, flattenScript, lineRef, LineQueue, nextAwaiting, offeredTranslation, saveRequest, scriptProgress, settles,
+  stepLine, stepPage, withSavedBlock, withUnsaved, type FlatLine, type LineDraft, type OfferedTranslation, type SaveIntent,
 } from "../studio/script/lines";
 
 type Field = "source" | "translation";
@@ -72,7 +72,22 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
     refetchInterval: (query) => (query.state.data?.pages.some((page) => page.status === "queued" || page.status === "running") ? 3000 : false),
   });
   const script = scriptQ.data;
-  const lines = useMemo(() => (script ? flattenScript(script) : []), [script]);
+  const stored = useMemo(() => (script ? flattenScript(script) : []), [script]);
+
+  /**
+   * Text typed into a line and not yet accepted by the server, by line, with why its last save failed (null while it
+   * is on its way). It is what the line shows, and what every request about the line sends, until a save of exactly
+   * it succeeds or somebody discards it. The ref is read by saves already queued; the state draws the rows.
+   */
+  const [unsaved, setUnsavedState] = useState<ReadonlyMap<string, LineDraft & { error: string | null }>>(() => new Map());
+  const unsavedRef = useRef(unsaved);
+  const changeUnsaved = useCallback((change: (map: Map<string, LineDraft & { error: string | null }>) => void) => {
+    const next = new Map(unsavedRef.current);
+    change(next);
+    unsavedRef.current = next;
+    setUnsavedState(next);
+  }, []);
+  const lines = useMemo(() => withUnsaved(stored, unsaved), [stored, unsaved]);
   const indexOf = useMemo(() => new Map(lines.map((entry, i) => [entry.key, i])), [lines]);
 
   // The line the keyboard is on lives in the address, so the canvas's back button lands on it again
@@ -101,96 +116,84 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
   const [skipExcluded, setSkipExcluded] = useState(true);
   const [showKeys, setShowKeys] = useState(false);
   const [saving, setSaving] = useState<ReadonlySet<string>>(() => new Set());
-  /** Saves the server refused or never got, by line: what was typed stays shown and is sent again with Retry. */
-  const [unsaved, setUnsaved] = useState<ReadonlyMap<string, { save: LineSave; message: string }>>(() => new Map());
-  /** The newest save of each line: an older one answering late must not put back what it replaced. */
-  const latestSave = useRef(new Map<string, number>());
-  const saveSeq = useRef(0);
+  const queue = useRef(new LineQueue()).current;
 
-  const saveM = useMutation({
-    mutationFn: ({ pageId, lineId, ...fields }: LineSave) => updateBlock(pageId, lineId, fields),
-    onMutate: ({ pageId, lineId, ...fields }) => {
-      const key = lineRef(pageId, lineId);
-      const seq = ++saveSeq.current;
-      latestSave.current.set(key, seq);
-      setSaving((current) => new Set(current).add(key));
-      // This save carries whatever an earlier failed one owed (see lineSave)
-      setUnsaved((current) => {
-        if (!current.has(key)) return current;
-        const next = new Map(current);
+  /**
+   * Saves a line, after any save of it still going (one at a time per line, so none is overtaken). The request is made
+   * when its turn comes, from the server's line and the text typed into it then.
+   */
+  const send = useCallback((pageId: string, lineId: number, intent: SaveIntent) => {
+    const key = lineRef(pageId, lineId);
+    setSaving((current) => new Set(current).add(key));
+    void queue.run(key, async () => {
+      const line = findLine(qc.getQueryData<Script>(queryKey), pageId, lineId);
+      const typed = unsavedRef.current.get(key);
+      const request = line ? saveRequest(line, typed, intent) : null;
+      if (!request) return;
+      try {
+        const detail = await updateBlock(pageId, lineId, request);
+        const block = detail.blocks.find((b) => b.id === lineId);
+        if (block) {
+          qc.setQueryData<Script>(queryKey, (current) => current && withSavedBlock(current, pageId, block));
+          // The canvas's copy of the page gets the same block, and is read again when it is next shown
+          qc.setQueryData<StudioPageDetail>(["studio-page", pageId], (current) =>
+            current && { ...current, blocks: current.blocks.map((b) => (b.id === lineId ? block : b)) });
+          void qc.invalidateQueries({ queryKey: ["studio-page", pageId] });
+        } else {
+          void qc.invalidateQueries({ queryKey });
+        }
+        // Saved, unless more was typed into the line while this was on its way: that goes with the next save
+        if (settles(unsavedRef.current.get(key), request)) changeUnsaved((map) => map.delete(key));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (error instanceof ApiError && error.status === 409) {
+          // The line changed since it was read: show it as it is now, and confirm nothing blind. Typed text stays
+          toast.error(message);
+          void qc.invalidateQueries({ queryKey });
+        } else if (!typed) {
+          toast.error(`Not saved: ${message}`);
+        }
+        const now = unsavedRef.current.get(key);
+        if (now) changeUnsaved((map) => map.set(key, { ...now, error: message }));
+      }
+    }).finally(() => {
+      if (queue.busy(key)) return;
+      setSaving((current) => {
+        const next = new Set(current);
         next.delete(key);
         return next;
       });
-      // Shown at once, the way the server will answer: a text changed without a confirmation takes it back
-      const textChanged = fields.source_text !== undefined || fields.translated_text !== undefined;
-      qc.setQueryData<Script>(queryKey, (current) => current && withLine(current, pageId, lineId, {
-        ...(fields.source_text !== undefined ? { source_text: fields.source_text } : {}),
-        ...(fields.translated_text !== undefined ? { translated_text: fields.translated_text } : {}),
-        ...(fields.confirmed !== undefined ? { confirmed: fields.confirmed } : textChanged ? { confirmed: false } : {}),
-      }));
-      return { seq };
-    },
-    onSuccess: (detail: StudioPageDetail, { pageId, lineId }, context) => {
-      // Only this line, and only if no newer save of it has gone out since: every answer carries the whole page, and
-      // an earlier save answering late would otherwise put back other lines' old text
-      if (latestSave.current.get(lineRef(pageId, lineId)) !== context.seq) return;
-      const block = detail.blocks.find((b) => b.id === lineId);
-      if (!block) {
-        void qc.invalidateQueries({ queryKey });
-        return;
-      }
-      qc.setQueryData<Script>(queryKey, (current) => current && withSavedBlock(current, pageId, block));
-      // The canvas's copy of the page gets the same block, and is read again when it is next shown
-      qc.setQueryData<StudioPageDetail>(["studio-page", pageId], (current) =>
-        current && { ...current, blocks: current.blocks.map((b) => (b.id === lineId ? block : b)) });
-      void qc.invalidateQueries({ queryKey: ["studio-page", pageId] });
-    },
-    onError: (error, save) => {
-      const status = error instanceof ApiError ? error.status : 0;
-      const owed = owedSave(save, status);
-      if (status === 409) {
-        // The line changed since it was read: show it as it is now. What was typed (if anything) waits to be sent again
-        toast.error(error.message);
-        void qc.invalidateQueries({ queryKey });
-      }
-      if (owed) {
-        const key = lineRef(save.pageId, save.lineId);
-        setUnsaved((current) => new Map(current).set(key, { save: owed, message: error.message }));
-      }
-    },
-    onSettled: (_data, _error, { pageId, lineId }) => {
-      setSaving((current) => {
-        const next = new Set(current);
-        next.delete(lineRef(pageId, lineId));
-        return next;
-      });
-    },
-  });
+    });
+  }, [qc, queryKey, queue, changeUnsaved, toast]);
 
   /** Whether a line can be changed now; a line of a page in the pipeline, finalized or about to start over can't. */
   const editable = (entry: FlatLine | undefined): entry is FlatLine & { page: { read_only: null } } => entry !== undefined && entry.page.read_only === null;
 
-  /** Saves what was typed into the open line, with a confirmation when asked; nothing goes out when nothing changed. */
+  /**
+   * Leaves the open line: what was typed becomes the line's unsaved text and is saved; with `confirm`, the line is
+   * confirmed as it now shows. A line whose last save failed isn't sent again just for being left — Retry does that.
+   */
   const commit = useCallback((options: { confirm?: boolean } = {}) => {
     const entry = lines[active];
     if (!editable(entry)) return;
-    const save = lineSave(entry.page, entry.line, editing !== null ? draft : null, options.confirm ?? false, unsaved.get(entry.key)?.save);
-    if (save) saveM.mutate(save);
-  }, [lines, active, editing, draft, saveM, unsaved]);
+    const typedNow = editing !== null && (draft.source !== (entry.line.source_text ?? "") || draft.translation !== (entry.line.translated_text ?? ""));
+    if (typedNow) changeUnsaved((map) => map.set(entry.key, { ...draft, error: null }));
+    if (options.confirm) send(entry.page.id, entry.line.id, "confirm");
+    else if (typedNow) send(entry.page.id, entry.line.id, "save");
+  }, [lines, active, editing, draft, send, changeUnsaved]);
 
-  /** Sends a failed save again, or gives up on it and shows what the server holds. */
-  const retry = useCallback((key: string) => {
-    const failed = unsaved.get(key);
-    if (failed) saveM.mutate(failed.save);
-  }, [unsaved, saveM]);
-  const discard = useCallback((key: string) => {
-    setUnsaved((current) => {
-      const next = new Map(current);
-      next.delete(key);
-      return next;
-    });
+  /** Sends a line's unsaved text again, or gives it up for what the server holds. */
+  const retry = useCallback((index: number) => {
+    const entry = lines[index];
+    if (entry) send(entry.page.id, entry.line.id, "save");
+  }, [lines, send]);
+  const discard = useCallback((index: number) => {
+    const entry = lines[index];
+    if (!entry) return;
+    changeUnsaved((map) => map.delete(entry.key));
+    if (index === active) setEditing(null);
     void qc.invalidateQueries({ queryKey });
-  }, [qc, queryKey]);
+  }, [lines, active, changeUnsaved, qc, queryKey]);
 
   /** Opens a line's fields, starting from what it holds (or from `translation`, an offer being taken). */
   const startEditing = useCallback((index: number, field: Field, translation?: string) => {
@@ -274,7 +277,8 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
             return true;
           }
           case "u":
-            if (editable(entry) && entry.line.confirmed) saveM.mutate({ pageId: entry.page.id, lineId: entry.line.id, confirmed: false });
+            // Typed text not saved yet goes along with it, as with every request about the line
+            if (editable(entry) && (entry.line.confirmed || unsaved.has(entry.key))) send(entry.page.id, entry.line.id, "unconfirm");
             return true;
           case "o": if (entry) openOnCanvas(entry); return true;
           case "x": return setSkipExcluded((skip) => !skip), true;
@@ -286,7 +290,7 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [lines, active, skipExcluded, offers, confirmAndNext, moveTo, startEditing, openOnCanvas, saveM]);
+  }, [lines, active, skipExcluded, offers, confirmAndNext, moveTo, startEditing, openOnCanvas, send, unsaved]);
 
   /** Keys inside the open line's fields: everything else is typing. */
   const onFieldKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
@@ -343,8 +347,8 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
     fieldKeyDown: (e) => latest.current.onFieldKeyDown(e),
     draft: setDraft,
     register: registerRow,
-    retry: (key) => latest.current.retry(key),
-    discard: (key) => latest.current.discard(key),
+    retry: (index) => latest.current.retry(index),
+    discard: (index) => latest.current.discard(index),
   }), [registerRow]);
 
   if (!validScope) {
@@ -443,7 +447,7 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
                       draft={isActive && editing !== null ? draft : null}
                       offer={offers[index] ?? null}
                       saving={saving.has(key)}
-                      failure={unsaved.get(key)?.message ?? null}
+                      failure={unsaved.get(key)?.error ?? null}
                       actions={rowActions}
                     />
                   );
@@ -467,8 +471,8 @@ interface RowActions {
   fieldKeyDown: (e: ReactKeyboardEvent<HTMLTextAreaElement>) => void;
   draft: (draft: Draft) => void;
   register: (key: string, element: HTMLLIElement | null) => void;
-  retry: (key: string) => void;
-  discard: (key: string) => void;
+  retry: (index: number) => void;
+  discard: (index: number) => void;
 }
 
 interface RowProps {
@@ -570,8 +574,8 @@ const ScriptRow = memo(function ScriptRow({ index, entry, active, editing, draft
           <span role="alert" className="flex flex-col items-end gap-1 text-red-400" title={failure}>
             Not saved
             <span className="flex gap-2">
-              <button type="button" onClick={() => actions.retry(entry.key)} className="rounded border border-red-500/60 px-1.5 text-red-300 hover:bg-red-950">Retry</button>
-              <button type="button" onClick={() => actions.discard(entry.key)} className="text-gray-400 hover:text-gray-100" title="Show what the server holds instead">Discard</button>
+              <button type="button" onClick={() => actions.retry(index)} className="rounded border border-red-500/60 px-1.5 text-red-300 hover:bg-red-950">Retry</button>
+              <button type="button" onClick={() => actions.discard(index)} className="text-gray-400 hover:text-gray-100" title="Show what the server holds instead">Discard</button>
             </span>
           </span>
         )}
