@@ -69,7 +69,7 @@ questions, and this run uses the answers.
 
 **HTTP** is Elysia, one plugin per area, put together in `src/app.ts` (which doesn't listen; `src/index.ts` does). A listening server goes through Bun's router and `app.handle()` through Elysia's, and they differ: what only shows over a socket is tested in `test/served.test.ts`.
 - `src/api.ts` + `src/plugins/route-*.ts`: extension and desktop routes (`/health`, `/ocr`, `/translate`, `/analyze`, `/api/translate-page/*` with SSE progress, `/api/settings`). The extension imports these types through Eden Treaty.
-- `src/plugins/studio/`: `/studio/api/*`, covering page detail, block edits, mask layers, re-clean, stage runs, text placement, publish, history and fonts.
+- `src/plugins/studio/`: `/studio/api/*`, covering page detail, block edits, mask layers, re-clean, the retouch layer (`retouch.png`, drawn over the cleaned page by the render), stage runs, text placement, publish, history and fonts.
 - `src/plugins/read/`: the `/read/api/*` reader skeleton.
 - `src/plugins/route-spa.ts`: the React SPA (`client/`) is served through Bun's `serve.routes` (`/home`, `/studio/*`, `/read/*`, `/settings`); `/` redirects to `/home`.
 

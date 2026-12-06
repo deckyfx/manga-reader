@@ -336,9 +336,33 @@ export type MaskLayerName = "add" | "erase";
 export const saveMaskLayer = (id: string, layer: MaskLayerName, image: string) =>
   unwrap(api.studio.api.pages({ id }).mask({ layer }).put({ image }));
 
-/** Cleans only these areas of the latest cleaned page again, using the detector mask plus the painted layers. */
-export const recleanAreas = (id: string, areas: { x: number; y: number; w: number; h: number }[]) =>
-  unwrap(api.studio.api.pages({ id }).reclean.post({ areas }));
+/**
+ * Cleans only these areas of the latest cleaned page again, using the detector mask plus the painted layers — or, with
+ * `mask` (a page-size PNG data URL, white where painted), only the pixels painted there. Answers with the page and what
+ * changed on the cleaned page (null when nothing did), which `putCleanedPatch` can undo.
+ */
+export const recleanAreas = (id: string, areas: { x: number; y: number; w: number; h: number }[], mask?: string) =>
+  unwrap(api.studio.api.pages({ id }).reclean.post(mask === undefined ? { areas } : { areas, mask }));
+
+/** What a re-clean changed: the box, and its pixels before and after as PNG data URLs. */
+export type CleanPatch = NonNullable<Awaited<ReturnType<typeof recleanAreas>>["patch"]>;
+
+/**
+ * Puts `image` into the latest cleaned page at (x, y), provided the page still holds `expect` there: the undo and redo
+ * of a re-clean, with the two sides of its patch.
+ */
+export const putCleanedPatch = (id: string, patch: { x: number; y: number; image: string; expect: string }) =>
+  unwrap(api.studio.api.pages({ id }).cleaned.put(patch));
+
+/** The Studio's retouch brushes: clean a spot again, copy pixels from elsewhere, or paint the original back. */
+export type RetouchBrush = "remove" | "clone" | "restore";
+
+/**
+ * Replaces the retouch layer's pixels in a box with `image` (a PNG data URL with transparency, placed at x, y): the
+ * clone and restore brushes' strokes, and their undo.
+ */
+export const saveRetouchPatch = (id: string, x: number, y: number, image: string) =>
+  unwrap(api.studio.api.pages({ id }).retouch.put({ x, y, image }));
 
 /** Region outline stored with a block; rect is the default (returned as null). */
 export type BlockShape =
@@ -641,8 +665,8 @@ export const PAGE_IMAGES = [
 
 export type PageImage = (typeof PAGE_IMAGES)[number]["file"];
 
-/** Every image the Studio loads for a page: the stage images plus the painted mask layers. */
-export type PageFile = PageImage | "mask-add.png" | "mask-erase.png";
+/** Every image the Studio loads for a page: the stage images, the painted mask layers and the retouch layer. */
+export type PageFile = PageImage | "mask-add.png" | "mask-erase.png" | "retouch.png";
 
 /** URL of a page image; `version` changes after edits so the browser doesn't show a cached copy. */
 export const pageFileUrl = (id: string, file: PageFile, version?: string | number) =>
