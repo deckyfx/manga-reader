@@ -2,6 +2,7 @@
  * Geometry the canvas's round brushes share (the mask brush and the retouch brushes): how far a stroke reaches, and
  * where the clone brush copies from. Pure, so it is tested without a canvas.
  */
+import type { RetouchBrush } from "../../api";
 import type { PageSize } from "./geometry";
 
 /** A point in page pixels. */
@@ -68,4 +69,27 @@ export class CloneAim {
     if (this.offset) return { x: point.x + this.offset.x, y: point.y + this.offset.y };
     return this.source ? { ...this.source } : null;
   }
+}
+
+/** What the retouch brushes have to paint with, as `retouchUnready` weighs it. */
+export interface RetouchState {
+  /** The cleaned page shown as the background is loaded, or why it isn't (not cleaned yet, still loading, …). */
+  cleaned: true | string;
+  /** The original has been asked for and has arrived: true, or false when the page has none; undefined while it loads. */
+  original: boolean | undefined;
+  /** A remove stroke's spot is being cleaned. */
+  removing: boolean;
+}
+
+/**
+ * Why a retouch brush can't start a stroke now, or null when it can. Every brush paints over the cleaned page as it is
+ * shown, so none starts without it; nor while a removal is under way, whose result would change what is copied and
+ * whose cleanup would take a new tinted spot with it. Restore needs the original as well.
+ */
+export function retouchUnready(brush: RetouchBrush, state: RetouchState): string | null {
+  if (state.removing) return "Wait for the spot being cleaned";
+  if (state.cleaned !== true) return state.cleaned;
+  if (brush !== "restore") return null;
+  if (state.original === undefined) return "Loading the original…";
+  return state.original ? null : "This page has no original to restore from";
 }

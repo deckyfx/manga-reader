@@ -56,7 +56,7 @@ import { FONT_NAMES, FONT_VARIANTS, TEXT_ALIGNS, type TextStyle } from "@/shared
 import { SYMBOL_FONT_LICENCE } from "@/lib/licences";
 import { imageSize, maskFromImage, maskToPng } from "@/lib/mask";
 import { pageDir, PageStore, type StageName } from "@/stores/page-store";
-import { cropRaw, insidePage, latestCleaned, pasteRaw, readRaw, RETOUCH_FILE, writeRetouch } from "@/services/retouch";
+import { cropRaw, insidePage, latestCleaned, pasteRaw, readRaw, RETOUCH_FILE, undoablePatch, writeRetouch } from "@/services/retouch";
 import sharp from "@/lib/sharp";
 import { PageSummary, toSummary } from "@/plugins/studio/page-summary";
 import { workspacesPlugin } from "@/plugins/studio/workspaces";
@@ -274,8 +274,31 @@ const CleanPatchSchema = t.Object({
   after: t.String(),
 });
 
-/** The page after a re-clean, with what it changed (null when nothing did), for undoing it through PUT …/cleaned. */
-const RecleanResult = t.Object({ ...PageDetail.properties, patch: t.Nullable(CleanPatchSchema) });
+/**
+ * The page after a re-clean, with what it changed for undoing it through PUT …/cleaned: null when nothing did, or when
+ * the change is too large to send back (`undo_too_large`), so the Studio records no undo that would be refused.
+ */
+const RecleanResult = t.Object({ ...PageDetail.properties, patch: t.Nullable(CleanPatchSchema), undo_too_large: t.Boolean() });
+
+/**
+ * Measures the blocks' leftover ink again on the cleaned page as it is now, after part of it was changed. Bookkeeping
+ * for a change that has already happened: a failure is logged, not reported, since the request did what it asked.
+ * The render was marked stale before the change, so nothing here can leave it looking fresh.
+ */
+async function refreshInk(pageId: string, label: string): Promise<void> {
+  try {
+    await runExclusiveResult(async () => {
+      const pipeline = new PagePipeline(pageDir(pageId), () => {}, PageStore.repository(pageId));
+      const job = await pipeline.readJob();
+      if (job) {
+        await pipeline.refreshCleanCheck(job);
+        await pipeline.writeJob(job);
+      }
+    }, `page ${pageId} ${label}`);
+  } catch (err) {
+    log.warn({ err, pageId }, `Leftover ink not measured again after a ${label}`);
+  }
+}
 
 const PublishResult = t.Object({ revision: t.Integer(), notified: t.Integer() });
 
@@ -742,23 +765,20 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
         // Marked before the cleaned image is rewritten, so a failure after the write can't leave render looking fresh.
         await PageStore.markStale(params.id, ["render"]);
         await PageStore.noteHandEdit(params.id);
-        await runExclusiveResult(async () => {
+        patch = await runExclusiveResult(async () => {
           const pipeline = new PagePipeline(pageDir(params.id), () => {}, PageStore.repository(params.id));
-          ({ patch } = await pipeline.recleanAreas(body.areas, painted));
-          // The blocks' self-check was measured before this fix: measure it again on the page as it is now
-          const job = await pipeline.readJob();
-          if (job) {
-            await pipeline.refreshCleanCheck(job);
-            await pipeline.writeJob(job);
-          }
+          return (await pipeline.recleanAreas(body.areas, painted)).patch;
         }, `page ${params.id} re-clean`);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         log.error({ err, pageId: params.id }, "Studio re-clean failed");
         return status(422, { error: message });
       }
+      // The blocks' self-check was measured before this fix: measure it again on the page as it is now
+      await refreshInk(params.id, "re-clean");
       const detail = await pageDetail(params.id);
-      return detail ? { ...detail, patch } : status(404, { error: "page not found" });
+      const undo = undoablePatch(patch, MAX_PATCH_BYTES);
+      return detail ? { ...detail, patch: undo.patch, undo_too_large: undo.tooLarge } : status(404, { error: "page not found" });
     }),
     {
       params: IdParams,
@@ -806,15 +826,8 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       await PageStore.noteHandEdit(params.id);
       pasteRaw(page, box, pixels);
       await sharp(page.data, { raw: { width: page.width, height: page.height, channels: 3 } }).png().toFile(join(dir, output));
-      // As after a re-clean: the blocks' leftover ink is measured on the page as it is now
-      await runExclusiveResult(async () => {
-        const pipeline = new PagePipeline(dir, () => {}, PageStore.repository(params.id));
-        const job = await pipeline.readJob();
-        if (job) {
-          await pipeline.refreshCleanCheck(job);
-          await pipeline.writeJob(job);
-        }
-      }, `page ${params.id} cleaned patch`);
+      // From here the undo has happened: as after a re-clean, the blocks' leftover ink is measured on the page as it is now
+      await refreshInk(params.id, "cleaned patch");
       return (await pageDetail(params.id)) ?? status(404, { error: "page not found" });
     }),
     {

@@ -114,6 +114,22 @@ export async function cleanPatch(before: RawImage, after: RawImage): Promise<Cle
   };
 }
 
+/** How many bytes a base64 string, or a data URL holding one, decodes to. */
+export function decodedBytes(data: string): number {
+  const base64 = data.slice(data.indexOf(",") + 1);
+  const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
+  return Math.floor((base64.length * 3) / 4) - padding;
+}
+
+/**
+ * The patch as a re-clean hands it back for undo, unless either side is larger than `limit` bytes: an undo sends it
+ * back, and a side over the limit would be refused then. Such a change has no patch, and says it is too large.
+ */
+export function undoablePatch(patch: CleanPatch | null, limit: number): { patch: CleanPatch | null; tooLarge: boolean } {
+  if (patch && (decodedBytes(patch.before) > limit || decodedBytes(patch.after) > limit)) return { patch: null, tooLarge: true };
+  return { patch, tooLarge: false };
+}
+
 /** Whether an image's pixels are all fully transparent. */
 function allClear(image: RawImage): boolean {
   for (let i = 3; i < image.data.length; i += 4) if (image.data[i] !== 0) return false;

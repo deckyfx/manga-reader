@@ -1,6 +1,6 @@
 import { FabricImage, type Canvas } from "fabric";
 import { pageFileUrl, type PageFile, type RetouchBrush } from "../../api";
-import { strokeBounds, type Area, type Point } from "./brush";
+import { retouchUnready, strokeBounds, type Area, type Point } from "./brush";
 import type { PageSize } from "./geometry";
 import { context, pageCanvas, paintedPng, sameData } from "./mask-layers";
 
@@ -55,8 +55,9 @@ async function fetchInto(pageId: string, file: PageFile, page: PageSize, signal:
  * as it shows (the cleaned page with this layer over it), the restore brush the original; the remove brush paints a
  * tinted spot on a separate overlay, which the server cleans and the canvas then drops.
  *
- * The page images the brushes copy from are loaded only once the tool is picked (`loadSources`): walking through
- * pages shouldn't download every page's original twice.
+ * The clone brush copies the cleaned page the canvas shows as its background, handed over by `showCleaned` whenever
+ * that image (or its version) changes, so it copies exactly what is seen. The original, for the restore brush, is
+ * loaded only once the tool is picked (`loadOriginal`): walking through pages shouldn't download every original twice.
  */
 export class RetouchLayer {
   private readonly layer: HTMLCanvasElement;
@@ -66,16 +67,16 @@ export class RetouchLayer {
   private readonly removal: HTMLCanvasElement;
   private readonly image: FabricImage;
   private readonly removalImage: FabricImage;
-  private original: HTMLCanvasElement | null = null;
-  private cleaned: HTMLCanvasElement | null = null;
-  private sources: Promise<void> | null = null;
-  /** The sources have been loaded (or found missing). */
-  private loaded = false;
+  /** The original; undefined until loaded, null when the page has none. */
+  private original: HTMLCanvasElement | null | undefined = undefined;
+  private originalLoad: Promise<void> | null = null;
+  /** The cleaned page the background shows, or why there is none to copy. */
+  private cleaned: CanvasImageSource | string = "Loading the page image…";
   private stroke: Stroke | null = null;
-  /** Ends the downloads of the brushes' sources when the layer leaves the canvas. */
+  /** Ends the download of the original when the layer leaves the canvas. */
   private readonly downloads = new AbortController();
 
-  constructor(private readonly pageId: string, private readonly page: PageSize) {
+  constructor(readonly pageId: string, private readonly page: PageSize) {
     this.layer = pageCanvas(page);
     this.snapshot = pageCanvas(page);
     this.removal = pageCanvas(page);
@@ -90,31 +91,22 @@ export class RetouchLayer {
     if (saved) context(this.layer).drawImage(saved, 0, 0);
   }
 
-  /**
-   * Loads what the brushes copy from: the original, and the latest cleaned page (the one the render letters on).
-   * Once per layer; a failure lets the next call try again.
-   */
-  loadSources(): Promise<void> {
-    this.sources ??= (async () => {
-      const [original, cleaned] = await Promise.all([
-        fetchInto(this.pageId, "original.png", this.page, this.downloads.signal),
-        this.fetchCleaned(),
-      ]);
-      this.original = original;
-      this.cleaned = cleaned;
-      this.loaded = true;
-    })().catch((err: unknown) => {
-      this.sources = null;
-      throw err;
-    });
-    return this.sources;
+  /** Loads the original for the restore brush, once per layer; a failure lets the next call try again. */
+  loadOriginal(): Promise<void> {
+    this.originalLoad ??= fetchInto(this.pageId, "original.png", this.page, this.downloads.signal)
+      .then((original) => {
+        this.original = original;
+      })
+      .catch((err: unknown) => {
+        this.originalLoad = null;
+        throw err;
+      });
+    return this.originalLoad;
   }
 
-  /** Loads the latest cleaned page again, after a re-clean rewrote it (once the sources have been asked for). */
-  async reloadCleaned(): Promise<void> {
-    if (!this.sources) return;
-    await this.sources;
-    this.cleaned = await this.fetchCleaned();
+  /** The cleaned page the canvas shows now (an image of the page's size), or why it shows none. */
+  showCleaned(cleaned: CanvasImageSource | string): void {
+    this.cleaned = cleaned;
   }
 
   /** Whether the layer has left the canvas: its downloads were stopped on purpose, and nobody needs to hear of it. */
@@ -122,18 +114,13 @@ export class RetouchLayer {
     return this.downloads.signal.aborted;
   }
 
-  private async fetchCleaned(): Promise<HTMLCanvasElement | null> {
-    const { signal } = this.downloads;
-    return (await fetchInto(this.pageId, "clean-sfx.png", this.page, signal)) ?? fetchInto(this.pageId, "clean-text.png", this.page, signal);
-  }
-
-  /** Why `brush` can't paint yet, or null when it can. */
-  unready(brush: RetouchBrush): string | null {
-    if (brush === "remove") return null;
-    if (!this.loaded) return "Loading the page images…";
-    if (!this.cleaned) return "Clean the page first: the brushes paint over the cleaned page";
-    if (brush === "restore" && !this.original) return "This page has no original to restore from";
-    return null;
+  /** Why `brush` can't start a stroke now (`removing`: a remove stroke's spot is being cleaned), or null when it can. */
+  unready(brush: RetouchBrush, removing: boolean): string | null {
+    return retouchUnready(brush, {
+      cleaned: typeof this.cleaned === "string" ? this.cleaned : true,
+      original: this.original === undefined ? undefined : this.original !== null,
+      removing,
+    });
   }
 
   /** Adds the layer just above the background, and the remove overlay on top. */
@@ -167,12 +154,12 @@ export class RetouchLayer {
     snapshot.clearRect(0, 0, width, height);
     snapshot.drawImage(this.layer, 0, 0);
     let source: HTMLCanvasElement | null = null;
-    if (brush === "restore") source = this.original;
-    else if (brush === "clone" && this.cleaned) {
+    if (brush === "restore") source = this.original ?? null;
+    else if (brush === "clone" && typeof this.cleaned !== "string") {
       // The page as it shows when the stroke starts: copying from where this stroke has already painted would smear it
       source = pageCanvas(this.page);
       const ctx = context(source);
-      ctx.drawImage(this.cleaned, 0, 0);
+      ctx.drawImage(this.cleaned, 0, 0, width, height);
       ctx.drawImage(this.layer, 0, 0);
     } else if (brush === "remove") {
       this.removalImage.visible = true;

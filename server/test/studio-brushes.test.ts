@@ -16,7 +16,7 @@ import { maskToPng } from "@/lib/mask";
 import * as inpaint from "@/services/inpaint-service";
 import { holdsHandEdits } from "@/services/hand-edits";
 import { fileJobRepository, PagePipeline, type PageJob } from "@/services/page-pipeline";
-import { changedBox, readRaw, RETOUCH_FILE, type RawImage } from "@/services/retouch";
+import { changedBox, decodedBytes, readRaw, RETOUCH_FILE, undoablePatch, type RawImage } from "@/services/retouch";
 import { PageStore, pageDir, type StageName } from "@/stores/page-store";
 import { call, png, signedIn } from "./harness";
 
@@ -140,6 +140,7 @@ describe("re-cleaning what was painted, and undoing it", () => {
     expect(pixel(after, 22, 22)).toEqual([255, 255, 255]);
     expect(pixel(after, 82, 52)).toEqual([90, 90, 90]);
     expect(cleaned.body.patch).toMatchObject(changedBox(before, after)!);
+    expect(cleaned.body.undo_too_large).toBe(false);
 
     // Undo: the pixels before go back, but only over the pixels the re-clean left
     const { x, y, before: was, after: now } = cleaned.body.patch;
@@ -180,6 +181,39 @@ describe("re-cleaning what was painted, and undoing it", () => {
     const changed = await call("PUT", `/studio/api/pages/${pageId}/cleaned`, { x: LEFTOVER.x, y: LEFTOVER.y, image: four, expect: four }, { cookie });
     expect(changed.status).toBe(409);
     expect(await stale(pageId)).toEqual([]);
+  });
+
+  test("once the pixels are written the change has happened: measuring the ink again may fail, the request doesn't", async () => {
+    const { cookie } = await signedIn("contributor");
+    const pageId = await studioPage(cookie);
+    const file = join(pageDir(pageId), "clean-text.png");
+    const before = await readRaw(file);
+    const failing = spyOn(PagePipeline.prototype, "refreshCleanCheck").mockImplementation(async () => {
+      throw new Error("ink check broke");
+    });
+    try {
+      const cleaned = await call("POST", `/studio/api/pages/${pageId}/reclean`, { areas: [{ x: 14, y: 14, w: 18, h: 18 }], mask: await paintedMask([{ x: 18, y: 18, w: 10, h: 10 }]) }, { cookie });
+      expect(cleaned.status).toBe(200);
+      expect(cleaned.body.patch).not.toBeNull();
+      await PageStore.setStage(pageId, "render", "fresh");
+      const { x, y, before: was, after: now } = cleaned.body.patch;
+      const undone = await call("PUT", `/studio/api/pages/${pageId}/cleaned`, { x, y, image: was, expect: now }, { cookie });
+      expect(undone.status).toBe(200);
+      expect((await readRaw(file)).data.equals(before.data)).toBe(true);
+      expect(await stale(pageId)).toEqual(["render"]);
+      expect(failing).toHaveBeenCalledTimes(2);
+    } finally {
+      failing.mockRestore();
+    }
+  });
+
+  test("a change too large to send back has no patch, and says why", () => {
+    const patch = { x: 0, y: 0, w: 1, h: 1, before: `data:image/png;base64,${Buffer.alloc(30).toString("base64")}`, after: Buffer.alloc(10).toString("base64") };
+    expect([decodedBytes(patch.before), decodedBytes(patch.after)]).toEqual([30, 10]);
+    expect(undoablePatch(patch, 30)).toEqual({ patch, tooLarge: false });
+    expect(undoablePatch(patch, 29)).toEqual({ patch: null, tooLarge: true });
+    expect(undoablePatch({ ...patch, before: patch.after, after: patch.before }, 29)).toEqual({ patch: null, tooLarge: true });
+    expect(undoablePatch(null, 0)).toEqual({ patch: null, tooLarge: false });
   });
 
   test("need a cleaned page", async () => {

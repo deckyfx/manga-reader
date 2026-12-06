@@ -3,7 +3,7 @@
  * copies from; and that the retouch brush a page was left with is remembered for the next (client/studio/toolset.ts).
  */
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { CloneAim, strokeBounds } from "../client/studio/canvas/brush";
+import { CloneAim, retouchUnready, strokeBounds } from "../client/studio/canvas/brush";
 import { readToolset, saveToolset } from "../client/studio/toolset";
 import { useCanvasStore } from "../client/stores/canvas";
 
@@ -58,6 +58,29 @@ describe("the clone brush's source", () => {
     const offset = aim.start({ x: 0, y: 0 })!;
     offset.x = 99;
     expect(aim.start({ x: 0, y: 0 })).toEqual({ x: 1, y: 1 });
+  });
+});
+
+describe("when a retouch brush may paint", () => {
+  const ready = { cleaned: true, original: true, removing: false } as const;
+
+  test("every brush needs the cleaned page shown, and says why when it isn't", () => {
+    for (const brush of ["remove", "clone", "restore"] as const) {
+      expect(retouchUnready(brush, ready)).toBeNull();
+      expect(retouchUnready(brush, { ...ready, cleaned: "Loading the cleaned page…" })).toBe("Loading the cleaned page…");
+    }
+  });
+
+  test("none starts while a removed spot is being cleaned: its result changes what is copied, and its cleanup would take the new spot", () => {
+    for (const brush of ["remove", "clone", "restore"] as const) {
+      expect(retouchUnready(brush, { ...ready, removing: true })).toBe("Wait for the spot being cleaned");
+    }
+  });
+
+  test("restore waits for the original, and can't paint a page that has none", () => {
+    expect(retouchUnready("restore", { ...ready, original: undefined })).toBe("Loading the original…");
+    expect(retouchUnready("restore", { ...ready, original: false })).toBe("This page has no original to restore from");
+    expect(retouchUnready("clone", { ...ready, original: undefined })).toBeNull();
   });
 });
 

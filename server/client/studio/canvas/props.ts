@@ -32,6 +32,11 @@ export interface PageCanvasProps {
   toolbarStart?: ReactNode;
   /** A cleaned page image was rewritten (e.g. re-cleaning an area): reload the stage images. */
   onImagesChanged: () => void;
+  /**
+   * The page the lettering is placed on changed (a re-clean, a retouch stroke, their undo or redo): the blocks' text
+   * areas, found on that page, should be found again.
+   */
+  onPageRetouched?: () => void;
   /** Lettering laid out by the shared typesetter, as the burn would place it. */
   lettering: LetteringItem[];
   /**

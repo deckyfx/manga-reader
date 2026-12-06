@@ -325,6 +325,26 @@ export function StudioPageEditor() {
     return () => clearTimeout(timer);
   }, [pageQ.data, id, qc]);
 
+  // The page the lettering is placed on was retouched or cleaned again in places: the text areas are found again on
+  // it, as the burn will, so the preview doesn't letter into areas found on the page before. Once the changes rest
+  const [retouches, setRetouches] = useState(0);
+  useEffect(() => {
+    if (retouches === 0) return;
+    const timer = setTimeout(() => {
+      placeText(id).then(
+        (next) => {
+          if (!showingThisPage()) return;
+          setPlaceError(null);
+          qc.setQueryData(["studio-page", id], next);
+        },
+        (err: unknown) => {
+          if (showingThisPage()) setPlaceError(err instanceof Error ? err.message : String(err));
+        },
+      );
+    }, 700);
+    return () => clearTimeout(timer);
+  }, [retouches, id, qc]);
+
   const detail = pageQ.data;
   if (pageQ.isLoading) return <Loader2 className="m-4 animate-spin text-gray-500" />;
   if (!detail) return <p className="m-4 text-sm text-red-400">{pageQ.error?.message ?? "Page not found"}</p>;
@@ -636,6 +656,7 @@ export function StudioPageEditor() {
             onDetail={setDetail}
             onReload={() => void qc.invalidateQueries({ queryKey: ["studio-page", id] })}
             onImagesChanged={() => { if (showingThisPage()) imagesChanged(); }}
+            onPageRetouched={() => { if (thisEditor()) setRetouches((n) => n + 1); }}
             lettering={letteringPlan.items}
             textPreviewAvailable={canvasImage === "clean-text.png" || canvasImage === "clean-sfx.png"}
             onStylePreview={setBlockStyle}

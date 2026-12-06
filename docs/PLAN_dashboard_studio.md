@@ -346,20 +346,28 @@ Clone (S), Restore (Y).
   included, so undo is the same call with the old pixels). Patch inside the page (422), page cleaned (409). Marks only
   `render` stale. A layer left empty is deleted.
 - `POST …/reclean` takes `mask` (a page-size PNG): inside the areas, only the painted pixels are cleaned, not the
-  text mask. It answers with `patch` (the changed box, its pixels before and after) or null.
+  text mask. It answers with `patch` (the changed box, its pixels before and after) or null; null with
+  `undo_too_large` when either side is over the upload limit, since sending it back would be refused.
 - `PUT …/cleaned { x, y, image, expect }` puts one side of that patch into the latest cleaned page, refused (409) when
-  the page doesn't hold the other side there any more (cleaned again since). Marks `render` stale.
+  the page doesn't hold the other side there any more (cleaned again since). Marks `render` stale. Once the pixels are
+  written the change has happened: measuring the blocks' leftover ink after it may fail with only a warning, here and
+  in the re-clean.
 
 **Client** (`client/studio/canvas/retouch-layer.ts`, `brush.ts`)
 - The layer is a page-size canvas shown just above the background while the background is a cleaned page. Picking
-  the tool switches to the cleaned page and loads the original and the latest cleaned page, which the brushes copy from.
+  the tool switches to the cleaned page and loads the original. Clone copies the background image itself, so what it
+  copies is what is shown. No brush starts while a removed spot is being cleaned.
+- After any change to the cleaned page or the layer (and their undo / redo), the editor places the text again
+  (`POST …/place`), as the burn finds areas on the retouched page.
 - **Remove** paints a tint; letting go re-cleans those pixels in the stroke's box and takes clone or restore strokes off
-  the spot (they would hide it). Undo/redo go through `PUT …/cleaned` and the layer together.
+  the spot (they would hide it). Undo/redo go through `PUT …/cleaned` and the layer together, recorded as soon as the
+  re-clean answers; a change too large to undo says so and has none.
 - **Clone**: Alt+click picks a source; the first stroke fixes the distance ("aligned"), later strokes keep it until
   another Alt+click. It copies the page as it shows when the stroke starts (cleaned page plus layer). A dashed circle
   marks the source.
 - **Restore** copies `original.png`.
-- Clone and restore strokes are undoable like mask strokes: before/after pixels of the stroke's box, saved as a patch.
+- Clone and restore strokes are undoable like mask strokes: before/after pixels of the stroke's box, saved as a patch,
+  applied to the layer as it is when undone (one loaded again after a failed save holds what the server has).
   The Re-clean button's result is undoable too, through its patch.
 - Not here: a pencil, soft or feathered brushes, and showing the layer in the Compare view.
 

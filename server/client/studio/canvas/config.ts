@@ -68,6 +68,9 @@ export const TOOL_HINTS: Record<Tool, string> = {
   retouch: "Remove (J), Clone (S) or Restore (Y) over the cleaned page; [ ] resize",
 };
 
+/** Why the retouch brushes can't paint over the background shown. */
+export const NOT_CLEANED = "The brushes paint over the cleaned page: clean the page first, or show Cleaned text";
+
 /** The retouch tool's hint for each brush, in place of the tool's own. */
 export const RETOUCH_HINTS: Record<RetouchBrush, string> = {
   remove: "Paint over a leftover: only the painted spot is cleaned again when you let go; [ ] resize",
