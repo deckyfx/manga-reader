@@ -7,6 +7,7 @@ import { cors } from "@elysiajs/cors";
 import { api } from "@/api";
 import { authGuard } from "@/plugins/auth/guard";
 import { authPlugin } from "@/plugins/auth/index";
+import { komgaPlugin } from "@/plugins/komga/index";
 import { managePlugin } from "@/plugins/manage/index";
 import { loggerPlugin } from "@/plugins/plugin-logger";
 import { plainParams } from "@/plugins/plugin-plain-params";
@@ -32,6 +33,7 @@ export const app = new Elysia({ serve: { routes: spaRoutes } })
   .use(readPlugin)
   .use(progressPlugin)
   .use(managePlugin)
+  .use(komgaPlugin)
   .use(routeRoot);
 
 export type App = typeof app;

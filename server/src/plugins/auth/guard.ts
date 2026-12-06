@@ -43,6 +43,10 @@ const POLICY: { prefix: string; needs: UserRole | "public"; sessionOnly?: boolea
   { prefix: "/auth/api/keys", needs: "reader", sessionOnly: true },
   // Readiness, so a client can tell "still loading models" from "needs a key"
   { prefix: "/health", needs: "public" },
+  // The Komga API, for Mihon (plugins/komga): any account, by a session, an API key or — on these paths only — its
+  // password over HTTP Basic, which the plugin turns into a session before this table is consulted
+  { prefix: "/api/v1", needs: "reader" },
+  { prefix: "/api/v2", needs: "reader" },
 
   // Accounts and roles are the admin's business (listed first: the general /manage rule would be too weak)
   { prefix: "/manage/api/users", needs: "admin", sessionOnly: true },

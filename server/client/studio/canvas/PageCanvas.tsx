@@ -3,8 +3,11 @@ import { Canvas, Circle, Ellipse, FabricImage, Line, Point, Polyline, Rect, util
 import {
   createBlock,
   deleteBlock,
+  putCleanedPatch,
   recleanAreas,
   saveMaskLayer,
+  saveRetouchPatch,
+  type CleanPatch,
   updateBlock,
   updateBlockGeometry,
   type BlockGeometry,
@@ -27,6 +30,8 @@ import {
 } from "./geometry";
 import { CommandHistory, type Command } from "./history";
 import { MaskLayers, type Area, type StrokeRecord } from "./mask-layers";
+import { CloneAim } from "./brush";
+import { patchOf, RetouchLayer, type RemoveRecord, type RetouchRecord } from "./retouch-layer";
 import { LetteringObject, letteringIdOf } from "./lettering-object";
 import { pageTurner } from "./page-turner";
 import { wheelIntent } from "./wheel";
@@ -40,6 +45,8 @@ import {
   MAX_ZOOM,
   MIN_REGION,
   MIN_ZOOM,
+  NOT_CLEANED,
+  paints,
   PANEL_OUTER_HEIGHT,
   PANEL_WIDTH,
   type CanvasActions,
@@ -70,7 +77,7 @@ interface PolygonDraft {
  */
 export function PageCanvas({
   pageId, imageUrl, page, blocks, disabled, selectedId, onSelect, onDetail, onReload, toolbarStart, onImagesChanged,
-  lettering, textPreviewAvailable, onStylePreview, relayout, onTurnPage, onModeChange, renderLetteringPanel, initialToolset, onToolsetChange, ref,
+  lettering, textPreviewAvailable, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, renderLetteringPanel, initialToolset, onToolsetChange, ref,
 }: PageCanvasProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<Canvas | null>(null);
@@ -93,7 +100,7 @@ export function PageCanvas({
     opened.current = true;
     useCanvasStore.getState().open(startingToolset);
   }, [startingToolset]);
-  const { tool, kind, brushLayer, brushSize, showMask, showText, showBoxes, mode, paintedAreas, recleaning, zoom, busyCount, error } = useCanvasStore();
+  const { tool, kind, brushLayer, retouchBrush, brushSize, showMask, showText, showBoxes, mode, paintedAreas, recleaning, zoom, busyCount, error } = useCanvasStore();
   /**
    * The page these rendered values belong to. The first render of a new canvas reads the store before the layout
    * effect above opens it, so it holds the *previous* page's tools — and an effect from that render runs all the
@@ -106,7 +113,23 @@ export function PageCanvas({
   /** Bumped to load the mask layers from the server again (after a failed save). */
   const [layersNonce, setLayersNonce] = useState(0);
   const maskRef = useRef<MaskLayers | null>(null);
+  /** The retouch layer over the cleaned page, which the remove, clone and restore brushes paint. */
+  const retouchRef = useRef<RetouchLayer | null>(null);
+  /**
+   * What undo and redo showed while the page's retouch layer was loading: put on it once it's loaded, since the
+   * snapshot it read may be from before them. Each entry writes a whole box, so one already in the snapshot does no harm.
+   */
+  const retouchReplay = useRef<{ pageId: string; shown: { record: RetouchRecord; state: "before" | "after" }[] } | null>(null);
+  /** The cleaned page the background shows, for the clone brush, or why it shows none (see RetouchLayer.showCleaned). */
+  const cleanedRef = useRef<CanvasImageSource | string>("Loading the page image…");
+  const offerCleaned = (cleaned: CanvasImageSource | string) => {
+    cleanedRef.current = cleaned;
+    retouchRef.current?.showCleaned(cleaned);
+  };
+  /** Where the clone brush copies from (Alt+click). */
+  const aimRef = useRef(new CloneAim());
   const brushCursorRef = useRef<Circle | null>(null);
+  const cloneMarkerRef = useRef<Circle | null>(null);
   /** Floating lettering objects by block id. */
   const letteringRef = useRef(new Map<number, LetteringObject>());
   const panelHostRef = useRef<HTMLDivElement>(null);
@@ -123,19 +146,19 @@ export function PageCanvas({
   const showTextLayer = showsTextLayer(useCanvasStore.getState(), textPreviewAvailable);
   const live = useRef({
     pageId, page, blocks, disabled, selectedId, lettering, textPreviewAvailable,
-    onSelect, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onToolsetChange,
+    onSelect, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, onToolsetChange,
   });
   live.current = {
     pageId, page, blocks, disabled, selectedId, lettering, textPreviewAvailable,
-    onSelect, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onToolsetChange,
+    onSelect, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, onToolsetChange,
   };
 
   // Every toolset change is handed on, so the workspace's next page opens with it
   useEffect(() => {
     if (!rendersThisPage()) return;
-    live.current.onToolsetChange?.({ tool, kind, brushLayer, brushSize, showMask, mode, showText });
+    live.current.onToolsetChange?.({ tool, kind, brushLayer, retouchBrush, brushSize, showMask, mode, showText });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tool, kind, brushLayer, brushSize, showMask, mode, showText, session]);
+  }, [tool, kind, brushLayer, retouchBrush, brushSize, showMask, mode, showText, session]);
 
   /** Runs server changes one after another; a failure shows the error, drops the history and reloads the page. */
   const enqueue = useCallback((task: () => Promise<void>) => {
@@ -304,6 +327,139 @@ export function PageCanvas({
     if (record.layer === "add") markForReclean();
   }, [perform, saveLayers]);
 
+  /** What the status line says after a re-clean whose change is too large to send back: it has no undo. */
+  const TOO_LARGE_TO_UNDO = "Cleaned, but the change is too large to undo";
+
+  /** The cleaned page changed (a re-clean, its undo or redo, a retouch stroke): the stage images and text areas follow. */
+  const pageChanged = (pageId: string, images: boolean) => {
+    if (live.current.pageId !== pageId) return;
+    if (images) live.current.onImagesChanged();
+    live.current.onPageRetouched?.();
+  };
+
+  /**
+   * A change to the cleaned page made by a re-clean, as an undoable command: both directions put one side of its patch
+   * back, and the server refuses if the page no longer holds the other side there (it was cleaned again since).
+   */
+  const cleanedPatchCommand = useCallback((pageId: string, patch: CleanPatch, label: string): Command => {
+    const put = (image: string, expect: string) => async () => {
+      const detail = await putCleanedPatch(pageId, { x: patch.x, y: patch.y, image, expect });
+      if (live.current.pageId !== pageId) return;
+      live.current.onDetail(detail);
+      pageChanged(pageId, true);
+    };
+    return { label, undo: put(patch.before, patch.after), redo: put(patch.after, patch.before) };
+  }, []);
+
+  /**
+   * Shows a retouch stroke's pixels as they were before or after it, and saves that box; the render goes stale. Shown
+   * on the page's retouch layer as it is now (one loaded again from the server after a failed save included), and
+   * saved from the record itself, which is what the layer then holds there: a save still queued when the page was
+   * turned has no layer any more, and must not lose the stroke.
+   */
+  const showRetouch = useCallback(async (pageId: string, record: RetouchRecord, state: "before" | "after") => {
+    const layer = retouchRef.current;
+    if (layer?.pageId === pageId) {
+      layer.apply(record, state);
+      canvasRef.current?.requestRenderAll();
+    } else if (retouchReplay.current?.pageId === pageId) {
+      retouchReplay.current.shown.push({ record, state });
+    }
+    const detail = await saveRetouchPatch(pageId, record.area.x, record.area.y, patchOf(record[state]));
+    if (live.current.pageId !== pageId) return;
+    live.current.onDetail(detail);
+    pageChanged(pageId, false);
+  }, []);
+
+  /** Saves a clone or restore stroke's box of the retouch layer, as undo and redo leave it. */
+  const retouchStroke = useCallback((record: RetouchRecord) => {
+    const pageId = live.current.pageId;
+    perform({
+      label: record.brush === "clone" ? "Clone" : "Restore the original",
+      // The stroke is already on the layer when it's recorded: showing it again changes nothing
+      redo: () => showRetouch(pageId, record, "after"),
+      undo: () => showRetouch(pageId, record, "before"),
+    });
+  }, [perform, showRetouch]);
+
+  /**
+   * Cleans the spot a remove stroke painted, after the changes already queued; the tint stays until it's done, and no
+   * retouch stroke starts meanwhile. Clone and restore strokes over the spot come off with it (they would hide the
+   * cleaned page). Undone and redone as one, through the patch the server answers with — recorded as soon as the
+   * page has changed, before the layer is saved, so a failure there can't leave a change with no undo.
+   */
+  const removeStroke = useCallback((record: RemoveRecord) => {
+    const pageId = live.current.pageId;
+    const layer = retouchRef.current;
+    if (!layer) return;
+    const erased = layer.eraseUnder(record);
+    /** Puts the layer's display back where the server's layer is: before the erasure, which it never got. */
+    const unerase = () => {
+      if (erased && retouchRef.current?.pageId === pageId) retouchRef.current.apply(erased, "before");
+    };
+    const session = canvasSession();
+    addBusy(1);
+    setRecleaning(true);
+    queueRef.current = queueRef.current
+      .then(async () => {
+        try {
+          let cleaned: Command | null = null;
+          let tooLarge = false;
+          try {
+            const { patch, undo_too_large, ...detail } = await recleanAreas(pageId, [record.area], record.mask);
+            if (live.current.pageId !== pageId) return;
+            live.current.onDetail(detail);
+            pageChanged(pageId, true);
+            cleaned = patch ? cleanedPatchCommand(pageId, patch, "Remove") : null;
+            tooLarge = undo_too_large;
+          } catch (err) {
+            unerase();
+            throw err;
+          }
+          // Undo of the cleaning alone would be half of it; a change too large to undo has none, and the commands
+          // before it would put back pixels it has replaced, so they go too
+          if (tooLarge) history.clear();
+          else if (cleaned || erased) {
+            history.push({
+              label: "Remove",
+              undo: async () => {
+                await cleaned?.undo();
+                if (erased) await showRetouch(pageId, erased, "before");
+              },
+              redo: async () => {
+                await cleaned?.redo();
+                if (erased) await showRetouch(pageId, erased, "after");
+              },
+            });
+          }
+          if (erased) {
+            try {
+              await showRetouch(pageId, erased, "after");
+            } catch (err) {
+              // The save may have been written before it failed: show the layer the server has, whichever it is. The
+              // recorded command still puts it right: its undo saves the layer as it was, its redo erases again
+              if (live.current.pageId === pageId) setLayersNonce((n) => n + 1);
+              throw err;
+            }
+          }
+          ifCurrent(session, () => setError(tooLarge ? TOO_LARGE_TO_UNDO : null));
+        } catch (err) {
+          if (live.current.pageId === pageId) ifCurrent(session, () => setError(err instanceof Error ? err.message : String(err)));
+        } finally {
+          layer.clearRemoval();
+          canvasRef.current?.requestRenderAll();
+        }
+      })
+      .finally(() => ifCurrent(session, () => {
+        setRecleaning(false);
+        addBusy(-1);
+      }));
+  }, [history, cleanedPatchCommand, showRetouch]);
+
+  /** Strokes of the retouch tool, for the canvas's handlers registered once. */
+  const retouchActions = useRef({ retouchStroke, removeStroke });
+  retouchActions.current = { retouchStroke, removeStroke };
+
   /** Moves, resizes or rotates a block's text box: previewed at once, saved as an undoable style change. */
   /**
    * The latest style each block was given on the canvas, kept until that change's own save lands: a second quick move
@@ -418,10 +574,37 @@ export function PageCanvas({
     });
     canvas.add(brushCursor);
     brushCursorRef.current = brushCursor;
+    // Where the clone brush copies from: dashed, so it isn't taken for the brush itself
+    const cloneMarker = new Circle({
+      originX: "center",
+      originY: "center",
+      radius: 1,
+      fill: "transparent",
+      stroke: "#f472b6",
+      strokeWidth: 1.5,
+      strokeDashArray: [4, 3],
+      strokeUniform: true,
+      selectable: false,
+      evented: false,
+      visible: false,
+      objectCaching: false,
+    });
+    canvas.add(cloneMarker);
+    cloneMarkerRef.current = cloneMarker;
 
+    /** Which layer the stroke in progress paints. */
+    let retouching = false;
     const finishStroke = () => {
       if (!painting) return;
       painting = false;
+      if (retouching) {
+        retouching = false;
+        const record = retouchRef.current?.endStroke();
+        // A remove stroke is a spot to clean; the others are already on the layer
+        if (record && "mask" in record) retouchActions.current.removeStroke(record);
+        else if (record) retouchActions.current.retouchStroke(record);
+        return;
+      }
       const record = maskRef.current?.endStroke();
       if (record) paintStroke(record);
     };
@@ -541,6 +724,34 @@ export function PageCanvas({
         return;
       }
       if (canvasState().mode === "lettering") return;
+      if (canvasState().tool === "retouch") {
+        const layer = retouchRef.current;
+        if (live.current.disabled || !layer || e.button === 2) return;
+        const point = pagePoint(opt.scenePoint, live.current.page);
+        const { retouchBrush: brush, brushSize: size } = canvasState();
+        if (brush === "clone" && e.altKey) {
+          aimRef.current.pick(point);
+          cloneMarker.set({ left: point.x, top: point.y, radius: size / 2, visible: true });
+          canvas.requestRenderAll();
+          return;
+        }
+        const unready = layer.unready(brush, canvasState().recleaning);
+        if (unready) {
+          setError(unready);
+          return;
+        }
+        const offset = brush === "clone" ? aimRef.current.start(point) : undefined;
+        if (offset === null) {
+          setError("Alt+click first, to pick where the clone brush copies from");
+          return;
+        }
+        setError(null);
+        painting = true;
+        retouching = true;
+        layer.beginStroke(brush, point, size, canvas, offset);
+        canvas.requestRenderAll();
+        return;
+      }
       if (canvasState().tool === "brush") {
         const mask = maskRef.current;
         if (live.current.disabled || !mask || e.button === 2) return;
@@ -580,10 +791,17 @@ export function PageCanvas({
         return;
       }
       const p = pagePoint(opt.scenePoint, live.current.page);
-      if (canvasState().mode === "regions" && canvasState().tool === "brush") {
-        brushCursor.set({ left: p.x, top: p.y, radius: canvasState().brushSize / 2, visible: true });
+      if (canvasState().mode === "regions" && paints(canvasState().tool)) {
+        const { tool, retouchBrush, brushSize } = canvasState();
+        brushCursor.set({ left: p.x, top: p.y, radius: brushSize / 2, visible: true });
         canvas.bringObjectToFront(brushCursor);
-        if (painting) maskRef.current?.strokeTo(p);
+        const marker = tool === "retouch" && retouchBrush === "clone" ? aimRef.current.marker(p) : null;
+        cloneMarker.set(marker ? { left: marker.x, top: marker.y, radius: brushSize / 2, visible: true } : { visible: false });
+        if (marker) canvas.bringObjectToFront(cloneMarker);
+        if (painting) {
+          if (retouching) retouchRef.current?.strokeTo(p);
+          else maskRef.current?.strokeTo(p);
+        }
         canvas.requestRenderAll();
         return;
       }
@@ -649,6 +867,7 @@ export function PageCanvas({
 
     canvas.on("mouse:out", () => {
       brushCursor.set({ visible: false });
+      cloneMarker.set({ visible: false });
       canvas.requestRenderAll();
     });
 
@@ -723,6 +942,7 @@ export function PageCanvas({
       actionsRef.current = null;
       canvasRef.current = null;
       brushCursorRef.current = null;
+      cloneMarkerRef.current = null;
       letteringRef.current.clear();
       entriesRef.current.clear();
       fittedRef.current = false;
@@ -737,11 +957,14 @@ export function PageCanvas({
     const canvas = canvasRef.current;
     if (!canvas) return;
     let cancelled = false;
+    // The clone brush copies this image when it is a cleaned page: nothing until it has arrived
+    offerCleaned(live.current.textPreviewAvailable ? "Loading the cleaned page…" : NOT_CLEANED);
     FabricImage.fromURL(imageUrl)
       .then((img) => {
         if (cancelled || canvasRef.current !== canvas) return;
         img.set({ originX: "left", originY: "top", left: 0, top: 0, selectable: false, evented: false });
         canvas.backgroundImage = img;
+        if (live.current.textPreviewAvailable) offerCleaned(img.getElement());
         if (!fittedRef.current) {
           const saved = startingToolset.zoom;
           if (typeof saved === "number") actionsRef.current?.openAt(saved);
@@ -755,6 +978,7 @@ export function PageCanvas({
         if (cancelled) return;
         // Nothing more is coming: the wheel may go past a page whose image is missing
         shownRef.current = true;
+        offerCleaned("Could not load the page image");
         setError("Could not load the page image");
       });
     return () => {
@@ -772,6 +996,8 @@ export function PageCanvas({
       .then(() => {
         if (controller.signal.aborted || canvasRef.current !== canvas) return;
         mask.attach(canvas);
+        // The mask overlay goes over the retouched page, not under it
+        retouchRef.current?.sendToBack(canvas);
         mask.setVisible(canvasState().mode === "regions" && (canvasState().showMask || canvasState().tool === "brush"));
         maskRef.current = mask;
         canvas.requestRenderAll();
@@ -788,6 +1014,54 @@ export function PageCanvas({
     };
   }, [pageId, page.width, page.height, layersNonce, createRegion, deleteRegion, reshapeRegion, paintStroke]);
 
+  // Retouch layer: loaded per page and again after a failed save, like the mask layers
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !page.width || !page.height) return;
+    const controller = new AbortController();
+    const layer = new RetouchLayer(pageId, { width: page.width, height: page.height });
+    const replay: NonNullable<typeof retouchReplay.current> = { pageId, shown: [] };
+    retouchReplay.current = replay;
+    layer.load(controller.signal)
+      .then(() => {
+        if (controller.signal.aborted || canvasRef.current !== canvas) return;
+        for (const { record, state } of replay.shown) layer.apply(record, state);
+        if (retouchReplay.current === replay) retouchReplay.current = null;
+        layer.attach(canvas);
+        layer.setVisible(live.current.textPreviewAvailable);
+        retouchRef.current = layer;
+        layer.showCleaned(cleanedRef.current);
+        if (canvasState().tool === "retouch") loadOriginal(layer);
+        canvas.requestRenderAll();
+      })
+      .catch((err: unknown) => {
+        if (!controller.signal.aborted) setError(`Could not load the retouch layer: ${err instanceof Error ? err.message : String(err)}`);
+      });
+    return () => {
+      controller.abort();
+      if (retouchReplay.current === replay) retouchReplay.current = null;
+      if (retouchRef.current === layer) {
+        layer.detach(canvas);
+        retouchRef.current = null;
+      }
+    };
+  }, [pageId, page.width, page.height, layersNonce, createRegion, deleteRegion, reshapeRegion, paintStroke]);
+
+  // The retouch layer is drawn on the cleaned page: shown over it, and not over the original or the burned result
+  useEffect(() => {
+    retouchRef.current?.setVisible(textPreviewAvailable);
+    canvasRef.current?.requestRenderAll();
+  }, [textPreviewAvailable]);
+
+  // Picking the retouch tool loads what its brushes copy from, and shows the cleaned page they paint over
+  useEffect(() => {
+    if (tool !== "retouch" || mode !== "regions" || !rendersThisPage()) return;
+    live.current.onWantsCleaned?.();
+    const layer = retouchRef.current;
+    if (layer) loadOriginal(layer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tool, mode, session]);
+
   // Lettering layer: one floating object per lettered block, interactive in Lettering mode
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -795,6 +1069,13 @@ export function PageCanvas({
     syncLettering(canvas, letteringRef.current, lettering, { mode, disabled, showTextLayer, selectedId, showBoxes });
     updatePanelRef.current();
   }, [lettering, mode, showTextLayer, showBoxes, disabled, selectedId, createRegion, deleteRegion, reshapeRegion, paintStroke, restyle]);
+
+  /** Loads the original for the restore brush; a failure shows the error, and picking the tool again tries again. */
+  function loadOriginal(layer: RetouchLayer): void {
+    layer.loadOriginal().catch((err: unknown) => {
+      if (!layer.detached) setError(`Could not load the original: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  }
 
   // The overlay shows while painting, or when asked for, and only in Regions mode
   useEffect(() => {
@@ -823,12 +1104,11 @@ export function PageCanvas({
     if (!canvas) return;
     // Drawing tools only draw in Regions mode; Lettering mode points and drags
     canvas.defaultCursor = mode === "regions" && tool !== "select" ? "crosshair" : "default";
-    canvas.skipTargetFind = mode === "regions" && tool === "brush";
-    if (tool !== "brush" || mode !== "regions") {
-      brushCursorRef.current?.set({ visible: false });
-      canvas.requestRenderAll();
-    }
-  }, [tool, mode]);
+    canvas.skipTargetFind = mode === "regions" && paints(tool);
+    if (!paints(tool) || mode !== "regions") brushCursorRef.current?.set({ visible: false });
+    if (tool !== "retouch" || mode !== "regions" || retouchBrush !== "clone") cloneMarkerRef.current?.set({ visible: false });
+    canvas.requestRenderAll();
+  }, [tool, mode, retouchBrush]);
 
   // Switching modes tells the editor (Lettering switches the background to the cleaned page)
   useEffect(() => {
@@ -841,6 +1121,7 @@ export function PageCanvas({
   useEffect(() => {
     history.clear();
     setPaintedAreas([]);
+    aimRef.current = new CloneAim();
   }, [pageId, history]);
 
   // Keyboard: tools, undo / redo, delete, polygon finish / cancel, fit, space to pan
@@ -897,13 +1178,16 @@ export function PageCanvas({
     queueRef.current = queueRef.current
       .then(async () => {
         try {
-          const detail = await recleanAreas(targetPageId, areas);
+          const { patch, undo_too_large, ...detail } = await recleanAreas(targetPageId, areas);
           if (live.current.pageId !== targetPageId) return;
           live.current.onDetail(detail);
-          live.current.onImagesChanged();
+          pageChanged(targetPageId, true);
+          if (patch) history.push(cleanedPatchCommand(targetPageId, patch, "Re-clean"));
+          // No undo for it, and the commands before it would put back pixels it has replaced
+          else if (undo_too_large) history.clear();
           ifCurrent(session, () => {
             setPaintedAreas((current) => current.filter((area) => !used.includes(area)));
-            setError(null);
+            setError(undo_too_large ? TOO_LARGE_TO_UNDO : null);
           });
         } catch (err) {
           if (live.current.pageId === targetPageId) ifCurrent(session, () => setError(err instanceof Error ? err.message : String(err)));
