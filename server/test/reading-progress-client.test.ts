@@ -382,10 +382,16 @@ describe("the fourth review", () => {
     const gate = new CarryGate(() => session.epoch);
     let finish: () => void = () => undefined;
     void gate.run(() => new Promise<void>((resolve) => { finish = resolve; }), () => undefined);
-    const waiting = gate.after(async () => "first account's places")();
+    let asked = false;
+    const waiting = gate.after(async () => {
+      asked = true;
+      return "first account's places";
+    })();
     session.epoch++;
     finish();
     await expect(waiting).rejects.toThrow("somebody else");
+    // Not even asked: the request would go out with the new account's cookie
+    expect(asked).toBe(false);
 
     const during = gate.after(async () => {
       session.epoch++;
