@@ -1,23 +1,20 @@
 /**
  * Where an account is in each chapter, as far as the Komga API needs to know: read, being read, or neither.
  *
- * The extension itself never reports progress; Mihon's Komga tracker does, by series ("read up to book 12"), and asks
- * how far an account has got. Per-account progress belongs to the reader (R2, `feat/reader-progress`, adds the
- * tables), so this file is the one place the Komga API touches it: two calls, kept narrow so wiring them to R2's
- * store is a change to this file and nothing else.
+ * It is the reader's own progress (`ProgressStore`), per account, so Mihon and the web reader see the same thing for
+ * the same account: a chapter finished in the reader is read in Mihon's tracker, and one Mihon marks read leaves the
+ * reader's continue-reading row and opens from the start, exactly as marking it read in the reader does.
  *
- * TODO(R2): until R2 merges, nothing is stored — every chapter reads as unread and marking read is accepted and
- * dropped. Once `src/stores/progress-store.ts` is on main, the two bodies become:
+ * Only two calls are needed, because only Mihon's Komga tracker reports anything, and only "read up to book N". The
+ * extension never sends a page position, and the tracker never marks a book unread, so `ProgressStore.save` and an
+ * unread mark have no caller here. Being a server-side caller with no browser tab, marks go in unordered (no
+ * `tab`/`seq`): the ordering tokens exist to put one tab's own late saves in order, and nothing here races a tab's.
  *
- *   states:   const rows = await ProgressStore.forChapters(userId, [...chapterIds]);
- *             return new Map([...rows].map(([id, row]) => [id, row.finished ? "read" : "in_progress"]));
- *   markRead: const pages = await PageStore.countsByChapter([...chapterIds]);
- *             for (const id of chapterIds) await ProgressStore.setFinished(userId, id, true, pages.get(id) ?? 0);
- *
- * `setFinished` is given the chapter's whole page count, as the web reader's own "mark read" is, not the published
- * pages the Komga API shows. The store doesn't check what an account may see; the routes only ever pass chapters of
- * series this account sees (plugins/komga/catalog.ts hides adult series exactly as the reader does).
+ * The store checks nothing about what an account may see; every chapter passed here comes from the account's own
+ * catalog (catalog.ts), which hides adult series exactly as the reader does.
  */
+import { PageStore } from "@/stores/page-store";
+import { ProgressStore } from "@/stores/progress-store";
 
 /** Komga's two states besides unread; a chapter with neither is unread. */
 export type ReadState = "read" | "in_progress";
@@ -32,6 +29,15 @@ export interface ReadingProgress {
 
 /** The progress the Komga routes use. An object rather than functions so a test can stand in for it. */
 export const readingProgress: ReadingProgress = {
-  states: async () => new Map(),
-  markRead: async () => {},
+  async states(userId, chapterIds) {
+    const rows = await ProgressStore.forChapters(userId, [...chapterIds]);
+    // Read through at least once is read; a place short of that is a chapter being read
+    return new Map([...rows].map(([chapterId, row]) => [chapterId, row.finished ? "read" : "in_progress"] as const));
+  },
+
+  async markRead(userId, chapterIds) {
+    // The chapter's whole page count, as the reader's own "mark read" gives it, so the place lands on its last page
+    const pages = await PageStore.countsByChapter([...chapterIds]);
+    for (const chapterId of chapterIds) await ProgressStore.setFinished(userId, chapterId, true, pages.get(chapterId) ?? 0);
+  },
 };

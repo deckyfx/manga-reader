@@ -618,6 +618,49 @@ describe("the tracker's read progress", () => {
     expect(progress.body).toEqual({ booksCount: 4, booksReadCount: 3, booksUnreadCount: 1, booksInProgressCount: 0, lastReadContinuousNumberSort: 2, maxNumberSort: 4 });
   });
 
+  test("is the reader's own progress: a chapter read in the browser is read in Mihon, one half-read is in progress", async () => {
+    const { cookie } = await account();
+    const made = await makeSeries({ title: `${unique()} shared`, chapters: [{ pages: [true, true] }, { pages: [true, true] }, { pages: [true] }] });
+    const [one, two] = made.chapters;
+    // The web reader's own saves: the last page of chapter 1, the first of chapter 2
+    expect((await komga("PUT", `/read/api/progress/chapters/${one!.id}`, { cookie }, { page: 2 })).status).toBe(200);
+    expect((await komga("PUT", `/read/api/progress/chapters/${two!.id}`, { cookie }, { page: 1 })).status).toBe(200);
+
+    const progress = await komga("GET", `/api/v2/series/${made.id}/read-progress/tachiyomi`, { cookie });
+    expect(progress.body).toEqual({ booksCount: 3, booksReadCount: 1, booksUnreadCount: 1, booksInProgressCount: 1, lastReadContinuousNumberSort: 1, maxNumberSort: 3 });
+    const series = await komga("GET", `/api/v1/series/${made.id}`, { cookie });
+    expect(series.body).toMatchObject({ booksReadCount: 1, booksInProgressCount: 1, booksUnreadCount: 1 });
+
+    // Another account's reading is its own
+    const other = await account();
+    const theirs = await komga("GET", `/api/v2/series/${made.id}/read-progress/tachiyomi`, { cookie: other.cookie });
+    expect(theirs.body).toMatchObject({ booksReadCount: 0, booksInProgressCount: 0 });
+  });
+
+  test("\"read up to\" from Mihon is the reader's \"mark read\": finished, at the last page, out of continue reading", async () => {
+    const { cookie } = await account();
+    const made = await makeSeries({ title: `${unique()} from mihon`, chapters: [{ pages: [true, true] }, { pages: [true, false, true] }, { pages: [true] }] });
+    const [one, two, three] = made.chapters;
+    // Half-way through chapter 2 in the browser: continue reading offers it
+    await komga("PUT", `/read/api/progress/chapters/${two!.id}`, { cookie }, { page: 1 });
+    const before = await komga("GET", "/read/api/progress/continue", { cookie });
+    expect(before.body.map((entry: { chapter: { id: number } }) => entry.chapter.id)).toContain(two!.id);
+
+    expect((await komga("PUT", `/api/v2/series/${made.id}/read-progress/tachiyomi`, { cookie }, { lastBookNumberSortRead: 2 })).status).toBe(204);
+
+    const places = await komga("GET", `/read/api/progress/series/${made.id}`, { cookie });
+    const byChapter = new Map(places.body.map((entry: { chapter_id: number; page: number; finished: boolean }) => [entry.chapter_id, entry]));
+    // The place is the chapter's last page of all its pages (3, with the unpublished one), as the reader counts them
+    expect(byChapter.get(one!.id)).toMatchObject({ finished: true, page: 2 });
+    expect(byChapter.get(two!.id)).toMatchObject({ finished: true, page: 3 });
+    expect(byChapter.has(three!.id)).toBe(false);
+    const after = await komga("GET", "/read/api/progress/continue", { cookie });
+    expect(after.body.map((entry: { chapter: { id: number } }) => entry.chapter.id)).not.toContain(two!.id);
+
+    const progress = await komga("GET", `/api/v2/series/${made.id}/read-progress/tachiyomi`, { cookie });
+    expect(progress.body).toMatchObject({ booksReadCount: 2, lastReadContinuousNumberSort: 2 });
+  });
+
   test("with nothing stored yet, everything is unread", async () => {
     const { cookie } = await account();
     const made = await makeSeries({ title: `${unique()} untracked`, chapters: [{ pages: [true] }, { pages: [true] }] });
