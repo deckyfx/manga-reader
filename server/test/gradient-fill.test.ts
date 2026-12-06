@@ -111,6 +111,11 @@ describe("gradient fill", () => {
     expect(gradientFill(kept.source, kept.result, W, H, kept.pending, kept.ring, REGION, {}, keep)).toBe(true);
     for (let p = 0; p < keep.length; p++) if (keep[p]) expect(at(kept.result, p % W, Math.floor(p / W))).toEqual(at(kept.source, p % W, Math.floor(p / W)));
     expect(worstError(kept.result, shading)).toBeLessThanOrEqual(2);
+
+    // And as planClean passes it on
+    const planned = planClean(kept.source, W, H, kept.mask, [REGION], {}, { strokes: kept.mask, keep, blocks: 1 });
+    expect(planned.methods).toEqual(["gradient"]);
+    for (let p = 0; p < keep.length; p++) if (keep[p]) expect(at(planned.rgb, p % W, Math.floor(p / W))).toEqual(at(kept.source, p % W, Math.floor(p / W)));
   });
 
   test("screentone is not a gradient: fine tone over the shading, and black dots on white", () => {
