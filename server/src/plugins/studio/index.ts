@@ -395,6 +395,14 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       }
       const block = (await PageStore.readJob(params.id))?.blocks.find((b) => b.id === params.idx);
       if (!block) return status(404, { error: "block not found" });
+      // A text sent with its base (what the field held when its sender started typing) replaces only that: a field
+      // changed since — by the canvas, a run, or a page started over whose new block took the same number — is theirs
+      // to look at first, not to overwrite unseen
+      const moved = (sent: string | undefined, base: string | undefined, stored: string | null) =>
+        sent !== undefined && base !== undefined && base !== (stored ?? "");
+      if (moved(body.source_text, body.base_source_text, block.source_text) || moved(body.translated_text, body.base_translated_text, block.translated_text)) {
+        return status(409, { error: "this line changed since you started typing — look at it again before saving" });
+      }
       // A confirmation approves the text its sender read. Any text it doesn't bring along itself has to be what is
       // stored now: an edit or a run since then would otherwise be confirmed unseen
       if (body.confirmed === true) {
@@ -468,6 +476,12 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
          */
         expected_translated_text: t.Optional(t.String({ maxLength: 2000 })),
         expected_source_text: t.Optional(t.String({ maxLength: 2000 })),
+        /**
+         * With a text: what that field held when its sender started typing. When the field holds something else now,
+         * the save is refused (409) rather than overwriting a change its sender never saw.
+         */
+        base_source_text: t.Optional(t.String({ maxLength: 2000 })),
+        base_translated_text: t.Optional(t.String({ maxLength: 2000 })),
       }),
       response: { 200: PageDetail, 404: ErrBody, 409: ErrBody, 422: ErrBody },
     },

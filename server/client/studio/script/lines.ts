@@ -172,6 +172,9 @@ export interface BlockSave {
   confirmed?: boolean;
   expected_source_text?: string;
   expected_translated_text?: string;
+  /** What each text sent replaced when its typist started: the server refuses a field that has changed since. */
+  base_source_text?: string;
+  base_translated_text?: string;
 }
 
 /** Whether a line's offer is shown, and so whether `a` takes it: a confirmed line offers nothing. */

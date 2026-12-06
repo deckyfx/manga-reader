@@ -10,8 +10,14 @@
  * - one request out at a time; the action after it waits, and a newer action replaces a waiting one (the latest wins).
  *   A confirmation carries the text the reviewer saw when confirming; text typed after it replaces it with a plain
  *   save, so nothing is confirmed that wasn't read.
+ * - `base`: per typed field, what it held on the server when the reviewer started typing. Every save sends it, and the
+ *   server refuses (409) a field that holds something else now — a canvas edit, a run, a page started over whose new
+ *   block took the same number — so typed text kept for a while can never overwrite what its typist didn't see.
  * - a failure keeps its action for Retry. A 409 (the line changed, or the page can't be changed now) keeps the typed
- *   text but not the confirmation: it has to be confirmed again once read again.
+ *   text but not the confirmation: it has to be confirmed again once read again, and saving it over the line's new
+ *   text is a choice made looking at that text (Retry with a new base).
+ * - a session's edits are its own: `reset` (signing out, or in as somebody else) forgets them, and nothing still out
+ *   from before touches the store or the caches when it answers.
  *
  * Pure apart from the transport the view connects, so `bun test` can drive it.
  */
@@ -30,13 +36,22 @@ export type Action =
   | { kind: "unconfirm" }
   | { kind: "confirm"; seen: { source: string; translation: string } };
 
+/** Why a line's last action failed, and the action Retry repeats. */
+export interface Failure {
+  action: Action;
+  message: string;
+  /** The line changed on the server (409): Retry saves over its new text only when given that text as the base. */
+  conflict: boolean;
+}
+
 /** A line's edits, as the view draws them. */
 export interface LineEdits {
+  pageId: string;
+  lineId: number;
   typed: Texts;
   /** A request is out or waiting. */
   busy: boolean;
-  /** Why the last action failed, and the action Retry repeats; null when nothing failed. */
-  failed: { action: Action; message: string } | null;
+  failed: Failure | null;
 }
 
 /** How the store reaches the server and the caches; the view connects it. */
@@ -55,18 +70,19 @@ interface Line {
   pageId: string;
   lineId: number;
   typed: Texts;
+  base: Texts;
   next: Action | null;
   sending: boolean;
-  failed: LineEdits["failed"];
+  failed: Failure | null;
 }
 
 const NO_EDITS: ReadonlyMap<string, LineEdits> = new Map();
 
-/** The request an action makes from what is typed; null when it has nothing to say. */
-export function requestFor(typed: Texts, action: Action): BlockSave | null {
+/** The request an action makes from what is typed, each text with its base; null when it has nothing to say. */
+export function requestFor(typed: Texts, base: Texts, action: Action): BlockSave | null {
   const texts: BlockSave = {
-    ...(typed.source !== undefined ? { source_text: typed.source } : {}),
-    ...(typed.translation !== undefined ? { translated_text: typed.translation } : {}),
+    ...(typed.source !== undefined ? { source_text: typed.source, ...(base.source !== undefined ? { base_source_text: base.source } : {}) } : {}),
+    ...(typed.translation !== undefined ? { translated_text: typed.translation, ...(base.translation !== undefined ? { base_translated_text: base.translation } : {}) } : {}),
   };
   const hasTexts = typed.source !== undefined || typed.translation !== undefined;
   switch (action.kind) {
@@ -110,11 +126,23 @@ export function withEdits(lines: readonly FlatLine[], edits: ReadonlyMap<string,
   });
 }
 
+/** Adds typed fields to a line, each keeping the base it was first typed over until the server takes it. */
+function addTyped(line: Line, texts: Texts, base: Texts): void {
+  for (const field of ["source", "translation"] as const) {
+    const value = texts[field];
+    if (value === undefined) continue;
+    if (line.typed[field] === undefined) line.base[field] = base[field];
+    line.typed[field] = value;
+  }
+}
+
 /** The edits of every line, for a session. */
 export class ScriptEdits<B> {
   private readonly lines = new Map<string, Line>();
   private snapshot: ReadonlyMap<string, LineEdits> = NO_EDITS;
   private readonly listeners = new Set<() => void>();
+  /** Bumped by `reset`: work started before it is from another session, and is ignored when it ends. */
+  private epoch = 0;
 
   constructor(private transport: Transport<B> | null = null) {}
 
@@ -132,12 +160,13 @@ export class ScriptEdits<B> {
   getSnapshot = (): ReadonlyMap<string, LineEdits> => this.snapshot;
 
   /**
-   * What a reviewer did to a line: the fields they changed (only those), and what they asked for. A newer action
-   * replaces one still waiting; text typed after a confirmation that hasn't gone yet makes it a save.
+   * What a reviewer did to a line: the fields they changed (only those) with what each held on the server when they
+   * started typing, and what they asked for. A newer action replaces one still waiting; text typed after a
+   * confirmation that hasn't gone yet makes it a save.
    */
-  submit(pageId: string, lineId: number, texts: Texts, action: Action): void {
+  submit(pageId: string, lineId: number, texts: Texts, base: Texts, action: Action): void {
     const line = this.line(pageId, lineId);
-    line.typed = { ...line.typed, ...texts };
+    addTyped(line, texts, base);
     const typedAgain = texts.source !== undefined || texts.translation !== undefined;
     // Taking a confirmation back isn't undone by typing: it goes, with the text
     line.next = action.kind === "save" && line.next?.kind === "unconfirm" ? line.next
@@ -147,18 +176,30 @@ export class ScriptEdits<B> {
     this.pump(line);
   }
 
-  /** Keeps typed text that can't be sent now (the page is read-only, or the line is gone), with the reason. */
-  hold(pageId: string, lineId: number, texts: Texts, reason: string): void {
+  /**
+   * Keeps typed text that can't be sent now (the page is read-only, or the line is gone), with the reason. Whatever
+   * was waiting to be sent for the line waits no more: the text goes only when somebody retries it.
+   */
+  hold(pageId: string, lineId: number, texts: Texts, base: Texts, reason: string): void {
     const line = this.line(pageId, lineId);
-    line.typed = { ...line.typed, ...texts };
-    line.failed = { action: { kind: "save" }, message: reason };
+    addTyped(line, texts, base);
+    line.next = null;
+    line.failed = { action: { kind: "save" }, message: reason, conflict: false };
     this.publish(line);
   }
 
-  /** Repeats the action that failed. */
-  retry(pageId: string, lineId: number): void {
+  /**
+   * Repeats the action that failed. After a conflict, `rebase` is the line's text as the reviewer now sees it on the
+   * server: saving over it is their choice, and only over that.
+   */
+  retry(pageId: string, lineId: number, rebase?: Texts): void {
     const line = this.lines.get(key(pageId, lineId));
     if (!line?.failed) return;
+    if (line.failed.conflict && rebase) {
+      for (const field of ["source", "translation"] as const) {
+        if (line.typed[field] !== undefined && rebase[field] !== undefined) line.base[field] = rebase[field];
+      }
+    }
     line.next = line.failed.action;
     line.failed = null;
     this.pump(line);
@@ -169,16 +210,25 @@ export class ScriptEdits<B> {
     const line = this.lines.get(key(pageId, lineId));
     if (!line) return;
     line.typed = {};
+    line.base = {};
     line.next = null;
     line.failed = null;
     this.publish(line);
+  }
+
+  /** Forgets every edit, for a new session; requests still out are ignored when they answer. */
+  reset(): void {
+    this.epoch++;
+    this.lines.clear();
+    this.snapshot = NO_EDITS;
+    for (const listener of this.listeners) listener();
   }
 
   private line(pageId: string, lineId: number): Line {
     const k = key(pageId, lineId);
     let line = this.lines.get(k);
     if (!line) {
-      line = { pageId, lineId, typed: {}, next: null, sending: false, failed: null };
+      line = { pageId, lineId, typed: {}, base: {}, next: null, sending: false, failed: null };
       this.lines.set(k, line);
     }
     return line;
@@ -192,7 +242,7 @@ export class ScriptEdits<B> {
     }
     const action = line.next;
     line.next = null;
-    const body = requestFor(line.typed, action);
+    const body = requestFor(line.typed, line.base, action);
     if (!body) {
       this.pump(line);
       return;
@@ -200,27 +250,45 @@ export class ScriptEdits<B> {
     line.sending = true;
     this.publish(line);
     const transport = this.transport;
+    const epoch = this.epoch;
+    // A failure recorded while this is out (a hold) is newer than this request, and outlives its answer
+    const failedBefore = line.failed;
+    const current = () => this.epoch === epoch;
     void (async () => {
       try {
         const block = await transport.send(line.pageId, line.lineId, body);
+        if (!current()) return;
         await transport.saved(line.pageId, block);
-        // Accepted: what it carried is the server's now; anything typed since stays typed
-        if (body.source_text !== undefined && line.typed.source === body.source_text) delete line.typed.source;
-        if (body.translated_text !== undefined && line.typed.translation === body.translated_text) delete line.typed.translation;
-        line.failed = null;
+        if (!current()) return;
+        // Accepted: what it carried is the server's now; anything typed since stays typed, over the text just saved
+        for (const [field, sent] of [["source", body.source_text], ["translation", body.translated_text]] as const) {
+          if (sent === undefined) continue;
+          if (line.typed[field] === sent) {
+            delete line.typed[field];
+            delete line.base[field];
+          } else if (line.typed[field] !== undefined) {
+            line.base[field] = sent;
+          }
+        }
+        if (line.failed === failedBefore) line.failed = null;
       } catch (error) {
+        if (!current()) return;
         const message = error instanceof Error ? error.message : String(error);
         if (transport.isConflict(error)) {
           transport.conflict(line.pageId, message);
-          // What was typed is kept, to be saved again; a confirmation isn't repeated unread
+          // A confirmation waiting behind this one was of the text before the change: it isn't sent unread
+          if (line.next?.kind === "confirm") line.next = null;
+          // What was typed is kept, to be saved again once looked at; a confirmation isn't repeated unread
           const typed = line.typed.source !== undefined || line.typed.translation !== undefined;
-          line.failed = typed ? { action: { kind: "save" }, message } : null;
-        } else {
-          line.failed = { action, message };
+          if (line.failed === failedBefore) line.failed = typed ? { action: { kind: "save" }, message, conflict: true } : null;
+        } else if (line.failed === failedBefore) {
+          line.failed = { action, message, conflict: false };
         }
       } finally {
-        line.sending = false;
-        this.pump(line);
+        if (current()) {
+          line.sending = false;
+          this.pump(line);
+        }
       }
     })();
   }
@@ -233,7 +301,7 @@ export class ScriptEdits<B> {
       next.delete(k);
       this.lines.delete(k);
     } else {
-      next.set(k, { typed: { ...line.typed }, busy: line.sending || line.next !== null, failed: line.failed });
+      next.set(k, { pageId: line.pageId, lineId: line.lineId, typed: { ...line.typed }, busy: line.sending || line.next !== null, failed: line.failed });
     }
     this.snapshot = next;
     for (const listener of this.listeners) listener();

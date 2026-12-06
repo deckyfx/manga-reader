@@ -231,6 +231,34 @@ describe("confirming a line", () => {
     expect(blockOf(both.body, 1)).toMatchObject({ confirmed: true, source_text: "お", translated_text: "Oh" });
   });
 
+  test("a text sent with its base replaces only that: a field changed since is refused and left as it is", async () => {
+    const { pageIds } = await workspace(1);
+    const pageId = pageIds[0]!;
+    await finishedPage(pageId, [text(1, 20, 20, "あ", "Ah")]);
+    // Somebody changed the English on the canvas after the reviewer started typing
+    await edit(pageId, 1, { translated_text: "Canvas" });
+    const refused = await edit(pageId, 1, { translated_text: "Mine", base_translated_text: "Ah" });
+    expect(refused.status).toBe(409);
+    expect((refused.body as unknown as { error: string }).error).toBe("this line changed since you started typing — look at it again before saving");
+    expect((await PageStore.readJob(pageId))?.blocks[0]?.translated_text).toBe("Canvas");
+    // Only the fields that are sent are checked: an unchanged base on the Japanese says nothing about the English
+    expect((await edit(pageId, 1, { source_text: "お", base_source_text: "あ" })).status).toBe(200);
+    const saved = await edit(pageId, 1, { translated_text: "Mine", base_translated_text: "Canvas" });
+    expect(blockOf(saved.body, 1)).toMatchObject({ source_text: "お", translated_text: "Mine" });
+  });
+
+  test("a block a start over recreated under the same number is refused, unless it holds the very text typed over", async () => {
+    const { pageIds } = await workspace(1);
+    const pageId = pageIds[0]!;
+    await finishedPage(pageId, [text(1, 20, 20, "あ", "Ah")]);
+    // Detection again: block 1 is another bubble now
+    await finishedPage(pageId, [text(1, 200, 300, "別の", "Another")]);
+    expect((await edit(pageId, 1, { translated_text: "Kept draft", base_translated_text: "Ah" })).status).toBe(409);
+    // The same text again: the draft was written for that text, and goes in
+    await finishedPage(pageId, [text(1, 200, 300, "あ", "Ah")]);
+    expect((await edit(pageId, 1, { translated_text: "Kept draft", base_translated_text: "Ah" })).status).toBe(200);
+  });
+
   test("sent with a new translation confirms that translation, in the one request", async () => {
     const { pageIds } = await workspace(1);
     const pageId = pageIds[0]!;

@@ -37,6 +37,8 @@ interface Editor {
   field: Field;
   /** What the line showed when they opened: a field still equal to it wasn't touched. */
   opened: Draft;
+  /** The server's text then, which a save of a changed field says it replaces (see edit-store). */
+  base: Draft;
   draft: Draft;
 }
 
@@ -66,6 +68,13 @@ const KEYS: [string, string][] = [
 /** Whether a key press belongs to an input method still composing (Japanese, say): its Enter or Esc is the IME's. */
 const composing = (e: ReactKeyboardEvent | KeyboardEvent): boolean =>
   ("nativeEvent" in e ? e.nativeEvent.isComposing : e.isComposing) || e.keyCode === 229;
+
+/** The server's text of the fields somebody typed into, as a conflict shows it next to theirs. */
+function conflictText(typed: Texts, server: Draft | undefined): string {
+  if (!server) return "";
+  return [typed.source !== undefined ? server.source : undefined, typed.translation !== undefined ? server.translation : undefined]
+    .filter((t) => t !== undefined).join(" / ") || "(empty)";
+}
 
 export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
   const { id = "" } = useParams();
@@ -100,8 +109,12 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
         return block;
       },
       saved: async (pageId, block) => {
-        // A fetch of the script that started before the save would land after it with the old line
-        await qc.cancelQueries({ queryKey: ["script"] });
+        // A fetch of a script showing this page that started before the save would land after it with the old line.
+        // Only those: another chapter's first fetch has nothing to put back, and stopping it would leave it empty
+        const showing = qc.getQueriesData<Script>({ queryKey: ["script"] })
+          .filter(([, data]) => data?.pages.some((page) => page.id === pageId))
+          .map(([queryKey]) => queryKey);
+        await Promise.all(showing.map((queryKey) => qc.cancelQueries({ queryKey, exact: true })));
         qc.setQueriesData<Script>({ queryKey: ["script"] }, (current) => current && withSavedBlock(current, pageId, block));
         // The canvas's copy of the page gets the same block, and is read again when it is next shown
         qc.setQueryData<StudioPageDetail>(["studio-page", pageId], (current) =>
@@ -117,6 +130,15 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
   }, [qc, toast]);
 
   const lines = useMemo(() => withEdits(stored, edits), [stored, edits]);
+  /** The server's text of each line, without what was typed: what typing starts from, and what a conflict is shown against. */
+  const storedText = useMemo(() => new Map(stored.map((entry) => [entry.key, { source: entry.line.source_text ?? "", translation: entry.line.translated_text ?? "" }])), [stored]);
+  /** Typed text whose line isn't on its page any more (deleted, or the page started over): kept to copy or discard. */
+  const orphans = useMemo(() => {
+    const pages = new Map(script?.pages.map((page) => [page.id, page.number]) ?? []);
+    return [...edits].filter(([key, edit]) => pages.has(edit.pageId) && !storedText.has(key)
+      && (edit.typed.source !== undefined || edit.typed.translation !== undefined))
+      .map(([key, edit]) => ({ key, edit, pageNumber: pages.get(edit.pageId) ?? 0 }));
+  }, [edits, script?.pages, storedText]);
   const indexOf = useMemo(() => new Map(lines.map((entry, i) => [entry.key, i])), [lines]);
 
   // The line the keyboard is on lives in the address, so the canvas's back button lands on it again
@@ -167,12 +189,12 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
     if (!entry || !editable(entry)) {
       if (!changed) return;
       const reason = entry ? `page ${entry.page.number} can't be changed now: ${entry.page.read_only}` : "this line is no longer on its page";
-      scriptEdits.hold(editor.pageId, editor.lineId, texts, reason);
-      toast.error(`Not saved — ${reason}. What you typed is kept on the line.`);
+      scriptEdits.hold(editor.pageId, editor.lineId, texts, editor.base, reason);
+      toast.error(`Not saved — ${reason}. What you typed is kept ${entry ? "on the line" : "at the top of the script"}.`);
       return;
     }
-    if (options.confirm) scriptEdits.submit(editor.pageId, editor.lineId, texts, { kind: "confirm", seen: editor.draft });
-    else if (changed) scriptEdits.submit(editor.pageId, editor.lineId, texts, { kind: "save" });
+    if (options.confirm) scriptEdits.submit(editor.pageId, editor.lineId, texts, editor.base, { kind: "confirm", seen: editor.draft });
+    else if (changed) scriptEdits.submit(editor.pageId, editor.lineId, texts, editor.base, { kind: "save" });
   }, [editor, lines, indexOf, toast]);
 
   /** Opens a line's fields, starting from what it shows (or from `translation`, an offer being taken). */
@@ -183,8 +205,10 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
       return;
     }
     const opened = { source: entry.line.source_text ?? "", translation: entry.line.translated_text ?? "" };
-    setEditor({ key: entry.key, pageId: entry.page.id, lineId: entry.line.id, field, opened, draft: { ...opened, translation: translation ?? opened.translation } });
-  }, [lines, toast]);
+    // The base is the server's text as typing starts; a field already typed keeps the base it was first typed over
+    const base = storedText.get(entry.key) ?? opened;
+    setEditor({ key: entry.key, pageId: entry.page.id, lineId: entry.line.id, field, opened, base, draft: { ...opened, translation: translation ?? opened.translation } });
+  }, [lines, storedText, toast]);
 
   /** Goes to another line; open fields are closed (and saved) first, and with `keepEditing` open on the new one. */
   const moveTo = useCallback((index: number, keepEditing = false) => {
@@ -208,7 +232,7 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
       closeEditor();
       // What the reviewer is looking at is what they confirm
       const seen = { source: entry.line.source_text ?? "", translation: entry.line.translated_text ?? "" };
-      if (!entry.line.confirmed) scriptEdits.submit(entry.page.id, entry.line.id, {}, { kind: "confirm", seen });
+      if (!entry.line.confirmed) scriptEdits.submit(entry.page.id, entry.line.id, {}, {}, { kind: "confirm", seen });
     }
     const next = nextAwaiting(lines, active);
     if (next === null) {
@@ -264,7 +288,7 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
           }
           case "u":
             // Typed text not saved yet goes along with it, as with every request about the line
-            if (editable(entry) && (entry.line.confirmed || edits.has(entry.key))) scriptEdits.submit(entry.page.id, entry.line.id, {}, { kind: "unconfirm" });
+            if (editable(entry) && (entry.line.confirmed || edits.has(entry.key))) scriptEdits.submit(entry.page.id, entry.line.id, {}, {}, { kind: "unconfirm" });
             return true;
           case "o": if (entry) openOnCanvas(entry); return true;
           case "x": return setSkipExcluded((skip) => !skip), true;
@@ -313,9 +337,9 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
 
   // What the rows call, kept the same object from render to render so a row is drawn again only when its own line
   // changes: typing into one line must not redraw the hundreds of others. Each call reaches the latest state.
-  const latest = useRef({ lines, active, moveTo, startEditing, closeEditor, openOnCanvas, onFieldKeyDown });
+  const latest = useRef({ lines, active, storedText, moveTo, startEditing, closeEditor, openOnCanvas, onFieldKeyDown });
   useLayoutEffect(() => {
-    latest.current = { lines, active, moveTo, startEditing, closeEditor, openOnCanvas, onFieldKeyDown };
+    latest.current = { lines, active, storedText, moveTo, startEditing, closeEditor, openOnCanvas, onFieldKeyDown };
   });
   // Leaving the view with a line open hands what was typed to the store, as leaving the field does
   useEffect(() => () => latest.current.closeEditor(), []);
@@ -336,7 +360,8 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
     register: registerRow,
     retry: (index) => {
       const entry = latest.current.lines[index];
-      if (entry) scriptEdits.retry(entry.page.id, entry.line.id);
+      // After a conflict the reviewer is shown the line's new text beside theirs: saving is over that text only
+      if (entry) scriptEdits.retry(entry.page.id, entry.line.id, latest.current.storedText.get(entry.key));
     },
     discard: (index) => {
       const entry = latest.current.lines[index];
@@ -402,6 +427,30 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
       )}
 
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+        {orphans.length > 0 && (
+          <section aria-label="Unsaved text from lines no longer on the page" className="mb-4 rounded-lg border border-amber-700/60 bg-amber-950/20 p-3 text-xs">
+            <h2 className="mb-2 font-semibold text-amber-300">Unsaved text from lines no longer on the page</h2>
+            <ul className="space-y-2">
+              {orphans.map(({ key, edit, pageNumber }) => {
+                const text = [edit.typed.source, edit.typed.translation].filter((t) => t !== undefined).join("\n");
+                return (
+                  <li key={key} className="flex items-start gap-3">
+                    <span className="shrink-0 text-gray-400">Page {pageNumber}, line #{edit.lineId}</span>
+                    <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-gray-200">{text}</span>
+                    <button
+                      type="button"
+                      onClick={() => void navigator.clipboard.writeText(text).then(() => toast.success("Copied"), () => toast.error("Couldn't copy"))}
+                      className="rounded border border-gray-600 px-1.5 text-gray-300 hover:bg-gray-800"
+                    >
+                      Copy
+                    </button>
+                    <button type="button" onClick={() => scriptEdits.discard(edit.pageId, edit.lineId)} className="text-gray-400 hover:text-gray-100">Discard</button>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        )}
         {script.pages.length === 0 && <p className="text-sm text-gray-500">No pages yet.</p>}
         {script.pages.map((page, pageIndex) => (
           <section
@@ -444,6 +493,7 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
                       offer={offers[index] ?? null}
                       saving={edits.get(key)?.busy ?? false}
                       failure={edits.get(key)?.busy ? null : (edits.get(key)?.failed?.message ?? null)}
+                      conflict={edits.get(key)?.failed?.conflict ? conflictText(edits.get(key)?.typed ?? {}, storedText.get(key)) : null}
                       actions={rowActions}
                     />
                   );
@@ -481,6 +531,8 @@ interface RowProps {
   saving: boolean;
   /** Why the last save of this line failed; what was typed is still shown, and Retry sends it again. */
   failure: string | null;
+  /** After a conflict: the line's text on the server now, shown beside what was typed; Retry saves over exactly that. */
+  conflict: string | null;
   actions: RowActions;
 }
 
@@ -490,12 +542,12 @@ interface RowProps {
  */
 function sameRow(a: RowProps, b: RowProps): boolean {
   return a.index === b.index && a.entry.line === b.entry.line && a.entry.page === b.entry.page
-    && a.active === b.active && a.editing === b.editing && a.draft === b.draft && a.saving === b.saving && a.failure === b.failure && a.actions === b.actions
+    && a.active === b.active && a.editing === b.editing && a.draft === b.draft && a.saving === b.saving && a.failure === b.failure && a.conflict === b.conflict && a.actions === b.actions
     && a.offer?.en === b.offer?.en && a.offer?.confirmed === b.offer?.confirmed && a.offer?.page === b.offer?.page;
 }
 
 /** One line: its picture, its Japanese, its English, and where it stands. Only the open line has text fields. */
-const ScriptRow = memo(function ScriptRow({ index, entry, active, editing, draft, offer, saving, failure, actions }: RowProps) {
+const ScriptRow = memo(function ScriptRow({ index, entry, active, editing, draft, offer, saving, failure, conflict, actions }: RowProps) {
   const { page, line } = entry;
   const readOnly = page.read_only !== null;
   const field = (which: Field) => {
@@ -569,8 +621,11 @@ const ScriptRow = memo(function ScriptRow({ index, entry, active, editing, draft
         {failure !== null && !saving && (
           <span role="alert" className="flex flex-col items-end gap-1 text-red-400" title={failure}>
             Not saved
+            {conflict !== null && <span className="max-w-48 text-right text-gray-400">Now on the page: {conflict}</span>}
             <span className="flex gap-2">
-              <button type="button" onClick={() => actions.retry(index)} className="rounded border border-red-500/60 px-1.5 text-red-300 hover:bg-red-950">Retry</button>
+              <button type="button" onClick={() => actions.retry(index)} className="rounded border border-red-500/60 px-1.5 text-red-300 hover:bg-red-950">
+                {conflict !== null ? "Save mine" : "Retry"}
+              </button>
               <button type="button" onClick={() => actions.discard(index)} className="text-gray-400 hover:text-gray-100" title="Show what the server holds instead">Discard</button>
             </span>
           </span>

@@ -314,7 +314,10 @@ export type { FontVariant, LetteringPaths, TextAlign, TextPatch, TextStyle } fro
 export const updateBlock = (
   id: string,
   idx: number,
-  fields: { source_text?: string; translated_text?: string; include?: boolean; style?: TextStyle | null; confirmed?: boolean },
+  fields: {
+    source_text?: string; translated_text?: string; include?: boolean; style?: TextStyle | null; confirmed?: boolean;
+    expected_source_text?: string; expected_translated_text?: string; base_source_text?: string; base_translated_text?: string;
+  },
 ) => unwrap(api.studio.api.pages({ id }).blocks({ idx }).patch(fields));
 
 /** Which pages a script covers: a Studio workspace's, or a chapter's. */
