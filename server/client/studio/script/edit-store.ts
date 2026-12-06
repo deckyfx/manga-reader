@@ -126,12 +126,22 @@ export function withEdits(lines: readonly FlatLine[], edits: ReadonlyMap<string,
   });
 }
 
-/** Adds typed fields to a line, each keeping the base it was first typed over until the server takes it. */
-function addTyped(line: Line, texts: Texts, base: Texts): void {
+/** A field's last save the server took on a line: the base it was sent over, and the text it left there. */
+type Acked = Partial<Record<keyof Texts, { from: string | undefined; to: string }>>;
+
+/**
+ * Adds typed fields to a line, each keeping the base it was first typed over until the server takes it. A base that is
+ * the text this session's own last accepted save replaced becomes the text that save left: a line reopened while its
+ * save was out was read before it landed. Any other base stands, so somebody else's edit still answers 409.
+ */
+function addTyped(line: Line, texts: Texts, base: Texts, acked: Acked | undefined): void {
   for (const field of ["source", "translation"] as const) {
     const value = texts[field];
     if (value === undefined) continue;
-    if (line.typed[field] === undefined) line.base[field] = base[field];
+    if (line.typed[field] === undefined) {
+      const own = acked?.[field];
+      line.base[field] = own && own.from === base[field] ? own.to : base[field];
+    }
     line.typed[field] = value;
   }
 }
@@ -139,6 +149,8 @@ function addTyped(line: Line, texts: Texts, base: Texts): void {
 /** The edits of every line, for a session. */
 export class ScriptEdits<B> {
   private readonly lines = new Map<string, Line>();
+  /** Per line, the last save of each field the server took; kept after the line goes idle, until `reset`. */
+  private readonly acked = new Map<string, Acked>();
   private snapshot: ReadonlyMap<string, LineEdits> = NO_EDITS;
   private readonly listeners = new Set<() => void>();
   /** Bumped by `reset`: work started before it is from another session, and is ignored when it ends. */
@@ -166,7 +178,7 @@ export class ScriptEdits<B> {
    */
   submit(pageId: string, lineId: number, texts: Texts, base: Texts, action: Action): void {
     const line = this.line(pageId, lineId);
-    addTyped(line, texts, base);
+    addTyped(line, texts, base, this.acked.get(key(pageId, lineId)));
     const typedAgain = texts.source !== undefined || texts.translation !== undefined;
     // Taking a confirmation back isn't undone by typing: it goes, with the text
     line.next = action.kind === "save" && line.next?.kind === "unconfirm" ? line.next
@@ -182,7 +194,7 @@ export class ScriptEdits<B> {
    */
   hold(pageId: string, lineId: number, texts: Texts, base: Texts, reason: string): void {
     const line = this.line(pageId, lineId);
-    addTyped(line, texts, base);
+    addTyped(line, texts, base, this.acked.get(key(pageId, lineId)));
     line.next = null;
     line.failed = { action: { kind: "save" }, message: reason, conflict: false };
     this.publish(line);
@@ -220,6 +232,7 @@ export class ScriptEdits<B> {
   reset(): void {
     this.epoch++;
     this.lines.clear();
+    this.acked.clear();
     this.snapshot = NO_EDITS;
     for (const listener of this.listeners) listener();
   }
@@ -264,6 +277,9 @@ export class ScriptEdits<B> {
         for (const [field, sent] of [["source", body.source_text], ["translation", body.translated_text]] as const) {
           if (sent === undefined) continue;
           if (line.typed[field] === sent) {
+            const acked = this.acked.get(key(line.pageId, line.lineId)) ?? {};
+            acked[field] = { from: line.base[field], to: sent };
+            this.acked.set(key(line.pageId, line.lineId), acked);
             delete line.typed[field];
             delete line.base[field];
           } else if (line.typed[field] !== undefined) {

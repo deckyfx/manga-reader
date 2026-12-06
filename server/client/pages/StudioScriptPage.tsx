@@ -116,6 +116,9 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
           .map(([queryKey]) => queryKey);
         await Promise.all(showing.map((queryKey) => qc.cancelQueries({ queryKey, exact: true })));
         qc.setQueriesData<Script>({ queryKey: ["script"] }, (current) => current && withSavedBlock(current, pageId, block));
+        // A script's first fetch may show this page too (a workspace page filed into a chapter) and may have read it
+        // before the save: fetched again, so what it lands with is from after it
+        void qc.invalidateQueries({ queryKey: ["script"], predicate: (query) => query.state.data === undefined && query.state.fetchStatus === "fetching" });
         // The canvas's copy of the page gets the same block, and is read again when it is next shown
         qc.setQueryData<StudioPageDetail>(["studio-page", pageId], (current) =>
           current && { ...current, blocks: current.blocks.map((b) => (b.id === block.id ? block : b)) });

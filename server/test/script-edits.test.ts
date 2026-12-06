@@ -216,3 +216,37 @@ describe("how a line with edits is shown", () => {
     expect(withEdits(lines, new Map())).toBe(lines);
   });
 });
+
+describe("a line reopened while its own save was out", () => {
+  test("typing over it starts from the text that save left, not the text it replaced", async () => {
+    const s = server();
+    const edits = new ScriptEdits<Block>(s.transport);
+    edits.submit("p", 1, { translation: "A" }, AH, { kind: "save" });
+    // Reopened before A landed: the view's server text is still "Ah"
+    s.sent[0]!.answer(true);
+    await settle();
+    edits.submit("p", 1, { translation: "B" }, AH, { kind: "save" });
+    expect(s.sent[1]!.body).toEqual({ translated_text: "B", base_translated_text: "A" });
+  });
+
+  test("a base other than the one its save replaced stands, so somebody else's edit still conflicts", async () => {
+    const s = server();
+    const edits = new ScriptEdits<Block>(s.transport);
+    edits.submit("p", 1, { translation: "A" }, AH, { kind: "save" });
+    s.sent[0]!.answer(true);
+    await settle();
+    edits.submit("p", 1, { translation: "B" }, { source: "あ", translation: "Theirs" }, { kind: "save" });
+    expect(s.sent[1]!.body).toEqual({ translated_text: "B", base_translated_text: "Theirs" });
+  });
+
+  test("a new session forgets it", async () => {
+    const s = server();
+    const edits = new ScriptEdits<Block>(s.transport);
+    edits.submit("p", 1, { translation: "A" }, AH, { kind: "save" });
+    s.sent[0]!.answer(true);
+    await settle();
+    edits.reset();
+    edits.submit("p", 1, { translation: "B" }, AH, { kind: "save" });
+    expect(s.sent[1]!.body).toEqual({ translated_text: "B", base_translated_text: "Ah" });
+  });
+});
