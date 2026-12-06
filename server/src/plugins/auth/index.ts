@@ -221,23 +221,27 @@ function writeSessionCookie(cookie: Record<string, { set: (options: Record<strin
 }
 
 /**
- * The user name and password of an `Authorization: Basic` header, or null when it isn't one. OkHttp, which Mihon
- * uses, encodes them as ISO-8859-1 by default and most other clients as UTF-8: bytes that aren't valid UTF-8 are
- * read as the former.
+ * The ways to read an `Authorization: Basic` header's user name and password, most likely first; empty when it isn't
+ * one. The header doesn't say its encoding: OkHttp, which Mihon uses, sends ISO-8859-1 by default and most other
+ * clients send UTF-8. Bytes that are valid UTF-8 are read that way first, and as ISO-8859-1 second when that reads
+ * differently — a Latin-1 "Ã©" is the bytes C3 A9, which UTF-8 reads as "é".
  */
-export function basicCredentials(header: string | undefined): { username: string; password: string } | null {
+export function basicCredentials(header: string | undefined): { username: string; password: string }[] {
   const match = /^Basic\s+([A-Za-z0-9+/=]+)\s*$/i.exec(header ?? "");
-  if (!match?.[1]) return null;
+  if (!match?.[1]) return [];
   const bytes = Buffer.from(match[1], "base64");
-  let text: string;
+  const readings: string[] = [];
   try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    readings.push(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch {
-    text = bytes.toString("latin1");
+    // Not UTF-8: only Latin-1 is left
   }
-  const colon = text.indexOf(":");
-  if (colon <= 0) return null;
-  return { username: text.slice(0, colon), password: text.slice(colon + 1) };
+  const latin1 = bytes.toString("latin1");
+  if (!readings.includes(latin1)) readings.push(latin1);
+  return readings.flatMap((text) => {
+    const colon = text.indexOf(":");
+    return colon > 0 ? [{ username: text.slice(0, colon), password: text.slice(colon + 1) }] : [];
+  });
 }
 
 /**
@@ -245,9 +249,10 @@ export function basicCredentials(header: string | undefined): { username: string
  * (plugins/komga). Like Komga, a good password starts a session and sets its cookie, so the client sends the cookie
  * from then on and only its first request pays for the password hash.
  *
- * The same limits as `/auth/api/login` apply, counted in the same windows. An account with a second factor is
- * refused: the password alone would get past it here, which the sign-in screen never allows. Such an account can
- * use an API key instead. Neither the password nor the header is ever logged.
+ * The same limits as `/auth/api/login` apply, counted in the same windows, once per request however many readings of
+ * the header are tried. An account with a second factor is refused: the password alone would get past it here,
+ * which the sign-in screen never allows. Such an account can use an API key instead. Neither the password nor the
+ * header is ever logged.
  */
 export async function signInWithBasic(
   header: string | undefined,
@@ -255,17 +260,22 @@ export async function signInWithBasic(
   server: Server,
   cookie: Record<string, { set: (options: Record<string, unknown>) => void; remove: () => void }>,
 ): Promise<Principal | null> {
-  const credentials = basicCredentials(header);
-  if (!credentials) return null;
+  const readings = basicCredentials(header);
+  const first = readings[0];
+  if (!first) return null;
   const address = clientAddress(request, server);
-  const accountKey = `${address}|${normaliseUsername(credentials.username)}`;
+  const accountKey = `${address}|${normaliseUsername(first.username)}`;
   if (!loginsPerAddress.take(address) || !loginsPerAccount.take(accountKey)) {
-    log.warn({ address, username: credentials.username }, "Basic sign-in attempts limited");
+    log.warn({ address, username: first.username }, "Basic sign-in attempts limited");
     return null;
   }
-  const user = await authenticate(credentials.username, credentials.password);
+  let user: User | null = null;
+  for (const reading of readings) {
+    user = await authenticate(reading.username, reading.password);
+    if (user) break;
+  }
   if (!user) {
-    log.warn({ username: credentials.username }, "Failed Basic sign-in");
+    log.warn({ username: first.username }, "Failed Basic sign-in");
     return null;
   }
   loginsPerAccount.reset(accountKey);

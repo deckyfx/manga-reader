@@ -53,8 +53,8 @@ const DEFAULT_PAGE_SIZE = 20;
 
 /** Spring's paging parameters, as the extension and Komga's other clients send them. */
 const Paging = {
-  page: t.Optional(t.Numeric({ minimum: 0 })),
-  size: t.Optional(t.Numeric({ minimum: 1, maximum: 2000 })),
+  page: t.Optional(t.Numeric({ minimum: 0, multipleOf: 1 })),
+  size: t.Optional(t.Numeric({ minimum: 1, maximum: 2000, multipleOf: 1 })),
   sort: t.Optional(t.String({ maxLength: 100 })),
   unpaged: t.Optional(t.String()),
 };
@@ -85,14 +85,22 @@ const seriesFacts = (series: CatalogSeries, states: Map<number, ReadState>): Fac
   genres: [],
   tags: series.entry.tags,
   publisher: "",
-  authors: authorsOf(series),
+  authors: authorsOf(series.entry),
 });
 
-/** A book has its own read state; the rest it takes from its series, as `toBookDto` shows it. */
-const bookFacts = (series: CatalogSeries, book: CatalogBook, states: Map<number, ReadState>): Facts => ({
-  ...seriesFacts(series, states),
-  readStatus: bookReadStatus(book, states),
-});
+/**
+ * A book has its own read state; the rest it takes from its series, as `toBookDto` shows it. The series' part is
+ * worked out once per series and request (`cache`): it counts every book of the series, and would otherwise be
+ * counted again for each of them.
+ */
+function bookFacts(series: CatalogSeries, book: CatalogBook, states: Map<number, ReadState>, cache: Map<CatalogSeries, Facts>): Facts {
+  let shared = cache.get(series);
+  if (!shared) {
+    shared = seriesFacts(series, states);
+    cache.set(series, shared);
+  }
+  return { ...shared, readStatus: bookReadStatus(book, states) };
+}
 
 /** Series in the order asked for; by title when the order is one this library can't give. */
 function sortSeries(list: CatalogSeries[], sortParam: string | undefined): CatalogSeries[] {
@@ -173,11 +181,12 @@ export const komgaPlugin = new Elysia({ name: "komga" })
       const catalog = await KomgaCatalog.load(account);
       const states = await statesOf(account, catalog.series);
       const words = searchWords(body.fullTextSearch);
+      const facts = new Map<CatalogSeries, Facts>();
       const found = catalog.books().filter(({ series, book }) =>
-        (!body.condition || matches(body.condition, bookFacts(series, book, states))) &&
+        (!body.condition || matches(body.condition, bookFacts(series, book, states, facts))) &&
         matchesWords(`${book.chapter.title} ${series.entry.series.title}`, words),
       );
-      return paged(sortBooks(found, query.sort), query, ({ series, book }) => toBookDto(series, book));
+      return paged(sortBooks(found, query.sort), query, ({ series, book }) => toBookDto(series.entry, book));
     },
     { body: SearchBody, query: t.Object(Paging) },
   )
@@ -200,7 +209,7 @@ export const komgaPlugin = new Elysia({ name: "komga" })
   .get("/api/v1/authors", async ({ account }) => {
     const catalog = await KomgaCatalog.load(account);
     const byName = new Map<string, AuthorDto>();
-    for (const author of catalog.series.flatMap(authorsOf)) byName.set(`${author.role}|${author.name}`, author);
+    for (const author of catalog.series.flatMap((series) => authorsOf(series.entry))) byName.set(`${author.role}|${author.name}`, author);
     return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
   })
 
@@ -224,7 +233,7 @@ export const komgaPlugin = new Elysia({ name: "komga" })
       const books = none ? [] : [...series.books];
       // Komga lists a series' books by number; the extension sorts them itself anyway
       if (parseSort(query.sort)?.descending) books.reverse();
-      return paged(books, query, (book) => toBookDto(series, book));
+      return paged(books, query, (book) => toBookDto(series.entry, book));
     },
     {
       params: Id,
@@ -247,7 +256,7 @@ export const komgaPlugin = new Elysia({ name: "komga" })
     async ({ account, params, status }) => {
       const found = await KomgaCatalog.findBook(account, params.id);
       if (!found) return status(404, { error: "book not found" });
-      return toBookDto(found.series, found.book);
+      return toBookDto(found.entry, found.book);
     },
     // The extension asks for a book standing in for a series with the series' book-list parameters; they change nothing
     { params: Id, query: t.Object({ unpaged: t.Optional(t.String()), media_status: t.Optional(t.String()), deleted: t.Optional(t.String()) }) },
@@ -305,12 +314,15 @@ export const komgaPlugin = new Elysia({ name: "komga" })
     async ({ account, params, body, status }) => {
       const [series] = (await KomgaCatalog.load(account, params.id)).series;
       if (!series) return status(404, { error: "series not found" });
-      // As Komga does: every book numbered up to the one given is read, and nothing read is made unread
+      // As Komga does: every book numbered up to the one given is read, and nothing read is made unread. Mihon held
+      // the number as a 32-bit float (1.3 comes back as 1.2999999523162842), so both sides are compared as one;
+      // numberSorts keeps the numbers distinct and rising at that precision
       const states = await statesOf(account, [series]);
-      const upTo = series.books
-        .filter((book) => book.numberSort <= body.lastBookNumberSortRead && states.get(book.chapter.id) !== "read")
+      const upTo = Math.fround(body.lastBookNumberSortRead);
+      const books = series.books
+        .filter((book) => Math.fround(book.numberSort) <= upTo && states.get(book.chapter.id) !== "read")
         .map((book) => book.chapter.id);
-      if (upTo.length > 0) await readingProgress.markRead(account.user.id, upTo);
+      if (books.length > 0) await readingProgress.markRead(account.user.id, books);
       return status(204, undefined);
     },
     { params: Id, body: t.Object({ lastBookNumberSortRead: t.Number() }), response: { 204: t.Undefined(), 404: ErrBody } },

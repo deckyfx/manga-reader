@@ -32,7 +32,7 @@ export interface BookPage {
 /** A chapter with at least one published page. */
 export interface CatalogBook {
   chapter: Chapter;
-  /** 1-based place among the series' books, in reading order. */
+  /** 1-based place among all the series' chapters (readable or not), in reading order. */
   position: number;
   /** What Komga sorts books by and Mihon numbers chapters by; see {@link numberSorts}. */
   numberSort: number;
@@ -56,15 +56,27 @@ export interface CatalogSeries {
 const PLAIN_NUMBER = /^\s*\d+(\.\d+)?\s*$/;
 
 /**
- * The number each book sorts by. Mihon lists chapters by it and its tracker marks "read up to" by it, so it must rise
- * in reading order. The chapters' own numbers are used when every one is plain and they rise strictly in reading
- * order; otherwise (a "Special", a gap in numbering, chapters filed out of order) every book gets its place instead,
- * so the order Mihon shows is always the order the chapters are read in.
+ * The number each chapter of a series sorts by, from all of its chapters in reading order. Mihon lists chapters by it
+ * and its tracker marks "read up to" by it, so it must rise in reading order, survive Mihon reading it as a 32-bit
+ * float (`Float` in the extension's DTO), and not change when another chapter becomes readable — a number Mihon kept
+ * from yesterday must still name the same chapter today.
+ *
+ * The chapters' own numbers are used when every chapter has a plain, finite one and they rise strictly in reading
+ * order even as floats; otherwise (a "Special", a gap in numbering, chapters filed out of order, two that a float
+ * can't tell apart) every chapter gets its place. Every chapter counts, published or not, so publishing one changes
+ * no other's number. What still renumbers is an edit to the series' chapters themselves: one inserted or moved
+ * before others, or a number changed so the series falls back to places.
  */
 export function numberSorts(numbers: readonly (string | null)[]): number[] {
   const parsed = numbers.map((number) => (number !== null && PLAIN_NUMBER.test(number) ? Number(number) : Number.NaN));
-  const rising = parsed.every((value, i) => !Number.isNaN(value) && (i === 0 || value > parsed[i - 1]!));
+  const rising = parsed.every((value, i) => Number.isFinite(value) && (i === 0 || Math.fround(value) > Math.fround(parsed[i - 1]!)));
   return rising ? parsed : numbers.map((_, i) => i + 1);
+}
+
+/** Where each chapter of a series stands: its place, the number it sorts by and the number shown, by chapter id. */
+function numbering(chapters: readonly Chapter[]): Map<number, Pick<CatalogBook, "position" | "numberSort" | "number">> {
+  const sorts = numberSorts(chapters.map((chapter) => chapter.number));
+  return new Map(chapters.map((chapter, i) => [chapter.id, { position: i + 1, numberSort: sorts[i]!, number: chapter.number?.trim() || String(i + 1) }]));
 }
 
 /** SQLite's `datetime('now')` ("2026-12-06 10:20:30", UTC) in milliseconds. */
@@ -90,22 +102,27 @@ function publishedPages(pages: readonly Page[]): BookPage[] {
   return published;
 }
 
-/** The books of one series, from its chapters in reading order and their pages. */
-function booksOf(chapters: readonly Chapter[], pagesByChapter: Map<number, Page[]>): CatalogBook[] {
-  const readable = chapters
-    .map((chapter) => ({ chapter, pages: publishedPages(pagesByChapter.get(chapter.id) ?? []) }))
-    .filter((entry) => entry.pages.length > 0);
-  const sorts = numberSorts(readable.map((entry) => entry.chapter.number));
-  return readable.map(({ chapter, pages }, i) => ({
+/** A chapter as a book, or null when it has no published page. */
+function bookOf(chapter: Chapter, place: Pick<CatalogBook, "position" | "numberSort" | "number">, pages: readonly Page[]): CatalogBook | null {
+  const published = publishedPages(pages);
+  if (published.length === 0) return null;
+  return {
     chapter,
-    position: i + 1,
-    numberSort: sorts[i]!,
-    number: chapter.number?.trim() || String(i + 1),
-    pages,
-    sizeBytes: pages.reduce((sum, page) => sum + page.sizeBytes, 0),
-    modified: Math.max(sqliteTime(chapter.updatedAt), ...pages.map((page) => page.modified)),
-  }));
+    ...place,
+    pages: published,
+    sizeBytes: published.reduce((sum, page) => sum + page.sizeBytes, 0),
+    modified: Math.max(sqliteTime(chapter.updatedAt), ...published.map((page) => page.modified)),
+  };
 }
+
+/** The books of one series, from all its chapters in reading order and their pages. */
+function booksOf(chapters: readonly Chapter[], pagesByChapter: Map<number, Page[]>): CatalogBook[] {
+  const places = numbering(chapters);
+  return chapters.flatMap((chapter) => bookOf(chapter, places.get(chapter.id)!, pagesByChapter.get(chapter.id) ?? []) ?? []);
+}
+
+/** Whether this account sees the series: adult ones only for an account that asked for them. */
+const visibleTo = (principal: Principal, entry: SeriesWithCounts): boolean => !entry.series.adult || seesAdult(principal);
 
 /** What one request sees of the library. Built per request: it is the account's view, and the files can change. */
 export class KomgaCatalog {
@@ -122,7 +139,7 @@ export class KomgaCatalog {
       entries = await SeriesStore.list({ hideAdult });
     } else {
       const entry = await SeriesStore.withCounts(seriesId);
-      entries = entry && !(hideAdult && entry.series.adult) ? [entry] : [];
+      entries = entry && visibleTo(principal, entry) ? [entry] : [];
     }
 
     const chapters = await ChapterStore.listBySeriesIds(entries.map((entry) => entry.series.id));
@@ -144,14 +161,19 @@ export class KomgaCatalog {
     return new KomgaCatalog(series);
   }
 
-  /** The series and book a chapter id names, loading only its series; null when this account has no such book. */
-  static async findBook(principal: Principal, chapterId: number): Promise<{ series: CatalogSeries; book: CatalogBook } | null> {
+  /**
+   * The book a chapter id names, with its series, or null when this account has no such book. Reads only that
+   * chapter's pages: the series' other chapters are needed for the numbering, which takes no files.
+   */
+  static async findBook(principal: Principal, chapterId: number): Promise<{ entry: SeriesWithCounts; book: CatalogBook } | null> {
     const chapter = await ChapterStore.findById(chapterId);
     if (!chapter) return null;
-    const catalog = await KomgaCatalog.load(principal, chapter.seriesId);
-    const series = catalog.series[0];
-    const book = series?.books.find((candidate) => candidate.chapter.id === chapterId);
-    return series && book ? { series, book } : null;
+    const entry = await SeriesStore.withCounts(chapter.seriesId);
+    if (!entry || !visibleTo(principal, entry)) return null;
+    const places = numbering(await ChapterStore.listBySeries(chapter.seriesId));
+    const place = places.get(chapterId);
+    const book = place ? bookOf(chapter, place, await PageStore.listByChapter(chapterId)) : null;
+    return book ? { entry, book } : null;
   }
 
   /** Every book of every series, with its series. */

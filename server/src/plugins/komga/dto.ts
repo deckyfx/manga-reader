@@ -9,6 +9,7 @@
  */
 import { sqliteTime, type BookPage, type CatalogBook, type CatalogSeries } from "@/plugins/komga/catalog";
 import type { ReadState } from "@/plugins/komga/progress";
+import type { SeriesWithCounts } from "@/stores/library-store";
 
 /** The one library: this server has a single library, not one per workspace (workspaces are where work happens). */
 export const LIBRARY_ID = "library";
@@ -188,8 +189,8 @@ export function formatSize(bytes: number): string {
 const STATUS: Record<string, SeriesMetadataDto["status"]> = { ongoing: "ONGOING", completed: "ENDED", hiatus: "HIATUS" };
 
 /** The series' author, as Komga's "writer" — the role the extension shows as the author. */
-export const authorsOf = (series: CatalogSeries): AuthorDto[] =>
-  series.entry.series.author?.trim() ? [{ name: series.entry.series.author.trim(), role: "writer" }] : [];
+export const authorsOf = (entry: SeriesWithCounts): AuthorDto[] =>
+  entry.series.author?.trim() ? [{ name: entry.series.author.trim(), role: "writer" }] : [];
 
 /** A series' state from its books': read when all are, unread when none is started, in progress otherwise. */
 export function seriesReadStatus(series: CatalogSeries, states: Map<number, ReadState>): KomgaReadStatus {
@@ -260,7 +261,7 @@ export function toSeriesDto(series: CatalogSeries, states: Map<number, ReadState
       totalBookCountLock: false,
     },
     booksMetadata: {
-      authors: authorsOf(series),
+      authors: authorsOf(series.entry),
       tags: [],
       releaseDate: null,
       summary: "",
@@ -273,13 +274,13 @@ export function toSeriesDto(series: CatalogSeries, states: Map<number, ReadState
   };
 }
 
-export function toBookDto(series: CatalogSeries, book: CatalogBook): BookDto {
+export function toBookDto(entry: SeriesWithCounts, book: CatalogBook): BookDto {
   const created = isoTime(sqliteTime(book.chapter.createdAt));
   const modified = isoTime(book.modified);
   return {
     id: String(book.chapter.id),
-    seriesId: String(series.entry.series.id),
-    seriesTitle: series.entry.series.title,
+    seriesId: String(entry.series.id),
+    seriesTitle: entry.series.title,
     libraryId: LIBRARY_ID,
     name: book.chapter.title,
     url: "",
@@ -310,9 +311,9 @@ export function toBookDto(series: CatalogSeries, book: CatalogBook): BookDto {
       numberSortLock: false,
       releaseDate: null,
       releaseDateLock: false,
-      authors: authorsOf(series),
+      authors: authorsOf(entry),
       authorsLock: false,
-      tags: series.entry.tags,
+      tags: entry.tags,
       tagsLock: false,
       isbn: "",
       isbnLock: false,

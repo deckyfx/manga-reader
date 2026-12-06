@@ -29,6 +29,8 @@ import { join } from "node:path";
 
 interface Who {
   basic?: [string, string];
+  /** How the header's bytes are written: OkHttp's default (Latin-1) unless said otherwise. */
+  basicEncoding?: "latin1" | "utf8";
   cookie?: string;
   key?: string;
 }
@@ -43,7 +45,7 @@ interface Answer<T> {
 /** A request as the extension sends it: JSON in and out, credentials as asked. */
 async function komga<T = any>(method: string, path: string, who: Who = {}, body?: unknown): Promise<Answer<T>> {
   const headers: Record<string, string> = { "user-agent": "TachiyomiKomga/test" };
-  if (who.basic) headers.authorization = `Basic ${Buffer.from(`${who.basic[0]}:${who.basic[1]}`, "latin1").toString("base64")}`;
+  if (who.basic) headers.authorization = `Basic ${Buffer.from(`${who.basic[0]}:${who.basic[1]}`, who.basicEncoding ?? "latin1").toString("base64")}`;
   if (who.cookie) headers.cookie = `${SESSION_COOKIE}=${who.cookie}`;
   if (who.key) headers["x-api-key"] = who.key;
   if (body !== undefined) headers["content-type"] = "application/json";
@@ -63,9 +65,9 @@ let counter = 0;
 const password = "a long enough password";
 
 /** An account with a password, and a session for it (made directly, as the harness does). */
-async function account(options: { showAdult?: boolean; role?: "reader" | "contributor" } = {}) {
+async function account(options: { showAdult?: boolean; role?: "reader" | "contributor"; password?: string } = {}) {
   const username = `komga-${process.pid}-${++counter}`;
-  const user = await UserStore.insert({ username, passwordHash: await hashPassword(password), role: options.role ?? "reader", showAdult: options.showAdult ?? false });
+  const user = await UserStore.insert({ username, passwordHash: await hashPassword(options.password ?? password), role: options.role ?? "reader", showAdult: options.showAdult ?? false });
   const { startSession } = await import("@/services/auth");
   const { token } = await startSession(user.id, "bun test");
   return { id: user.id, username, cookie: token };
@@ -310,14 +312,25 @@ describe("who may ask", () => {
     expect((await komga("GET", "/api/v1/libraries", { basic: [username, password] })).status).toBe(401);
   });
 
-  test("the header is read as UTF-8, or as Latin-1 (OkHttp's default) when it isn't UTF-8", () => {
+  test("the header is read as UTF-8 first, then as Latin-1 (OkHttp's default) when that reads differently", () => {
     const utf8 = `Basic ${Buffer.from("anna:pässwörd", "utf8").toString("base64")}`;
     const latin1 = `Basic ${Buffer.from("anna:pässwörd", "latin1").toString("base64")}`;
-    expect(basicCredentials(utf8)).toEqual({ username: "anna", password: "pässwörd" });
-    expect(basicCredentials(latin1)).toEqual({ username: "anna", password: "pässwörd" });
-    expect(basicCredentials(`Basic ${Buffer.from("a:b:c").toString("base64")}`)).toEqual({ username: "a", password: "b:c" });
-    expect(basicCredentials("Bearer abc")).toBeNull();
-    expect(basicCredentials(undefined)).toBeNull();
+    expect(basicCredentials(utf8)).toEqual([{ username: "anna", password: "pässwörd" }, { username: "anna", password: "pÃ¤sswÃ¶rd" }]);
+    // Not UTF-8 at all: Latin-1 is the only reading
+    expect(basicCredentials(latin1)).toEqual([{ username: "anna", password: "pässwörd" }]);
+    // Plain ASCII reads the same both ways, so once
+    expect(basicCredentials(`Basic ${Buffer.from("a:b:c").toString("base64")}`)).toEqual([{ username: "a", password: "b:c" }]);
+    expect(basicCredentials("Bearer abc")).toEqual([]);
+    expect(basicCredentials(undefined)).toEqual([]);
+  });
+
+  test("a password is let in whichever way the client encoded it, including Latin-1 bytes that are valid UTF-8", async () => {
+    // "Ã©" in Latin-1 is C3 A9, which reads as "é" in UTF-8: only the second reading is the password
+    const latin1 = await account({ password: "caf\u00c3\u00a9 au lait" });
+    expect((await komga("GET", "/api/v1/libraries", { basic: [latin1.username, "caf\u00c3\u00a9 au lait"], basicEncoding: "latin1" })).status).toBe(200);
+    const utf8 = await account({ password: "pässwörd über alles" });
+    expect((await komga("GET", "/api/v1/libraries", { basic: [utf8.username, "pässwörd über alles"], basicEncoding: "utf8" })).status).toBe(200);
+    expect((await komga("GET", "/api/v1/libraries", { basic: [utf8.username, "pässwörd über alles"], basicEncoding: "latin1" })).status).toBe(200);
   });
 });
 
@@ -364,6 +377,14 @@ describe("the library", () => {
     expect(second.body.content.map((s: { name: string }) => s.name)).toEqual([`${word} 20`, `${word} 21`, `${word} 22`]);
     const beyond = await komga("POST", "/api/v1/series/list?page=2", { cookie }, search(word));
     expect(beyond.body).toMatchObject({ empty: true, last: true, content: [] });
+  });
+
+  test("paging takes whole numbers only", async () => {
+    const { cookie } = await account();
+    for (const query of ["page=0.5", "size=1.5", "page=-1", "size=0"]) {
+      const status = (await komga("POST", `/api/v1/series/list?${query}`, { cookie }, search(null))).status;
+      expect([query, status >= 400 && status < 500]).toEqual([query, true]);
+    }
   });
 
   test("sorts by title either way, and by date updated for the latest-updates list", async () => {
@@ -578,6 +599,43 @@ describe("books and pages", () => {
     expect(numberSorts(["3", "1", "2"])).toEqual([1, 2, 3]);
     expect(numberSorts(["1", "1"])).toEqual([1, 2]);
     expect(numberSorts([null, null])).toEqual([1, 2]);
+    // A number too large to be finite is no number
+    expect(numberSorts(["1", "9".repeat(310)])).toEqual([1, 2]);
+    // Two that Mihon, holding them as 32-bit floats, couldn't tell apart
+    expect(numberSorts(["1", "1.00000001"])).toEqual([1, 2]);
+    expect(numberSorts(["1", "1.3", "1.5"])).toEqual([1, 1.3, 1.5]);
+  });
+
+  test("a book's number doesn't change when another chapter of the series becomes readable", async () => {
+    const { cookie } = await account();
+    // Numbered chapters with an unnumbered one still unpublished: places, from the start
+    const special = await makeSeries({ title: `${unique()} special`, chapters: [{ number: "10", pages: [true] }, { number: "20", pages: [true] }, { number: null, pages: [false] }] });
+    const sortsOf = async (seriesId: number) =>
+      (await komga("GET", `/api/v1/series/${seriesId}/books?unpaged=true&media_status=READY&deleted=false`, { cookie })).body.content.map((book: { metadata: { numberSort: number } }) => book.metadata.numberSort);
+    expect(await sortsOf(special.id)).toEqual([1, 2]);
+    const late = special.chapters[2]!;
+    const [pageId] = (await PageStore.listByChapter(late.id)).map((page) => page.id);
+    await Bun.write(historyFile(pageId!, 1), await png());
+    expect(await sortsOf(special.id)).toEqual([1, 2, 3]);
+
+    // Chapters' own numbers, one in the middle unpublished: the others keep theirs when it is published
+    const gap = await makeSeries({ title: `${unique()} gap`, chapters: [{ number: "1", pages: [true] }, { number: "2", pages: [false] }, { number: "3", pages: [true] }] });
+    expect(await sortsOf(gap.id)).toEqual([1, 3]);
+    const book = await komga("GET", `/api/v1/books/${gap.chapters[2]!.id}`, { cookie });
+    expect([book.body.number, book.body.metadata.numberSort]).toEqual([3, 3]);
+  });
+
+  test("a book's page image reads that chapter's pages only", async () => {
+    const { cookie } = await account();
+    const made = await makeSeries({ title: `${unique()} scoped`, chapters: [{ pages: [true] }, { pages: [true, true] }] });
+    const wide = spyOn(PageStore, "listByChapters");
+    try {
+      const image = await komga("GET", `/api/v1/books/${made.chapters[1]!.id}/pages/2`, { cookie });
+      expect(image.bytes).toEqual(new Uint8Array(await Bun.file(historyFile(made.chapters[1]!.published[1]!, 1)).arrayBuffer()));
+      expect(wide).not.toHaveBeenCalled();
+    } finally {
+      wide.mockRestore();
+    }
   });
 });
 
@@ -659,6 +717,16 @@ describe("the tracker's read progress", () => {
 
     const progress = await komga("GET", `/api/v2/series/${made.id}/read-progress/tachiyomi`, { cookie });
     expect(progress.body).toMatchObject({ booksReadCount: 2, lastReadContinuousNumberSort: 2 });
+  });
+
+  test("\"read up to\" a number Mihon held as a 32-bit float still reaches that book", async () => {
+    const { cookie, id: userId } = await account();
+    const made = await makeSeries({ title: `${unique()} float`, chapters: [{ number: "1", pages: [true] }, { number: "1.3", pages: [true] }, { number: "2", pages: [true] }] });
+    const markRead = spyOn(readingProgress, "markRead").mockResolvedValue(undefined);
+    // 1.3 as Mihon sends it back: its float, widened to a double
+    expect(Math.fround(1.3)).not.toBe(1.3);
+    await komga("PUT", `/api/v2/series/${made.id}/read-progress/tachiyomi`, { cookie }, { lastBookNumberSortRead: Math.fround(1.3) });
+    expect(markRead).toHaveBeenCalledWith(userId, [made.chapters[0]!.id, made.chapters[1]!.id]);
   });
 
   test("with nothing stored yet, everything is unread", async () => {
