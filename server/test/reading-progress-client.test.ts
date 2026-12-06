@@ -15,6 +15,7 @@ import {
   saveLocalProgress,
   type MergeEntry,
 } from "../client/lib/read-progress";
+import { MAX_PAGE } from "../src/shared/reading";
 
 /** A Storage that is a Map, so the code under test runs as in a browser. */
 class MemoryStorage implements Storage {
@@ -62,6 +63,14 @@ describe("a guest's places in this browser", () => {
     expect(localPlace(3)).toMatchObject({ page: 12, finished: true });
     markLocalFinished(3, false, 12);
     expect(localPlace(3)).toBeNull();
+  });
+
+  test("a stored page past what the server takes is nothing saved, so it can't fail the carry of the rest", () => {
+    storage.setItem("read-progress-1", JSON.stringify({ page: MAX_PAGE + 1, finished: false, at: 100 }));
+    storage.setItem("read-progress-2", String(MAX_PAGE + 1));
+    storage.setItem("read-progress-3", JSON.stringify({ page: MAX_PAGE, finished: false, at: 200 }));
+    expect(allLocalProgress().map((place) => place.chapterId)).toEqual([3]);
+    expect(localPlace(1)).toBeNull();
   });
 
   test("every place is listed newest first for carrying into an account, and can be cleared", () => {

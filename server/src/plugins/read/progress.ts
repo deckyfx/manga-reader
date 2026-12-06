@@ -15,6 +15,7 @@
  */
 import Elysia, { t } from "elysia";
 import { ErrBody } from "@/lib/schemas";
+import { MAX_PAGE } from "@/shared/reading";
 import { authContext } from "@/plugins/auth/index";
 import { IdParam, seesAdult, visibleChapter, visibleSeries } from "@/plugins/read/index";
 import { ChapterStore } from "@/stores/library-store";
@@ -152,7 +153,7 @@ export const progressPlugin = new Elysia({ prefix: "/read/api/progress" })
     {
       params: t.Object({ id: IdParam }),
       body: t.Object({
-        page: t.Integer({ minimum: 1, maximum: 100_000 }),
+        page: t.Integer({ minimum: 1, maximum: MAX_PAGE }),
         /**
          * The account the reader believes it is signed in as. When it isn't the session's, nothing is written and
          * the answer is 409: the browser's cookie has changed under the page, and the save is for somebody else.
@@ -241,7 +242,7 @@ export const progressPlugin = new Elysia({ prefix: "/read/api/progress" })
         entries: t.Array(
           t.Object({
             chapter_id: IdParam,
-            page: t.Integer({ minimum: 1, maximum: 100_000 }),
+            page: t.Integer({ minimum: 1, maximum: MAX_PAGE }),
             finished: t.Boolean(),
             /** When the browser saved it, in milliseconds since 1970. */
             read_at: t.Integer({ minimum: 0 }),

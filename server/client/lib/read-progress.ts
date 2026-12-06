@@ -11,6 +11,8 @@ const PREFIX = "read-progress-";
 const progressKey = (chapterId: number) => `${PREFIX}${chapterId}`;
 
 /** A place in a chapter, from this browser or from the account. */
+import { MAX_PAGE } from "../../src/shared/reading";
+
 export interface Place {
   page: number;
   finished: boolean;
@@ -33,7 +35,7 @@ export interface LocalPlace extends Place {
  */
 const inTransit = new Map<number, LocalPlace>();
 
-const isPage = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 1;
+const isPage = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_PAGE;
 
 /**
  * Reads one stored value. Earlier versions stored the bare page number and forgot a chapter once it was read to its
