@@ -328,9 +328,13 @@ export function StudioPageEditor() {
   // The page the lettering is placed on was retouched or cleaned again in places: the text areas are found again on
   // it, as the burn will, so the preview doesn't letter into areas found on the page before. Once the changes rest
   const [retouches, setRetouches] = useState(0);
+  /** The page whose text areas are waiting on the pause after its last change, if one is. */
+  const placePending = useRef<string | null>(null);
   useEffect(() => {
     if (retouches === 0) return;
+    placePending.current = id;
     const timer = setTimeout(() => {
+      placePending.current = null;
       placeText(id).then(
         (next) => {
           if (!showingThisPage()) return;
@@ -344,6 +348,19 @@ export function StudioPageEditor() {
     }, 700);
     return () => clearTimeout(timer);
   }, [retouches, id, qc]);
+
+  // Leaving the page (or the editor) before the pause is over still places it: its stored areas would otherwise stay
+  // the ones found before the change, and reopening the page doesn't look again while it has areas. Nothing of the
+  // editor is needed for it; the answer only refreshes that page's copy in the cache.
+  useEffect(() => () => {
+    const pending = placePending.current;
+    if (pending === null) return;
+    placePending.current = null;
+    placeText(pending).then(
+      (next) => qc.setQueryData(["studio-page", pending], next),
+      (err: unknown) => console.warn(`Placing the text of page ${pending} after a retouch failed:`, err),
+    );
+  }, [id, qc]);
 
   const detail = pageQ.data;
   if (pageQ.isLoading) return <Loader2 className="m-4 animate-spin text-gray-500" />;

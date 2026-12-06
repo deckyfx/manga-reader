@@ -19,6 +19,20 @@ export interface RetouchRecord {
   after: ImageData;
 }
 
+/**
+ * A stroke's pixels on one side of it, as the server stores a patch: a PNG data URL with transparency. Made from the
+ * record alone, so a save queued before the page was turned still has what to send once the layer is gone.
+ */
+export function patchOf(data: ImageData): string {
+  const out = document.createElement("canvas");
+  out.width = data.width;
+  out.height = data.height;
+  const ctx = out.getContext("2d");
+  if (!ctx) throw new Error("No 2D canvas context");
+  ctx.putImageData(data, 0, 0);
+  return out.toDataURL("image/png");
+}
+
 /** One remove stroke: the spot to clean again, as the area it lies in and a page-size painted mask (PNG data URL). */
 export interface RemoveRecord {
   brush: "remove";

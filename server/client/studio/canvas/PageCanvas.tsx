@@ -31,7 +31,7 @@ import {
 import { CommandHistory, type Command } from "./history";
 import { MaskLayers, type Area, type StrokeRecord } from "./mask-layers";
 import { CloneAim } from "./brush";
-import { RetouchLayer, type RemoveRecord, type RetouchRecord } from "./retouch-layer";
+import { patchOf, RetouchLayer, type RemoveRecord, type RetouchRecord } from "./retouch-layer";
 import { LetteringObject, letteringIdOf } from "./lettering-object";
 import { pageTurner } from "./page-turner";
 import { wheelIntent } from "./wheel";
@@ -347,16 +347,18 @@ export function PageCanvas({
   }, []);
 
   /**
-   * Shows a retouch stroke's pixels as they were before or after it, and saves that box; the render goes stale. Applied
-   * to the page's retouch layer as it is now: a layer loaded again from the server (after a failed save) holds what the
-   * server has, so the box it saves is what is shown.
+   * Shows a retouch stroke's pixels as they were before or after it, and saves that box; the render goes stale. Shown
+   * on the page's retouch layer as it is now (one loaded again from the server after a failed save included), and
+   * saved from the record itself, which is what the layer then holds there: a save still queued when the page was
+   * turned has no layer any more, and must not lose the stroke.
    */
   const showRetouch = useCallback(async (pageId: string, record: RetouchRecord, state: "before" | "after") => {
     const layer = retouchRef.current;
-    if (!layer || layer.pageId !== pageId) throw new Error("The retouch layer isn't loaded");
-    layer.apply(record, state);
-    canvasRef.current?.requestRenderAll();
-    const detail = await saveRetouchPatch(pageId, record.area.x, record.area.y, layer.exportPatch(record.area));
+    if (layer?.pageId === pageId) {
+      layer.apply(record, state);
+      canvasRef.current?.requestRenderAll();
+    }
+    const detail = await saveRetouchPatch(pageId, record.area.x, record.area.y, patchOf(record[state]));
     if (live.current.pageId !== pageId) return;
     live.current.onDetail(detail);
     pageChanged(pageId, false);
@@ -407,8 +409,10 @@ export function PageCanvas({
             unerase();
             throw err;
           }
-          // Undo of the cleaning alone would be half of it; a change too large to undo has none
-          if (!tooLarge && (cleaned || erased)) {
+          // Undo of the cleaning alone would be half of it; a change too large to undo has none, and the commands
+          // before it would put back pixels it has replaced, so they go too
+          if (tooLarge) history.clear();
+          else if (cleaned || erased) {
             history.push({
               label: "Remove",
               undo: async () => {
@@ -425,8 +429,9 @@ export function PageCanvas({
             try {
               await showRetouch(pageId, erased, "after");
             } catch (err) {
-              // The recorded command puts it right: its undo saves the layer as it was, its redo erases again
-              unerase();
+              // The save may have been written before it failed: show the layer the server has, whichever it is. The
+              // recorded command still puts it right: its undo saves the layer as it was, its redo erases again
+              if (live.current.pageId === pageId) setLayersNonce((n) => n + 1);
               throw err;
             }
           }
@@ -1166,6 +1171,8 @@ export function PageCanvas({
           live.current.onDetail(detail);
           pageChanged(targetPageId, true);
           if (patch) history.push(cleanedPatchCommand(targetPageId, patch, "Re-clean"));
+          // No undo for it, and the commands before it would put back pixels it has replaced
+          else if (undo_too_large) history.clear();
           ifCurrent(session, () => {
             setPaintedAreas((current) => current.filter((area) => !used.includes(area)));
             setError(undo_too_large ? TOO_LARGE_TO_UNDO : null);
