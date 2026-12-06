@@ -131,10 +131,12 @@ export function ManageChapterPage() {
       navigate(`/studio/w/${report.workspace_id}`);
     },
   });
+  // The chapter goes in with the call, as the page does for one page: a publish confirmed for one chapter must not land
+  // on the one the route has moved to since
   const publishChapterM = useMutation({
-    mutationFn: () => publishChapterEdits(chapterId),
-    onSuccess: (detail) => {
-      qc.setQueryData(["chapter", chapterId, "library"], detail);
+    mutationFn: (target: number) => publishChapterEdits(target),
+    onSuccess: (detail, target) => {
+      qc.setQueryData(["chapter", target, "library"], detail);
       void qc.invalidateQueries({ queryKey: ["studio-pages"] });
     },
   });
@@ -194,16 +196,18 @@ export function ManageChapterPage() {
    * Never refused for them, nor for a failure to ask.
    */
   const publishChecked = async (pageId: string | null) => {
+    // This render's chapter: what the checks are read for is what gets published
+    const target = chapterId;
     setAskingChecks(true);
     const going = pageId !== null ? [pageId] : pages.filter((page) => page.has_edits).map((page) => page.id);
     const open = await (pageId !== null
       ? getPageChecks(pageId).then((checks) => checks.open)
-      : getChapterChecks(chapterId).then((listed) => listed.pages.filter((page) => going.includes(page.page_id)).reduce((sum, page) => sum + page.open, 0))
+      : getChapterChecks(target).then((listed) => listed.pages.filter((page) => going.includes(page.page_id)).reduce((sum, page) => sum + page.open, 0))
     ).catch(() => 0);
     setAskingChecks(false);
     if (open > 0 && !(await confirm(publishWarning(open, pageId !== null ? "this page" : `${going.length} page${going.length === 1 ? "" : "s"}`)))) return;
     if (pageId !== null) publishPageM.mutate(pageId);
-    else publishChapterM.mutate();
+    else publishChapterM.mutate(target);
   };
 
   /** The same for one page, whose result still waits to be published. */

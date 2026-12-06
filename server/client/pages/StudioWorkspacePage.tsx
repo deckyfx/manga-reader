@@ -101,10 +101,14 @@ export function StudioWorkspacePage() {
     onSuccess: refresh,
     onError: (error) => toast.error(error.message),
   });
+  // The workspace goes in with the call: the page stays mounted when the route moves to another workspace, and a
+  // publish asked for (and confirmed) on one must not land on the next
   const publishM = useMutation({
-    mutationFn: () => publishWorkspace(id),
-    onSuccess: (result) => {
-      refresh();
+    mutationFn: (workspaceId: number) => publishWorkspace(workspaceId),
+    onSuccess: (result, workspaceId) => {
+      void qc.invalidateQueries({ queryKey: ["workspace", workspaceId] });
+      void qc.invalidateQueries({ queryKey: ["workspaces"] });
+      void qc.invalidateQueries({ queryKey: ["workspace-run", workspaceId] });
       void qc.invalidateQueries({ queryKey: ["studio-pages"] });
       toast.info(`Published ${result.published} page${result.published === 1 ? "" : "s"}`);
       for (const entry of result.skipped) toast.error(entry.reason);
@@ -144,13 +148,15 @@ export function StudioWorkspacePage() {
    * decides, and a failure to ask is no reason to hold the publish back either.
    */
   const publishEdited = async () => {
+    // This render's workspace and pages: what the checks are read for is what gets published
+    const target = id;
     setAskingChecks(true);
-    const listed = await getWorkspaceChecks(id).catch(() => null);
+    const listed = await getWorkspaceChecks(target).catch(() => null);
     setAskingChecks(false);
     const going = new Set(pages.filter((page) => page.has_edits).map((page) => page.id));
     const open = listed?.pages.filter((page) => going.has(page.page_id)).reduce((sum, page) => sum + page.open, 0) ?? 0;
     if (open > 0 && !(await confirm(publishWarning(open, `${going.size} page${going.size === 1 ? "" : "s"}`)))) return;
-    publishM.mutate();
+    publishM.mutate(target);
   };
 
   /** Sends the chosen images as one batch, appended after the pages already here. */

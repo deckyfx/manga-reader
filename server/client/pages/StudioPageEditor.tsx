@@ -80,7 +80,13 @@ export function StudioPageEditor() {
     // The page can be re-run from elsewhere (extension, New page): poll so the editor notices, faster while it runs
     refetchInterval: (query) => (isBusy(query.state.data?.page.status) ? 2000 : 5000),
   });
-  const setDetail = (detail: StudioPageDetail) => qc.setQueryData(["studio-page", id], detail);
+  const setDetail = (detail: StudioPageDetail) => {
+    qc.setQueryData(["studio-page", id], detail);
+    // A save can change what the checks find without changing what their key is made of (a lettering style already
+    // previewed, then saved): ask again, and the list across pages too
+    void qc.invalidateQueries({ queryKey: ["studio-checks", id] });
+    void qc.invalidateQueries({ queryKey: ["studio-group-checks"] });
+  };
 
   // Checks before publishing, asked again whenever what they are made from changes: the blocks' content, the stages,
   // the page's state. Not on every poll of the page, which mostly changes nothing
@@ -184,8 +190,8 @@ export function StudioPageEditor() {
   };
   const canvasHandle = useRef<PageCanvasHandle>(null);
 
-  const [published, setPublished] = useState<{ revision: number; notified: number; open_checks?: number } | null>(null);
-  const onPublished = (result: { revision: number; notified: number; open_checks?: number }) => {
+  const [published, setPublished] = useState<{ revision: number; notified: number; open_checks?: number | null } | null>(null);
+  const onPublished = (result: { revision: number; notified: number; open_checks?: number | null }) => {
     setPublished(result);
     void qc.invalidateQueries({ queryKey: ["studio-page", id] });
     void qc.invalidateQueries({ queryKey: ["studio-history", id] });
