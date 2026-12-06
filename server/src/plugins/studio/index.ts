@@ -395,6 +395,19 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       }
       const block = (await PageStore.readJob(params.id))?.blocks.find((b) => b.id === params.idx);
       if (!block) return status(404, { error: "block not found" });
+      // A confirmation approves the text its sender read. Any text it doesn't bring along itself has to be what is
+      // stored now: an edit or a run since then would otherwise be confirmed unseen
+      if (body.confirmed === true) {
+        if (body.translated_text === undefined && body.expected_translated_text === undefined) {
+          return status(422, { error: "a confirmation says which translation it approves (expected_translated_text)" });
+        }
+        const differs = (sent: string | undefined, expected: string | undefined, stored: string | null) =>
+          sent === undefined && expected !== undefined && expected !== (stored ?? "");
+        if (differs(body.translated_text, body.expected_translated_text, block.translated_text)
+          || differs(body.source_text, body.expected_source_text, block.source_text)) {
+          return status(409, { error: "this line changed since it was read — look at it again before confirming" });
+        }
+      }
       // A new source text makes its translation stale too; a new translation only needs typesetting again; toggling
       // whether a block is cleaned affects its clean pass (text cleaning also feeds the sfx pass) and the result.
       // The edit and the stale marking commit together.
@@ -448,6 +461,13 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
          * confirms that text; a text changed without it takes back an earlier confirmation.
          */
         confirmed: t.Optional(t.Boolean()),
+        /**
+         * With `confirmed: true`: the texts the confirmation approves, as its sender saw them. A text the request doesn't
+         * set itself must still be this, or the confirmation is refused (409). The translation is required unless the
+         * request sets it.
+         */
+        expected_translated_text: t.Optional(t.String({ maxLength: 2000 })),
+        expected_source_text: t.Optional(t.String({ maxLength: 2000 })),
       }),
       response: { 200: PageDetail, 404: ErrBody, 409: ErrBody, 422: ErrBody },
     },

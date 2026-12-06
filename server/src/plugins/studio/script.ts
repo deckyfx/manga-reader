@@ -55,7 +55,7 @@ const ScriptPage = t.Object({
   has_original: t.Boolean(),
   /** Why its lines can't be changed now (running, finalized, about to start over); null when they can. */
   read_only: t.Nullable(t.String()),
-  /** Its text lines in reading order, excluded ones included. A finalized page kept none. */
+  /** Its text lines in reading order, excluded ones included. A finalized page shows none, whatever blocks it still holds. */
   lines: t.Array(ScriptLine),
 });
 
@@ -74,7 +74,10 @@ const Script = t.Object({
 
 /** One page of the script. */
 function scriptPage(page: Page, number: number, blocks: ScriptBlockRow[]) {
-  const lines = [...blocks].sort(readingOrder).map((b) => ({
+  // A finalized page has no lines to work on, even when a draft published over it copied blocks in: those are kept for
+  // the readers of its transcript and context, not for editing or confirming here
+  const working = page.finalizedAt !== null ? [] : blocks;
+  const lines = [...working].sort(readingOrder).map((b) => ({
     id: b.idx,
     x: b.x,
     y: b.y,

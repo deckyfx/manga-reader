@@ -172,9 +172,12 @@ describe("the script of a workspace", () => {
       ["page is still being translated", false, 1],
       ["this page is finalized — redo it to work on it again", true, 0],
     ]);
+    // A draft published over the finalized page copies blocks back in; the script still shows it as finalized
+    await finishedPage(finalized, [text(1, 20, 20, "い", "Eh")]);
+    expect((await script(`workspace_id=${id}`)).body.pages[1]!.lines).toEqual([]);
     // The edit route refuses them just the same
-    expect((await edit(running, 1, { confirmed: true })).status).toBe(409);
-    expect((await edit(finalized, 1, { confirmed: true })).status).toBe(409);
+    expect((await edit(running, 1, { confirmed: true, expected_translated_text: "Ah" })).status).toBe(409);
+    expect((await edit(finalized, 1, { confirmed: true, expected_translated_text: "Eh" })).status).toBe(409);
   });
 });
 
@@ -184,7 +187,7 @@ describe("confirming a line", () => {
     const pageId = pageIds[0]!;
     await finishedPage(pageId, [text(1, 20, 20, "あ", "Ah")]);
 
-    const confirmed = await edit(pageId, 1, { confirmed: true });
+    const confirmed = await edit(pageId, 1, { confirmed: true, expected_translated_text: "Ah" });
     expect(confirmed.status).toBe(200);
     expect(blockOf(confirmed.body, 1)).toMatchObject({ confirmed: true, translation_edited: false });
     expect(await stale(pageId)).toEqual([]);
@@ -200,7 +203,7 @@ describe("confirming a line", () => {
     const { pageIds } = await workspace(1);
     const pageId = pageIds[0]!;
     await finishedPage(pageId, [text(1, 20, 20, "あ", "Ah")]);
-    await edit(pageId, 1, { confirmed: true });
+    await edit(pageId, 1, { confirmed: true, expected_translated_text: "Ah" });
 
     // A blur on an untouched field saves the same text back
     expect(blockOf((await edit(pageId, 1, { source_text: "あ", translated_text: "Ah" })).body, 1).confirmed).toBe(true);
@@ -208,9 +211,23 @@ describe("confirming a line", () => {
     const translated = await edit(pageId, 1, { translated_text: "Oh" });
     expect(blockOf(translated.body, 1)).toMatchObject({ confirmed: false, translation_edited: true });
 
-    await edit(pageId, 1, { confirmed: true });
+    await edit(pageId, 1, { confirmed: true, expected_translated_text: "Oh" });
     const reread = await edit(pageId, 1, { source_text: "お" });
     expect(blockOf(reread.body, 1)).toMatchObject({ confirmed: false, source_edited: true, needs_translate: true });
+  });
+
+  test("approves only the text it was read as: a line changed since is refused, and one with no text named is too", async () => {
+    const { pageIds } = await workspace(1);
+    const pageId = pageIds[0]!;
+    await finishedPage(pageId, [text(1, 20, 20, "あ", "Ah")]);
+    const stale409 = await edit(pageId, 1, { confirmed: true, expected_translated_text: "Old English" });
+    expect([stale409.status, stale409.body]).toEqual([409, { error: "this line changed since it was read — look at it again before confirming" }]);
+    expect((await edit(pageId, 1, { confirmed: true, expected_translated_text: "Ah", expected_source_text: "前" })).status).toBe(409);
+    expect((await edit(pageId, 1, { confirmed: true })).status).toBe(422);
+    expect((await PageStore.readJob(pageId))?.blocks[0]?.confirmed).toBeUndefined();
+    // The texts it brings along itself are what it approves, whatever was stored before
+    const both = await edit(pageId, 1, { source_text: "お", translated_text: "Oh", confirmed: true, expected_source_text: "あ" });
+    expect(blockOf(both.body, 1)).toMatchObject({ confirmed: true, source_text: "お", translated_text: "Oh" });
   });
 
   test("sent with a new translation confirms that translation, in the one request", async () => {
@@ -226,8 +243,8 @@ describe("confirming a line", () => {
     const { pageIds } = await workspace(1);
     const pageId = pageIds[0]!;
     await finishedPage(pageId, [text(1, 20, 20, "あ", "machine あ"), text(2, 20, 200, "い", "Eh")]);
-    await edit(pageId, 1, { confirmed: true });
-    await edit(pageId, 2, { confirmed: true });
+    await edit(pageId, 1, { confirmed: true, expected_translated_text: "machine あ" });
+    await edit(pageId, 2, { confirmed: true, expected_translated_text: "Eh" });
     await freshen(pageId);
     const run = await call<Detail>("POST", `/studio/api/pages/${pageId}/run`, { stage: "translate", block_ids: [1, 2] }, { cookie });
     expect(run.status).toBe(200);
@@ -239,7 +256,7 @@ describe("confirming a line", () => {
     const { pageIds } = await workspace(1);
     const pageId = pageIds[0]!;
     await finishedPage(pageId, [text(1, 20, 20, "あ", "Ah")]);
-    await edit(pageId, 1, { confirmed: true });
+    await edit(pageId, 1, { confirmed: true, expected_translated_text: "Ah" });
     const read = (reading: string) => {
       spyOn(pageEngines, "ocr").mockImplementation(async () => reading);
       return call<Detail>("POST", `/studio/api/pages/${pageId}/run`, { stage: "ocr", block_ids: [1] }, { cookie });
@@ -253,7 +270,7 @@ describe("confirming a line", () => {
     const { pageIds } = await workspace(1);
     const pageId = pageIds[0]!;
     await finishedPage(pageId, [text(1, 20, 20, "あ", "Ah")]);
-    await edit(pageId, 1, { confirmed: true });
+    await edit(pageId, 1, { confirmed: true, expected_translated_text: "Ah" });
     const job = await PageStore.readJob(pageId);
     PageStore.writeJob(pageId, job!);
     expect((await PageStore.readJob(pageId))?.blocks[0]?.confirmed).toBe(true);
