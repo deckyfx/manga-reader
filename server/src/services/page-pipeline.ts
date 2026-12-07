@@ -71,6 +71,13 @@ export interface PageBlock extends Box {
   source_edited?: boolean;
   /** A person wrote `translated_text`: a `translate` of the whole page leaves it alone. Undefined: not known. */
   translation_edited?: boolean;
+  /**
+   * A person confirmed the line in the chapter's script. It vouches for the text as it is, so a reading or a
+   * translation that changes the text takes it back.
+   */
+  confirmed?: boolean;
+  /** The revision of its texts as stored (see `page_blocks.text_rev`); the store gives every new text a new one. */
+  text_rev?: number;
 }
 
 /**
@@ -392,6 +399,8 @@ export class PagePipeline {
       if (changed) {
         b.needs_translate = true;
         b.needs_render = true;
+        // What was confirmed is not what the page says now
+        if (b.confirmed) b.confirmed = false;
         // Outdated by this reading, so a translation of unknown origin counts as the machine's from here on
         b.translation_edited ??= false;
         // A new reading that says nothing at all — no text, or only punctuation, which reads the same in either
@@ -453,7 +462,11 @@ export class PagePipeline {
       if (out.texts.length !== batch.length) throw new Error(`the translator answered with ${out.texts.length} translations for ${batch.length} blocks`);
       for (const [i, b] of batch.entries()) {
         const translated = out.texts[i] ?? "";
-        if (translated !== b.translated_text) b.needs_render = true;
+        if (translated !== b.translated_text) {
+          b.needs_render = true;
+          // A confirmation vouched for the old English
+          if (b.confirmed) b.confirmed = false;
+        }
         b.translated_text = translated;
         b.needs_translate = false;
         b.translation_edited = false;

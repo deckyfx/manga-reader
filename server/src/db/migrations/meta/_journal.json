@@ -201,8 +201,22 @@
     {
       "idx": 28,
       "version": "6",
-      "when": 1796590616414,
-      "tag": "0028_wooden_betty_ross",
+      "when": 1796562911789,
+      "tag": "0028_bumpy_richard_fisk",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "6",
+      "when": 1796606540509,
+      "tag": "0029_dapper_gabe_jones",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "6",
+      "when": 1796614531925,
+      "tag": "0030_safe_naoko",
       "breakpoints": true
     }
   ]

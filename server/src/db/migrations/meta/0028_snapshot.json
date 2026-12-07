@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "d88bae3d-1026-4c66-83e0-67fffbbd77ec",
+  "id": "f95809d8-b225-47a5-9221-c05520dd83f6",
   "prevId": "a9e43c72-68ff-4f6c-84a0-773968bf5886",
   "tables": {
     "api_keys": {
@@ -653,6 +653,14 @@
           "notNull": false,
           "autoincrement": false
         },
+        "confirmed": {
+          "name": "confirmed",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
         "updated_at": {
           "name": "updated_at",
           "type": "text",
@@ -684,96 +692,6 @@
             "id"
           ],
           "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "page_check_dismissals": {
-      "name": "page_check_dismissals",
-      "columns": {
-        "page_id": {
-          "name": "page_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "block_idx": {
-          "name": "block_idx",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "check_key": {
-          "name": "check_key",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "fingerprint": {
-          "name": "fingerprint",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "dismissed_by": {
-          "name": "dismissed_by",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "(datetime('now'))"
-        }
-      },
-      "indexes": {
-        "page_check_dismissals_idx": {
-          "name": "page_check_dismissals_idx",
-          "columns": [
-            "page_id",
-            "block_idx",
-            "check_key"
-          ],
-          "isUnique": true
-        }
-      },
-      "foreignKeys": {
-        "page_check_dismissals_page_id_pages_id_fk": {
-          "name": "page_check_dismissals_page_id_pages_id_fk",
-          "tableFrom": "page_check_dismissals",
-          "tableTo": "pages",
-          "columnsFrom": [
-            "page_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "page_check_dismissals_dismissed_by_users_id_fk": {
-          "name": "page_check_dismissals_dismissed_by_users_id_fk",
-          "tableFrom": "page_check_dismissals",
-          "tableTo": "users",
-          "columnsFrom": [
-            "dismissed_by"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
           "onUpdate": "no action"
         }
       },

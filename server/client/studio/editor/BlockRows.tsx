@@ -4,7 +4,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Languages, Loader2, PencilLine, ScanText, Trash2, TriangleAlert } from "lucide-react";
+import { CheckCircle2, Languages, Loader2, PencilLine, ScanText, Trash2, TriangleAlert } from "lucide-react";
 import { runStage, updateBlock, type TextStyle, type StudioBlock, type StudioPageDetail } from "../../api";
 import { Toggle } from "../../components/Toggle";
 import { StyleEditor, IconButton } from "./StyleEditor";
@@ -64,6 +64,11 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
         <span className="font-semibold text-sky-400">#{block.id}</span>
         <BlockNeeds block={block} />
         <ByHand block={block} />
+        {block.confirmed && (
+          <span className="flex items-center gap-1 text-emerald-400" title="Confirmed in the script; changing its text takes that back">
+            <CheckCircle2 size={12} aria-hidden /> confirmed
+          </span>
+        )}
         {block.render && !block.render.fits && (
           <span className="flex items-center gap-1 text-amber-400" title="The text did not fit its area">
             <TriangleAlert size={12} /> overflow
