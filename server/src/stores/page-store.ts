@@ -7,6 +7,7 @@ import { db } from "@/db/index";
 import { env } from "@/env";
 import { childLogger } from "@/lib/logger";
 import { noteEditUnderLock, pagesBeingEdited } from "@/queue/page-queue";
+import { CheckStore } from "@/stores/check-store";
 import { pageBlocks, pages, pageStages, type NewPage, type Page, type PageBlockRow, type PageStageRow } from "@/db/schema";
 import type { BlockShape, JobRepository, PageBlock, PageJob } from "@/services/page-pipeline";
 import { pageLines, pageSpokenLines, transcriptLines, transcriptOf, transcriptSpokenLines, type TranscriptLine, type TranslatedLine } from "@/services/translation-context";
@@ -116,6 +117,9 @@ function noteHandEditIn(tx: Tx, pageId: string): void {
 const PARKED_FOLDER = /^[A-Za-z0-9-]+\.deleting-\d+$/;
 
 /** Pages, their stage state and blocks. SQLite is the source of truth; the page folder only holds images. */
+/** A new finding's id (a stage gone stale or failed, a run failed), made by SQLite for each row it writes. */
+const NEW_FINDING = sql`lower(hex(randomblob(8)))`;
+
 export class PageStore {
   static async list(limit = 100): Promise<Page[]> {
     return db.select().from(pages).orderBy(desc(pages.updatedAt)).limit(limit);
@@ -324,8 +328,17 @@ export class PageStore {
     });
   }
 
-  static async update(id: string, data: Partial<Omit<NewPage, "id" | "imageHash">>): Promise<void> {
-    await db.update(pages).set({ ...data, updatedAt: sql`(datetime('now'))` }).where(eq(pages.id, id));
+  static async update(id: string, data: Partial<Omit<NewPage, "id" | "imageHash" | "runFinding">>): Promise<void> {
+    // A failure is the same one while the page stays failed with the same error, keeping its id — none, for one from
+    // before there were ids, so a dismissal of it holds; otherwise it is a new one
+    const message = data.errorMessage === undefined ? sql`${pages.errorMessage}` : sql`${data.errorMessage}`;
+    const runFinding = data.status === undefined ? {}
+      : data.status === "error"
+        ? { runFinding: sql`CASE WHEN ${pages.status} = 'error' AND ${pages.errorMessage} IS ${message} THEN ${pages.runFinding} ELSE ${NEW_FINDING} END` }
+        : { runFinding: null };
+    await db.update(pages).set({ ...data, ...runFinding, updatedAt: sql`(datetime('now'))` }).where(eq(pages.id, id));
+    // A failed run let stand is over once the page runs again (or is done): the next failure is a new one
+    if (data.status !== undefined && data.status !== "error") await CheckStore.forgetStageChecks(id, ["run"]);
   }
 
   /**
@@ -335,7 +348,7 @@ export class PageStore {
   static async failInterrupted(): Promise<number> {
     const rows = await db
       .update(pages)
-      .set({ status: "error", errorMessage: "Interrupted by a server restart — run the page again", updatedAt: sql`(datetime('now'))` })
+      .set({ status: "error", errorMessage: "Interrupted by a server restart — run the page again", runFinding: NEW_FINDING, updatedAt: sql`(datetime('now'))` })
       .where(inArray(pages.status, ["queued", "running"]))
       .returning({ id: pages.id });
     return rows.length;
@@ -459,17 +472,28 @@ export class PageStore {
 
   static async setStage(pageId: string, stage: StageName, status: StageStatus, errorMessage: string | null = null): Promise<void> {
     const values = { status, file: STAGE_FILES[stage], errorMessage, updatedAt: sql`(datetime('now'))` };
+    const finding = status === "fresh" ? null : NEW_FINDING;
+    // Stale or failed as it already was: the same finding, with its id as it is (none, for one from before there were
+    // ids, so a dismissal of it holds); from anything else, a new one
+    const kept = status === "fresh" ? null
+      : sql`CASE WHEN ${pageStages.status} = ${status} AND ${pageStages.errorMessage} IS ${errorMessage} THEN ${pageStages.finding} ELSE ${NEW_FINDING} END`;
     await db
       .insert(pageStages)
-      .values({ pageId, stage, ...values })
-      .onConflictDoUpdate({ target: [pageStages.pageId, pageStages.stage], set: values });
+      .values({ pageId, stage, ...values, finding })
+      .onConflictDoUpdate({ target: [pageStages.pageId, pageStages.stage], set: { ...values, finding: kept } });
+    // A stale or failed stage let stand is over once it is fresh: when it goes stale again, that is a new finding
+    if (status === "fresh") await CheckStore.forgetStageChecks(pageId, [stage]);
   }
 
   /** Marks stages that already ran as stale, e.g. `render` after a translation was edited. */
   static async markStale(pageId: string, stages: StageName[]): Promise<void> {
     await db
       .update(pageStages)
-      .set({ status: "stale", updatedAt: sql`(datetime('now'))` })
+      .set({
+        status: "stale",
+        finding: sql`CASE WHEN ${pageStages.status} = 'stale' THEN ${pageStages.finding} ELSE ${NEW_FINDING} END`,
+        updatedAt: sql`(datetime('now'))`,
+      })
       .where(and(eq(pageStages.pageId, pageId), inArray(pageStages.stage, stages)));
   }
 
@@ -491,6 +515,7 @@ export class PageStore {
   /** Drops all stage state, before a page is run from scratch. */
   static async clearStages(pageId: string): Promise<void> {
     await db.delete(pageStages).where(eq(pageStages.pageId, pageId));
+    await CheckStore.forgetStageChecks(pageId, "all");
   }
 
   // ── Blocks ─────────────────────────────────────────────────────────────────

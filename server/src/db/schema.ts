@@ -350,6 +350,11 @@ export const pages = sqliteTable("pages", {
   /** queued | running | done | error */
   status: text("status").notNull().default("queued"),
   errorMessage: text("error_message"),
+  /**
+   * Which failure this is, while the page is in error: new each time it fails anew, kept while it stays failed. A
+   * dismissal of the failure names it, so one sent late from an earlier failure doesn't hide this one.
+   */
+  runFinding: text("run_finding"),
   /** Whether sound effects were cleaned, as it was asked before there were levels. Only read, where `sfxLevel` is null. */
   cleanSfx: integer("clean_sfx", { mode: "boolean" }).notNull().default(false),
   /** How its sound effects were cleaned (shared/sfx-level.ts); null when no run has decided that yet. */
@@ -451,6 +456,11 @@ export const pageStages = sqliteTable("page_stages", {
   /** Output image inside the page folder, if the stage produces one. */
   file: text("file"),
   errorMessage: text("error_message"),
+  /**
+   * Which time the stage went stale or failed: new each time it does from another state (or with another error), kept
+   * while it stays so, null while fresh. A dismissal names it, so one sent late from an earlier time doesn't hide this.
+   */
+  finding: text("finding"),
   updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
 }, (table) => ({
   pageStageIdx: uniqueIndex("page_stages_page_stage_idx").on(table.pageId, table.stage),
@@ -515,6 +525,26 @@ export const pageBlocks = sqliteTable("page_blocks", {
   updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
 }, (table) => ({
   pageBlockIdx:uniqueIndex("page_blocks_page_idx_idx").on(table.pageId, table.idx),
+}));
+
+/**
+ * Checks before publishing that somebody looked at and let stand (see services/page-checks.ts). A dismissal holds for
+ * what was seen: `fingerprint` is the check's own, made from the block's content and what the check found, so once
+ * either changes the check shows again. One row per check on a block (`blockIdx` 0 for the page itself); dismissing it
+ * again replaces the row. Kept with the page: deleting it deletes these.
+ */
+export const pageCheckDismissals = sqliteTable("page_check_dismissals", {
+  pageId: text("page_id").notNull().references(() => pages.id, { onDelete: "cascade" }),
+  /** The block it is about, 0 for the page. */
+  blockIdx: integer("block_idx").notNull(),
+  /** Which check, with what it is about where a page has several (`stage:render`). */
+  checkKey: text("check_key").notNull(),
+  fingerprint: text("fingerprint").notNull(),
+  /** Who let it stand; null once the account is gone. */
+  dismissedBy: integer("dismissed_by").references((): AnySQLiteColumn => users.id, { onDelete: "set null" }),
+  createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+}, (table) => ({
+  checkDismissalIdx: uniqueIndex("page_check_dismissals_idx").on(table.pageId, table.blockIdx, table.checkKey),
 }));
 
 // ── Type exports ─────────────────────────────────────────────────────────────
