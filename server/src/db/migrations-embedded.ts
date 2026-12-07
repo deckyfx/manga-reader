@@ -31,6 +31,8 @@ import m0026 from "./migrations/0026_lying_malcolm_colcord.sql" with { type: "te
 import m0027 from "./migrations/0027_minor_gladiator.sql" with { type: "text" };
 import m0028 from "./migrations/0028_bumpy_richard_fisk.sql" with { type: "text" };
 import m0029 from "./migrations/0029_dapper_gabe_jones.sql" with { type: "text" };
+import m0030 from "./migrations/0030_safe_naoko.sql" with { type: "text" };
+import m0031 from "./migrations/0031_wise_hairball.sql" with { type: "text" };
 
 const files: Record<string, string> = {
   "0000_tidy_namor.sql": m0000,
@@ -63,6 +65,8 @@ const files: Record<string, string> = {
   "0027_minor_gladiator.sql": m0027,
   "0028_bumpy_richard_fisk.sql": m0028,
   "0029_dapper_gabe_jones.sql": m0029,
+  "0030_safe_naoko.sql": m0030,
+  "0031_wise_hairball.sql": m0031,
 };
 
 /** Embedded migration SQL keyed by filename, plus the raw journal JSON. */

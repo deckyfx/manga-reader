@@ -2,9 +2,11 @@
  * Studio workspaces: the CRUD routes, and appending uploads in batches the way the extension will (P3 of
  * docs/PLAN_providers_workspaces.md).
  */
-import { beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import { withPageLock } from "@/queue/page-queue";
+import * as pageChecks from "@/services/page-checks";
 import { pageDir, PageStore } from "@/stores/page-store";
 import { call, png, signedIn } from "./harness";
 
@@ -321,7 +323,26 @@ describe("sending a chapter to the Studio", () => {
     await mkdir(pageDir(draftId), { recursive: true });
     await Bun.write(join(pageDir(draftId), "result.png"), await png("#112233"));
 
-    const published = await call("POST", `/studio/api/pages/${draftId}/publish`, undefined, { cookie });
+    // Its open checks are counted on the page that went out, which is compared with its chapter, not the draft — and
+    // while that page is still locked, so an edit queued behind the publish isn't counted with it
+    const count = pageChecks.checkPage;
+    let editRanFirst = null as boolean | null;
+    const counted = spyOn(pageChecks, "checkPage").mockImplementation(async (pageId) => {
+      let edited = false;
+      const edit = withPageLock(originId, async () => { edited = true; });
+      await Bun.sleep(5);
+      editRanFirst = edited;
+      void edit;
+      return count(pageId);
+    });
+    let published;
+    try {
+      published = await call("POST", `/studio/api/pages/${draftId}/publish`, undefined, { cookie });
+      expect(counted.mock.calls.map(([pageId]) => pageId)).toEqual([originId]);
+      expect(editRanFirst).toBe(false);
+    } finally {
+      counted.mockRestore();
+    }
     expect(published.status).toBe(200);
     expect(published.body.revision).toBe(1);
 
@@ -332,6 +353,24 @@ describe("sending a chapter to the Studio", () => {
     expect(after.body.pages.map((p: { id: string }) => p.id)).toEqual([draftId]);
     // Measured against its origin, the draft has nothing unpublished left
     expect(after.body.pages[0]).toMatchObject({ published: true, has_edits: false });
+  });
+
+  test("publishing the pages named publishes only those: one edited since the warning waits", async () => {
+    const { chapterId } = await chapterWithPages(2);
+    const sent = await call("POST", `/manage/api/chapters/${chapterId}/to-studio`, undefined, { cookie });
+    const id = sent.body.workspace_id;
+    const detail = await call("GET", `/studio/api/workspaces/${id}`, undefined, { cookie });
+    const [first, second]: string[] = detail.body.pages.map((p: { id: string }) => p.id);
+    for (const draftId of [first!, second!]) {
+      await mkdir(pageDir(draftId), { recursive: true });
+      await Bun.write(join(pageDir(draftId), "result.png"), await png("#445566"));
+      await PageStore.noteResultChanged(draftId);
+    }
+    const published = await call("POST", `/studio/api/workspaces/${id}/publish`, { page_ids: [first] }, { cookie });
+    expect(published.status).toBe(200);
+    expect(published.body).toMatchObject({ published: 1, skipped: [] });
+    const pages: { id: string; has_edits: boolean }[] = published.body.pages;
+    expect(pages.map((p) => [p.id, p.has_edits])).toEqual([[first, false], [second, true]]);
   });
 
   test("publish all reports what it published", async () => {

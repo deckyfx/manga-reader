@@ -21,12 +21,13 @@
  * POST  /studio/api/pages/:id/run                re-run ocr / translate (all or some blocks), clean_text / clean_sfx, or render
  * PATCH /studio/api/pages/:id/tuning             set or clear the page's threshold overrides (marks what they outdate stale)
  * POST  /studio/api/pages/:id/rerun              run the whole pipeline again from the page's stored original
- * POST  /studio/api/pages/:id/publish            snapshot the result and push it to extension tabs showing the page
+ * POST  /studio/api/pages/:id/publish            snapshot the result and push it to extension tabs showing the page (open checks don't stop it)
  * GET   /studio/api/pages/:id/history            published snapshots, newest first
  * GET   /studio/api/pages/:id/history/:revision  a snapshot image
  * POST  /studio/api/pages/:id/rollback           publish an earlier snapshot again
  *
- * Workspaces live in ./workspaces.ts, a chapter's script (every line in reading order) in ./script.ts.
+ * Workspaces live in ./workspaces.ts, a chapter's script (every line in reading order) in ./script.ts, and the checks
+ * before publishing in ./checks.ts.
  *
  * Mutations of one page (edit, run, publish, rollback) run under a per-page lock so their steps never interleave.
  */
@@ -59,6 +60,7 @@ import { cropRaw, insidePage, latestCleaned, pasteRaw, readRaw, RETOUCH_FILE, un
 import sharp from "@/lib/sharp";
 import { PageSummary, toSummary } from "@/plugins/studio/page-summary";
 import { workspacesPlugin } from "@/plugins/studio/workspaces";
+import { checksPlugin } from "@/plugins/studio/checks";
 import { scriptPlugin } from "@/plugins/studio/script";
 import { editablePage } from "@/plugins/studio/editable";
 import { requestedSfxLevel, SfxRequest, sfxLevelWhenOn } from "@/lib/sfx-request";
@@ -358,6 +360,7 @@ async function pageDetail(id: string) {
 
 export const studioPlugin = new Elysia({ prefix: "/studio/api" })
   .use(workspacesPlugin)
+  .use(checksPlugin)
   .use(scriptPlugin)
 
   .get(
@@ -987,11 +990,19 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       const blocker = publishBlocker(check.page, await PageStore.listStages(params.id));
       if (blocker) return status(409, { error: blocker });
       // A draft of a chapter page publishes over that page instead of itself
-      const outcome = await publishDraft(check.page);
+      // Open checks never hold a publish back: the Studio warns before, and this says what went out with it
+      const outcome = await publishDraft(check.page, { countChecks: true });
       if (!outcome.ok) return status(outcome.code, { error: outcome.error });
-      return { revision: outcome.revision, notified: outcome.notified };
+      return { revision: outcome.revision, notified: outcome.notified, open_checks: outcome.openChecks ?? null };
     }),
-    { params: IdParams, response: { 200: PublishResult, 404: ErrBody, 409: ErrBody } },
+    {
+      params: IdParams,
+      response: {
+        200: t.Composite([PublishResult, t.Object({ /** Checks nobody dismissed on the page as it was published; null when they couldn't be worked out. */ open_checks: t.Nullable(t.Integer()) })]),
+        404: ErrBody,
+        409: ErrBody,
+      },
+    },
   )
 
   .get(
