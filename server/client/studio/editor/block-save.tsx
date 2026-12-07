@@ -35,16 +35,27 @@ export function useSaveBlock(pageId: string): SaveBlock {
  * cleaning choice, the style.
  */
 export function undoPatch(
-  block: Pick<StudioBlock, "source_text" | "source_edited" | "translated_text" | "translation_edited" | "include" | "style">,
+  block: Pick<StudioBlock, "source_text" | "source_edited" | "needs_ocr" | "translated_text" | "translation_edited" | "include" | "include_edited" | "style">,
   after: BlockPatch,
 ): BlockPatch {
   const before: BlockPatch = {};
-  if (after.source_text !== undefined) Object.assign(before, { source_text: block.source_text ?? "", source_edited: block.source_edited });
+  // A source text never read goes back as null, still waiting to be read: not "", which says it was read as nothing
+  if (after.source_text !== undefined) Object.assign(before, { source_text: block.source_text, source_edited: block.source_edited, needs_ocr: block.needs_ocr });
   if (after.translated_text !== undefined) Object.assign(before, { translated_text: block.translated_text ?? "", translation_edited: block.translation_edited });
-  if (after.include !== undefined) before.include = block.include;
+  // And a sound effect a level chose goes back to being the level's
+  if (after.include !== undefined) Object.assign(before, { include: block.include, include_edited: block.include_edited });
   if (after.style !== undefined) before.style = (block.style ?? null) as BlockPatch["style"];
   return before;
 }
+
+let visits = 0;
+
+/**
+ * A new visit to a text field, for the undo step its saves make together. Counted over the page editor's whole life,
+ * not the field's: the lettering panel is made again for each block chosen, and coming back to a block must not
+ * continue the step of the visit before.
+ */
+export const nextVisit = (): number => ++visits;
 
 /** Style changes to one block within this long of each other are one undo step (a colour dragged, a size typed). */
 export const STYLE_STEP_MS = 1500;

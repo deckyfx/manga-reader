@@ -9,17 +9,26 @@ import type { BlockFields, StageName } from "@/stores/page-store";
 
 /** An edit as a client sends it. */
 export interface BlockEdit {
-  source_text?: string;
+  /** Null is a source text never read, as a block is before OCR: what an undo of typing into such a block puts back. */
+  source_text?: string | null;
   translated_text?: string;
   include?: boolean;
+  /**
+   * Whether `include` is a person's choice; taken to be so when left out. An undo sends it, so a sound effect a level
+   * chose goes back to being the level's. Only alongside `include`.
+   */
+  include_edited?: boolean;
   /** Replaces the stored overrides; null or {} is the automatic layout. */
   style?: TextStyle | null;
   /**
    * Who wrote the text sent with this edit, when the client knows better than "the person sending it": an undo puts a
-   * machine's text back as the machine's. Only applies alongside a change to that text.
+   * machine's text back as the machine's. Only alongside that text; it applies even when the text is the same, since
+   * putting the author back is the point of sending it.
    */
   source_edited?: boolean;
   translation_edited?: boolean;
+  /** Whether the region still has to be read (moved since it was), put back by an undo. Only alongside `source_text`. */
+  needs_ocr?: boolean;
   /** Confirms the line (with any text sent along) or takes that back, as the chapter's script does. */
   confirmed?: boolean;
 }
@@ -38,11 +47,27 @@ export function sameStyle(a: TextStyle | null, b: TextStyle | null): boolean {
  * field back unchanged (a blur on an untouched box, a re-save of the same style) leaves the stages as they were,
  * instead of asking for a re-render that would produce the same image.
  */
-export function planBlockEdit(block: PageBlock, edit: BlockEdit): { fields: BlockFields; stale: StageName[] } {
+export function planBlockEdit(
+  block: PageBlock,
+  edit: BlockEdit,
+  {
+    translationAnswersSource = true,
+  }: {
+    /**
+     * Whether a translation sent with a new source text answers it, as one a person writes beside the text they
+     * changed does. A find and replace's doesn't: it changed both by the same rule, and the new source text still
+     * has to be translated.
+     */
+    translationAnswersSource?: boolean;
+  } = {},
+): { fields: BlockFields; stale: StageName[] } {
   // A new source text makes its translation stale too; a new translation only needs typesetting again; toggling
   // whether a block is cleaned affects its clean pass (text cleaning also feeds the sfx pass) and the result.
   const stale = new Set<StageName>();
-  const newSource = edit.source_text !== undefined && edit.source_text !== (block.source_text ?? "") ? edit.source_text : undefined;
+  // Null and "" both say nothing, but only null says "not read yet": either way round is a change to store
+  const newSource = edit.source_text === undefined ? undefined
+    : edit.source_text === null ? (block.source_text !== null && block.source_text !== undefined ? null : undefined)
+    : edit.source_text !== (block.source_text ?? "") ? edit.source_text : undefined;
   const newTranslation = edit.translated_text !== undefined && edit.translated_text !== (block.translated_text ?? "") ? edit.translated_text : undefined;
   if (newSource !== undefined) stale.add("translate").add("render");
   if (newTranslation !== undefined) stale.add("render");
@@ -50,9 +75,14 @@ export function planBlockEdit(block: PageBlock, edit: BlockEdit): { fields: Bloc
   // machine. A hand-written translation stays when the source text under it changes: the block then says it needs
   // translating, and a person decides. One nobody knows the author of counts as the machine's from here on, or
   // correcting the text of an older page would never get it translated again
-  const sourceEdited = newSource === undefined ? undefined : edit.source_edited ?? newSource.trim() !== "";
+  // An author sent with the text is stored whether or not the text changed: an undo after the text was typed and then
+  // typed back still has to give it back to the machine
+  const sourceEdited = newSource === null ? false
+    : newSource !== undefined ? edit.source_edited ?? newSource.trim() !== ""
+    : edit.source_text !== undefined ? edit.source_edited : undefined;
   const translationEdited = newTranslation !== undefined
     ? edit.translation_edited ?? newTranslation.trim() !== ""
+    : edit.translated_text !== undefined && edit.translation_edited !== undefined ? edit.translation_edited
     : newSource !== undefined && block.translation_edited === undefined ? false : undefined;
   // An empty style is the automatic layout: stored as none
   const style = edit.style === undefined ? undefined : edit.style && Object.keys(edit.style).length > 0 ? edit.style : null;
@@ -60,7 +90,7 @@ export function planBlockEdit(block: PageBlock, edit: BlockEdit): { fields: Bloc
   if (style !== undefined && !sameStyle(style, block.style ?? null)) stale.add("render");
   // `include` is sent when a person decides, and nothing else sends it: keeping a block in is as much their choice as
   // taking it out, and a level then leaves it either way. Only a change outdates anything
-  const includeEdited = edit.include !== undefined ? true : undefined;
+  const includeEdited = edit.include !== undefined ? edit.include_edited ?? true : undefined;
   if (edit.include !== undefined && edit.include !== block.include) {
     for (const s of block.kind === "sfx" ? (["clean_sfx", "render"] as const) : (["clean_text", "clean_sfx", "render"] as const)) stale.add(s);
   }
@@ -69,7 +99,12 @@ export function planBlockEdit(block: PageBlock, edit: BlockEdit): { fields: Bloc
   const textChanged = newSource !== undefined || newTranslation !== undefined;
   const confirmed = edit.confirmed ?? (textChanged && block.confirmed ? false : undefined);
   return {
-    fields: { sourceText: edit.source_text, translatedText: edit.translated_text, include: edit.include, includeEdited, style, sourceEdited, translationEdited, confirmed },
+    fields: {
+      sourceText: edit.source_text, translatedText: edit.translated_text, include: edit.include, includeEdited, style, sourceEdited, translationEdited, confirmed,
+      needsOcr: edit.source_text !== undefined ? edit.needs_ocr : undefined,
+      // The source changed, and nothing sent with it answers it
+      needsTranslate: newSource !== undefined && !translationAnswersSource ? true : undefined,
+    },
     stale: [...stale],
   };
 }

@@ -4,7 +4,9 @@ import {
   createBlock,
   deleteBlock,
   deleteBlocks,
+  editBlocks,
   getBlock,
+  getPage,
   restoreBlocks,
   type RestoredBlock,
   type StudioBlock,
@@ -312,45 +314,66 @@ export function PageCanvas({
   }, [deleteRegions]);
 
   /**
-   * Gives several blocks the same style settings, each keeping the rest of its own: shown at once, saved as one step.
-   * Undo gives each block back the style it had.
+   * One edit on several blocks as one step, made in one request so a failure leaves all of them as they were. What
+   * each block gets is worked out from the server's copy when the step's turn comes in the queue, after the steps
+   * before it (two quick clicks each see the other's result), and what undo puts back is what the server answered
+   * with: each block as it was just before, under the page's lock.
+   */
+  const editBlocksAsOne = useCallback((ids: readonly number[], label: string, editFor: (block: StudioBlock) => BlockPatch, onSaved?: () => void) => {
+    const pageId = live.current.pageId;
+    /** By the id each block was chosen under; worked out on the first run and sent again by a redo. */
+    let after: (BlockPatch & { idx: number })[] | null = null;
+    let before: (BlockPatch & { idx: number })[] = [];
+    const send = async (edits: (BlockPatch & { idx: number })[]) => {
+      const result = await editBlocks(pageId, edits.map((edit) => ({ ...edit, idx: history.resolve(edit.idx) })));
+      if (live.current.pageId === pageId) live.current.onDetail(result.page);
+      onSaved?.();
+      return result;
+    };
+    perform({
+      label,
+      redo: async () => {
+        if (!after) {
+          const page = await getPage(pageId);
+          after = ids.flatMap((id) => {
+            const block = page.blocks.find((b) => b.id === history.resolve(id));
+            return block ? [{ idx: id, ...editFor(block) }] : [];
+          });
+        }
+        const edits = after;
+        if (edits.length === 0) return;
+        const result = await send(edits);
+        before = edits.map((edit, i) => {
+          const was = result.before[i];
+          return { idx: edit.idx, ...(was ? undoPatch(was, edit) : {}) };
+        });
+      },
+      undo: async () => {
+        if (before.length > 0) await send(before);
+      },
+    });
+  }, [history, perform]);
+
+  /**
+   * Gives several blocks the same style settings, each keeping the rest of its own: shown at once from what the canvas
+   * shows, stored from what the server has (see editBlocksAsOne).
    */
   const restyleBlocks = useCallback((ids: readonly number[], patch: Partial<TextStyle>, label: string) => {
-    const pageId = live.current.pageId;
-    const before = new Map(ids.map((id) => [id, currentStyle(id)]));
-    const after = new Map(ids.map((id) => [id, patchStyle(before.get(id) ?? null, patch)]));
-    for (const [id, style] of after) {
+    const shown = new Map(ids.map((id) => [id, patchStyle(currentStyle(id), patch)]));
+    for (const [id, style] of shown) {
       styleBaselineRef.current.set(id, style);
       live.current.onStylePreview(id, style);
     }
-    const apply = (styles: Map<number, TextStyle | null>) => async () => {
-      let detail: StudioPageDetail | null = null;
-      for (const [id, style] of styles) {
-        const target = history.resolve(id);
-        if (live.current.pageId === pageId) live.current.onStylePreview(target, style);
-        detail = await updateBlock(pageId, target, { style });
-        if (styleBaselineRef.current.get(id) === style) styleBaselineRef.current.delete(id);
-      }
-      if (detail && live.current.pageId === pageId) live.current.onDetail(detail);
-    };
-    perform({ label, redo: apply(after), undo: apply(before) });
-  }, [history, perform]);
-
-  /** Whether the clean passes remove several blocks, as one step; undo gives each its own choice back. */
-  const includeBlocks = useCallback((ids: readonly number[], include: boolean) => {
-    const pageId = live.current.pageId;
-    const before = new Map(ids.map((id) => [id, live.current.blocks.find((b) => b.id === id)?.include ?? true]));
-    const apply = (value: (id: number) => boolean) => async () => {
-      let detail: StudioPageDetail | null = null;
-      for (const id of ids) detail = await updateBlock(pageId, history.resolve(id), { include: value(id) });
-      if (detail && live.current.pageId === pageId) live.current.onDetail(detail);
-    };
-    perform({
-      label: include ? `Clean ${ids.length} regions` : `Leave ${ids.length} regions uncleaned`,
-      redo: apply(() => include),
-      undo: apply((id) => before.get(id) ?? true),
+    editBlocksAsOne(ids, label, (block) => ({ style: patchStyle((block.style ?? null) as TextStyle | null, patch) }), () => {
+      // Saved: the server's styles are current again, unless a later change on the canvas is waiting
+      for (const [id, style] of shown) if (styleBaselineRef.current.get(id) === style) styleBaselineRef.current.delete(id);
     });
-  }, [history, perform]);
+  }, [editBlocksAsOne]);
+
+  /** Whether the clean passes remove several blocks, as one step; undo gives each its own choice back, and whose it was. */
+  const includeBlocks = useCallback((ids: readonly number[], include: boolean) => {
+    editBlocksAsOne(ids, include ? `Clean ${ids.length} regions` : `Leave ${ids.length} regions uncleaned`, () => ({ include }));
+  }, [editBlocksAsOne]);
 
   /**
    * A block's text, cleaning choice or style from the side panel or the lettering panel: saved after the canvas's own

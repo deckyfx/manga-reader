@@ -141,3 +141,71 @@ describe("putting deleted regions back", () => {
     expect((await call("GET", `/studio/api/pages/${pageId}/blocks/9`, undefined, { cookie })).status).toBe(404);
   });
 });
+
+describe("editing several blocks at once", () => {
+  test("makes every edit or none, and answers with each block as it was just before", async () => {
+    const { cookie } = await signedIn("contributor");
+    const pageId = await page(cookie);
+    // Block 2 is left out of cleaning first: the second change has to see that, not what the client last saw
+    await call("POST", `/studio/api/pages/${pageId}/blocks/edit`, { edits: [{ idx: 2, include: false }] }, { cookie });
+    const edited = await call<{ page: Detail; before: Block[] }>("POST", `/studio/api/pages/${pageId}/blocks/edit`, {
+      edits: [{ idx: 3, style: { font_size: 12 } }, { idx: 2, include: true }],
+    }, { cookie });
+    expect(edited.status).toBe(200);
+    expect(edited.body.before.map((b) => [b.id, b.include, b.style])).toEqual([[3, true, { font_size: 30 }], [2, false, null]]);
+    expect(edited.body.page.blocks.find((b) => b.id === 3)!.style).toEqual({ font_size: 12 });
+
+    const refused = await call("POST", `/studio/api/pages/${pageId}/blocks/edit`, {
+      edits: [{ idx: 1, style: { font_size: 40 } }, { idx: 9, include: false }],
+    }, { cookie });
+    expect(refused.status).toBe(404);
+    expect((await PageStore.readJob(pageId))!.blocks.find((b) => b.id === 1)!.style).toBeUndefined();
+    const invalid = await call("POST", `/studio/api/pages/${pageId}/blocks/edit`, {
+      edits: [{ idx: 1, style: { font_size: 40 } }, { idx: 2, translation_edited: false }],
+    }, { cookie });
+    expect(invalid.status).toBe(422);
+    expect((await PageStore.readJob(pageId))!.blocks.find((b) => b.id === 1)!.style).toBeUndefined();
+  });
+});
+
+describe("what an undo puts back through the block edit", () => {
+  test("a machine's translation typed over and typed back is the machine's again", async () => {
+    const { cookie } = await signedIn("contributor");
+    const pageId = await page(cookie);
+    // One visit to the field: typed "B", then "line 1" again; the text is as it was, the author isn't
+    await call("PATCH", `/studio/api/pages/${pageId}/blocks/1`, { translated_text: "B" }, { cookie });
+    await call("PATCH", `/studio/api/pages/${pageId}/blocks/1`, { translated_text: "line 1" }, { cookie });
+    expect((await PageStore.readJob(pageId))!.blocks[0]!.translation_edited).toBe(true);
+    const undone = await call<Detail>("PATCH", `/studio/api/pages/${pageId}/blocks/1`, { translated_text: "line 1", translation_edited: false }, { cookie });
+    expect(undone.status).toBe(200);
+    expect(undone.body.blocks[0]).toMatchObject({ translated_text: "line 1", translation_edited: false });
+  });
+
+  test("a source text never read goes back unread, and still to be read", async () => {
+    const { cookie } = await signedIn("contributor");
+    const pageId = await page(cookie);
+    // A region drawn without text: nothing read yet
+    await call("POST", `/studio/api/pages/${pageId}/blocks`, { kind: "text", x: 120, y: 10, w: 50, h: 40 }, { cookie });
+    await call("PATCH", `/studio/api/pages/${pageId}/blocks/6`, { source_text: "typed" }, { cookie });
+    const undone = await call<Detail>("PATCH", `/studio/api/pages/${pageId}/blocks/6`, { source_text: null, source_edited: false, needs_ocr: false }, { cookie });
+    expect(undone.status).toBe(200);
+    const block = (await call<Block & { needs_ocr: boolean }>("GET", `/studio/api/pages/${pageId}/blocks/6`, undefined, { cookie })).body;
+    expect([block.source_text, block.source_edited]).toEqual([null, false]);
+    // A region moved since it was read waits to be read again, and an undo puts that back too
+    await call("PATCH", `/studio/api/pages/${pageId}/blocks/1`, { source_text: "直した" }, { cookie });
+    await call("PATCH", `/studio/api/pages/${pageId}/blocks/1`, { source_text: "元1", source_edited: false, needs_ocr: true }, { cookie });
+    expect((await call("GET", `/studio/api/pages/${pageId}/blocks/1`, undefined, { cookie })).body).toMatchObject({ source_text: "元1", source_edited: false, needs_ocr: true });
+  });
+
+  test("a cleaning choice goes back with whose it was", async () => {
+    const { cookie } = await signedIn("contributor");
+    const pageId = await page(cookie);
+    await PageStore.updateBlock(pageId, 5, { includeEdited: false });
+    await call("PATCH", `/studio/api/pages/${pageId}/blocks/5`, { include: false }, { cookie });
+    expect((await PageStore.readJob(pageId))!.blocks[4]!.include_edited).toBe(true);
+    await call("PATCH", `/studio/api/pages/${pageId}/blocks/5`, { include: true, include_edited: false }, { cookie });
+    expect((await PageStore.readJob(pageId))!.blocks[4]).toMatchObject({ include: true, include_edited: false });
+    const alone = await call("PATCH", `/studio/api/pages/${pageId}/blocks/5`, { style: null, include_edited: false }, { cookie });
+    expect(alone.status).toBe(422);
+  });
+});

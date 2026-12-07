@@ -321,12 +321,17 @@ export const updateBlock = (id: string, idx: number, fields: BlockPatch) =>
  * say who wrote a text sent with it, when that isn't the person sending it — an undo putting a machine's text back.
  */
 export interface BlockPatch {
-  source_text?: string;
+  /** Null: a source text never read, put back by an undo. */
+  source_text?: string | null;
   translated_text?: string;
   include?: boolean;
+  /** Whether `include` is a person's choice; an undo sends it with `include`. */
+  include_edited?: boolean;
   style?: TextStyle | null;
   source_edited?: boolean;
   translation_edited?: boolean;
+  /** Whether the region still has to be read; an undo sends it with `source_text`. */
+  needs_ocr?: boolean;
   /** Confirms the line (with any text sent along) or takes that back. */
   confirmed?: boolean;
   /** The text revision the sender read; the server refuses the save when the block holds another. */
@@ -452,6 +457,10 @@ export const updateBlockGeometry = (id: string, idx: number, geometry: BlockGeom
 
 /** Removes a region. */
 export const deleteBlock = (id: string, idx: number) => unwrap(api.studio.api.pages({ id }).blocks({ idx }).delete());
+
+/** The same edit as `updateBlock` on several blocks, all or none; answers with the page and the blocks as they were. */
+export const editBlocks = (id: string, edits: (BlockPatch & { idx: number })[]) =>
+  unwrap(api.studio.api.pages({ id }).blocks.edit.post({ edits }));
 
 /** One block as the server has it now. */
 export const getBlock = (id: string, idx: number) => unwrap(api.studio.api.pages({ id }).blocks({ idx }).get());

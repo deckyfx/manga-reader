@@ -170,7 +170,8 @@ function noteHandEditIn(tx: Tx, pageId: string): void {
 
 /** What one block edit stores: see `PageStore.updateBlock`. Undefined leaves a field as it is. */
 export interface BlockFields {
-  sourceText?: string;
+  /** Null: not read yet. */
+  sourceText?: string | null;
   translatedText?: string;
   include?: boolean;
   includeEdited?: boolean;
@@ -179,6 +180,10 @@ export interface BlockFields {
   translationEdited?: boolean;
   /** Confirms the line or takes that back. */
   confirmed?: boolean;
+  /** Whether the region still has to be read; left out, a source text given by hand (`sourceEdited`) clears it. */
+  needsOcr?: boolean;
+  /** Overrides what the stale stages and `translationEdited` say about needing a translation. */
+  needsTranslate?: boolean;
 }
 
 /**
@@ -188,7 +193,7 @@ export interface BlockFields {
  */
 function updateBlockIn(tx: Tx, pageId: string, idx: number, fields: BlockFields, staleStages: readonly StageName[]): { found: boolean; newChoice: boolean } {
   // The block is out of date for exactly the stages this edit makes stale; a flag already set stays set
-  const needsTranslate = fields.translationEdited ? false : staleStages.includes("translate") ? true : undefined;
+  const needsTranslate = fields.needsTranslate ?? (fields.translationEdited ? false : staleStages.includes("translate") ? true : undefined);
   const needsRender = staleStages.includes("render") ? true : undefined;
   const current = tx
     .select({ includeEdited: pageBlocks.includeEdited, confirmed: pageBlocks.confirmed, sourceText: pageBlocks.sourceText, translatedText: pageBlocks.translatedText })
@@ -211,7 +216,7 @@ function updateBlockIn(tx: Tx, pageId: string, idx: number, fields: BlockFields,
       includeEdited: fields.includeEdited,
       needsTranslate,
       needsRender,
-      needsOcr: fields.sourceEdited === undefined ? undefined : false,
+      needsOcr: fields.needsOcr ?? (fields.sourceEdited === undefined ? undefined : false),
       sourceEdited: fields.sourceEdited,
       translationEdited: fields.translationEdited,
       confirmed: fields.confirmed,

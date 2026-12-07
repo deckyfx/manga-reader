@@ -189,6 +189,23 @@ describe("find and replace over a workspace", () => {
     expect(untouched).toMatchObject({ confirmed: true, text_rev: other!.text_rev });
   });
 
+  test("a replace in both texts of a block still asks for the new source text to be translated", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { id, pages } = await workspace(cookie);
+    // A translation that kept the name as it was read, so one search finds it in both texts of the block
+    await call("PATCH", `/studio/api/pages/${pages[0]}/blocks/2`, { translated_text: "ケン2 waits.", translation_edited: false }, { cookie });
+    for (const stage of ALL_STAGES) await PageStore.setStage(pages[0]!, stage, "fresh");
+    const query = { find: "ケン2", replace: "健二" };
+    const preview = await call<Preview>("POST", "/studio/api/find-replace/preview", { workspace_id: id, ...query, fields: ["translation", "source"] }, { cookie });
+    const both = preview.body.matches.filter((m) => m.page_id === pages[0] && m.block_id === 2);
+    expect(both.map((m) => m.field)).toEqual(["translation", "source"]);
+    const applied = await call<Applied>("POST", "/studio/api/find-replace/apply", { workspace_id: id, ...query, changes: both }, { cookie });
+    expect(applied.body.applied).toHaveLength(2);
+    // The translation was replaced by the same rule, not written to answer the new source text
+    expect((await blocks(pages[0]!, cookie))[1]).toMatchObject({ source_text: "健二", translated_text: "健二 waits.", needs_translate: true, translation_edited: true });
+    expect(await stale(pages[0]!)).toEqual(["translate", "render"]);
+  });
+
   test("a text changed after the preview is left alone and reported", async () => {
     const { cookie } = await signedIn("contributor");
     const { id, pages } = await workspace(cookie);

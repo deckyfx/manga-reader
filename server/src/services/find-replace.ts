@@ -198,7 +198,8 @@ function replaceOnPage(pageId: string, pageChanges: readonly ReplaceChange[], qu
     if (edits.size === 0) return out;
     const planned: { idx: number; fields: BlockFields; staleStages: StageName[] }[] = [];
     for (const { block, edit } of edits.values()) {
-      const { fields, stale } = planBlockEdit(block, edit);
+      // A replaced translation doesn't answer a source text the same replace changed
+      const { fields, stale } = planBlockEdit(block, edit, { translationAnswersSource: false });
       planned.push({ idx: block.id, fields, staleStages: stale });
     }
     if (!(await PageStore.updateBlocks(pageId, planned))) {

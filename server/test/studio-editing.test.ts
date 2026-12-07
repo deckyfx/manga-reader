@@ -5,7 +5,8 @@
 import { describe, expect, test } from "bun:test";
 import { CommandHistory, type Command } from "../client/studio/canvas/history";
 import { asPicking, blocksInArea, patchStyle, togglePick } from "../client/studio/canvas/pick";
-import { undoPatch } from "../client/studio/editor/block-save";
+import { nextVisit, undoPatch } from "../client/studio/editor/block-save";
+import { SaveQueue } from "../client/studio/editor/save-queue";
 
 /** A server stand-in: one text, and commands that set it. */
 function textOnServer(initial: string) {
@@ -139,10 +140,23 @@ describe("the undo stack and the work around it", () => {
   });
 
   test("what an undo sends back is the server's block, for the fields the save changes", () => {
-    const block = { source_text: "元", source_edited: true, translated_text: null, translation_edited: false, include: false, style: { font_size: 20 } };
+    const block = {
+      source_text: "元", source_edited: true, needs_ocr: false, translated_text: null, translation_edited: false,
+      include: false, include_edited: false, style: { font_size: 20 },
+    };
     expect(undoPatch(block, { translated_text: "Mine" })).toEqual({ translated_text: "", translation_edited: false });
-    expect(undoPatch(block, { source_text: "直" })).toEqual({ source_text: "元", source_edited: true });
-    expect(undoPatch(block, { include: true, style: null })).toEqual({ include: false, style: { font_size: 20 } });
+    expect(undoPatch(block, { source_text: "直" })).toEqual({ source_text: "元", source_edited: true, needs_ocr: false });
+    // A cleaning choice goes back with whose it was: here a sound-effect level's, not a person's
+    expect(undoPatch(block, { include: true, style: null })).toEqual({ include: false, include_edited: false, style: { font_size: 20 } });
+    // A source text never read goes back unread, and waiting to be read
+    expect(undoPatch({ ...block, source_text: null, source_edited: false, needs_ocr: true }, { source_text: "typed" }))
+      .toEqual({ source_text: null, source_edited: false, needs_ocr: true });
+  });
+
+  test("visits to a field are numbered over the editor's life, not the field's", () => {
+    const first = nextVisit();
+    const second = nextVisit();
+    expect(second).toBeGreaterThan(first);
   });
 });
 
@@ -179,5 +193,79 @@ describe("choosing several blocks", () => {
     expect(patchStyle(null, { font: "italic" })).toEqual({ font: "italic" });
     expect(patchStyle({ font_size: 20 }, { font_size: undefined })).toBeNull();
     expect(patchStyle({ font_size: 20, uppercase: false }, { uppercase: undefined })).toEqual({ font_size: 20 });
+  });
+});
+
+/** A SaveQueue on a clock of its own, whose saves answer when told to. */
+function queueOnHand(delay = 100) {
+  const timers: { run: () => void; due: number }[] = [];
+  let now = 0;
+  const saved: string[] = [];
+  const answers: (() => void)[] = [];
+  const queue = new SaveQueue<{ text: string; visit: number }>(delay, {
+    saving: () => {},
+    error: () => {},
+    setTimer: (run, ms) => {
+      const timer = { run, due: now + ms };
+      timers.push(timer);
+      return timer;
+    },
+    clearTimer: (timer) => {
+      const at = timers.indexOf(timer as (typeof timers)[number]);
+      if (at >= 0) timers.splice(at, 1);
+    },
+  });
+  const save = (value: { text: string; visit: number }) => new Promise<void>((resolve) => {
+    saved.push(`${value.visit}:${value.text}`);
+    answers.push(resolve);
+  });
+  const schedule = (text: string, visit: number) => queue.schedule({ text, visit }, save, () => {}, { group: String(visit) });
+  const tick = (ms: number) => {
+    now += ms;
+    for (const timer of [...timers]) {
+      if (timer.due <= now) {
+        timers.splice(timers.indexOf(timer), 1);
+        timer.run();
+      }
+    }
+  };
+  /** Answers the oldest save still running, and lets what it starts begin. */
+  const answer = async () => {
+    answers.shift()?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  return { queue, saved, schedule, tick, answer };
+}
+
+describe("saving typed text after a pause", () => {
+  test("a visit's text waiting behind a running save is saved as that visit's, apart from the next visit's", async () => {
+    const { queue, saved, schedule, tick, answer } = queueOnHand();
+    schedule("a", 1);
+    tick(100);
+    expect(saved).toEqual(["1:a"]);
+    // Typed and left while "a" is still being saved: it waits
+    schedule("ab", 1);
+    queue.flush();
+    // The field is entered again and typed in before that save ends
+    schedule("abc", 2);
+    expect(saved).toEqual(["1:a"]);
+    await answer();
+    // Visit 1's last text goes on its own, as visit 1's; visit 2's waits for its pause
+    expect(saved).toEqual(["1:a", "1:ab"]);
+    await answer();
+    tick(100);
+    expect(saved).toEqual(["1:a", "1:ab", "2:abc"]);
+  });
+
+  test("within one visit, values typed meanwhile are one save", async () => {
+    const { saved, schedule, tick, answer } = queueOnHand();
+    schedule("a", 7);
+    tick(50);
+    schedule("ab", 7);
+    tick(50);
+    schedule("abc", 7);
+    tick(100);
+    expect(saved).toEqual(["7:abc"]);
+    await answer();
   });
 });
