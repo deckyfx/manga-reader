@@ -17,6 +17,8 @@ export interface PageCanvasHandle {
   saveBlock: SaveBlock;
   /** Forgets every step: something outside the canvas (a find and replace) changed what they would put back. */
   clearHistory: () => void;
+  /** Runs `task` in the canvas's queue, after every change queued before it and before any queued after. */
+  exclusive: <T>(task: () => Promise<T>) => Promise<T>;
 }
 
 export interface PageCanvasProps {
@@ -37,6 +39,8 @@ export interface PageCanvasProps {
   onPick: (id: number) => void;
   /** A Shift-drag over the page: chooses exactly these blocks. */
   onPickArea: (ids: number[]) => void;
+  /** Runs an action once the edits waiting to be saved are saved (a deletion, which they must not land after). */
+  afterSaves?: (key: string, action: () => void) => void;
   /** Called with the page detail returned by each successful change. */
   onDetail: (detail: StudioPageDetail) => void;
   /** Re-fetch the page after a failed change, so the canvas matches the server again. */

@@ -7,6 +7,7 @@
  * didn't show.
  */
 import type { Page } from "@/db/schema";
+import { childLogger } from "@/lib/logger";
 import { withPageLock } from "@/queue/page-queue";
 import { planBlockEdit, type BlockEdit } from "@/services/block-edit";
 import { editablePage } from "@/services/page-editable";
@@ -15,6 +16,8 @@ import { MAX_BLOCK_TEXT, replaceAllMatches, type FindQuery } from "@/shared/find
 import { ChapterStore } from "@/stores/library-store";
 import { PageStore, type BlockFields, type StageName } from "@/stores/page-store";
 import { WorkspaceStore } from "@/stores/workspace-store";
+
+const log = childLogger("find-replace");
 
 /** Which text of a block: its translation (the lettering, for a sound effect) or the source text read from the page. */
 export type FindField = "translation" | "source";
@@ -138,59 +141,77 @@ export async function applyReplace(pages: Page[], query: FindQuery, changes: rea
   }
 
   for (const [pageId, pageChanges] of byPage) {
-    await withPageLock(pageId, async () => {
-      const check = await editablePage(pageId);
-      if ("code" in check) {
-        for (const change of pageChanges) result.conflicts.push({ ...pick(change), reason: check.error });
-        return;
-      }
-      const blocks = (await PageStore.readJob(pageId))?.blocks ?? [];
-      const edits = new Map<number, { block: PageBlock; edit: BlockEdit; fields: FindField[] }>();
-      for (const change of pageChanges) {
-        const block = blocks.find((b) => b.id === change.block_id);
-        const conflict = (reason: string) => result.conflicts.push({ ...pick(change), reason });
-        if (!block) {
-          conflict("the block is gone");
-          continue;
-        }
-        const current = textOf(block, change.field);
-        if (current !== change.before) {
-          conflict("the text changed after the preview");
-          continue;
-        }
-        const after = replaceAllMatches(current, query).text;
-        if (after === current) {
-          conflict("the text no longer matches");
-          continue;
-        }
-        if (after.length > MAX_BLOCK_TEXT) {
-          conflict(TOO_LONG);
-          continue;
-        }
-        const entry = edits.get(block.id) ?? { block, edit: {}, fields: [] };
-        if (change.field === "translation") entry.edit.translated_text = after;
-        else entry.edit.source_text = after;
-        entry.fields.push(change.field);
-        edits.set(block.id, entry);
-      }
-      if (edits.size === 0) return;
-      const planned: { idx: number; fields: BlockFields; staleStages: StageName[] }[] = [];
-      for (const { block, edit } of edits.values()) {
-        const { fields, stale } = planBlockEdit(block, edit);
-        planned.push({ idx: block.id, fields, staleStages: stale });
-      }
-      if (!(await PageStore.updateBlocks(pageId, planned))) {
-        for (const { block, fields } of edits.values()) {
-          for (const field of fields) result.conflicts.push({ page_id: pageId, block_id: block.id, field, reason: "the block is gone" });
-        }
-        return;
-      }
-      for (const { block, fields } of edits.values()) {
-        for (const field of fields) result.applied.push({ page_id: pageId, block_id: block.id, field });
-      }
-    });
+    // A page that fails is reported with its changes, and the pages before and after it still count: a request that
+    // failed as a whole would hide the pages it had already changed from the Studio, which forgets an open page's
+    // undo steps only for pages it is told were changed. A page's changes commit together, so a failed one has none.
+    try {
+      const page = await replaceOnPage(pageId, pageChanges, query);
+      result.applied.push(...page.applied);
+      result.conflicts.push(...page.conflicts);
+    } catch (err) {
+      const reason = `couldn't be saved: ${err instanceof Error ? err.message : String(err)}`;
+      log.warn({ pageId, err }, "find and replace failed on a page");
+      for (const change of pageChanges) result.conflicts.push({ ...pick(change), reason });
+    }
   }
   return result;
+}
+
+/** The kept changes on one page, under its lock; all of them are stored together, or none is. */
+function replaceOnPage(pageId: string, pageChanges: readonly ReplaceChange[], query: FindQuery): Promise<ReplaceResult> {
+  return withPageLock(pageId, async () => {
+    const out: ReplaceResult = { applied: [], conflicts: [] };
+    const check = await editablePage(pageId);
+    if ("code" in check) {
+      for (const change of pageChanges) out.conflicts.push({ ...pick(change), reason: check.error });
+      return out;
+    }
+    const blocks = (await PageStore.readJob(pageId))?.blocks ?? [];
+    const edits = new Map<number, { block: PageBlock; edit: BlockEdit; fields: FindField[] }>();
+    for (const change of pageChanges) {
+      const block = blocks.find((b) => b.id === change.block_id);
+      const conflict = (reason: string) => out.conflicts.push({ ...pick(change), reason });
+      if (!block) {
+        conflict("the block is gone");
+        continue;
+      }
+      const current = textOf(block, change.field);
+      if (current !== change.before) {
+        conflict("the text changed after the preview");
+        continue;
+      }
+      const after = replaceAllMatches(current, query).text;
+      if (after === current) {
+        conflict("the text no longer matches");
+        continue;
+      }
+      if (after.length > MAX_BLOCK_TEXT) {
+        conflict(TOO_LONG);
+        continue;
+      }
+      const entry = edits.get(block.id) ?? { block, edit: {}, fields: [] };
+      if (change.field === "translation") entry.edit.translated_text = after;
+      else entry.edit.source_text = after;
+      entry.fields.push(change.field);
+      edits.set(block.id, entry);
+    }
+    if (edits.size === 0) return out;
+    const planned: { idx: number; fields: BlockFields; staleStages: StageName[] }[] = [];
+    for (const { block, edit } of edits.values()) {
+      const { fields, stale } = planBlockEdit(block, edit);
+      planned.push({ idx: block.id, fields, staleStages: stale });
+    }
+    if (!(await PageStore.updateBlocks(pageId, planned))) {
+      for (const { block, fields } of edits.values()) {
+        for (const field of fields) out.conflicts.push({ page_id: pageId, block_id: block.id, field, reason: "the block is gone" });
+      }
+      return out;
+    }
+    for (const { block, fields } of edits.values()) {
+      for (const field of fields) out.applied.push({ page_id: pageId, block_id: block.id, field });
+    }
+    return out;
+  });
 }
 
 const pick = (change: ReplaceChange) => ({ page_id: change.page_id, block_id: change.block_id, field: change.field });

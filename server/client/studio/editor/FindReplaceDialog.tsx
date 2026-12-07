@@ -6,7 +6,7 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Loader2, Search } from "lucide-react";
-import { findReplaceApply, findReplacePreview, type FindMatch, type FindPreview, type FindRequest } from "../../api";
+import { findReplaceApply, findReplacePreview, type FindApplied, type FindMatch, type FindPreview, type FindRequest } from "../../api";
 import { Modal } from "../../components/Modal";
 import { Toggle } from "../../components/Toggle";
 import { replacementSegments, type Segment } from "../../../src/shared/find-replace";
@@ -20,8 +20,11 @@ interface FindReplaceDialogProps {
   scopeName: string;
   /** Runs the replace once the editor's pending saves are in, so it searches the text as typed. */
   afterSaves: (action: () => void) => void;
-  /** After a replace, with the pages it changed. */
-  onReplaced: (pageIds: ReadonlySet<string>) => void;
+  /**
+   * Runs the replace: the editor puts it in the open canvas's queue, so it neither overtakes an undo nor is overtaken
+   * by one, and forgets the canvas's undo steps when the replace changed that page.
+   */
+  runReplace: (apply: () => Promise<FindApplied>) => Promise<FindApplied>;
   onClose: () => void;
 }
 
@@ -29,7 +32,7 @@ const keyOf = (match: Pick<FindMatch, "page_id" | "block_id" | "field">) => `${m
 
 const FIELD_LABEL: Record<Field, string> = { translation: "translation", source: "Japanese" };
 
-export function FindReplaceDialog({ scope, scopeName, afterSaves, onReplaced, onClose }: FindReplaceDialogProps) {
+export function FindReplaceDialog({ scope, scopeName, afterSaves, runReplace, onClose }: FindReplaceDialogProps) {
   const qc = useQueryClient();
   const [find, setFind] = useState("");
   const [replace, setReplace] = useState("");
@@ -55,13 +58,12 @@ export function FindReplaceDialog({ scope, scopeName, afterSaves, onReplaced, on
   });
 
   const applyM = useMutation({
-    mutationFn: ({ sent, changes }: { sent: FindRequest; changes: FindMatch[] }) =>
-      findReplaceApply({ ...sent, changes: changes.map(({ page_id, block_id, field, before }) => ({ page_id, block_id, field, before })) }),
+    mutationFn: ({ sent, changes }: { sent: FindRequest; changes: FindMatch[] }) => runReplace(() =>
+      findReplaceApply({ ...sent, changes: changes.map(({ page_id, block_id, field, before }) => ({ page_id, block_id, field, before })) })),
     onSuccess: (result) => {
       const pages = new Set(result.applied.map((change) => change.page_id));
       for (const pageId of pages) void qc.invalidateQueries({ queryKey: ["studio-page", pageId] });
       void qc.invalidateQueries({ queryKey: ["workspace"] });
-      onReplaced(pages);
       const left = result.conflicts.length;
       setReport(`Replaced ${result.applied.length} text${result.applied.length === 1 ? "" : "s"} on ${pages.size} page${pages.size === 1 ? "" : "s"}.${
         left > 0 ? ` ${left} left as ${left === 1 ? "it was" : "they were"}: ${[...new Set(result.conflicts.map((c) => c.reason))].join("; ")}.` : ""}`);

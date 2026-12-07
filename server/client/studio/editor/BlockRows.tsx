@@ -8,7 +8,7 @@ import { CheckCircle2, Languages, Loader2, PencilLine, ScanText, Trash2, Triangl
 import { runStage, type TextStyle, type StudioBlock, type StudioPageDetail } from "../../api";
 import { Toggle } from "../../components/Toggle";
 import { isTyping } from "../canvas/config";
-import { textAsSaved, useSaveBlock } from "./block-save";
+import { useSaveBlock } from "./block-save";
 import { StyleEditor, IconButton } from "./StyleEditor";
 import { CLEANED_BY, INK_LEFT } from "../../../src/shared/page-checks";
 
@@ -63,8 +63,8 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
   const saveBlock = useSaveBlock(pageId);
   const saveM = useMutation({
     mutationFn: (text: { source_text: string } | { translated_text: string }) => "source_text" in text
-      ? saveBlock(block.id, text, textAsSaved(block, "source_text"), { label: "Edit source text" })
-      : saveBlock(block.id, text, textAsSaved(block, "translated_text"), { label: "Edit translation" }),
+      ? saveBlock(block.id, text, { label: "Edit source text" })
+      : saveBlock(block.id, text, { label: "Edit translation" }),
     onSuccess: onChanged,
   });
   const runM = useMutation({
@@ -148,7 +148,7 @@ export function IncludeToggle({ pageId, block, disabled, onChanged, trackSave, t
   const saveBlock = useSaveBlock(pageId);
   const includeM = useMutation({
     mutationFn: (include: boolean) =>
-      saveBlock(block.id, { include }, { include: block.include }, { label: include ? "Clean the region" : "Leave the region uncleaned" }),
+      saveBlock(block.id, { include }, { label: include ? "Clean the region" : "Leave the region uncleaned" }),
     onSuccess: onChanged,
   });
   const checked = includeM.isPending && includeM.variables !== undefined ? includeM.variables : block.include;
@@ -216,7 +216,7 @@ export function SfxBlockRow({ pageId, block, disabled, onChanged, trackSave, sel
   const lettering = useSavedText(block.translated_text ?? "");
   const saveBlock = useSaveBlock(pageId);
   const saveM = useMutation({
-    mutationFn: (text: string) => saveBlock(block.id, { translated_text: text }, textAsSaved(block, "translated_text"), { label: "Edit lettering" }),
+    mutationFn: (text: string) => saveBlock(block.id, { translated_text: text }, { label: "Edit lettering" }),
     onSuccess: onChanged,
   });
   return (

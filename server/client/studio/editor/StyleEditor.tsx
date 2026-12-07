@@ -7,7 +7,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { AlignCenter, AlignLeft, AlignRight, Loader2, Trash2 } from "lucide-react";
 import { type FontVariant, type TextAlign, type TextStyle, type StudioBlock, type StudioPageDetail } from "../../api";
 import { Toggle } from "../../components/Toggle";
-import { STYLE_STEP_MS, textAsSaved, useSaveBlock } from "./block-save";
+import { STYLE_STEP_MS, useSaveBlock } from "./block-save";
 
 /**
  * Saves the latest value after `delay` ms without changes. The save is registered with `trackSave` as soon as it's
@@ -120,27 +120,16 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
    * reset before the save lands), so quick successive changes can't drop each other. Cleared once that save is done.
    */
   const draft = useRef<{ style: TextStyle | null } | null>(null);
-  /**
-   * The style the server has, for undo: `block.style` shows the unsaved preview while a change waits, so it is taken
-   * from the block only while nothing does, and from each save once it lands.
-   */
-  const serverStyle = useRef(block.style as TextStyle | null);
-  useEffect(() => {
-    if (!draft.current) serverStyle.current = block.style as TextStyle | null;
-  }, [block.style]);
   const qc = useQueryClient();
   const saveBlock = useSaveBlock(pageId);
   const style = (draft.current ? draft.current.style ?? {} : block.style ?? {}) as TextStyle;
   const { schedule, saving, error } = useDebouncedSave<TextStyle | null>(
     400,
-    (next) => saveBlock(block.id, { style: next }, { style: serverStyle.current }, {
+    (next) => saveBlock(block.id, { style: next }, {
       label: "Change lettering style",
       merge: `style:${block.id}`,
       mergeWithin: STYLE_STEP_MS,
-    }).then((detail) => {
-      serverStyle.current = next;
-      onChanged(detail);
-    }).finally(() => {
+    }).then(onChanged).finally(() => {
       if (draft.current?.style === next) draft.current = null;
     }),
     trackSave,
@@ -264,21 +253,17 @@ export function LetteringPanel({ pageId, block, disabled, onChanged, trackSave, 
   }, [saved]);
   const saveBlock = useSaveBlock(pageId);
   /**
-   * The text as the server has it, for undo. Typing shows on the page before it is saved, so `block` has the typed
-   * text: this is taken when the field is entered and moved on by each save.
+   * Counts visits to the field: the saves of one visit are one undo step. What that step puts back is read from the
+   * server by the canvas when the visit's first save has its turn, so an undo still running when the field was
+   * entered is already in it.
    */
-  const serverText = useRef(textAsSaved(block, "translated_text"));
-  /** Counts visits to the field: the saves of one visit are one undo step. */
   const visit = useRef(0);
   const { schedule: scheduleText, flush: flushText, saving, error } = useDebouncedSave<string>(
     600,
-    (next) => saveBlock(block.id, { translated_text: next }, serverText.current, {
+    (next) => saveBlock(block.id, { translated_text: next }, {
       label: "Type lettering",
       merge: `lettering:${block.id}:${visit.current}`,
-    }).then((detail) => {
-      serverText.current = { translated_text: next, translation_edited: next.trim() !== "" };
-      onChanged(detail);
-    }),
+    }).then(onChanged),
     trackSave,
     // The preview showed the unsaved text: go back to what the server has
     () => void qc.invalidateQueries({ queryKey: ["studio-page", pageId] }),
@@ -310,7 +295,6 @@ export function LetteringPanel({ pageId, block, disabled, onChanged, trackSave, 
         onFocus={() => {
           editing.current = true;
           visit.current += 1;
-          serverText.current = textAsSaved(block, "translated_text");
         }}
         onBlur={() => {
           editing.current = false;

@@ -3,6 +3,11 @@ import { Canvas, Circle, Ellipse, FabricImage, Line, Point, Polyline, Rect, util
 import {
   createBlock,
   deleteBlock,
+  deleteBlocks,
+  getBlock,
+  restoreBlocks,
+  type RestoredBlock,
+  type StudioBlock,
   putCleanedPatch,
   recleanAreas,
   saveMaskLayer,
@@ -17,7 +22,6 @@ import {
   type StudioPageDetail,
 } from "../../api";
 import {
-  blockGeometry,
   blockIdOf,
   blockKind,
   draftOptions,
@@ -38,9 +42,27 @@ import { pageTurner } from "./page-turner";
 import { wheelIntent } from "./wheel";
 import type { Toolset } from "../toolset";
 import { canvasSession, ifCurrent, showsTextLayer, useCanvasStore } from "../../stores/canvas";
-import type { SaveBlock } from "../editor/block-save";
+import { undoPatch, type SaveBlock } from "../editor/block-save";
 import { blocksInArea, patchStyle } from "./pick";
 import { PickedBar } from "./PickedBar";
+
+/** A deleted block as the restore takes it back. */
+const restorable = (block: StudioBlock): RestoredBlock => ({
+  idx: block.id,
+  kind: blockKind(block),
+  x: block.x,
+  y: block.y,
+  w: block.w,
+  h: block.h,
+  ...(block.shape ? { shape: block.shape as BlockGeometry["shape"] } : {}),
+  include: block.include,
+  include_edited: block.include_edited,
+  source_text: block.source_text,
+  translated_text: block.translated_text,
+  source_edited: block.source_edited,
+  translation_edited: block.translation_edited,
+  style: block.style,
+});
 
 /** What the canvas is set to right now, for handlers registered once (see the store). */
 const canvasState = () => useCanvasStore.getState();
@@ -81,7 +103,7 @@ interface PolygonDraft {
  * redraws from the returned blocks.
  */
 export function PageCanvas({
-  pageId, imageUrl, originalUrl, page, blocks, disabled, selectedId, onSelect, picked: pickedIds, onPick, onPickArea, onDetail, onReload, toolbarStart, onImagesChanged,
+  pageId, imageUrl, originalUrl, page, blocks, disabled, selectedId, onSelect, picked: pickedIds, onPick, onPickArea, afterSaves, onDetail, onReload, toolbarStart, onImagesChanged,
   lettering, textPreviewAvailable, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, renderLetteringPanel, initialToolset, onToolsetChange, ref,
 }: PageCanvasProps) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -152,11 +174,11 @@ export function PageCanvas({
   // those handlers read with getState()
   const showTextLayer = showsTextLayer(useCanvasStore.getState(), textPreviewAvailable);
   const live = useRef({
-    pageId, page, blocks, disabled, selectedId, picked, lettering, textPreviewAvailable,
+    pageId, page, blocks, disabled, selectedId, picked, lettering, textPreviewAvailable, afterSaves,
     onSelect, onPick, onPickArea, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, onToolsetChange,
   });
   live.current = {
-    pageId, page, blocks, disabled, selectedId, picked, lettering, textPreviewAvailable,
+    pageId, page, blocks, disabled, selectedId, picked, lettering, textPreviewAvailable, afterSaves,
     onSelect, onPick, onPickArea, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, onToolsetChange,
   };
 
@@ -233,62 +255,61 @@ export function PageCanvas({
     perform({ label: "Move or resize region", redo: apply(after), undo: apply(before) });
   }, [history, perform]);
 
-  /** Deletes regions as one step; undo brings each back with its text, cleaning choice and lettering style. */
+  /**
+   * Deletes regions as one step; undo brings each back with its text, cleaning choice and lettering style. Both ways
+   * are one request, so a failure leaves all of them as they were rather than some. What undo puts back is what the
+   * server answered the delete with — the regions as they were when they went, including a save that landed a moment
+   * before — and they go back under their own ids, so nothing needs remapping unless an id was taken meanwhile.
+   */
   const deleteRegions = useCallback((ids: readonly number[]) => {
-    const snapshots = ids.flatMap((id) => {
-      const block = live.current.blocks.find((b) => b.id === id);
-      if (!block) return [];
-      return [{
-        id,
-        kind: blockKind(block),
-        // The canvas geometry is ahead of `blocks` while an edit is still being saved: undo must restore that shape
-        geometry: entriesRef.current.get(id)?.geometry ?? blockGeometry(block),
-        content: {
-          include: block.include,
-          include_edited: block.include_edited,
-          source_text: block.source_text,
-          translated_text: block.translated_text,
-          source_edited: block.source_edited,
-          translation_edited: block.translation_edited,
-          // Its lettering style (font, colours, rotation, offset, text box) comes back too, including a canvas change
-          // that hasn't reached `blocks` yet
-          style: currentStyle(id),
-        },
-      }];
-    });
-    if (snapshots.length === 0) return;
+    if (ids.length === 0) return;
     // The deletion belongs to this page: queued work must not delete or recreate a block on a page opened meanwhile
     const pageId = live.current.pageId;
-    /** Each region's id now: it changes every time undo brings the region back. */
-    const current = new Map(snapshots.map((snapshot) => [snapshot.id, snapshot.id]));
+    /** Each region's id now, by the id it was chosen under: it changes only if undo has to put it back elsewhere. */
+    const current = new Map(ids.map((id) => [id, id]));
     const idNow = (id: number): number => history.resolve(current.get(id) ?? id);
+    /** The regions as the last delete removed them, with the id each was chosen under. */
+    let removed: { chosen: number; block: StudioBlock }[] = [];
     perform({
-      label: snapshots.length === 1 ? "Delete region" : `Delete ${snapshots.length} regions`,
+      label: ids.length === 1 ? "Delete region" : `Delete ${ids.length} regions`,
       redo: async () => {
-        let detail: StudioPageDetail | null = null;
-        for (const snapshot of snapshots) detail = await deleteBlock(pageId, idNow(snapshot.id));
-        if (live.current.pageId !== pageId || !detail) return;
-        live.current.onDetail(detail);
+        const result = await deleteBlocks(pageId, ids.map(idNow));
+        const byId = new Map(result.deleted.map((block) => [block.id, block]));
+        removed = ids.flatMap((chosen) => {
+          const block = byId.get(idNow(chosen));
+          return block ? [{ chosen, block }] : [];
+        });
+        if (live.current.pageId !== pageId) return;
+        live.current.onDetail(result.page);
         live.current.onSelect(null);
       },
       undo: async () => {
-        let detail: StudioPageDetail | null = null;
-        const restoredIds: number[] = [];
-        for (const snapshot of snapshots) {
-          // One request brings back geometry, include flag, text and style together, so a failure can't leave a blank region
-          detail = await createBlock(pageId, snapshot.kind, snapshot.geometry, snapshot.content);
-          const restored = newestId(detail);
-          history.alias(idNow(snapshot.id), restored);
-          current.set(snapshot.id, restored);
-          restoredIds.push(restored);
-        }
-        if (live.current.pageId !== pageId || !detail) return;
-        live.current.onDetail(detail);
+        const result = await restoreBlocks(pageId, removed.map(({ block }) => restorable(block)));
+        removed.forEach(({ chosen, block }, i) => {
+          const restored = result.ids[i] ?? block.id;
+          // Only when its own id was taken: other steps then find the region under the new one
+          if (restored !== block.id) history.alias(block.id, restored);
+          current.set(chosen, restored);
+        });
+        if (live.current.pageId !== pageId) return;
+        live.current.onDetail(result.page);
         // They come back chosen, as they were when deleted
-        live.current.onPickArea(restoredIds);
+        live.current.onPickArea(result.ids);
       },
     });
   }, [history, perform]);
+
+  /**
+   * Deletes once the edits waiting to be saved are in (a field just left, a style change still in its pause), as
+   * deleting from the side list does: one landing after the delete would find its block gone, and the failure would
+   * take the undo history with it.
+   */
+  const deleteWhenSaved = useCallback((ids: readonly number[]) => {
+    const chosen = [...ids];
+    const afterSaves = live.current.afterSaves;
+    if (afterSaves) afterSaves(`delete:${chosen.join(",")}`, () => deleteRegions(chosen));
+    else deleteRegions(chosen);
+  }, [deleteRegions]);
 
   /**
    * Gives several blocks the same style settings, each keeping the rest of its own: shown at once, saved as one step.
@@ -333,9 +354,11 @@ export function PageCanvas({
 
   /**
    * A block's text, cleaning choice or style from the side panel or the lettering panel: saved after the canvas's own
-   * changes and recorded, so Undo takes it back — by saving `before`, an edit like any other.
+   * changes and recorded, so Undo takes it back — by saving what was there, an edit like any other. What was there is
+   * read from the server when this save's turn comes, not taken from the caller: an undo queued before it may still be
+   * changing that block, and a field entered meanwhile would hold the text from before the undo.
    */
-  const saveBlock: SaveBlock = useCallback((id: number, after: BlockPatch, before: BlockPatch, step) => new Promise((resolve, reject) => {
+  const saveBlock: SaveBlock = useCallback((id: number, after: BlockPatch, step) => new Promise((resolve, reject) => {
     const pageId = live.current.pageId;
     const apply = async (patch: BlockPatch): Promise<StudioPageDetail> => {
       const detail = await updateBlock(pageId, history.resolve(id), patch);
@@ -344,14 +367,20 @@ export function PageCanvas({
     };
     enqueue(async () => {
       try {
+        // A save that continues the step before (the same visit to a field) is undone with that step, and needs no
+        // "before" of its own; asked and pushed at one moment, so the answer can't change in between
+        const at = history.time();
+        const before = history.joins(step, at) ? null : undoPatch(await getBlock(pageId, history.resolve(id)), after);
         const detail = await apply(after);
         history.push({
           label: step.label,
           merge: step.merge,
           mergeWithin: step.mergeWithin,
-          undo: async () => void (await apply(before)),
+          undo: async () => {
+            if (before) await apply(before);
+          },
           redo: async () => void (await apply(after)),
-        });
+        }, at);
         resolve(detail);
       } catch (err) {
         reject(err);
@@ -361,13 +390,27 @@ export function PageCanvas({
     });
   }), [enqueue, history]);
 
+  /**
+   * Runs work from outside the canvas (a find and replace) in the canvas's queue: what was queued before it, an undo
+   * included, has finished, and nothing queued after it starts until it has. Its failure is the caller's to report.
+   */
+  const exclusive = <T,>(task: () => Promise<T>): Promise<T> => {
+    const session = canvasSession();
+    addBusy(1);
+    const result = queueRef.current.then(task);
+    queueRef.current = result.then(() => {}, () => {}).finally(() => ifCurrent(session, () => addBusy(-1)));
+    return result;
+  };
+
   useImperativeHandle(ref, () => ({
     deleteBlock: (id: number) => {
       if (live.current.disabled) return;
       deleteRegions([id]);
     },
     saveBlock,
+    exclusive,
     clearHistory: () => history.clear(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [deleteRegions, saveBlock, history]);
 
   /**
@@ -768,13 +811,13 @@ export function PageCanvas({
     const deleteSelected = () => {
       // Several chosen: all of them, as one step
       if (live.current.picked.length > 1) {
-        if (!live.current.disabled) deleteRegions(live.current.picked);
+        if (!live.current.disabled) deleteWhenSaved(live.current.picked);
         return;
       }
       const active = canvas.getActiveObject();
       // Lettering stands for its region: deleting it removes the region (undoable)
       const id = blockIdOf(active) ?? letteringIdOf(active) ?? (canvasState().mode === "lettering" ? live.current.selectedId ?? undefined : undefined);
-      if (id !== undefined && !live.current.disabled) deleteRegions([id]);
+      if (id !== undefined && !live.current.disabled) deleteWhenSaved([id]);
     };
 
     actionsRef.current = {
@@ -1098,7 +1141,7 @@ export function PageCanvas({
       void canvas.dispose();
       host.replaceChildren();
     };
-  }, [createRegion, deleteRegions, reshapeRegion, paintStroke, restyle]);
+  }, [createRegion, deleteRegions, deleteWhenSaved, reshapeRegion, paintStroke, restyle]);
 
   // Background image: the chosen stage image at page scale; fit the page into view once
   useEffect(() => {
@@ -1406,7 +1449,7 @@ export function PageCanvas({
           disabled={disabled}
           onStyle={(patch, label) => restyleBlocks(picked, patch, label)}
           onInclude={(include) => includeBlocks(picked, include)}
-          onDelete={() => deleteRegions(picked)}
+          onDelete={() => deleteWhenSaved(picked)}
           onClear={() => onSelect(null)}
         />
       )}

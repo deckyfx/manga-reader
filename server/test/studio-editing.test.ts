@@ -5,6 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { CommandHistory, type Command } from "../client/studio/canvas/history";
 import { asPicking, blocksInArea, patchStyle, togglePick } from "../client/studio/canvas/pick";
+import { undoPatch } from "../client/studio/editor/block-save";
 
 /** A server stand-in: one text, and commands that set it. */
 function textOnServer(initial: string) {
@@ -91,6 +92,54 @@ describe("the undo stack", () => {
     await history.undo();
     await expect(history.undo()).rejects.toThrow("409");
     expect([history.canUndo, history.canRedo]).toEqual([false, false]);
+  });
+});
+
+describe("the undo stack and the work around it", () => {
+  test("an undo whose answer comes after the history was cleared doesn't bring its step back", async () => {
+    let answer: () => void = () => {};
+    const history = new CommandHistory(() => {});
+    history.push({ label: "Type", undo: () => new Promise<void>((resolve) => { answer = resolve; }), redo: async () => {} });
+    const undoing = history.undo();
+    // A find and replace changed the text meanwhile, and the editor forgot the steps that would put it back
+    history.clear();
+    answer();
+    await undoing;
+    expect([history.canUndo, history.canRedo]).toEqual([false, false]);
+  });
+
+  test("so does a redo", async () => {
+    let answer: () => void = () => {};
+    const history = new CommandHistory(() => {});
+    history.push({ label: "Type", undo: async () => {}, redo: () => new Promise<void>((resolve) => { answer = resolve; }) });
+    await history.undo();
+    const redoing = history.redo();
+    history.clear();
+    answer();
+    await redoing;
+    expect([history.canUndo, history.canRedo]).toEqual([false, false]);
+  });
+
+  test("whether a save joins the step before is asked and pushed at one moment, and the two agree", () => {
+    let now = 0;
+    const history = new CommandHistory(() => {}, 100, () => now);
+    const step = { merge: "style:1", mergeWithin: 1500 };
+    history.push({ label: "a", ...step, undo: async () => {}, redo: async () => {} });
+    now = 1000;
+    const at = history.time();
+    expect(history.joins(step, at)).toBe(true);
+    // The save's request took longer than the window: it still joins, as it was told it would
+    now = 5000;
+    history.push({ label: "b", ...step, undo: async () => { throw new Error("never run: it joined"); }, redo: async () => {} }, at);
+    expect(history.undoLabel).toBe("b");
+    expect(history.joins(step)).toBe(false);
+  });
+
+  test("what an undo sends back is the server's block, for the fields the save changes", () => {
+    const block = { source_text: "元", source_edited: true, translated_text: null, translation_edited: false, include: false, style: { font_size: 20 } };
+    expect(undoPatch(block, { translated_text: "Mine" })).toEqual({ translated_text: "", translation_edited: false });
+    expect(undoPatch(block, { source_text: "直" })).toEqual({ source_text: "元", source_edited: true });
+    expect(undoPatch(block, { include: true, style: null })).toEqual({ include: false, style: { font_size: 20 } });
   });
 });
 

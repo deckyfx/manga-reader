@@ -3,7 +3,7 @@
  * What they promise the Studio is that the preview shows exactly what the apply writes, and that what it writes is an
  * ordinary block edit — the same stages outdated and the same texts marked as written by hand.
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { findRanges, replaceAllMatches, replacementSegments } from "@/shared/find-replace";
 import { PageStore, type StageName } from "@/stores/page-store";
 import { call, png, signedIn } from "./harness";
@@ -208,6 +208,28 @@ describe("find and replace over a workspace", () => {
     const applied = await call<Applied>("POST", "/studio/api/find-replace/apply", { workspace_id: one.id, ...search, changes: preview.body.matches.slice(0, 1) }, { cookie });
     expect(applied.body).toEqual({ applied: [], conflicts: [{ page_id: other.pages[0]!, block_id: 1, field: "translation", reason: "the page isn't in this chapter" }] });
     expect((await blocks(other.pages[0]!, cookie))[0]!.translated_text).toBe("Ken runs. page 1");
+  });
+
+  test("a page that fails is reported with its changes, and the pages around it still count", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { id, pages } = await workspace(cookie);
+    const preview = await call<Preview>("POST", "/studio/api/find-replace/preview", { workspace_id: id, ...search, fields: ["translation"] }, { cookie });
+    const original = PageStore.updateBlocks.bind(PageStore);
+    const spy = spyOn(PageStore, "updateBlocks").mockImplementation(async (pageId, edits) => {
+      if (pageId === pages[1]) throw new Error("disk full");
+      return original(pageId, edits);
+    });
+    try {
+      const applied = await call<Applied>("POST", "/studio/api/find-replace/apply", { workspace_id: id, ...search, changes: preview.body.matches }, { cookie });
+      expect(applied.status).toBe(200);
+      expect(applied.body.applied.map((a) => a.page_id)).toEqual([pages[0]!, pages[2]!]);
+      expect(applied.body.conflicts).toEqual([{ page_id: pages[1]!, block_id: 1, field: "translation", reason: "couldn't be saved: disk full" }]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await blocks(pages[0]!, cookie))[0]!.translated_text).toBe("Kenta runs. page 1");
+    expect((await blocks(pages[1]!, cookie))[0]!.translated_text).toBe("Ken runs. page 2");
+    expect((await blocks(pages[2]!, cookie))[0]!.translated_text).toBe("Kenta runs. page 3");
   });
 
   test("a finalized page isn't searched, and a change to it isn't made", async () => {

@@ -352,6 +352,7 @@ export const findReplaceApply = (request: FindRequest & { changes: { page_id: st
   unwrap(api.studio.api["find-replace"].apply.post(request));
 
 export type FindPreview = Awaited<ReturnType<typeof findReplacePreview>>;
+export type FindApplied = Awaited<ReturnType<typeof findReplaceApply>>;
 export type FindMatch = FindPreview["matches"][number];
 
 /** Which pages a script covers: a Studio workspace's, or a chapter's. */
@@ -451,6 +452,18 @@ export const updateBlockGeometry = (id: string, idx: number, geometry: BlockGeom
 
 /** Removes a region. */
 export const deleteBlock = (id: string, idx: number) => unwrap(api.studio.api.pages({ id }).blocks({ idx }).delete());
+
+/** One block as the server has it now. */
+export const getBlock = (id: string, idx: number) => unwrap(api.studio.api.pages({ id }).blocks({ idx }).get());
+
+/** Removes several regions in one transaction; answers with the page and the regions as they were when they went. */
+export const deleteBlocks = (id: string, ids: number[]) => unwrap(api.studio.api.pages({ id }).blocks.delete.post({ ids }));
+
+/** A deleted region as the restore takes it back: what `deleteBlocks` answered with, less what the server works out. */
+export type RestoredBlock = Parameters<ReturnType<typeof api.studio.api.pages>["blocks"]["restore"]["post"]>[0]["blocks"][number];
+
+/** Puts deleted regions back in one transaction, each under its own index while that is free; answers with their ids. */
+export const restoreBlocks = (id: string, blocks: RestoredBlock[]) => unwrap(api.studio.api.pages({ id }).blocks.restore.post({ blocks }));
 
 /** Re-run OCR or translation (for `blockIds`, or every text block), clean text / sound effects, or typeset the page again. */
 export const runStage = (id: string, stage: "ocr" | "translate" | "clean_text" | "clean_sfx" | "render", blockIds?: number[]) =>

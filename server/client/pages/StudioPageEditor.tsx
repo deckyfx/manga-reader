@@ -214,8 +214,8 @@ export function StudioPageEditor() {
    * How the side panel and the lettering panel save a block: through the canvas, onto its undo stack, while it is
    * open; straight to the server in the Compare view, which has nothing to undo with.
    */
-  const saveBlock: SaveBlock = useCallback((blockId, after, before, step) =>
-    canvasHandle.current ? canvasHandle.current.saveBlock(blockId, after, before, step) : updateBlock(id, blockId, after), [id]);
+  const saveBlock: SaveBlock = useCallback((blockId, after, step) =>
+    canvasHandle.current ? canvasHandle.current.saveBlock(blockId, after, step) : updateBlock(id, blockId, after), [id]);
   const [findOpen, setFindOpen] = useState(false);
 
   // Opened from the script on one of its lines (`?block=`): that block starts selected, once the page has it
@@ -807,6 +807,7 @@ export function StudioPageEditor() {
         {view === "canvas" ? (
           <PageCanvas
             ref={canvasHandle}
+            afterSaves={afterSaves}
             pageId={page.id}
             imageUrl={pageFileUrl(page.id, canvasImage, version)}
             originalUrl={pageFileUrl(page.id, "original.png", version)}
@@ -983,9 +984,22 @@ export function StudioPageEditor() {
           scope={findScope}
           scopeName={workspaceId !== null ? "workspace" : "chapter"}
           afterSaves={(action) => afterSaves("find-replace", action)}
-          onReplaced={(pageIds) => {
-            // Undo would put back texts the replace has since changed
-            if (pageIds.has(id)) canvasHandle.current?.clearHistory();
+          runReplace={(apply) => {
+            const canvas = canvasHandle.current;
+            if (!canvas) return apply();
+            // In the canvas's queue: an undo or save queued before it has finished, and nothing queued after it starts
+            // until this page's history is cleared — undo would put back texts the replace has since changed
+            return canvas.exclusive(async () => {
+              try {
+                const result = await apply();
+                if (result.applied.some((change) => change.page_id === id)) canvas.clearHistory();
+                return result;
+              } catch (err) {
+                // Whether it reached this page can't be told
+                canvas.clearHistory();
+                throw err;
+              }
+            });
           }}
           onClose={() => setFindOpen(false)}
         />

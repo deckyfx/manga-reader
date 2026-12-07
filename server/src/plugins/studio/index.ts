@@ -9,6 +9,9 @@
  * POST  /studio/api/pages/:id/blocks             add a region drawn in the Studio (rect / ellipse / polygon)
  * PUT   /studio/api/pages/:id/blocks/:idx        move / resize / reshape a region
  * DELETE /studio/api/pages/:id/blocks/:idx       remove a region
+ * GET   /studio/api/pages/:id/blocks/:idx        one block as stored (what an undo puts back is read through it)
+ * POST  /studio/api/pages/:id/blocks/delete      remove several regions at once, answering with them as they were
+ * POST  /studio/api/pages/:id/blocks/restore     put deleted regions back, under their own indices while those are free
  * PATCH /studio/api/pages/:id/blocks/:idx        edit source text / translation / include-in-cleaning / lettering style (marks later stages stale), confirm a line
  * GET   /studio/api/fonts/:name                  a lettering font (regular / bold / italic / symbols), for the Studio's live preview
  * GET   /studio/api/fonts/symbols/OFL.txt        the licence the symbol font comes under
@@ -609,6 +612,98 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
     {
       params: t.Object({ id: IdParam, idx: t.Integer({ minimum: 1 }) }),
       response: { 200: PageDetail, 404: ErrBody, 409: ErrBody },
+    },
+  )
+
+  .get(
+    "/pages/:id/blocks/:idx",
+    async ({ params, status }) => {
+      const job = await PageStore.readJob(params.id);
+      const block = job?.blocks.find((b) => b.id === params.idx);
+      return job && block ? toBlock(block, job) : status(404, { error: "block not found" });
+    },
+    { params: t.Object({ id: IdParam, idx: t.Integer({ minimum: 1 }) }), response: { 200: BlockSchema, 404: ErrBody } },
+  )
+
+  .post(
+    "/pages/:id/blocks/delete",
+    ({ params, body, status }) => withPageLock(params.id, async () => {
+      const check = await editablePage(params.id);
+      if ("code" in check) return status(check.code, { error: check.error });
+      const job = await PageStore.readJob(params.id);
+      const wanted = new Set(body.ids);
+      const deleted = (job?.blocks ?? []).filter((b) => wanted.has(b.id));
+      if (!job || deleted.length !== wanted.size) return status(404, { error: "block not found" });
+      const stale = new Set<StageName>();
+      for (const block of deleted) for (const stage of block.kind === "sfx" ? ["clean_sfx", "render"] as const : ["clean_text", "clean_sfx", "render"] as const) stale.add(stage);
+      if (!(await PageStore.deleteBlocks(params.id, [...wanted], [...stale]))) return status(404, { error: "block not found" });
+      const page = await pageDetail(params.id);
+      if (!page) return status(404, { error: "page not found" });
+      // Each block as it was when it went, read under the lock: what an undo puts back is what was deleted, including
+      // an edit saved a moment before that the client's copy of the page may not show yet
+      return { page, deleted: deleted.map((block) => toBlock(block, job)) };
+    }),
+    {
+      params: IdParams,
+      body: t.Object({ ids: t.Array(t.Integer({ minimum: 1 }), { minItems: 1, maxItems: 500 }) }),
+      response: { 200: t.Object({ page: PageDetail, deleted: t.Array(BlockSchema) }), 404: ErrBody, 409: ErrBody, 422: ErrBody },
+    },
+  )
+
+  .post(
+    "/pages/:id/blocks/restore",
+    ({ params, body, status }) => withPageLock(params.id, async () => {
+      const check = await editablePage(params.id);
+      if ("code" in check) return status(check.code, { error: check.error });
+      const geometryOf = (block: (typeof body.blocks)[number]) =>
+        ({ x: block.x, y: block.y, w: block.w, h: block.h, ...(block.shape ? { shape: block.shape } : {}) });
+      for (const block of body.blocks) {
+        const invalid = geometryError(check.page, geometryOf(block));
+        if (invalid) return status(422, { error: `#${block.idx}: ${invalid}` });
+        const box = block.style?.box;
+        if (box && (box.x + box.w > check.page.width || box.y + box.h > check.page.height)) {
+          return status(422, { error: `#${block.idx}: text box extends outside the page` });
+        }
+      }
+      const ids = await PageStore.restoreBlocks(
+        params.id,
+        body.blocks.map((block) => ({
+          idx: block.idx,
+          kind: block.kind,
+          geometry: geometryOf(block),
+          include: block.include,
+          content: {
+            includeEdited: block.include_edited,
+            sourceText: block.source_text,
+            translatedText: block.translated_text,
+            style: block.style,
+            sourceEdited: block.source_edited,
+            translationEdited: block.translation_edited,
+          },
+        })),
+        [...new Set(body.blocks.flatMap((block) => stagesAffectedBy(block.kind)))],
+      );
+      const page = await pageDetail(params.id);
+      return page ? { page, ids } : status(404, { error: "page not found" });
+    }),
+    {
+      params: IdParams,
+      body: t.Object({
+        /** Deleted blocks as the delete answered with them; each goes back under its own index while that is free. */
+        blocks: t.Array(t.Object({
+          idx: t.Integer({ minimum: 1 }),
+          kind: t.UnionEnum(["text", "sfx"]),
+          include: t.Boolean(),
+          include_edited: t.Boolean(),
+          source_text: t.Nullable(t.String({ maxLength: 2000 })),
+          translated_text: t.Nullable(t.String({ maxLength: 2000 })),
+          source_edited: t.Boolean(),
+          translation_edited: t.Boolean(),
+          style: t.Nullable(StyleSchema),
+          ...GeometryBody,
+        }), { minItems: 1, maxItems: 500 }),
+      }),
+      response: { 200: t.Object({ page: PageDetail, ids: t.Array(t.Integer()) }), 404: ErrBody, 409: ErrBody, 422: ErrBody },
     },
   )
 
