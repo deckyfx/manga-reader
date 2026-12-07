@@ -9,7 +9,7 @@
  * POST  /studio/api/pages/:id/blocks             add a region drawn in the Studio (rect / ellipse / polygon)
  * PUT   /studio/api/pages/:id/blocks/:idx        move / resize / reshape a region
  * DELETE /studio/api/pages/:id/blocks/:idx       remove a region
- * PATCH /studio/api/pages/:id/blocks/:idx        edit source text / translation / include-in-cleaning / lettering style (marks later stages stale)
+ * PATCH /studio/api/pages/:id/blocks/:idx        edit source text / translation / include-in-cleaning / lettering style (marks later stages stale), confirm a line
  * GET   /studio/api/fonts/:name                  a lettering font (regular / bold / italic / symbols), for the Studio's live preview
  * GET   /studio/api/fonts/symbols/OFL.txt        the licence the symbol font comes under
  * POST  /studio/api/pages/:id/place              find and store each block's text area (no burn), for the live preview
@@ -26,7 +26,7 @@
  * GET   /studio/api/pages/:id/history/:revision  a snapshot image
  * POST  /studio/api/pages/:id/rollback           publish an earlier snapshot again
  *
- * Workspaces live in ./workspaces.ts.
+ * Workspaces live in ./workspaces.ts, a chapter's script (every line in reading order) in ./script.ts.
  *
  * Mutations of one page (edit, run, publish, rollback) run under a per-page lock so their steps never interleave.
  */
@@ -41,7 +41,6 @@ import { runExclusiveResult, withPageLock } from "@/queue/page-queue";
 import { fetchImage } from "@/services/image-fetch";
 import { enginesNotReady, ocrNotReady, pageEngines } from "@/services/page-engines";
 import { historyFile, listHistory, restoreResult } from "@/services/page-history";
-import { awaitsStartOver, STARTS_OVER_SOON } from "@/services/page-batch";
 import { finalizePage, planFinalize } from "@/services/page-finalize";
 import { pageLocation, pageLocations } from "@/services/page-location";
 import { publishBlocker, publishDraft } from "@/services/draft-publish";
@@ -60,6 +59,8 @@ import { cropRaw, insidePage, latestCleaned, pasteRaw, readRaw, RETOUCH_FILE, un
 import sharp from "@/lib/sharp";
 import { PageSummary, toSummary } from "@/plugins/studio/page-summary";
 import { workspacesPlugin } from "@/plugins/studio/workspaces";
+import { scriptPlugin } from "@/plugins/studio/script";
+import { editablePage } from "@/plugins/studio/editable";
 import { requestedSfxLevel, SfxRequest, sfxLevelWhenOn } from "@/lib/sfx-request";
 
 const log = childLogger("studio");
@@ -252,6 +253,10 @@ const BlockSchema = t.Object({
   /** A person wrote its source text / its translation: only a run on this very block, or starting the page over, replaces it. */
   source_edited: t.Boolean(),
   translation_edited: t.Boolean(),
+  /** A person confirmed this line in the chapter's script; a change to its text takes that back. */
+  confirmed: t.Boolean(),
+  /** The revision of its texts; a writer names the one it read (see `rev` on PATCH). */
+  text_rev: t.Integer(),
 });
 
 /** A page's threshold overrides (shared/page-tuning.ts); a key left out is the default. */
@@ -333,6 +338,8 @@ function toBlock(block: PageBlock, page: { width: number; height: number }) {
     needs_render: block.needs_render ?? false,
     source_edited: block.source_edited ?? false,
     translation_edited: block.translation_edited ?? false,
+    confirmed: block.confirmed ?? false,
+    text_rev: block.text_rev ?? 0,
   };
 }
 
@@ -349,26 +356,9 @@ async function pageDetail(id: string) {
   };
 }
 
-/**
- * The page, if it can be worked on now; otherwise why not, as a status and message. Not while it is in the pipeline, nor
- * while a forced run is going to start it over: what is done to it until then would be gone. Nor once it is finalized —
- * its working state is gone — except that one which kept its original may be redone (`redo`), which runs every stage
- * again from that original.
- */
-async function editablePage(id: string, { redo = false } = {}): Promise<{ page: Page } | { code: 404 | 409; error: string }> {
-  const page = await PageStore.findById(id);
-  if (!page) return { code: 404, error: "page not found" };
-  if (page.status === "queued" || page.status === "running") return { code: 409, error: "page is still being translated" };
-  if (awaitsStartOver(id)) return { code: 409, error: STARTS_OVER_SOON };
-  if (page.finalizedAt !== null) {
-    if (page.rawDeleted) return { code: 409, error: "this page is finalized without its original, so it can't be changed" };
-    if (!redo) return { code: 409, error: "this page is finalized — redo it to work on it again" };
-  }
-  return { page };
-}
-
 export const studioPlugin = new Elysia({ prefix: "/studio/api" })
   .use(workspacesPlugin)
+  .use(scriptPlugin)
 
   .get(
     "/pages",
@@ -488,7 +478,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
     ({ params, body, status }) => withPageLock(params.id, async () => {
       const check = await editablePage(params.id);
       if ("code" in check) return status(check.code, { error: check.error });
-      if (body.source_text === undefined && body.translated_text === undefined && body.include === undefined && body.style === undefined) {
+      if (body.source_text === undefined && body.translated_text === undefined && body.include === undefined && body.style === undefined && body.confirmed === undefined) {
         return status(422, { error: "nothing to update" });
       }
       const box = body.style?.box;
@@ -497,6 +487,15 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       }
       const block = (await PageStore.readJob(params.id))?.blocks.find((b) => b.id === params.idx);
       if (!block) return status(404, { error: "block not found" });
+      // A writer that names the text revision it read (the script always does) is refused when the block has moved on
+      // since — an edit on the canvas, a run, a block detection made again — rather than overwriting text it never
+      // saw. A confirmation names it always: it approves both texts exactly as they were at that revision
+      if (body.confirmed === true && body.rev === undefined) {
+        return status(422, { error: "a confirmation says which text revision it approves (rev)" });
+      }
+      if (body.rev !== undefined && body.rev !== (block.text_rev ?? 0)) {
+        return status(409, { error: "this line changed since it was read — look at it again" });
+      }
       // A new source text makes its translation stale too; a new translation only needs typesetting again; toggling
       // whether a block is cleaned affects its clean pass (text cleaning also feeds the sfx pass) and the result.
       // The edit and the stale marking commit together.
@@ -525,7 +524,11 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       if (body.include !== undefined && body.include !== block.include) {
         for (const s of block.kind === "sfx" ? (["clean_sfx", "render"] as const) : (["clean_text", "clean_sfx", "render"] as const)) stale.add(s);
       }
-      const fields = { sourceText: body.source_text, translatedText: body.translated_text, include: body.include, includeEdited, style, sourceEdited, translationEdited };
+      // A confirmation vouches for the text it comes with: sent with an edit, it confirms the new text; an edit without
+      // one takes back whatever was confirmed before, whichever screen it was made on
+      const textChanged = newSource !== undefined || newTranslation !== undefined;
+      const confirmed = body.confirmed ?? (textChanged && block.confirmed ? false : undefined);
+      const fields = { sourceText: body.source_text, translatedText: body.translated_text, include: body.include, includeEdited, style, sourceEdited, translationEdited, confirmed };
       if (!(await PageStore.updateBlock(params.id, params.idx, fields, [...stale]))) return status(404, { error: "block not found" });
       return (await pageDetail(params.id)) ?? status(404, { error: "page not found" });
     }),
@@ -541,6 +544,17 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
         include: t.Optional(t.Boolean()),
         /** Lettering overrides, replacing the stored ones; null or {} resets to automatic. */
         style: t.Optional(t.Nullable(StyleSchema)),
+        /**
+         * Confirm the line (true) or take that back (false), as the chapter's script does. Sent with a new text it
+         * confirms that text; a text changed without it takes back an earlier confirmation.
+         */
+        confirmed: t.Optional(t.Boolean()),
+        /**
+         * The block's text revision (`text_rev`) its sender read. Given, the request is refused (409) when the block
+         * holds another revision now. Required with `confirmed: true`, which approves both texts at that revision.
+         * The canvas sends none, and writes over whatever is there.
+         */
+        rev: t.Optional(t.Integer({ minimum: 0 })),
       }),
       response: { 200: PageDetail, 404: ErrBody, 409: ErrBody, 422: ErrBody },
     },
