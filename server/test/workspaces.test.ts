@@ -2,9 +2,10 @@
  * Studio workspaces: the CRUD routes, and appending uploads in batches the way the extension will (P3 of
  * docs/PLAN_providers_workspaces.md).
  */
-import { beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import * as pageChecks from "@/services/page-checks";
 import { pageDir, PageStore } from "@/stores/page-store";
 import { call, png, signedIn } from "./harness";
 
@@ -321,7 +322,15 @@ describe("sending a chapter to the Studio", () => {
     await mkdir(pageDir(draftId), { recursive: true });
     await Bun.write(join(pageDir(draftId), "result.png"), await png("#112233"));
 
-    const published = await call("POST", `/studio/api/pages/${draftId}/publish`, undefined, { cookie });
+    // Its open checks are counted on the page that went out, which is compared with its chapter, not the draft
+    const counted = spyOn(pageChecks, "checkPage");
+    let published;
+    try {
+      published = await call("POST", `/studio/api/pages/${draftId}/publish`, undefined, { cookie });
+      expect(counted.mock.calls.map(([pageId]) => pageId)).toEqual([originId]);
+    } finally {
+      counted.mockRestore();
+    }
     expect(published.status).toBe(200);
     expect(published.body.revision).toBe(1);
 

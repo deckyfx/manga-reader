@@ -205,6 +205,8 @@ export function StudioPageEditor() {
   const cleanTextM = useMutation({ mutationFn: () => runStage(id, "clean_text"), onSuccess: afterClean });
   const cleanSfxM = useMutation({ mutationFn: () => runStage(id, "clean_sfx"), onSuccess: afterClean });
   const publishM = useMutation({ mutationFn: () => publishPage(id), onSuccess: onPublished });
+  /** Set while a Publish asks for the latest checks (and maybe confirms) before it is sent: one at a time. */
+  const [askingToPublish, setAskingToPublish] = useState(false);
   // The whole pipeline again from the original; the page turns busy and the processing view follows the job
   const rerunM = useMutation({
     mutationFn: () => rerunPage(id),
@@ -500,17 +502,23 @@ export function StudioPageEditor() {
       onSelect: () => afterSaves("publish", () => {
         // A text edit it waited for may have made the render stale: publishing would push the old image
         if (latestStageStatus("render") === "stale") return;
+        // From here until the publish is sent, a second Publish would start another
+        setAskingToPublish(true);
         void (async () => {
-          // Asked now, after the saves: the list on screen may be from before them. Open checks are a warning, never a
-          // reason not to publish, and a failure to ask is no reason either
-          const latest = await getPageChecks(id).catch(() => null);
-          if (latest && latest.open > 0 && !(await confirm(publishWarning(latest.open, "this page")))) return;
-          publishM.mutate();
+          try {
+            // Asked now, after the saves: the list on screen may be from before them. Open checks are a warning, never
+            // a reason not to publish, and a failure to ask is no reason either
+            const latest = await getPageChecks(id).catch(() => null);
+            if (latest && latest.open > 0 && !(await confirm(publishWarning(latest.open, "this page")))) return;
+            publishM.mutate();
+          } finally {
+            setAskingToPublish(false);
+          }
         })();
       }),
       unavailable: unavailableWhen(
         translating,
-        [publishM.isPending, "Already publishing"],
+        [publishM.isPending || askingToPublish, "Already publishing"],
         [queued.has("publish"), "Waiting for edits to save"],
         [!page.has_result, "No result image yet"],
         [renderStage?.status === "stale", "Re-render before publishing"],
