@@ -488,8 +488,8 @@ describe("pages published before bubbles were kept", () => {
     const { eq, inArray } = await import("drizzle-orm");
     const { pageBubbles, serverSettings } = await import("@/db/schema");
     const { backfillBubblesOnce } = await import("@/services/published-bubbles");
-    const { chapterId, pageIds } = await chapterOf(4);
-    const [kept, edited, finalized, unrendered] = pageIds as [string, string, string, string];
+    const { chapterId, pageIds } = await chapterOf(5);
+    const [kept, edited, finalized, unrendered, noResult] = pageIds as [string, string, string, string, string];
     for (const pageId of pageIds) await translateAndPublish(pageId, [block(1, 10, 10, "昔", "Long ago")]);
     await call("POST", "/studio/api/pages/finalize", { ids: [finalized] }, { cookie: owner.cookie });
     // As a library from before: published, with nothing recorded
@@ -497,16 +497,18 @@ describe("pages published before bubbles were kept", () => {
     // Edited since: its blocks no longer say what readers see
     PageStore.writeJob(edited, { source: "upload", width: 300, height: 400, blocks: [block(1, 10, 10, "今", "Now")] });
     await PageStore.markStale(edited, ["render"]);
-    // A forced run that failed halfway: new blocks, no result and no render on record, the old image still published
+    // No render on record: nothing says the blocks are what the published image was drawn from
     PageStore.writeJob(unrendered, { source: "upload", width: 300, height: 400, blocks: [block(1, 10, 10, "途中", "Halfway")] });
     await PageStore.clearStages(unrendered);
+    // A forced run that failed halfway removes the result too, while the old image stays published
+    PageStore.writeJob(noResult, { source: "upload", width: 300, height: 400, blocks: [block(1, 10, 10, "途中", "Halfway")] });
     const { rmSync } = await import("node:fs");
-    rmSync(join(pageDir(unrendered), "result.png"));
+    rmSync(join(pageDir(noResult), "result.png"));
     await db.delete(serverSettings).where(eq(serverSettings.key, "bubble_backfill_at"));
 
     expect(await backfillBubblesOnce()).toBeGreaterThanOrEqual(1);
     const pages = (await bubblesOf(chapterId)).body.pages;
-    expect(pages.map((page) => page.bubbles.map((bubble) => bubble.ja))).toEqual([["昔"], [], [], []]);
+    expect(pages.map((page) => page.bubbles.map((bubble) => bubble.ja))).toEqual([["昔"], [], [], [], []]);
     expect(pages[0]!.page_id).toBe(kept);
     // Once per server: the next boot leaves them be
     expect(await backfillBubblesOnce()).toBeNull();
