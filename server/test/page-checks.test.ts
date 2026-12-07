@@ -5,6 +5,9 @@
  */
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
+import { eq } from "drizzle-orm";
+import { db } from "@/db/index";
+import { pages, pageStages } from "@/db/schema";
 import type { PageBlock } from "@/services/page-pipeline";
 import * as pageChecks from "@/services/page-checks";
 import { chapterLines, findIssues, type CheckInput } from "@/services/page-checks";
@@ -370,6 +373,28 @@ describe("the routes", () => {
     const lateAgain = await call("PUT", `/studio/api/pages/${pageId}/checks/dismissals`, { key: failed.key, block_id: null, fingerprint: failed.fingerprint }, { cookie });
     expect(lateAgain.status).toBe(409);
     expect((await checksOf(pageId, cookie)).body.issues.find((i) => i.key === "stage:run")!.dismissed).toBe(false);
+  });
+
+  test("a stage or run found before there were finding ids, let stand, stays so while it repeats unchanged", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { pageId } = await workspacePage(cookie, [block(1)]);
+    await PageStore.setStage(pageId, "render", "fresh");
+    await PageStore.markStale(pageId, ["render"]);
+    await PageStore.setStage(pageId, "clean_sfx", "error", "out of memory");
+    await PageStore.update(pageId, { status: "error", errorMessage: "boom" });
+    // As a database from before the ids has them
+    await db.update(pageStages).set({ finding: null }).where(eq(pageStages.pageId, pageId));
+    await db.update(pages).set({ runFinding: null }).where(eq(pages.id, pageId));
+    for (const issue of (await checksOf(pageId, cookie)).body.issues) {
+      expect((await call("PUT", `/studio/api/pages/${pageId}/checks/dismissals`, { key: issue.key, block_id: null, fingerprint: issue.fingerprint }, { cookie })).status).toBe(200);
+    }
+    // Edited again, failing again the same way: the same findings, still let stand
+    await PageStore.markStale(pageId, ["render"]);
+    await PageStore.setStage(pageId, "clean_sfx", "error", "out of memory");
+    await PageStore.update(pageId, { status: "error", errorMessage: "boom" });
+    const after = (await checksOf(pageId, cookie)).body;
+    expect(after.issues.map((i) => [i.key, i.dismissed]).sort()).toEqual([["stage:clean_sfx", true], ["stage:render", true], ["stage:run", true]]);
+    expect(after.open).toBe(0);
   });
 
   test("a publish still succeeds when its checks can't be worked out, with the count unknown", async () => {

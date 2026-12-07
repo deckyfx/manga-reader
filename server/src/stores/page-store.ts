@@ -329,11 +329,12 @@ export class PageStore {
   }
 
   static async update(id: string, data: Partial<Omit<NewPage, "id" | "imageHash" | "runFinding">>): Promise<void> {
-    // A failure is the same one while the page stays failed with the same error; otherwise it is a new one
+    // A failure is the same one while the page stays failed with the same error, keeping its id — none, for one from
+    // before there were ids, so a dismissal of it holds; otherwise it is a new one
     const message = data.errorMessage === undefined ? sql`${pages.errorMessage}` : sql`${data.errorMessage}`;
     const runFinding = data.status === undefined ? {}
       : data.status === "error"
-        ? { runFinding: sql`CASE WHEN ${pages.status} = 'error' AND ${pages.errorMessage} IS ${message} THEN coalesce(${pages.runFinding}, ${NEW_FINDING}) ELSE ${NEW_FINDING} END` }
+        ? { runFinding: sql`CASE WHEN ${pages.status} = 'error' AND ${pages.errorMessage} IS ${message} THEN ${pages.runFinding} ELSE ${NEW_FINDING} END` }
         : { runFinding: null };
     await db.update(pages).set({ ...data, ...runFinding, updatedAt: sql`(datetime('now'))` }).where(eq(pages.id, id));
     // A failed run let stand is over once the page runs again (or is done): the next failure is a new one
@@ -472,9 +473,10 @@ export class PageStore {
   static async setStage(pageId: string, stage: StageName, status: StageStatus, errorMessage: string | null = null): Promise<void> {
     const values = { status, file: STAGE_FILES[stage], errorMessage, updatedAt: sql`(datetime('now'))` };
     const finding = status === "fresh" ? null : NEW_FINDING;
-    // Stale or failed as it already was: the same finding; from anything else, a new one
+    // Stale or failed as it already was: the same finding, with its id as it is (none, for one from before there were
+    // ids, so a dismissal of it holds); from anything else, a new one
     const kept = status === "fresh" ? null
-      : sql`CASE WHEN ${pageStages.status} = ${status} AND ${pageStages.errorMessage} IS ${errorMessage} THEN coalesce(${pageStages.finding}, ${NEW_FINDING}) ELSE ${NEW_FINDING} END`;
+      : sql`CASE WHEN ${pageStages.status} = ${status} AND ${pageStages.errorMessage} IS ${errorMessage} THEN ${pageStages.finding} ELSE ${NEW_FINDING} END`;
     await db
       .insert(pageStages)
       .values({ pageId, stage, ...values, finding })
@@ -489,7 +491,7 @@ export class PageStore {
       .update(pageStages)
       .set({
         status: "stale",
-        finding: sql`CASE WHEN ${pageStages.status} = 'stale' THEN coalesce(${pageStages.finding}, ${NEW_FINDING}) ELSE ${NEW_FINDING} END`,
+        finding: sql`CASE WHEN ${pageStages.status} = 'stale' THEN ${pageStages.finding} ELSE ${NEW_FINDING} END`,
         updatedAt: sql`(datetime('now'))`,
       })
       .where(and(eq(pageStages.pageId, pageId), inArray(pageStages.stage, stages)));
