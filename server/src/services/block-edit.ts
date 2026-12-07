@@ -77,8 +77,9 @@ export function planBlockEdit(
   // correcting the text of an older page would never get it translated again
   // An author sent with the text is stored whether or not the text changed: an undo after the text was typed and then
   // typed back still has to give it back to the machine
-  const sourceEdited = newSource === null ? false
-    : newSource !== undefined ? edit.source_edited ?? newSource.trim() !== ""
+  // A source text put back as unread is nobody's, whatever the request says about who wrote it
+  const sourceEdited = edit.source_text === null ? false
+    : newSource !== undefined && newSource !== null ? edit.source_edited ?? newSource.trim() !== ""
     : edit.source_text !== undefined ? edit.source_edited : undefined;
   const translationEdited = newTranslation !== undefined
     ? edit.translation_edited ?? newTranslation.trim() !== ""

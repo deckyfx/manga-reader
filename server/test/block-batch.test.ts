@@ -4,6 +4,7 @@
  * its own index while that is free — so that two restored regions can never end up under one number.
  */
 import { describe, expect, test } from "bun:test";
+import { MAX_BLOCKS_AT_ONCE } from "@/shared/block-batch";
 import { PageStore, type StageName } from "@/stores/page-store";
 import { call, png, signedIn } from "./harness";
 
@@ -168,6 +169,29 @@ describe("editing several blocks at once", () => {
   });
 });
 
+describe("what a batch may name", () => {
+  test("a block named twice is refused before anything is written", async () => {
+    const { cookie } = await signedIn("contributor");
+    const pageId = await page(cookie);
+    const rev = (await call<{ text_rev: number }>("GET", `/studio/api/pages/${pageId}/blocks/1`, undefined, { cookie })).body.text_rev;
+    const twice = await call("POST", `/studio/api/pages/${pageId}/blocks/edit`, {
+      edits: [{ idx: 1, translated_text: "X", confirmed: true, rev }, { idx: 2, include: false }, { idx: 1, translated_text: "Y" }],
+    }, { cookie });
+    expect([twice.status, twice.body.error]).toEqual([422, "#1: one edit per block"]);
+    const blocks = (await PageStore.readJob(pageId))!.blocks;
+    expect([blocks[0]!.translated_text, blocks[0]!.confirmed ?? false, blocks[1]!.include]).toEqual(["line 1", false, true]);
+  });
+
+  test("no more blocks than the Studio lets one change touch", async () => {
+    const { cookie } = await signedIn("contributor");
+    const pageId = await page(cookie);
+    const edits = Array.from({ length: MAX_BLOCKS_AT_ONCE + 1 }, (_, i) => ({ idx: i + 1, include: false }));
+    expect((await call("POST", `/studio/api/pages/${pageId}/blocks/edit`, { edits }, { cookie })).status).toBe(422);
+    const ids = edits.map((edit) => edit.idx);
+    expect((await call("POST", `/studio/api/pages/${pageId}/blocks/delete`, { ids }, { cookie })).status).toBe(422);
+  });
+});
+
 describe("what an undo puts back through the block edit", () => {
   test("a machine's translation typed over and typed back is the machine's again", async () => {
     const { cookie } = await signedIn("contributor");
@@ -192,6 +216,9 @@ describe("what an undo puts back through the block edit", () => {
     expect(undone.status).toBe(200);
     const block = (await call<Block & { needs_ocr: boolean }>("GET", `/studio/api/pages/${pageId}/blocks/6`, undefined, { cookie })).body;
     expect([block.source_text, block.source_edited]).toEqual([null, false]);
+    // Unread text is nobody's, even when the request says somebody wrote it
+    await call("PATCH", `/studio/api/pages/${pageId}/blocks/6`, { source_text: null, source_edited: true }, { cookie });
+    expect((await call<Block>("GET", `/studio/api/pages/${pageId}/blocks/6`, undefined, { cookie })).body).toMatchObject({ source_text: null, source_edited: false });
     // A change of source text like any other: what was translated from "typed" no longer stands
     expect(await stale(pageId)).toEqual(["translate", "render"]);
     // A region moved since it was read waits to be read again, and an undo puts that back too

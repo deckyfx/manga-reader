@@ -46,6 +46,7 @@ import type { Toolset } from "../toolset";
 import { canvasSession, ifCurrent, showsTextLayer, useCanvasStore } from "../../stores/canvas";
 import { undoPatch, type SaveBlock } from "../editor/block-save";
 import { blocksInArea, patchStyle } from "./pick";
+import { tooManyBlocks } from "../../../src/shared/block-batch";
 import { PickedBar } from "./PickedBar";
 
 /** A deleted block as the restore takes it back. */
@@ -265,6 +266,9 @@ export function PageCanvas({
    */
   const deleteRegions = useCallback((ids: readonly number[]) => {
     if (ids.length === 0) return;
+    // Refused here rather than by the server: a refused request would cost the undo history, and nothing changed
+    const tooMany = tooManyBlocks(ids.length);
+    if (tooMany) return setError(tooMany);
     // The deletion belongs to this page: queued work must not delete or recreate a block on a page opened meanwhile
     const pageId = live.current.pageId;
     /** Each region's id now, by the id it was chosen under: it changes only if undo has to put it back elsewhere. */
@@ -320,6 +324,9 @@ export function PageCanvas({
    * with: each block as it was just before, under the page's lock.
    */
   const editBlocksAsOne = useCallback((ids: readonly number[], label: string, editFor: (block: StudioBlock) => BlockPatch, onSaved?: () => void) => {
+    // One request or none: more than it takes is refused before anything is queued, with the history kept
+    const tooMany = tooManyBlocks(ids.length);
+    if (tooMany) return setError(tooMany);
     const pageId = live.current.pageId;
     /** By the id each block was chosen under; worked out on the first run and sent again by a redo. */
     let after: (BlockPatch & { idx: number })[] | null = null;
@@ -359,6 +366,9 @@ export function PageCanvas({
    * shows, stored from what the server has (see editBlocksAsOne).
    */
   const restyleBlocks = useCallback((ids: readonly number[], patch: Partial<TextStyle>, label: string) => {
+    // Nothing shown for a change that won't be made
+    const tooMany = tooManyBlocks(ids.length);
+    if (tooMany) return setError(tooMany);
     const shown = new Map(ids.map((id) => [id, patchStyle(currentStyle(id), patch)]));
     for (const [id, style] of shown) {
       styleBaselineRef.current.set(id, style);

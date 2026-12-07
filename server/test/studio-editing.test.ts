@@ -6,6 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { CommandHistory, type Command } from "../client/studio/canvas/history";
 import { asPicking, blocksInArea, patchStyle, togglePick } from "../client/studio/canvas/pick";
 import { nextVisit, undoPatch } from "../client/studio/editor/block-save";
+import { MAX_BLOCKS_AT_ONCE, tooManyBlocks } from "../src/shared/block-batch";
 import { SaveQueue } from "../client/studio/editor/save-queue";
 
 /** A server stand-in: one text, and commands that set it. */
@@ -174,6 +175,11 @@ describe("choosing several blocks", () => {
     expect(togglePick({ selected: null, picked: [] }, 2)).toEqual({ selected: 2, picked: [] });
   });
 
+  test("a change to more regions than one request takes is refused before it is tried", () => {
+    expect(tooManyBlocks(MAX_BLOCKS_AT_ONCE)).toBeNull();
+    expect(tooManyBlocks(MAX_BLOCKS_AT_ONCE + 1)).toBe(`At most ${MAX_BLOCKS_AT_ONCE} regions can be changed at once; ${MAX_BLOCKS_AT_ONCE + 1} are chosen`);
+  });
+
   test("an area chooses every block it touches; one block is the ordinary selection", () => {
     const blocks = [
       { id: 1, x: 0, y: 0, w: 10, h: 10 },
@@ -238,6 +244,23 @@ function queueOnHand(delay = 100) {
 }
 
 describe("saving typed text after a pause", () => {
+  test("a flush saves what is waiting at once, after the save running", async () => {
+    const { queue, saved, schedule, tick, answer } = queueOnHand();
+    schedule("a", 1);
+    tick(100);
+    schedule("ab", 1);
+    queue.flush();
+    await answer();
+    expect(saved).toEqual(["1:a", "1:ab"]);
+    await answer();
+    // Nothing more: the flush was used up
+    schedule("abc", 1);
+    await answer();
+    expect(saved).toEqual(["1:a", "1:ab"]);
+    tick(100);
+    expect(saved).toEqual(["1:a", "1:ab", "1:abc"]);
+  });
+
   test("a visit's text waiting behind a running save is saved as that visit's, apart from the next visit's", async () => {
     const { queue, saved, schedule, tick, answer } = queueOnHand();
     schedule("a", 1);
@@ -253,6 +276,8 @@ describe("saving typed text after a pause", () => {
     // Visit 1's last text goes on its own, as visit 1's; visit 2's waits for its pause
     expect(saved).toEqual(["1:a", "1:ab"]);
     await answer();
+    // The flush was for visit 1: visit 2's text still waits for its own pause
+    expect(saved).toEqual(["1:a", "1:ab"]);
     tick(100);
     expect(saved).toEqual(["1:a", "1:ab", "2:abc"]);
   });

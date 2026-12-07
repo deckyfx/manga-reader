@@ -39,8 +39,12 @@ export class SaveQueue<T> {
   private readonly closed: Pending<T>[] = [];
   private timer: unknown = null;
   private inFlight = false;
-  /** A flush was asked for while a save was running: save the pending value too when that save ends. */
-  private flushAfter = false;
+  /**
+   * The value a flush asked for, while a save was running or closed groups were ahead of it: saved once they are, if
+   * it is still the one waiting. Bound to that entry, so a flush of one visit's text never sends the next visit's
+   * before its pause (the entry may have been closed meanwhile, and is then saved as a closed group anyway).
+   */
+  private flushTarget: Pending<T> | null = null;
 
   constructor(private readonly delay: number, private readonly hooks: SaveQueueHooks) {}
 
@@ -83,19 +87,11 @@ export class SaveQueue<T> {
     this.timer = null;
   }
 
-  /** Starts the next save: a closed group's value first, then (when `withPending`) the one still waiting. */
+  /** Starts the next save: a closed group's value first, then the one a flush asked for (`withPending`: this one). */
   private sendNext(withPending: boolean): void {
-    if (this.inFlight) {
-      if (withPending) this.flushAfter = true;
-      return;
-    }
-    let next = this.closed.shift();
-    if (!next && withPending) {
-      this.flushAfter = false;
-      this.stopTimer();
-      next = this.pending ?? undefined;
-      this.pending = null;
-    }
+    if (withPending) this.flushTarget = this.pending;
+    if (this.inFlight) return;
+    const next = this.closed.shift() ?? this.takeFlushTarget();
     if (!next) return;
     const entry = next;
     this.inFlight = true;
@@ -115,7 +111,17 @@ export class SaveQueue<T> {
       .finally(() => {
         this.inFlight = false;
         this.hooks.saving(false);
-        if (this.closed.length > 0 || this.flushAfter) this.sendNext(this.flushAfter);
+        if (this.closed.length > 0 || this.flushTarget) this.sendNext(false);
       });
+  }
+
+  /** The value a flush asked for, if it is still the one waiting; the flush is used up either way. */
+  private takeFlushTarget(): Pending<T> | undefined {
+    const target = this.flushTarget;
+    this.flushTarget = null;
+    if (!target || target !== this.pending) return undefined;
+    this.stopTimer();
+    this.pending = null;
+    return target;
   }
 }

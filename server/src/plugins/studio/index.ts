@@ -61,6 +61,7 @@ import { SYMBOL_FONT_LICENCE } from "@/lib/licences";
 import { imageSize, maskFromImage, maskToPng } from "@/lib/mask";
 import { pageDir, PageStore, type BlockFields, type StageName } from "@/stores/page-store";
 import { planBlockEdit } from "@/services/block-edit";
+import { MAX_BLOCKS_AT_ONCE } from "@/shared/block-batch";
 import { editablePage } from "@/services/page-editable";
 import { cropRaw, insidePage, latestCleaned, pasteRaw, readRaw, RETOUCH_FILE, undoablePatch, writeRetouch } from "@/services/retouch";
 import sharp from "@/lib/sharp";
@@ -569,6 +570,11 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       if ("code" in check) return status(check.code, { error: check.error });
       const job = await PageStore.readJob(params.id);
       if (!job) return status(404, { error: "block not found" });
+      // Each edit is planned from the block as stored, so a block named twice would have its second edit planned
+      // without the first (a confirmation on one and a new text on the other would store that text as confirmed)
+      const named = body.edits.map((edit) => edit.idx);
+      const twice = named.find((idx, i) => named.indexOf(idx) !== i);
+      if (twice !== undefined) return status(422, { error: `#${twice}: one edit per block` });
       const planned: { idx: number; fields: BlockFields; staleStages: StageName[] }[] = [];
       const before: PageBlock[] = [];
       for (const { idx, ...edit } of body.edits) {
@@ -590,7 +596,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       params: IdParams,
       body: t.Object({
         /** One edit per block, as PATCH .../blocks/:idx takes it; all of them are made, or none is. */
-        edits: t.Array(t.Object({ idx: t.Integer({ minimum: 1 }), ...BlockEditBody }), { minItems: 1, maxItems: 500 }),
+        edits: t.Array(t.Object({ idx: t.Integer({ minimum: 1 }), ...BlockEditBody }), { minItems: 1, maxItems: MAX_BLOCKS_AT_ONCE }),
       }),
       response: { 200: t.Object({ page: PageDetail, before: t.Array(BlockSchema) }), 404: ErrBody, 409: ErrBody, 422: ErrBody },
     },
@@ -703,7 +709,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
     }),
     {
       params: IdParams,
-      body: t.Object({ ids: t.Array(t.Integer({ minimum: 1 }), { minItems: 1, maxItems: 500 }) }),
+      body: t.Object({ ids: t.Array(t.Integer({ minimum: 1 }), { minItems: 1, maxItems: MAX_BLOCKS_AT_ONCE }) }),
       response: { 200: t.Object({ page: PageDetail, deleted: t.Array(BlockSchema) }), 404: ErrBody, 409: ErrBody, 422: ErrBody },
     },
   )
@@ -759,7 +765,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
           translation_edited: t.Boolean(),
           style: t.Nullable(StyleSchema),
           ...GeometryBody,
-        }), { minItems: 1, maxItems: 500 }),
+        }), { minItems: 1, maxItems: MAX_BLOCKS_AT_ONCE }),
       }),
       response: { 200: t.Object({ page: PageDetail, ids: t.Array(t.Integer()) }), 404: ErrBody, 409: ErrBody, 422: ErrBody },
     },
