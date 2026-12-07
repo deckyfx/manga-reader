@@ -252,7 +252,8 @@ export class ScriptEdits<B extends { text_rev: number }> {
       this.publish(line);
       return;
     }
-    const action = line.next;
+    // A confirmation waiting behind the line's own save was of the text that save sent: it approves where it landed
+    const action = line.next.kind === "confirm" ? { ...line.next, rev: this.follow(line, line.next.rev) } : line.next;
     line.next = null;
     const body = requestFor(line.typed, line.rev, action);
     if (!body) {

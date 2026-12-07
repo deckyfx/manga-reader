@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "f847a35c-43f1-442e-8be9-f4a25cae2178",
+  "id": "f95809d8-b225-47a5-9221-c05520dd83f6",
   "prevId": "a9e43c72-68ff-4f6c-84a0-773968bf5886",
   "tables": {
     "api_keys": {
@@ -661,14 +661,6 @@
           "autoincrement": false,
           "default": false
         },
-        "text_rev": {
-          "name": "text_rev",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 0
-        },
         "updated_at": {
           "name": "updated_at",
           "type": "text",
@@ -1179,14 +1171,6 @@
           "notNull": true,
           "autoincrement": false,
           "default": false
-        },
-        "text_seq": {
-          "name": "text_seq",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 0
         },
         "revision": {
           "name": "revision",

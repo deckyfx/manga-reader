@@ -135,6 +135,21 @@ describe("the revision a line is written over", () => {
     expect(s.sent[1]!.body).toEqual({ translated_text: "B", rev: 6 });
   });
 
+  test("a confirmation waiting behind the line's own save approves the revision that save lands on; one of a revision written elsewhere still conflicts", async () => {
+    const { s, edits, e } = store();
+    edits.submit(e, "p", 1, { translation: "A" }, 5, { kind: "save" });
+    // The reviewer confirms the line while A is out: they saw A, written over 5
+    edits.submit(e, "p", 1, {}, 5, { kind: "confirm", rev: 5 });
+    s.sent[0]!.answer(6);
+    await settle();
+    expect(s.sent[1]!.body).toEqual({ confirmed: true, rev: 6 });
+    s.sent[1]!.answer(7);
+    await settle();
+    // The canvas writes (revision 8); a confirmation of what the reviewer read at 7 is not carried past it
+    edits.submit(e, "p", 1, {}, 7, { kind: "confirm", rev: 7 });
+    expect(s.sent[2]!.body).toEqual({ confirmed: true, rev: 7 });
+  });
+
   test("…and while it is still out, the next save waits and goes over what it lands on", async () => {
     const { s, edits, e } = store();
     edits.submit(e, "p", 1, { translation: "A" }, 5, { kind: "save" });
