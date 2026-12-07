@@ -8,10 +8,11 @@
 
 const KEY_PREFIX = "studio-toolset:";
 
-export const TOOLS = ["select", "rect", "ellipse", "polygon", "brush"] as const;
+export const TOOLS = ["select", "rect", "ellipse", "polygon", "brush", "retouch"] as const;
 export const EDIT_MODES = ["regions", "lettering"] as const;
 export const REGION_KINDS = ["text", "sfx"] as const;
 export const MASK_LAYERS = ["add", "erase"] as const;
+export const RETOUCH_BRUSHES = ["remove", "clone", "restore"] as const;
 export const VIEWS = ["canvas", "compare"] as const;
 
 export interface Toolset {
@@ -19,6 +20,7 @@ export interface Toolset {
   mode?: (typeof EDIT_MODES)[number];
   kind?: (typeof REGION_KINDS)[number];
   brushLayer?: (typeof MASK_LAYERS)[number];
+  retouchBrush?: (typeof RETOUCH_BRUSHES)[number];
   brushSize?: number;
   showMask?: boolean;
   showText?: boolean;
@@ -59,6 +61,8 @@ export function readToolset(scope: string | null): Toolset {
   if (kind) toolset.kind = kind;
   const brushLayer = oneOf(MASK_LAYERS, saved.brushLayer);
   if (brushLayer) toolset.brushLayer = brushLayer;
+  const retouchBrush = oneOf(RETOUCH_BRUSHES, saved.retouchBrush);
+  if (retouchBrush) toolset.retouchBrush = retouchBrush;
   const view = oneOf(VIEWS, saved.view);
   if (view) toolset.view = view;
   if (typeof saved.brushSize === "number" && Number.isFinite(saved.brushSize) && saved.brushSize > 0) toolset.brushSize = saved.brushSize;

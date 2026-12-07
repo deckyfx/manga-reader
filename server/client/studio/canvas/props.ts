@@ -32,9 +32,17 @@ export interface PageCanvasProps {
   toolbarStart?: ReactNode;
   /** A cleaned page image was rewritten (e.g. re-cleaning an area): reload the stage images. */
   onImagesChanged: () => void;
+  /**
+   * The page the lettering is placed on changed (a re-clean, a retouch stroke, their undo or redo): the blocks' text
+   * areas, found on that page, should be found again.
+   */
+  onPageRetouched?: () => void;
   /** Lettering laid out by the shared typesetter, as the burn would place it. */
   lettering: LetteringItem[];
-  /** In Regions mode the lettering shows only over a cleaned page (not over the original or the burned result). */
+  /**
+   * The background is a cleaned page. In Regions mode the lettering shows only over one (not over the original or the
+   * burned result), and so does the retouch layer.
+   */
   textPreviewAvailable: boolean;
   /** Shows a style change right away, before the server has saved it. */
   onStylePreview: (id: number, style: TextStyle | null) => void;
@@ -43,6 +51,8 @@ export interface PageCanvasProps {
   /** The wheel asked for the page before (-1) or after (1) this one; there may be none. */
   onTurnPage: (direction: -1 | 1) => void;
   onModeChange?: (mode: EditMode) => void;
+  /** The retouch tool was picked: its brushes paint over the cleaned page, so that is what the background should be. */
+  onWantsCleaned?: () => void;
   /** Floating editor shown next to the selected block in Lettering mode. */
   renderLetteringPanel?: (id: number) => ReactNode;
   /** The toolset the previous page was left with; read once, when the canvas opens. */

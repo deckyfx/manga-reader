@@ -58,7 +58,7 @@ async function clean(level: SfxLevel | undefined, decided: Partial<Record<keyof 
   // The fills are real, and nothing is redrawn
   const asked = spyOn(inpaint.MangaInpainter.prototype, "inpaintRgb").mockImplementation(async (rgb, width, height, mask, regions, _signal, tuning, lettering) => {
     const { rgb: filled, methods, redrawn } = inpaint.planClean(rgb, width, height, mask, regions, tuning, lettering);
-    return { rgb: filled, methods, redrawn, flat: 0, lama: 0 };
+    return { rgb: filled, methods, redrawn, flat: 0, gradient: 0, lama: 0 };
   });
   const model = inpaint.inpaintModelPath();
   const made = !(await Bun.file(model).exists());
@@ -170,7 +170,7 @@ async function cleanPage(
     asked.push(args);
     const [rgb, w, h, m, regions, , tuning, lettering] = args;
     const { rgb: filled, methods, redrawn } = inpaint.planClean(rgb, w, h, m, regions, tuning, lettering);
-    return { rgb: filled, methods, redrawn, flat: 0, lama: 0 };
+    return { rgb: filled, methods, redrawn, flat: 0, gradient: 0, lama: 0 };
   });
   const model = inpaint.inpaintModelPath();
   const made = !(await Bun.file(model).exists());

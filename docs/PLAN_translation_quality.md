@@ -189,6 +189,13 @@ earlier fact marks later pages; it never quietly translates them again.
    - Lettering: overflow, smallest size, a character no font has, size far from the page's, text over art with no outline,
      overlapping blocks
    - Page: a stale or failed stage, ink left behind, a cleaned bubble with nothing in it
+
+   Built (branch `feat/studio-checks`) without the glossary check, which waits for T3, and without "text over art with
+   no outline", which needs the cleaned image under each block. The house order is `?!`, as the lettering's own tests
+   write it; `!?`, `!!?` and `⁉` are flagged. Lettering is judged as the burn draws it, from the stored text areas.
+   Dismissals are stored per block and check with a fingerprint of the block's content, so one lapses once the block
+   changes. Measured on the development database: about 30 ms a page, 0.4–1.1 s for a 32-page chapter, so the chapter
+   list is asked for only when it is unfolded.
 3. **S3, styles.** Dialogue, shout, whisper, thought, narration and SFX, kept per workspace and applied with a key;
    changing one changes every block that uses it. Needs more fonts than Anime Ace.
    - Built 2026-12-06 (branch `feat/studio-styles`). `text_styles` (migration 0026) holds a workspace's styles; a

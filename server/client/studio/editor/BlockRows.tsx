@@ -4,10 +4,11 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Languages, Loader2, PencilLine, ScanText, Trash2, TriangleAlert } from "lucide-react";
+import { CheckCircle2, Languages, Loader2, PencilLine, ScanText, Trash2, TriangleAlert } from "lucide-react";
 import { runStage, updateBlock, type TextStyle, type StudioBlock, type StudioPageDetail } from "../../api";
 import { Toggle } from "../../components/Toggle";
 import { StyleEditor, IconButton } from "./StyleEditor";
+import { CLEANED_BY, INK_LEFT } from "../../../src/shared/page-checks";
 
 /** A textarea that saves when it loses focus, and follows the server value when that changes. */
 export function useSavedText(saved: string) {
@@ -63,6 +64,11 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
         <span className="font-semibold text-sky-400">#{block.id}</span>
         <BlockNeeds block={block} />
         <ByHand block={block} />
+        {block.confirmed && (
+          <span className="flex items-center gap-1 text-emerald-400" title="Confirmed in the script; changing its text takes that back">
+            <CheckCircle2 size={12} aria-hidden /> confirmed
+          </span>
+        )}
         {block.render && !block.render.fits && (
           <span className="flex items-center gap-1 text-amber-400" title="The text did not fit its area">
             <TriangleAlert size={12} /> overflow
@@ -223,9 +229,6 @@ export function SfxBlockRow({ pageId, block, disabled, onChanged, trackSave, sel
   );
 }
 
-/** Share of a block's lettering that may still show after a clean before it is worth a look. */
-const INK_LEFT = 0.12;
-
 /**
  * What the last clean and read left worth checking on this block: lettering the clean didn't remove, or a text block
  * OCR found nothing in. Null when there is nothing to say.
@@ -235,7 +238,7 @@ export function blockCheck(block: StudioBlock): { label: string; detail: string 
     return {
       label: "ink left",
       detail: `About ${Math.round(block.clean.ink * 100)}% of this block's lettering still shows after the clean (${
-        block.clean.method === "flat" ? "filled with the background colour" : "redrawn by LaMa"
+        CLEANED_BY[block.clean.method] ?? "redrawn by LaMa"
       }). Paint the missed strokes with the mask brush and re-clean, or check the region.`,
     };
   }

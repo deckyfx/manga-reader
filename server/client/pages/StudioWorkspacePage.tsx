@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BookOpen, Check, CheckSquare, FolderInput, ImageUp, Link2, Loader2, Pencil, Play, Send, Trash2 } from "lucide-react";
+import { ArrowLeft, BookOpen, Check, CheckSquare, FolderInput, ImageUp, Link2, Loader2, Pencil, Play, ScrollText, Send, Trash2 } from "lucide-react";
 import {
   deleteWorkspace,
   getWorkspace,
+  getWorkspaceChecks,
   getWorkspaceRun,
   importWorkspacePageUrls,
   publishWorkspace,
@@ -22,6 +23,8 @@ import { Modal } from "../components/Modal";
 import { forgetWorkspace } from "../lib/optimistic";
 import { StudioPageCard } from "../components/StudioPageCard";
 import { useToast } from "../components/Toast";
+import { useConfirm } from "../components/ConfirmDialog";
+import { publishWarning } from "../studio/editor/ChecksPanel";
 import { Toggle } from "../components/Toggle";
 
 /** A run is going, so progress is worth asking for often; otherwise the counts are enough. */
@@ -65,6 +68,9 @@ export function StudioWorkspacePage() {
   };
   // The close dialog, holding whether the loose pages stay; null while it's shut
   const [closing, setClosing] = useState<{ keepPages: boolean } | null>(null);
+  const confirm = useConfirm();
+  /** Asking how many checks are open, before a publish. */
+  const [askingChecks, setAskingChecks] = useState(false);
 
   const workspaceQ = useQuery({ queryKey: ["workspace", id], queryFn: () => getWorkspace(id), enabled: Number.isInteger(id) });
   const runQ = useQuery({
@@ -95,10 +101,14 @@ export function StudioWorkspacePage() {
     onSuccess: refresh,
     onError: (error) => toast.error(error.message),
   });
+  // The workspace goes in with the call: the page stays mounted when the route moves to another workspace, and a
+  // publish asked for (and confirmed) on one must not land on the next
   const publishM = useMutation({
-    mutationFn: () => publishWorkspace(id),
-    onSuccess: (result) => {
-      refresh();
+    mutationFn: ({ workspaceId, pageIds }: { workspaceId: number; pageIds: string[] }) => publishWorkspace(workspaceId, pageIds),
+    onSuccess: (result, { workspaceId }) => {
+      void qc.invalidateQueries({ queryKey: ["workspace", workspaceId] });
+      void qc.invalidateQueries({ queryKey: ["workspaces"] });
+      void qc.invalidateQueries({ queryKey: ["workspace-run", workspaceId] });
       void qc.invalidateQueries({ queryKey: ["studio-pages"] });
       toast.info(`Published ${result.published} page${result.published === 1 ? "" : "s"}`);
       for (const entry of result.skipped) toast.error(entry.reason);
@@ -133,6 +143,22 @@ export function StudioWorkspacePage() {
   const pending = runQ.data && "pending" in runQ.data ? runQ.data.pending : null;
   // A draft's badge is measured against the chapter page it replaces, so this counts what readers can't see yet
   const unpublished = pages.filter((page) => page.has_edits).length;
+  /**
+   * Publishes the edited pages, first saying how many checks are open on them. Never refused for them: the person
+   * decides, and a failure to ask is no reason to hold the publish back either.
+   */
+  const publishEdited = async () => {
+    // This render's workspace and pages: what the checks are read for is what gets published
+    const target = id;
+    setAskingChecks(true);
+    const listed = await getWorkspaceChecks(target).catch(() => null);
+    setAskingChecks(false);
+    const going = new Set(pages.filter((page) => page.has_edits).map((page) => page.id));
+    const open = listed?.pages.filter((page) => going.has(page.page_id)).reduce((sum, page) => sum + page.open, 0) ?? 0;
+    if (open > 0 && !(await confirm(publishWarning(open, `${going.size} page${going.size === 1 ? "" : "s"}`)))) return;
+    // Exactly the pages counted: one edited since this was shown isn't published without its checks being told
+    publishM.mutate({ workspaceId: target, pageIds: [...going] });
+  };
 
   /** Sends the chosen images as one batch, appended after the pages already here. */
   const addPages = async (files: FileList | null) => {
@@ -228,6 +254,14 @@ export function StudioWorkspacePage() {
         )}
 
         <div className="ml-auto flex items-center gap-2">
+          <Link
+            to={`/studio/w/${workspace.id}/script`}
+            aria-disabled={pages.length === 0}
+            title="Every line of these pages in reading order, to read through and confirm"
+            className={`flex items-center gap-2 rounded-lg border border-gray-700 px-3 py-1.5 text-sm text-gray-300 transition-colors hover:bg-gray-800 ${pages.length === 0 ? "pointer-events-none opacity-40" : ""}`}
+          >
+            <ScrollText size={14} /> Script
+          </Link>
           <button
             onClick={() => (selection.selecting ? selection.stop() : selection.start())}
             aria-pressed={selection.selecting}
@@ -277,14 +311,14 @@ export function StudioWorkspacePage() {
           )}
           {unpublished > 0 && (
             <button
-              onClick={() => publishM.mutate()}
-              disabled={publishM.isPending || workspace.chapter_id === null}
+              onClick={() => void publishEdited()}
+              disabled={publishM.isPending || askingChecks || workspace.chapter_id === null}
               title={workspace.chapter_id === null
                 ? "File this workspace into a chapter first; readers only see pages that belong to one"
                 : "Copy each edited draft over its chapter page and publish it"}
               className="flex items-center gap-2 rounded-lg bg-amber-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-amber-500 disabled:opacity-50"
             >
-              {publishM.isPending ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
+              {publishM.isPending || askingChecks ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
               Publish {unpublished}
             </button>
           )}

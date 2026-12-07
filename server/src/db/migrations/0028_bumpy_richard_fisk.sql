@@ -1,0 +1,1 @@
+ALTER TABLE `page_blocks` ADD `confirmed` integer DEFAULT false NOT NULL;
