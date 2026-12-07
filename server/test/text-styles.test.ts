@@ -268,8 +268,11 @@ describe("a block in a style", () => {
     await call("PATCH", `/studio/api/pages/${pageId}/blocks/1`, { style_id: plain.body.id }, { cookie });
     expect(await renderStatus(pageId)).toBe("fresh");
     expect((await PageStore.findById(pageId))?.handEdited).toBe(true);
-    // A page from before this was recorded shows it by the style alone
+    // A page from before this was recorded shows it by the style alone: nothing else on it is a person's
     await PageStore.update(pageId, { handEdited: false });
+    const job = await PageStore.readJob(pageId);
+    for (const b of job!.blocks) b.translation_edited = false;
+    PageStore.writeJob(pageId, job!);
     expect(await holdsHandEdits((await PageStore.findById(pageId))!)).toBe(true);
   });
 

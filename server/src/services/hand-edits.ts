@@ -12,8 +12,8 @@ import { pageDir, PageStore } from "@/stores/page-store";
 /**
  * Whether this page was worked on by hand since it last ran from its original. Every Studio edit records it on the
  * page; for pages worked on before it was recorded, what such work leaves behind stands in: a painted mask, a retouched
- * spot, a lettering style or a named one, a drawn outline, or a stage something has outdated. Text corrected back then and burned
- * since leaves no trace, and can't be told from the machine's.
+ * spot, a lettering style or a named one, a drawn outline, or a stage something has outdated. Text corrected back then
+ * and burned since leaves no trace, and can't be told from the machine's.
  */
 export async function holdsHandEdits(page: Page): Promise<boolean> {
   // Finalizing removed its blocks and masks: there is nothing left to undo
