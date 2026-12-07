@@ -61,7 +61,6 @@ import sharp from "@/lib/sharp";
 import { PageSummary, toSummary } from "@/plugins/studio/page-summary";
 import { workspacesPlugin } from "@/plugins/studio/workspaces";
 import { checksPlugin } from "@/plugins/studio/checks";
-import { checkPage } from "@/services/page-checks";
 import { requestedSfxLevel, SfxRequest, sfxLevelWhenOn } from "@/lib/sfx-request";
 
 const log = childLogger("studio");
@@ -976,19 +975,10 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       const blocker = publishBlocker(check.page, await PageStore.listStages(params.id));
       if (blocker) return status(409, { error: blocker });
       // A draft of a chapter page publishes over that page instead of itself
-      const outcome = await publishDraft(check.page);
-      if (!outcome.ok) return status(outcome.code, { error: outcome.error });
       // Open checks never hold a publish back: the Studio warns before, and this says what went out with it
-      // The publish has happened by now: a failure to count them is logged, and the count is unknown (null)
-      // Counted on the page that went out: a draft of a chapter page publishes over that page, compared with its chapter
-      const openChecks = await checkPage(outcome.pageId).then(
-        (checks) => checks?.open ?? 0,
-        (err: unknown) => {
-          log.warn({ err, pageId: outcome.pageId }, "Couldn't count the open checks of a published page");
-          return null;
-        },
-      );
-      return { revision: outcome.revision, notified: outcome.notified, open_checks: openChecks };
+      const outcome = await publishDraft(check.page, { countChecks: true });
+      if (!outcome.ok) return status(outcome.code, { error: outcome.error });
+      return { revision: outcome.revision, notified: outcome.notified, open_checks: outcome.openChecks ?? null };
     }),
     {
       params: IdParams,

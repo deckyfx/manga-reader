@@ -5,6 +5,7 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import { withPageLock } from "@/queue/page-queue";
 import * as pageChecks from "@/services/page-checks";
 import { pageDir, PageStore } from "@/stores/page-store";
 import { call, png, signedIn } from "./harness";
@@ -322,12 +323,23 @@ describe("sending a chapter to the Studio", () => {
     await mkdir(pageDir(draftId), { recursive: true });
     await Bun.write(join(pageDir(draftId), "result.png"), await png("#112233"));
 
-    // Its open checks are counted on the page that went out, which is compared with its chapter, not the draft
-    const counted = spyOn(pageChecks, "checkPage");
+    // Its open checks are counted on the page that went out, which is compared with its chapter, not the draft — and
+    // while that page is still locked, so an edit queued behind the publish isn't counted with it
+    const count = pageChecks.checkPage;
+    let editRanFirst = null as boolean | null;
+    const counted = spyOn(pageChecks, "checkPage").mockImplementation(async (pageId) => {
+      let edited = false;
+      const edit = withPageLock(originId, async () => { edited = true; });
+      await Bun.sleep(5);
+      editRanFirst = edited;
+      void edit;
+      return count(pageId);
+    });
     let published;
     try {
       published = await call("POST", `/studio/api/pages/${draftId}/publish`, undefined, { cookie });
       expect(counted.mock.calls.map(([pageId]) => pageId)).toEqual([originId]);
+      expect(editRanFirst).toBe(false);
     } finally {
       counted.mockRestore();
     }

@@ -115,7 +115,12 @@ export function StudioPageEditor() {
     enabled: settledSignature !== null,
     placeholderData: keepPreviousData,
   });
-  const setChecks = (checks: PageChecks) => qc.setQueryData(["studio-checks", id, settledSignature], checks);
+  // A dismissal's answer is newer than any check request still out, which read the findings before it: those are
+  // cancelled first (awaited, since a cancelled fetch puts back what it found before), so they can't put them back
+  const setChecks = (checks: PageChecks) => {
+    const key = ["studio-checks", id, settledSignature];
+    void qc.cancelQueries({ queryKey: ["studio-checks", id] }).then(() => qc.setQueryData(key, checks));
+  };
 
   // Text saves run on blur, which fires just before a button's click: actions wait for them so they see the new text
   const pendingSaves = useRef(new Set<Promise<unknown>>());
