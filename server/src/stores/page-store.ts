@@ -100,6 +100,61 @@ function nextTextRev(tx: Tx, pageId: string): number {
   return row.seq;
 }
 
+/** What a block drawn in the Studio, or put back by an undo, comes with besides its place. */
+export interface NewBlockContent {
+  includeEdited?: boolean;
+  sourceText?: string | null;
+  translatedText?: string | null;
+  style?: TextStyle | null;
+  sourceEdited?: boolean;
+  translationEdited?: boolean;
+}
+
+/** A block to insert: its kind, place, whether it is cleaned, and its content. */
+export interface NewBlock {
+  kind: PageBlock["kind"];
+  geometry: BlockGeometry;
+  include: boolean;
+  content: NewBlockContent;
+}
+
+/** The page's highest block index, 0 when it has none. */
+function maxBlockIdx(tx: Tx, pageId: string): number {
+  return tx
+    .select({ max: sql<number>`coalesce(max(${pageBlocks.idx}), 0)` })
+    .from(pageBlocks)
+    .where(eq(pageBlocks.pageId, pageId))
+    .get()?.max ?? 0;
+}
+
+/** Inserts one block under `idx` inside a transaction (see `PageStore.insertBlock`). */
+function insertBlockIn(tx: Tx, pageId: string, idx: number, { kind, geometry, include, content }: NewBlock): void {
+  tx.insert(pageBlocks)
+    .values({
+      pageId,
+      idx,
+      kind,
+      x: geometry.x,
+      y: geometry.y,
+      w: geometry.w,
+      h: geometry.h,
+      include,
+      includeEdited: content.includeEdited ?? true,
+      shapeJson: shapeToJson(geometry.shape),
+      sourceText: content.sourceText ?? null,
+      translatedText: content.translatedText ?? null,
+      styleJson: content.style && Object.keys(content.style).length > 0 ? JSON.stringify(content.style) : null,
+      // A new region changes the cleaning and the lettering; it needs translating if it came with text and no
+      // translation of it
+      needsRender: true,
+      needsTranslate: kind === "text" && Boolean(content.sourceText?.trim()) && !content.translatedText?.trim(),
+      sourceEdited: Boolean(content.sourceText?.trim()) && (content.sourceEdited ?? true),
+      translationEdited: Boolean(content.translatedText?.trim()) && (content.translationEdited ?? true),
+      textRev: nextTextRev(tx, pageId),
+    })
+    .run();
+}
+
 /** Whether two texts differ as stored text (null and "" both say nothing). */
 const textDiffers = (a: string | null | undefined, b: string | null | undefined): boolean => (a ?? "") !== (b ?? "");
 
@@ -113,13 +168,75 @@ function noteHandEditIn(tx: Tx, pageId: string): void {
   tx.update(pages).set({ handEdited: true }).where(eq(pages.id, pageId)).run();
 }
 
+/** What one block edit stores: see `PageStore.updateBlock`. Undefined leaves a field as it is. */
+export interface BlockFields {
+  /** Null: not read yet. */
+  sourceText?: string | null;
+  translatedText?: string;
+  include?: boolean;
+  includeEdited?: boolean;
+  style?: TextStyle | null;
+  sourceEdited?: boolean;
+  translationEdited?: boolean;
+  /** Confirms the line or takes that back. */
+  confirmed?: boolean;
+  /** Whether the region still has to be read; left out, a source text given by hand (`sourceEdited`) clears it. */
+  needsOcr?: boolean;
+  /** Overrides what the stale stages and `translationEdited` say about needing a translation. */
+  needsTranslate?: boolean;
+}
+
+/**
+ * Writes one block's fields inside a transaction, with the "out of date" flags its stale stages call for. Whether the
+ * block was there, and whether this made a new choice about cleaning it or newly confirmed it — a person's work, though
+ * it may change nothing.
+ */
+function updateBlockIn(tx: Tx, pageId: string, idx: number, fields: BlockFields, staleStages: readonly StageName[]): { found: boolean; newChoice: boolean } {
+  // The block is out of date for exactly the stages this edit makes stale; a flag already set stays set
+  const needsTranslate = fields.needsTranslate ?? (fields.translationEdited ? false : staleStages.includes("translate") ? true : undefined);
+  const needsRender = staleStages.includes("render") ? true : undefined;
+  const current = tx
+    .select({ includeEdited: pageBlocks.includeEdited, confirmed: pageBlocks.confirmed, sourceText: pageBlocks.sourceText, translatedText: pageBlocks.translatedText })
+    .from(pageBlocks)
+    .where(and(eq(pageBlocks.pageId, pageId), eq(pageBlocks.idx, idx)))
+    .get();
+  // A choice about cleaning newly made is a person's work, though it may change nothing yet; so is a line newly
+  // confirmed, which a start over would lose
+  const newChoice = (fields.includeEdited === true && !current?.includeEdited) || (fields.confirmed === true && current?.confirmed === false);
+  // New text is a new revision of it, whoever wrote it
+  const textChanged = current !== undefined
+    && ((fields.sourceText !== undefined && textDiffers(fields.sourceText, current.sourceText))
+      || (fields.translatedText !== undefined && textDiffers(fields.translatedText, current.translatedText)));
+  const rows = tx
+    .update(pageBlocks)
+    .set({
+      sourceText: fields.sourceText,
+      translatedText: fields.translatedText,
+      include: fields.include,
+      includeEdited: fields.includeEdited,
+      needsTranslate,
+      needsRender,
+      needsOcr: fields.needsOcr ?? (fields.sourceEdited === undefined ? undefined : false),
+      sourceEdited: fields.sourceEdited,
+      translationEdited: fields.translationEdited,
+      confirmed: fields.confirmed,
+      textRev: textChanged ? nextTextRev(tx, pageId) : undefined,
+      styleJson: fields.style === undefined ? undefined : fields.style === null ? null : JSON.stringify(fields.style),
+      updatedAt: sql`(datetime('now'))`,
+    })
+    .where(and(eq(pageBlocks.pageId, pageId), eq(pageBlocks.idx, idx)))
+    .returning({ idx: pageBlocks.idx })
+    .all();
+  return { found: rows.length > 0, newChoice };
+}
+
 /** Folder name of a deleted page whose cleanup is pending: `<page id>.deleting-<timestamp>`. */
 const PARKED_FOLDER = /^[A-Za-z0-9-]+\.deleting-\d+$/;
 
-/** Pages, their stage state and blocks. SQLite is the source of truth; the page folder only holds images. */
 /** A new finding's id (a stage gone stale or failed, a run failed), made by SQLite for each row it writes. */
 const NEW_FINDING = sql`lower(hex(randomblob(8)))`;
 
+/** Pages, their stage state and blocks. SQLite is the source of truth; the page folder only holds images. */
 export class PageStore {
   static async list(limit = 100): Promise<Page[]> {
     return db.select().from(pages).orderBy(desc(pages.updatedAt)).limit(limit);
@@ -598,49 +715,45 @@ export class PageStore {
   static async updateBlock(
     pageId: string,
     idx: number,
-    fields: { sourceText?: string; translatedText?: string; include?: boolean; includeEdited?: boolean; style?: TextStyle | null; sourceEdited?: boolean; translationEdited?: boolean; confirmed?: boolean },
+    fields: BlockFields,
     staleStages: readonly StageName[] = [],
   ): Promise<boolean> {
-    // The block is out of date for exactly the stages this edit makes stale; a flag already set stays set
-    const needsTranslate = fields.translationEdited ? false : staleStages.includes("translate") ? true : undefined;
-    const needsRender = staleStages.includes("render") ? true : undefined;
     return db.transaction((tx) => {
-      const current = tx
-        .select({ includeEdited: pageBlocks.includeEdited, confirmed: pageBlocks.confirmed, sourceText: pageBlocks.sourceText, translatedText: pageBlocks.translatedText })
-        .from(pageBlocks)
-        .where(and(eq(pageBlocks.pageId, pageId), eq(pageBlocks.idx, idx)))
-        .get();
-      // A choice about cleaning newly made is a person's work, though it may change nothing yet; so is a line newly
-      // confirmed, which a start over would lose
-      const newChoice = (fields.includeEdited === true && !current?.includeEdited) || (fields.confirmed === true && current?.confirmed === false);
-      // New text is a new revision of it, whoever wrote it
-      const textChanged = current !== undefined
-        && ((fields.sourceText !== undefined && textDiffers(fields.sourceText, current.sourceText))
-          || (fields.translatedText !== undefined && textDiffers(fields.translatedText, current.translatedText)));
-      const rows = tx
-        .update(pageBlocks)
-        .set({
-          sourceText: fields.sourceText,
-          translatedText: fields.translatedText,
-          include: fields.include,
-          includeEdited: fields.includeEdited,
-          needsTranslate,
-          needsRender,
-          needsOcr: fields.sourceEdited === undefined ? undefined : false,
-          sourceEdited: fields.sourceEdited,
-          translationEdited: fields.translationEdited,
-          confirmed: fields.confirmed,
-          textRev: textChanged ? nextTextRev(tx, pageId) : undefined,
-          styleJson: fields.style === undefined ? undefined : fields.style === null ? null : JSON.stringify(fields.style),
-          updatedAt: sql`(datetime('now'))`,
-        })
-        .where(and(eq(pageBlocks.pageId, pageId), eq(pageBlocks.idx, idx)))
-        .returning({ idx: pageBlocks.idx })
-        .all();
-      if (rows.length === 0) return false;
+      const written = updateBlockIn(tx, pageId, idx, fields, staleStages);
+      if (!written.found) return false;
       markStaleIn(tx, pageId, staleStages);
       // A field saved back as it was outdates nothing, and is no work to lose
-      if (staleStages.length > 0 || newChoice) noteHandEditIn(tx, pageId);
+      if (staleStages.length > 0 || written.newChoice) noteHandEditIn(tx, pageId);
+      return true;
+    });
+  }
+
+  /**
+   * Several blocks of one page edited at once, as `updateBlock` would edit each (a chapter-wide replace): all of them
+   * and the stages they outdate commit together, or nothing does. False, with nothing written, when a block is missing.
+   */
+  static async updateBlocks(
+    pageId: string,
+    edits: readonly { idx: number; fields: BlockFields; staleStages: readonly StageName[] }[],
+  ): Promise<boolean> {
+    return db.transaction((tx) => {
+      // Every block is checked before any is written, so a missing one leaves the page as it was
+      const present = new Set(tx
+        .select({ idx: pageBlocks.idx })
+        .from(pageBlocks)
+        .where(eq(pageBlocks.pageId, pageId))
+        .all()
+        .map((row) => row.idx));
+      if (edits.some((edit) => !present.has(edit.idx))) return false;
+      const stale = new Set<StageName>();
+      let handEdit = false;
+      for (const edit of edits) {
+        const written = updateBlockIn(tx, pageId, edit.idx, edit.fields, edit.staleStages);
+        for (const stage of edit.staleStages) stale.add(stage);
+        handEdit ||= edit.staleStages.length > 0 || written.newChoice;
+      }
+      markStaleIn(tx, pageId, [...stale]);
+      if (handEdit) noteHandEditIn(tx, pageId);
       return true;
     });
   }
@@ -656,43 +769,41 @@ export class PageStore {
     kind: PageBlock["kind"],
     geometry: BlockGeometry,
     include = true,
-    content: { includeEdited?: boolean; sourceText?: string | null; translatedText?: string | null; style?: TextStyle | null; sourceEdited?: boolean; translationEdited?: boolean } = {},
+    content: NewBlockContent = {},
     staleStages: readonly StageName[] = [],
   ): Promise<number> {
     return db.transaction((tx) => {
-      const row = tx
-        .select({ max: sql<number>`coalesce(max(${pageBlocks.idx}), 0)` })
-        .from(pageBlocks)
-        .where(eq(pageBlocks.pageId, pageId))
-        .get();
-      const idx = (row?.max ?? 0) + 1;
-      tx.insert(pageBlocks)
-        .values({
-          pageId,
-          idx,
-          kind,
-          x: geometry.x,
-          y: geometry.y,
-          w: geometry.w,
-          h: geometry.h,
-          include,
-          includeEdited: content.includeEdited ?? true,
-          shapeJson: shapeToJson(geometry.shape),
-          sourceText: content.sourceText ?? null,
-          translatedText: content.translatedText ?? null,
-          styleJson: content.style && Object.keys(content.style).length > 0 ? JSON.stringify(content.style) : null,
-          // A new region changes the cleaning and the lettering; it needs translating if it came with text and no
-          // translation of it
-          needsRender: true,
-          needsTranslate: kind === "text" && Boolean(content.sourceText?.trim()) && !content.translatedText?.trim(),
-          sourceEdited: Boolean(content.sourceText?.trim()) && (content.sourceEdited ?? true),
-          translationEdited: Boolean(content.translatedText?.trim()) && (content.translationEdited ?? true),
-          textRev: nextTextRev(tx, pageId),
-        })
-        .run();
+      const idx = maxBlockIdx(tx, pageId) + 1;
+      insertBlockIn(tx, pageId, idx, { kind, geometry, include, content });
       markStaleIn(tx, pageId, staleStages);
       noteHandEditIn(tx, pageId);
       return idx;
+    });
+  }
+
+  /**
+   * Puts deleted blocks back (undoing a delete of several), all in one transaction. Each goes back under the index it
+   * had while that is free, so a block keeps its number through a delete and its undo; one whose index has been
+   * taken meanwhile gets a new one above every index the page has or these blocks ask for, so no two of them can
+   * end up under one number. Returns their indices, in the order given. Call under the page lock.
+   */
+  static async restoreBlocks(
+    pageId: string,
+    blocks: readonly (NewBlock & { idx: number })[],
+    staleStages: readonly StageName[] = [],
+  ): Promise<number[]> {
+    return db.transaction((tx) => {
+      const taken = new Set(tx.select({ idx: pageBlocks.idx }).from(pageBlocks).where(eq(pageBlocks.pageId, pageId)).all().map((row) => row.idx));
+      let fresh = Math.max(0, ...taken, ...blocks.map((block) => block.idx));
+      const indices = blocks.map((block) => {
+        const idx = taken.has(block.idx) ? ++fresh : block.idx;
+        taken.add(idx);
+        insertBlockIn(tx, pageId, idx, block);
+        return idx;
+      });
+      markStaleIn(tx, pageId, staleStages);
+      noteHandEditIn(tx, pageId);
+      return indices;
     });
   }
 
@@ -730,13 +841,23 @@ export class PageStore {
 
   /** Removes a block and marks `staleStages` stale in the same transaction. False (and nothing marked) when it doesn't exist. */
   static async deleteBlock(pageId: string, idx: number, staleStages: readonly StageName[] = []): Promise<boolean> {
+    return PageStore.deleteBlocks(pageId, [idx], staleStages);
+  }
+
+  /**
+   * Removes several blocks and marks `staleStages` stale, all in one transaction. False, with nothing removed, when
+   * any of them doesn't exist.
+   */
+  static async deleteBlocks(pageId: string, idxs: readonly number[], staleStages: readonly StageName[] = []): Promise<boolean> {
     return db.transaction((tx) => {
+      const wanted = [...new Set(idxs)];
       const rows = tx
-        .delete(pageBlocks)
-        .where(and(eq(pageBlocks.pageId, pageId), eq(pageBlocks.idx, idx)))
-        .returning({ idx: pageBlocks.idx })
+        .select({ idx: pageBlocks.idx })
+        .from(pageBlocks)
+        .where(and(eq(pageBlocks.pageId, pageId), inArray(pageBlocks.idx, wanted)))
         .all();
-      if (rows.length === 0) return false;
+      if (wanted.length === 0 || rows.length !== wanted.length) return false;
+      tx.delete(pageBlocks).where(and(eq(pageBlocks.pageId, pageId), inArray(pageBlocks.idx, wanted))).run();
       markStaleIn(tx, pageId, staleStages);
       noteHandEditIn(tx, pageId);
       return true;

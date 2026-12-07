@@ -6,8 +6,8 @@
 import type { Canvas, FabricObject } from "fabric";
 import type { BlockGeometry, StudioBlock } from "../../api";
 import type { LetteringItem } from "../text/typesetter";
-import { LETTERING_COLOR, type EditMode } from "./config";
-import { blockGeometry, blockKind, regionKey, regionObject } from "./geometry";
+import { LETTERING_COLOR, PICK_COLOR, type EditMode } from "./config";
+import { blockGeometry, blockKind, regionKey, regionObject, REGION_COLORS } from "./geometry";
 import { LetteringObject, letteringIdOf } from "./lettering-object";
 import { mergeAreas, type Area } from "./mask-layers";
 
@@ -115,6 +115,8 @@ export function syncRegions(
   blocks: StudioBlock[],
   { mode, disabled, selectedId, showBoxes }: ViewState,
   letteringObjects: Map<number, LetteringObject>,
+  /** Blocks chosen together: drawn in the pick colour, and shown while the boxes are hidden, like the selected one. */
+  picked: readonly number[] = [],
 ): void {
   const seen = new Set<number>();
   for (const block of blocks) {
@@ -134,9 +136,19 @@ export function syncRegions(
     entries.delete(id);
   }
   const regionsInteractive = !disabled && mode === "regions";
+  const chosen = new Set(picked);
+  const kinds = new Map(blocks.map((block) => [block.id, blockKind(block)]));
   for (const [id, { obj }] of entries) {
-    const visible = showBoxes || id === selectedId;
-    obj.set({ visible, selectable: visible && regionsInteractive, evented: visible && regionsInteractive, opacity: mode === "lettering" ? 0.35 : 1 });
+    const isPicked = chosen.has(id);
+    const visible = showBoxes || id === selectedId || isPicked;
+    obj.set({
+      visible,
+      selectable: visible && regionsInteractive,
+      evented: visible && regionsInteractive,
+      opacity: mode === "lettering" && !isPicked ? 0.35 : 1,
+      stroke: isPicked ? PICK_COLOR : REGION_COLORS[kinds.get(id) ?? "text"].stroke,
+      strokeWidth: isPicked ? 3 : 2,
+    });
   }
 
   if (mode === "regions") {

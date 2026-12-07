@@ -1,6 +1,7 @@
 /**
- * Whether a Studio page can be worked on now, shared by the page routes and the chapter script, which says beside each
- * page why it is read-only instead of letting an edit be refused.
+ * Whether a Studio page can be worked on now, shared by the page routes, a chapter-wide find and replace (both refuse the
+ * same pages for the same reasons) and the chapter script, which says beside each page why it is read-only instead of
+ * letting an edit be refused.
  */
 import type { Page } from "@/db/schema";
 import { awaitsStartOver, STARTS_OVER_SOON } from "@/services/page-batch";

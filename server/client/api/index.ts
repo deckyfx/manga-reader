@@ -313,15 +313,52 @@ export type { FontVariant, LetteringPaths, TextAlign, TextPatch, TextStyle } fro
  * replaces the stored overrides; null or {} resets to automatic). `confirmed` confirms the line (with any text sent
  * along) or takes that back; a text changed without it takes back an earlier confirmation.
  */
-export const updateBlock = (
-  id: string,
-  idx: number,
-  fields: {
-    source_text?: string; translated_text?: string; include?: boolean; style?: TextStyle | null; confirmed?: boolean;
-    /** The text revision the sender read; the server refuses the save when the block holds another. */
-    rev?: number;
-  },
-) => unwrap(api.studio.api.pages({ id }).blocks({ idx }).patch(fields));
+export const updateBlock = (id: string, idx: number, fields: BlockPatch) =>
+  unwrap(api.studio.api.pages({ id }).blocks({ idx }).patch(fields));
+
+/**
+ * One edit of a block: its texts, whether it is cleaned, its lettering style. `source_edited` / `translation_edited`
+ * say who wrote a text sent with it, when that isn't the person sending it — an undo putting a machine's text back.
+ */
+export interface BlockPatch {
+  /** Null: a source text never read, put back by an undo. */
+  source_text?: string | null;
+  translated_text?: string;
+  include?: boolean;
+  /** Whether `include` is a person's choice; an undo sends it with `include`. */
+  include_edited?: boolean;
+  style?: TextStyle | null;
+  source_edited?: boolean;
+  translation_edited?: boolean;
+  /** Whether the region still has to be read; an undo sends it with `source_text`. */
+  needs_ocr?: boolean;
+  /** Confirms the line (with any text sent along) or takes that back. */
+  confirmed?: boolean;
+  /** The text revision the sender read; the server refuses the save when the block holds another. */
+  rev?: number;
+}
+
+/** The pages a find and replace goes through, and what it looks for (see src/shared/find-replace.ts). */
+export interface FindRequest {
+  chapter_id?: number;
+  workspace_id?: number;
+  find: string;
+  replace: string;
+  match_case?: boolean;
+  whole_word?: boolean;
+}
+
+/** Every text in the pages the search would change, and what it would become; changes nothing. */
+export const findReplacePreview = (request: FindRequest & { fields: ("translation" | "source")[] }) =>
+  unwrap(api.studio.api["find-replace"].preview.post(request));
+
+/** Makes the previewed changes that were kept, each sent with the text as it was previewed. */
+export const findReplaceApply = (request: FindRequest & { changes: { page_id: string; block_id: number; field: "translation" | "source"; before: string }[] }) =>
+  unwrap(api.studio.api["find-replace"].apply.post(request));
+
+export type FindPreview = Awaited<ReturnType<typeof findReplacePreview>>;
+export type FindApplied = Awaited<ReturnType<typeof findReplaceApply>>;
+export type FindMatch = FindPreview["matches"][number];
 
 /** Which pages a script covers: a Studio workspace's, or a chapter's. */
 export type ScriptScope = { workspace_id: number } | { chapter_id: number };
@@ -420,6 +457,22 @@ export const updateBlockGeometry = (id: string, idx: number, geometry: BlockGeom
 
 /** Removes a region. */
 export const deleteBlock = (id: string, idx: number) => unwrap(api.studio.api.pages({ id }).blocks({ idx }).delete());
+
+/** The same edit as `updateBlock` on several blocks, all or none; answers with the page and the blocks as they were. */
+export const editBlocks = (id: string, edits: (BlockPatch & { idx: number })[]) =>
+  unwrap(api.studio.api.pages({ id }).blocks.edit.post({ edits }));
+
+/** One block as the server has it now. */
+export const getBlock = (id: string, idx: number) => unwrap(api.studio.api.pages({ id }).blocks({ idx }).get());
+
+/** Removes several regions in one transaction; answers with the page and the regions as they were when they went. */
+export const deleteBlocks = (id: string, ids: number[]) => unwrap(api.studio.api.pages({ id }).blocks.delete.post({ ids }));
+
+/** A deleted region as the restore takes it back: what `deleteBlocks` answered with, less what the server works out. */
+export type RestoredBlock = Parameters<ReturnType<typeof api.studio.api.pages>["blocks"]["restore"]["post"]>[0]["blocks"][number];
+
+/** Puts deleted regions back in one transaction, each under its own index while that is free; answers with their ids. */
+export const restoreBlocks = (id: string, blocks: RestoredBlock[]) => unwrap(api.studio.api.pages({ id }).blocks.restore.post({ blocks }));
 
 /** Re-run OCR or translation (for `blockIds`, or every text block), clean text / sound effects, or typeset the page again. */
 export const runStage = (id: string, stage: "ocr" | "translate" | "clean_text" | "clean_sfx" | "render", blockIds?: number[]) =>

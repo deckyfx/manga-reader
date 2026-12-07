@@ -14,7 +14,7 @@ import { join } from "node:path";
 import type { Page } from "@/db/schema";
 import { ErrBody } from "@/lib/schemas";
 import { readingOrder } from "@/lib/mask";
-import { editBlocker } from "@/plugins/studio/editable";
+import { editBlocker } from "@/services/page-editable";
 import { awaitsStartOver } from "@/services/page-batch";
 import { lineKey, type RememberedTranslation } from "@/shared/script-line";
 import { ChapterStore } from "@/stores/library-store";

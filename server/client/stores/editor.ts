@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { PageImage } from "../api";
 import { readPanelCollapsed, savePanelCollapsed } from "../lib/editor-prefs";
+import { asPicking, togglePick } from "../studio/canvas/pick";
 
 /** Which of the editor's two views is showing. */
 export type EditorView = "canvas" | "compare";
@@ -18,6 +19,8 @@ interface EditorState {
   canvasImage: PageImage;
   /** The block being edited, shared by the canvas, the block list and the lettering panel. */
   selectedBlock: number | null;
+  /** Several blocks chosen at once (two or more), for a change to all of them; then no block is selected. */
+  picked: readonly number[];
   /** The side panel is collapsed; remembered per browser, since it is a habit. */
   panelCollapsed: boolean;
   /** Bumped when a cleaned image is rewritten, so image addresses change and the browser loads the new file. */
@@ -25,7 +28,12 @@ interface EditorState {
 
   setView: (view: EditorView) => void;
   setCanvasImage: (image: PageImage) => void;
+  /** Selects one block (or none), letting go of any others chosen with it. */
   selectBlock: (id: number | null) => void;
+  /** Adds a block to what is chosen, or takes it out (Shift- or Ctrl-click). */
+  pickBlock: (id: number) => void;
+  /** Chooses exactly these blocks (a Shift-drag over the page). */
+  pickBlocks: (ids: readonly number[]) => void;
   setPanelCollapsed: (collapsed: boolean) => void;
   imagesChanged: () => void;
   /** A page opens with nothing selected and nothing rewritten; the panel stays as the person left it. */
@@ -33,7 +41,7 @@ interface EditorState {
 }
 
 /** What a page starts as, and what another page's state reads as until that page opens. */
-const FRESH = { view: "canvas" as EditorView, canvasImage: "original.png" as PageImage, selectedBlock: null, imagesNonce: 0 };
+const FRESH = { view: "canvas" as EditorView, canvasImage: "original.png" as PageImage, selectedBlock: null, picked: [] as readonly number[], imagesNonce: 0 };
 
 /**
  * What the page editor is showing, rather than what it is showing it of (that is the page itself, from the server).
@@ -48,7 +56,15 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   setView: (view) => set({ view }),
   setCanvasImage: (canvasImage) => set({ canvasImage }),
-  selectBlock: (selectedBlock) => set({ selectedBlock }),
+  selectBlock: (selectedBlock) => set({ selectedBlock, picked: [] }),
+  pickBlock: (id) => {
+    const next = togglePick({ selected: get().selectedBlock, picked: get().picked }, id);
+    set({ selectedBlock: next.selected, picked: next.picked });
+  },
+  pickBlocks: (ids) => {
+    const next = asPicking(ids);
+    set({ selectedBlock: next.selected, picked: next.picked });
+  },
   setPanelCollapsed: (panelCollapsed) => {
     savePanelCollapsed(panelCollapsed);
     set({ panelCollapsed });
@@ -62,11 +78,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
  * render — so until it says it holds this page, what it holds is the page the user just left, and this reads the
  * defaults rather than the other page's view, image, selection or nonce.
  */
-export function useEditorPage(pageId: string): Pick<EditorState, "view" | "canvasImage" | "selectedBlock" | "imagesNonce"> {
+export function useEditorPage(pageId: string): Pick<EditorState, "view" | "canvasImage" | "selectedBlock" | "picked" | "imagesNonce"> {
   const holdsThisPage = useEditorStore((state) => state.pageId === pageId);
   const view = useEditorStore((state) => state.view);
   const canvasImage = useEditorStore((state) => state.canvasImage);
   const selectedBlock = useEditorStore((state) => state.selectedBlock);
+  const picked = useEditorStore((state) => state.picked);
   const imagesNonce = useEditorStore((state) => state.imagesNonce);
-  return holdsThisPage ? { view, canvasImage, selectedBlock, imagesNonce } : FRESH;
+  return holdsThisPage ? { view, canvasImage, selectedBlock, picked, imagesNonce } : FRESH;
 }
