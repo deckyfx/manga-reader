@@ -188,7 +188,7 @@ function StyleRow({ pageId, workspaceId, style, index, onMoveUp, canApply, onApp
       } else if (edit === nameEdit.current) renaming.current = false;
     },
   });
-  const deleteM = useMutation({ mutationFn: () => deleteStyle(workspaceId, style.id), onSuccess: () => void refreshPages(qc) });
+  const deleteM = useMutation({ mutationFn: () => deleteStyle(workspaceId, style.id) });
   const remove = async () => {
     const used = style.blocks > 0
       ? `${style.blocks} block${style.blocks === 1 ? "" : "s"} on ${style.pages} page${style.pages === 1 ? "" : "s"} use it. They keep its look as their own and stop following it; nothing needs burning again.`
@@ -202,6 +202,8 @@ function StyleRow({ pageId, workspaceId, style, index, onMoveUp, canApply, onApp
       // and was reported is over, and doesn't stand in the way
       await whenSaved();
       await deleteM.mutateAsync();
+      // Its blocks stay held until the page shows them with the look they were given, so an edit made now builds on it
+      await refreshPages(qc);
     } catch {
       // Shown by the failed save, or by the delete
     } finally {

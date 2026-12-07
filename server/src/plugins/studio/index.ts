@@ -411,6 +411,11 @@ const BlockEditBody = {
    */
   style_id: t.Optional(t.Nullable(t.Integer({ minimum: 1 }))),
   /**
+   * Drops the block's own look fields and keeps where its text sits (offset, box, rotation), as the block has them when
+   * the edit is made: what choosing a style does, without reading the block first. Not with `style`.
+   */
+  clear_look: t.Optional(t.Boolean()),
+  /**
    * Whether a person wrote the text sent with this edit; taken to be so (when it isn't empty) when left out. An undo
    * sends it to give a machine's text back to the machine, and it is stored even when the text is the same. Only
    * alongside that text.
@@ -438,13 +443,14 @@ function editRefusal(
   block: PageBlock | undefined,
   body: {
     source_text?: string | null; translated_text?: string; include?: boolean; include_edited?: boolean; style?: TextStyle | null;
-    style_id?: number | null; source_edited?: boolean; translation_edited?: boolean; needs_ocr?: boolean; confirmed?: boolean; rev?: number;
+    style_id?: number | null; clear_look?: boolean; source_edited?: boolean; translation_edited?: boolean; needs_ocr?: boolean; confirmed?: boolean; rev?: number;
   },
 ): { code: 404 | 409 | 422; error: string } | null {
   if (body.source_text === undefined && body.translated_text === undefined && body.include === undefined && body.style === undefined
-    && body.style_id === undefined && body.confirmed === undefined) {
+    && body.style_id === undefined && !body.clear_look && body.confirmed === undefined) {
     return { code: 422, error: "nothing to update" };
   }
+  if (body.clear_look && body.style !== undefined) return { code: 422, error: "a style is either sent or its look cleared, not both" };
   if ((body.source_edited !== undefined && body.source_text === undefined) || (body.translation_edited !== undefined && body.translated_text === undefined)) {
     return { code: 422, error: "who wrote a text can only be said along with that text" };
   }

@@ -333,6 +333,8 @@ export interface BlockPatch {
   style?: TextStyle | null;
   /** The named style it is lettered in; null for none. */
   style_id?: number | null;
+  /** Drops its own look fields, keeping where its text sits as the server has it then. Not with `style`. */
+  clear_look?: boolean;
   source_edited?: boolean;
   translation_edited?: boolean;
   /** Whether the region still has to be read; an undo sends it with `source_text`. */

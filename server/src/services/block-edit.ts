@@ -4,7 +4,7 @@
  * stages marked stale and the same "written by hand" flags set.
  */
 import type { PageBlock } from "@/services/page-pipeline";
-import { resolveStyle, type StyleLook } from "@/shared/text-styles";
+import { placementOf, resolveStyle, type StyleLook } from "@/shared/text-styles";
 import type { TextStyle } from "@/shared/typeset";
 import type { BlockFields, StageName } from "@/stores/page-store";
 
@@ -26,6 +26,8 @@ export interface BlockEdit {
    * are: send `style` with it to clear them. Checked by the caller (see `namedLook` below).
    */
   style_id?: number | null;
+  /** Drops the block's own look fields, keeping where its text sits, from the block as it is now. Not with `style`. */
+  clear_look?: boolean;
   /**
    * Who wrote the text sent with this edit, when the client knows better than "the person sending it": an undo puts a
    * machine's text back as the machine's. Only alongside that text; it applies even when the text is the same, since
@@ -95,7 +97,8 @@ export function planBlockEdit(
     : edit.translated_text !== undefined && edit.translation_edited !== undefined ? edit.translation_edited
     : newSource !== undefined && block.translation_edited === undefined ? false : undefined;
   // An empty style is the automatic layout: stored as none
-  const style = edit.style === undefined ? undefined : edit.style && Object.keys(edit.style).length > 0 ? edit.style : null;
+  const sent = edit.clear_look ? placementOf(block.style) : edit.style;
+  const style = sent === undefined ? undefined : sent && Object.keys(sent).length > 0 ? sent : null;
   // Lettering changes only need the text burned again: what the block is lettered with, its named style's look under its
   // own fields, compared before and after
   const named = edit.style_id === undefined ? block.named_style : edit.style_id === null ? undefined : namedLook;

@@ -441,6 +441,8 @@ export function StudioPageEditor() {
    * Letters several chosen blocks in a named style (null: none) as one undo step, after the look edits being saved and
    * the style choices before it, as one block's choice waits (see applyStyle).
    */
+  /** Why the last style chosen for several blocks wasn't saved; cleared by the next one that is. */
+  const [styleError, setStyleError] = useState<string | null>(null);
   const applyStyleToMany = useCallback((ids: readonly number[], styleId: number | null) => {
     for (const flush of flushers.current) flush();
     const earlier = [...pendingSaves.current];
@@ -449,18 +451,15 @@ export function StudioPageEditor() {
       // On the canvas, as one undo step; with none open (Compare), straight to the server for this page
       const canvas = canvasHandle.current;
       if (canvas) return canvas.applyStyleToBlocks(chosen, styleId);
-      const page = await getPage(id);
-      const edits = chosen.flatMap((idx) => {
-        const block = page.blocks.find((b) => b.id === idx);
-        return block ? [{ idx, style_id: styleId, style: placementOf(block.style as TextStyle | null) }] : [];
-      });
-      if (edits.length === 0) return;
-      const result = await editBlocks(id, edits);
+      // Where each block's text sits is kept by the server as it has it then, under the page's lock: a move still on
+      // its way from the canvas just closed isn't read back from before it landed
+      const result = await editBlocks(id, chosen.map((idx) => ({ idx, style_id: styleId, clear_look: true })));
       if (useEditorStore.getState().pageId === id) setDetail(result.page);
     });
     styleChoices.current = save.catch(() => {});
-    // Burn lettering and the other page actions wait for it
+    // Burn lettering and the other page actions wait for it, and stop if it fails; the failure is shown
     trackSave(save);
+    save.then(() => setStyleError(null), (err: unknown) => setStyleError(err instanceof Error ? err.message : String(err)));
   }, [id, trackSave]);
 
   /**
@@ -931,6 +930,7 @@ export function StudioPageEditor() {
 
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {actionError && <span className="text-xs text-red-400">{actionError.message}</span>}
+          {styleError && <span className="text-xs text-red-400">Style not applied: {styleError}</span>}
           {published && !publishM.isPending && (
             <span className="text-xs text-emerald-400">
               Published rev {published.revision} · {published.notified} open tab{published.notified === 1 ? "" : "s"} updated

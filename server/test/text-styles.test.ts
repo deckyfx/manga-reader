@@ -369,6 +369,19 @@ describe("a block in a style", () => {
     expect(await renderStatus(pageId)).toBe("stale");
   });
 
+  test("choosing a style can leave the server to keep where the text sits, as it has it then", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { workspaceId, pageId } = await workspacePage(cookie);
+    const thought = await newStyle(workspaceId, cookie, "Thought", { font: "italic" });
+    await call("PATCH", `/studio/api/pages/${pageId}/blocks/1`, { style: { fill: "#ff0000", offset: { x: 4, y: 2 }, rotation: 5 } }, { cookie });
+    const both = await call("POST", `/studio/api/pages/${pageId}/blocks/edit`, { edits: [{ idx: 1, style_id: thought.body.id, clear_look: true, style: null }] }, { cookie });
+    expect(both.status).toBe(422);
+    const chosen = await call<{ page: Detail }>("POST", `/studio/api/pages/${pageId}/blocks/edit`, { edits: [{ idx: 1, style_id: thought.body.id, clear_look: true }] }, { cookie });
+    expect(chosen.status).toBe(200);
+    expect(chosen.body.page.blocks[0]).toMatchObject({ style_id: thought.body.id, style: { offset: { x: 4, y: 2 }, rotation: 5 } });
+    expect(chosen.body.page.blocks[0]!.style).not.toHaveProperty("fill");
+  });
+
   test("a look set over a style is stored only where it differs from what the block would have anyway", () => {
     expect(lookOverride({ font: "bold" }, undefined)).toEqual({ font: undefined });
     expect(lookOverride({ font: "bold" }, { font: "italic" })).toEqual({ font: "bold" });
