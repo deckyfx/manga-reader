@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Check, Flag, Loader2, RotateCcw } from "lucide-react";
@@ -32,12 +33,18 @@ export function StudioReportsPage() {
   const total = reportsQ.data?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   /** Another page of the list, keeping the status shown. */
-  const goToPage = (target: number) => {
+  const goToPage = (target: number, replace = false) => {
     const next = new URLSearchParams(params);
     if (target > 1) next.set("page", String(target));
     else next.delete("page");
-    setParams(next);
+    setParams(next, { replace });
   };
+  // Resolving the last report of the last page leaves that page empty: go back to the last page that has some
+  const lastPage = reportsQ.isSuccess ? Math.max(1, Math.ceil(total / PAGE_SIZE)) : null;
+  useEffect(() => {
+    if (lastPage !== null && page > lastPage) goToPage(lastPage, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastPage, page]);
 
   // Grouped by chapter (a page taken out of its chapter has none), in the order the server gives
   const groups: { key: string; title: string; reports: LineReport[] }[] = [];
@@ -71,7 +78,7 @@ export function StudioReportsPage() {
         <span className="text-xs text-gray-500">
           {total > 0 ? `${(page - 1) * PAGE_SIZE + 1}–${(page - 1) * PAGE_SIZE + reports.length} of ${total}` : "none"} · {reportsQ.data?.open ?? 0} open
         </span>
-        {pages > 1 && (
+        {(pages > 1 || page > 1) && (
           <div className="ml-auto flex items-center gap-1 text-xs">
             <button onClick={() => goToPage(page - 1)} disabled={page <= 1} className="rounded-md px-2 py-1 text-gray-300 hover:bg-gray-800 disabled:opacity-40">← Previous</button>
             <span className="text-gray-500 tabular-nums">{page} / {pages}</span>
@@ -102,6 +109,30 @@ export function StudioReportsPage() {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/** A page's open reports in the editor, a list page at a time, with the count of them all. */
+export function PageReportsList({ pageId, onSelect }: { pageId: string; onSelect: (blockId: number) => void }) {
+  const [shown, setShown] = useState(PAGE_SIZE);
+  const reportsQ = useQuery({ queryKey: ["reports", "page", pageId, shown], queryFn: () => listReports({ page_id: pageId, limit: shown }) });
+  const reports = reportsQ.data?.reports ?? [];
+  const total = reportsQ.data?.total ?? 0;
+  if (total === 0) return null;
+  return (
+    <div className="rounded-lg border border-amber-800/60">
+      <div className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-amber-300">
+        <Flag size={12} /> {total} line{total === 1 ? "" : "s"} reported by readers
+      </div>
+      <ul className="divide-y divide-gray-800/70 border-t border-amber-800/40">
+        {reports.map((report) => <ReportRow key={report.id} report={report} onOpen={() => onSelect(report.block)} />)}
+      </ul>
+      {reports.length < total && (
+        <button onClick={() => setShown((count) => count + PAGE_SIZE)} className="w-full border-t border-amber-800/40 px-3 py-1.5 text-left text-xs text-gray-400 hover:bg-gray-900">
+          Show more ({total - reports.length} not shown)
+        </button>
+      )}
     </div>
   );
 }

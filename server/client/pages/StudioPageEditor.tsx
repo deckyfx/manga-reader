@@ -7,7 +7,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Eraser,
-  Flag,
   FolderInput,
   Languages,
   Loader2,
@@ -39,9 +38,8 @@ import {
   type StudioPageDetail,
   type PageChecks,
   getWorkspace,
-  listReports,
 } from "../api";
-import { ReportRow } from "./StudioReportsPage";
+import { PageReportsList } from "./StudioReportsPage";
 import { ActionsMenu, type MenuAction } from "../components/ActionsMenu";
 import { ChapterPicker } from "../components/ChapterPicker";
 import { FinalizeDialog } from "../components/FinalizeDialog";
@@ -909,7 +907,7 @@ export function StudioPageEditor() {
               <span className="inline-block h-2 w-2 rounded-sm bg-orange-400 mr-1 align-middle" />Sound effect: Clean SFX, optional new lettering
             </span>
           </div>
-          <PageReports pageId={page.id} onSelect={selectBlock} />
+          <PageReportsList pageId={page.id} onSelect={selectBlock} />
           <ChecksPanel
             pageId={page.id}
             checks={checksQ.data}
@@ -1014,19 +1012,3 @@ export function StudioPageEditor() {
   );
 }
 
-/** Readers' open reports on this page's lines: each selects its block, and can be resolved here. Nothing when none. */
-function PageReports({ pageId, onSelect }: { pageId: string; onSelect: (blockId: number) => void }) {
-  const reportsQ = useQuery({ queryKey: ["reports", "page", pageId], queryFn: () => listReports({ page_id: pageId }) });
-  const reports = reportsQ.data?.reports ?? [];
-  if (reports.length === 0) return null;
-  return (
-    <div className="rounded-lg border border-amber-800/60">
-      <div className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-amber-300">
-        <Flag size={12} /> {reports.length} line{reports.length === 1 ? "" : "s"} reported by readers
-      </div>
-      <ul className="divide-y divide-gray-800/70 border-t border-amber-800/40">
-        {reports.map((report) => <ReportRow key={report.id} report={report} onOpen={() => onSelect(report.block)} />)}
-      </ul>
-    </div>
-  );
-}

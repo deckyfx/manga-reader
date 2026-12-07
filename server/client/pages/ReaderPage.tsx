@@ -42,10 +42,16 @@ export function ReaderPage() {
     queryFn: () => getChapterBubbles(chapterId),
     enabled: study && Number.isFinite(chapterId),
   });
-  const bubbles = useMemo(
-    () => (study && bubblesQ.data ? new Map(bubblesQ.data.pages.map((entry) => [entry.page_id, entry.bubbles])) : null),
-    [study, bubblesQ.data],
-  );
+  // Only bubbles of the publish whose image is on screen: after a page is published again, the chapter and its bubbles
+  // are fetched apart, and until both have the new revision the old outlines would sit on the new image, or the other
+  // way round
+  const bubbles = useMemo(() => {
+    if (!study || !bubblesQ.data || !chapterQ.data) return null;
+    const shownRevision = new Map(chapterQ.data.pages.map((page) => [page.id, page.revision]));
+    return new Map(bubblesQ.data.pages
+      .filter((entry) => shownRevision.get(entry.page_id) === entry.revision)
+      .map((entry) => [entry.page_id, entry.bubbles]));
+  }, [study, bubblesQ.data, chapterQ.data]);
   /** The publish each page's bubbles are of, which a report names so that it is about the text the reader saw. */
   const revisions = useMemo(
     () => new Map((bubblesQ.data?.pages ?? []).map((entry) => [entry.page_id, entry.revision])),
@@ -335,8 +341,9 @@ export function ReaderPage() {
             above={opened.above}
             onClose={() => setOpened(null)}
             onStale={() => {
-              // Published again since: the card goes, and the page's lines are fetched as they are now
+              // Published again since: the card goes, and the page and its lines are fetched as they are now
               setOpened(null);
+              void queryClient.invalidateQueries({ queryKey: ["chapter", chapterId] });
               void queryClient.invalidateQueries({ queryKey: ["chapter-bubbles", chapterId] });
             }}
           />

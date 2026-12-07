@@ -66,12 +66,15 @@ export function DialogueSearchPage() {
   const seriesQ = useQuery({ queryKey: ["series", seriesId], queryFn: () => getSeries(seriesId!), enabled: seriesId !== undefined });
   // Whether adult series count is part of the question: results fetched before the reader turned them off must not
   // answer it after
-  const { account } = useAuth();
+  const { account, loading: whoLoading, error: whoError } = useAuth();
   const adult = account?.show_adult === true;
+  // Held until it is known who is asking: the server answers by the session, and a signed-in reader's answer must not
+  // be kept as a guest's. A confirmed guest searches at once
+  const whoKnown = !whoLoading && whoError === null;
   const searchQ = useQuery({
     queryKey: ["dialogue-search", q.trim(), seriesId, adult],
     queryFn: () => searchDialogue(q.trim(), seriesId),
-    enabled: q.trim() !== "",
+    enabled: q.trim() !== "" && whoKnown,
   });
 
   const everywhere = () => {
@@ -121,7 +124,9 @@ export function DialogueSearchPage() {
       <div className="flex-1 overflow-y-auto px-4 py-3">
         {q.trim() === "" ? (
           <p className="text-sm text-gray-500">Type a word or a line, in Japanese or English. Only published pages are searched.</p>
-        ) : searchQ.isLoading ? (
+        ) : whoError ? (
+          <p className="text-sm text-red-400">Couldn't ask the server who you are: {whoError.message}</p>
+        ) : whoLoading || searchQ.isLoading ? (
           <Loader2 className="animate-spin text-gray-500" />
         ) : searchQ.error ? (
           <p className="text-sm text-red-400">{searchQ.error.message}</p>
