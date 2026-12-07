@@ -16,7 +16,7 @@ import { basename, join } from "node:path";
 import { childLogger } from "@/lib/logger";
 import sharp from "@/lib/sharp";
 import { pageDir } from "@/stores/page-store";
-import type { ReaderSize } from "@/shared/reader-sizes";
+import { fitsWebp, type ReaderSize } from "@/shared/reader-sizes";
 
 const log = childLogger("reader-images");
 
@@ -26,11 +26,18 @@ const log = childLogger("reader-images");
  */
 const WEBP_QUALITY = 80;
 
-/** A variant on disk, and the tag that names this exact image for `ETag`. */
+/** A variant on disk, the tag that names this exact image for `ETag`, and what it is. */
 export interface ReaderImage {
   file: string;
   etag: string;
+  type: "image/webp" | "image/png";
 }
+
+/**
+ * How old another version's variant must be before it is removed. A request that has just been handed one (made from
+ * the image before a publish, say) still has to open it; a minute is far more than that takes.
+ */
+export const PRUNE_AFTER_MS = 60_000;
 
 const cacheDir = (pageId: string): string => join(pageDir(pageId), "reader");
 
@@ -50,7 +57,7 @@ export async function readerImage(pageId: string, source: string, size: ReaderSi
   const origin = `${basename(source, ".png")}-${Math.trunc(info.mtimeMs).toString(36)}-${info.size.toString(36)}`;
   const tag = `${origin}-${size}`;
   const file = join(cacheDir(pageId), `${tag}.webp`);
-  const image = { file, etag: `"${tag}"` };
+  const image: ReaderImage = { file, etag: `"${tag}"`, type: "image/webp" };
   if (existsSync(file)) return image;
 
   const key = `${pageId}/${tag}`;
@@ -63,6 +70,10 @@ export async function readerImage(pageId: string, source: string, size: ReaderSi
 
 async function encode(pageId: string, source: string, size: ReaderSize, origin: string, image: ReaderImage): Promise<ReaderImage> {
   const started = performance.now();
+  // A page past what WebP can hold (a long strip, 720 × 18000) is served as it is stored, as it was before sizes
+  // existed. The page's own record can be wrong or empty, so this goes by the file
+  const { width = 0, height = 0 } = await sharp(source).metadata();
+  if (!fitsWebp(width, height, size)) return { file: source, etag: `"${origin}-${size}-png"`, type: "image/png" };
   await mkdir(cacheDir(pageId), { recursive: true });
   let pipeline = sharp(source);
   // Never enlarged: a page narrower than the width asked for is served at its own
@@ -84,12 +95,20 @@ async function encode(pageId: string, source: string, size: ReaderSize, origin: 
 /**
  * Removes variants made from an earlier version of the page's image — a publish since, or a replaced original. Those
  * can't be asked for again: their tag no longer matches anything the page serves.
+ *
+ * Only once they are older than PRUNE_AFTER_MS: around a publish, two requests can each make a variant from a
+ * different version, and each would otherwise remove the file the other is about to send. A young one waits for the
+ * next variant made for this page.
  */
 async function pruneOtherVersions(pageId: string, origin: string): Promise<void> {
   try {
-    for (const name of await readdir(cacheDir(pageId))) {
+    const dir = cacheDir(pageId);
+    const before = Date.now() - PRUNE_AFTER_MS;
+    for (const name of await readdir(dir)) {
       // Leftover parts of an encode that is still running are another request's business
-      if (name.endsWith(".webp") && !name.startsWith(`${origin}-`)) await rm(join(cacheDir(pageId), name), { force: true });
+      if (!name.endsWith(".webp") || name.startsWith(`${origin}-`)) continue;
+      const made = await stat(join(dir, name)).catch(() => null);
+      if (made && made.mtimeMs < before) await rm(join(dir, name), { force: true });
     }
   } catch (err) {
     // Only disk space is at stake; the next new variant tries again

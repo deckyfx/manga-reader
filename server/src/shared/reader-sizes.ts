@@ -17,10 +17,28 @@ export type ReaderSize = (typeof WIDTHS)[number]["size"] | "full";
 /** Whether a request's `w` is one of the sizes offered. */
 export const isReaderSize = (value: string): value is ReaderSize => READER_SIZES.some((size) => size === value);
 
+/** WebP can't be wider or taller than this; a long strip page can be. */
+export const WEBP_MAX_DIMENSION = 16383;
+
+/** The size a page of `width` × `height` comes out at when asked for `size`: never enlarged, proportions kept. */
+export function readerOutputSize(width: number, height: number, size: ReaderSize): { width: number; height: number } {
+  const wanted = size === "full" ? width : Math.min(width, WIDTHS.find((entry) => entry.size === size)!.width);
+  return { width: wanted, height: Math.max(1, Math.round((height * wanted) / width)) };
+}
+
+/** Whether a page of this size can be had as a WebP at `size`, or is past what WebP can hold and comes as it is stored. */
+export function fitsWebp(width: number, height: number, size: ReaderSize): boolean {
+  const out = readerOutputSize(width, height, size);
+  return out.width <= WEBP_MAX_DIMENSION && out.height <= WEBP_MAX_DIMENSION;
+}
+
 /**
- * The sizes worth offering for a page this wide, with the width each one comes out at: the widths clearly narrower
- * than the page (one within a tenth of it would be the same download twice), then the page at its own width.
+ * The WebP sizes worth offering for a page of this size, with the width each one comes out at: the widths clearly
+ * narrower than the page (one within a tenth of it would be the same download twice), then the page at its own width —
+ * leaving out any WebP can't hold. None at all means the page is read from the stored image.
  */
-export function readerSizesFor(pageWidth: number): { size: ReaderSize; width: number }[] {
-  return [...WIDTHS.filter((entry) => entry.width < pageWidth * 0.9), { size: "full", width: pageWidth }];
+export function readerSizesFor(width: number, height: number): { size: ReaderSize; width: number }[] {
+  if (!(width > 0 && height > 0)) return [];
+  const offers: { size: ReaderSize; width: number }[] = [...WIDTHS.filter((entry) => entry.width < width * 0.9), { size: "full", width }];
+  return offers.filter((offer) => fitsWebp(width, height, offer.size));
 }

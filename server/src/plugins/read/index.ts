@@ -484,7 +484,7 @@ export const readPlugin = new Elysia({ prefix: "/read/api" })
       if (request.headers.get("if-none-match")?.split(",").some((tag) => tag.trim() === image.etag)) {
         return new Response(null, { status: 304, headers });
       }
-      return new Response(Bun.file(image.file), { headers: { ...headers, "content-type": "image/webp" } });
+      return new Response(Bun.file(image.file), { headers: { ...headers, "content-type": image.type } });
     },
     {
       params: t.Object({ id: PageIdParam }),
@@ -492,7 +492,8 @@ export const readPlugin = new Elysia({ prefix: "/read/api" })
         LibraryQuery,
         t.Object({
           /**
-           * A WebP this wide (never wider than the page), or the page's own width; absent, the PNG as it is stored. A
+           * A WebP this wide (never wider than the page), or the page's own width; absent, the PNG as it is stored, as
+           * it is too for a page past what WebP can hold (see `fitsWebp`, which the reader's srcset follows). A
            * pattern rather than an enum: Elysia fills an absent enum with its first value, which would turn every plain
            * request into a sized one.
            */

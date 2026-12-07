@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { ReadPage } from "../api";
-import { clampZoom, contentSize, fitPages, pageAtScroll, pageTop, scrollForZoom, TAP_ZOOM, centredOffset, type FitMode, type Point, type Size } from "./layout";
+import {
+  canScroll, centredOffset, clampZoom, contentSize, fitPages, hasSize, pageAtScroll, pageTop, scrollForZoom, TAP_ZOOM,
+  type FitMode, type Point, type Size,
+} from "./layout";
 import { pageSources, sizesFor } from "./page-image";
 import type { ReadMode } from "./prefs";
 import { pagesToPreload } from "./spreads";
@@ -27,7 +30,10 @@ interface ReaderViewProps {
   fit: FitMode;
   rtl: boolean;
   controls: RefObject<ViewControls | null>;
-  /** A tap or click on one side of the view; answers whether it did anything. */
+  /**
+   * A tap or click on one side of the view; answers whether it did anything. In the strip it comes only once the
+   * strip can't scroll that way any further, so the side can step into the next or previous chapter.
+   */
   onTapSide: (side: Side) => boolean;
   onSwipe: (direction: "left" | "right") => void;
   /** The long strip has been scrolled to another page. */
@@ -57,6 +63,13 @@ export function ReaderView(props: ReaderViewProps) {
   const [zoom, setZoom] = useState(1);
   /** The zoom as of the latest gesture, ahead of the render that shows it. */
   const zoomRef = useRef(1);
+  /** The zoom the page on screen is laid out at: `zoom` once its render has been committed. */
+  const committedZoom = useRef(1);
+  /**
+   * The real size of pages stored without one (0 × 0 until their size is read), from the image once it has loaded.
+   * Until then such a page is drawn at the image's own size and takes no room in the layout's arithmetic.
+   */
+  const [measured, setMeasured] = useState<Record<string, Size>>({});
   /** The zoom images are fetched for: follows `zoom` once it rests. */
   const [detailZoom, setDetailZoom] = useState(1);
   /** Where to scroll once the render at the new zoom is on screen. */
@@ -70,12 +83,13 @@ export function ReaderView(props: ReaderViewProps) {
     [strip, pages, groups, groupIndex, pageIndex],
   );
   const flow = strip ? "column" : "row";
+  const shapeOf = useCallback((page: ReadPage): Size => (hasSize(page) ? page : (measured[page.id] ?? page)), [measured]);
   const sizes = useMemo(
-    () => (view.width > 0 ? fitPages(shown.map((i) => pages[i]!), fit, view, flow) : []),
-    [shown, pages, fit, view, flow],
+    () => (view.width > 0 ? fitPages(shown.map((i) => shapeOf(pages[i]!)), fit, view, flow) : []),
+    [shown, pages, fit, view, flow, shapeOf],
   );
   const content = useMemo(() => contentSize(sizes, flow), [sizes, flow]);
-  const heights = useMemo(() => sizes.map((size) => size.height * zoom), [sizes, zoom]);
+  const heights = useMemo(() => sizes.map((size) => (size?.height ?? 0) * zoom), [sizes, zoom]);
   const overflowX = content.width * zoom > view.width + 1;
   const overflowY = content.height * zoom > view.height + 1;
   // What the browser may do with a finger by itself: scroll where there is something to scroll. Pinching is always
@@ -107,8 +121,9 @@ export function ReaderView(props: ReaderViewProps) {
     pendingScroll.current = { x: clamp(target.x, content.width * to - view.width), y: clamp(target.y, content.height * to - view.height) };
     zoomRef.current = to;
     setZoom(to);
-    // Only a pan: the size is unchanged, so no render is coming to apply the scroll
-    if (to === from) {
+    // Only a pan, at the zoom already on screen: no render is coming to apply the scroll, so it is applied now. A pan
+    // while a new zoom is still to be drawn leaves it to that render, which would otherwise find nothing to apply
+    if (to === committedZoom.current) {
       scroller.scrollTo({ left: pendingScroll.current.x, top: pendingScroll.current.y });
       pendingScroll.current = null;
     }
@@ -116,6 +131,7 @@ export function ReaderView(props: ReaderViewProps) {
 
   // The page at its new size is laid out: put the focus back under the finger before it is painted
   useLayoutEffect(() => {
+    committedZoom.current = zoom;
     const target = pendingScroll.current;
     if (!target || !scrollerRef.current) return;
     pendingScroll.current = null;
@@ -127,29 +143,46 @@ export function ReaderView(props: ReaderViewProps) {
     return () => clearTimeout(timer);
   }, [zoom]);
 
-  // A new page or spread starts unzoomed at its top — at its right edge for right-to-left, where reading starts
+  // A new page or spread starts unzoomed at its top — at its right edge for right-to-left, where reading starts. It is
+  // placed once its pages have their size (before that there is nothing to scroll), and not again on a resize
   const shownKey = strip ? "strip" : shown.map((i) => pages[i]?.id).join(",");
+  const placedKey = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (strip) return;
     zoomRef.current = 1;
     setZoom(1);
     pendingScroll.current = null;
+    placedKey.current = null;
+  }, [shownKey, strip]);
+  const laidOut = sizes.length > 0 && sizes.every((size) => size !== null);
+  useLayoutEffect(() => {
     const scroller = scrollerRef.current;
-    scroller?.scrollTo({ top: 0, left: rtl ? scroller.scrollWidth : 0 });
-  }, [shownKey, strip, rtl]);
+    const key = `${shownKey} ${rtl}`;
+    if (strip || !scroller || !laidOut || zoom !== 1 || placedKey.current === key) return;
+    placedKey.current = key;
+    scroller.scrollTo({ top: 0, left: rtl ? scroller.scrollWidth : 0 });
+  });
 
   // The strip: the page the reader is on, as last reported, so scrolling to a page only happens when it was chosen
   // from outside (the page box, Home / End, a new chapter) and not when the reader scrolled there
   const reported = useRef<number | null>(null);
   /** The chapter the strip was last placed in: a new one is placed afresh, even at the same page number. */
   const placedIn = useRef<readonly ReadPage[] | null>(null);
+  /**
+   * Where the strip was put when a page was chosen. Until the reader scrolls away from it, the choice stands, even
+   * where the strip couldn't be scrolled far enough to bring that page to the reading line (near its end).
+   */
+  const placedAt = useRef<number | null>(null);
   const contentTop = centredOffset(view.height, content.height * zoom);
   useLayoutEffect(() => {
-    if (!strip || view.height === 0 || heights.length === 0) return;
+    const scroller = scrollerRef.current;
+    if (!strip || !scroller || view.height === 0 || heights.length === 0) return;
     if (reported.current === pageIndex && placedIn.current === pages) return;
     reported.current = pageIndex;
     placedIn.current = pages;
-    scrollerRef.current?.scrollTo({ top: pageTop(heights, pageIndex) + contentTop });
+    // The page's top at the reading line's own place, so reading the position back gives this page
+    scroller.scrollTo({ top: pageTop(heights, pageIndex) + contentTop });
+    placedAt.current = scroller.scrollTop;
     // Only a change of page, chapter or the strip's own layout moves it; a zoom keeps its own focus
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [strip, pages, pageIndex, view.width, view.height, fit, heights.length]);
@@ -164,7 +197,9 @@ export function ReaderView(props: ReaderViewProps) {
       onScroll.current = null;
       const scroller = scrollerRef.current;
       if (!scroller) return;
-      const at = pageAtScroll(heights, scroller.scrollTop, view.height, contentTop);
+      if (placedAt.current !== null && Math.abs(scroller.scrollTop - placedAt.current) < 1) return;
+      placedAt.current = null;
+      const at = pageAtScroll(heights, { top: scroller.scrollTop, view: scroller.clientHeight, content: scroller.scrollHeight }, contentTop);
       if (at !== reported.current) {
         reported.current = at;
         props.onScrolledTo(at);
@@ -184,8 +219,19 @@ export function ReaderView(props: ReaderViewProps) {
   useReaderGestures(scrollerRef, {
     onTap: (at) => {
       const side = sideOf(at, view.width);
-      return side ? props.onTapSide(side) : false;
+      if (!side) return false;
+      const scroller = scrollerRef.current;
+      // The strip scrolls a screen while it can; at its ends the side steps into the next or previous chapter
+      if (strip && scroller) {
+        const direction = side === "right" ? 1 : -1;
+        if (canScroll({ top: scroller.scrollTop, view: scroller.clientHeight, content: scroller.scrollHeight }, direction)) {
+          scroller.scrollBy({ top: view.height * 0.9 * direction, behavior: "smooth" });
+          return true;
+        }
+      }
+      return props.onTapSide(side);
     },
+    inMiddle: (at) => sideOf(at, view.width) === null,
     onDoubleTap: (at) => zoomTo(zoomRef.current > 1 ? 1 : TAP_ZOOM, at),
     onSwipe: (direction) => {
       if (!strip && zoomRef.current === 1) props.onSwipe(direction);
@@ -206,7 +252,7 @@ export function ReaderView(props: ReaderViewProps) {
     for (const index of pagesToPreload(shown, pages.length, mode === "double" ? 4 : 3, 1)) {
       const page = pages[index]!;
       const group = groups.find((candidate) => candidate.includes(index)) ?? [index];
-      const width = fitPages(group.map((i) => pages[i]!), fit, view, "row")[group.indexOf(index)]?.width ?? view.width;
+      const width = fitPages(group.map((i) => shapeOf(pages[i]!)), fit, view, "row")[group.indexOf(index)]?.width ?? view.width;
       const sources = pageSources(page);
       const key = `${sources.src} ${Math.round(width)}`;
       const image = preloaded.current.get(key) ?? new Image();
@@ -221,7 +267,7 @@ export function ReaderView(props: ReaderViewProps) {
     }
     // Held until the reader has moved on, so the browser keeps them ready
     preloaded.current = keep;
-  }, [strip, shown, pages, groups, mode, fit, view]);
+  }, [strip, shown, pages, groups, mode, fit, view, shapeOf]);
 
   const handleHover = (e: React.MouseEvent<HTMLDivElement>) => {
     const box = e.currentTarget.getBoundingClientRect();
@@ -239,11 +285,29 @@ export function ReaderView(props: ReaderViewProps) {
     >
       {/* Centred while smaller than the view; auto margins don't push content off the start once it is larger */}
       <div className="flex min-h-full min-w-full">
-        <div className={`m-auto flex shrink-0 ${strip ? "flex-col items-center" : rtl ? "flex-row-reverse" : "flex-row"}`}>
+        <div className={`m-auto flex shrink-0 ${strip ? "flex-col items-center" : rtl ? "flex-row-reverse items-center" : "flex-row items-center"}`}>
           {shown.map((index, k) => {
             const page = pages[index]!;
             const size = sizes[k];
-            if (!size) return null;
+            if (size === undefined) return null;
+            if (size === null) {
+              // No size stored for this page yet: drawn as the image is, and measured once it has loaded so the
+              // layout can size it properly. No srcset either (see pageSources), so what loads is the image itself
+              return (
+                <img
+                  key={page.id}
+                  src={pageSources(page).src}
+                  loading="eager"
+                  draggable={false}
+                  alt={page.name ?? `Page ${index + 1}`}
+                  className="block max-w-none"
+                  onLoad={(e) => {
+                    const { naturalWidth: width, naturalHeight: height } = e.currentTarget;
+                    if (width > 0 && height > 0) setMeasured((known) => ({ ...known, [page.id]: { width, height } }));
+                  }}
+                />
+              );
+            }
             const width = size.width * zoom;
             const height = size.height * zoom;
             const sources = pageSources(page);

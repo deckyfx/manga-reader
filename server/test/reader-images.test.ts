@@ -3,11 +3,12 @@
  * kept, behind the same checks as the PNG.
  */
 import { describe, expect, test } from "bun:test";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import sharp from "sharp";
 import { app, call, png, signedIn } from "./harness";
 import { publishPage } from "@/services/page-publish";
+import { PRUNE_AFTER_MS } from "@/services/reader-images";
 import { PageStore, pageDir } from "@/stores/page-store";
 import { SESSION_COOKIE } from "@/services/auth";
 
@@ -128,12 +129,16 @@ describe("caching", () => {
     expect(cacheFiles(pageId)).toHaveLength(1);
   });
 
-  test("a publish is a new image: readers get it, and the old sizes are removed", async () => {
+  test("a publish is a new image: readers get it, and the old sizes are removed once they are old", async () => {
     const { cookie } = await signedIn("contributor");
     const pageId = await chapterPage(cookie, { width: 800, height: 1100, colour: "#ff0000" });
     const before = await get(`/read/api/pages/${pageId}/image?w=720`);
     expect((await imageOf(before)).dominant).toMatchObject({ r: 248, g: 8, b: 8 });
     const oldTag = before.headers.get("etag")!;
+    // Made long enough ago that no request can still be about to send it
+    const old = join(pageDir(pageId), "reader", `${oldTag.slice(1, -1)}.webp`);
+    const long = (Date.now() - PRUNE_AFTER_MS - 5_000) / 1000;
+    utimesSync(old, long, long);
 
     await Bun.write(join(pageDir(pageId), "result.png"), await png("#0000ff", 800, 1100));
     await PageStore.noteResultChanged(pageId);
@@ -145,6 +150,46 @@ describe("caching", () => {
     expect(after.headers.get("etag")).not.toBe(oldTag);
     expect((await imageOf(after)).dominant).toMatchObject({ r: 8, g: 8, b: 248 });
     expect(cacheFiles(pageId)).toEqual([`${after.headers.get("etag")!.slice(1, -1)}.webp`]);
+  });
+
+  test("another version's size made a moment ago is kept: a request may be about to send it", async () => {
+    const { cookie } = await signedIn("contributor");
+    const pageId = await chapterPage(cookie, { width: 800, height: 1100, colour: "#ff0000" });
+    const oldTag = (await get(`/read/api/pages/${pageId}/image?w=720`)).headers.get("etag")!;
+
+    await Bun.write(join(pageDir(pageId), "result.png"), await png("#0000ff", 800, 1100));
+    await PageStore.noteResultChanged(pageId);
+    await publishPage(pageId);
+    const newTag = (await get(`/read/api/pages/${pageId}/image?w=720`)).headers.get("etag")!;
+
+    expect(cacheFiles(pageId).sort()).toEqual([`${oldTag.slice(1, -1)}.webp`, `${newTag.slice(1, -1)}.webp`].sort());
+  });
+});
+
+describe("a page past what WebP can hold", () => {
+  test("comes as the stored PNG at every size, with a tag of its own, and nothing is made", async () => {
+    const { cookie } = await signedIn("contributor");
+    // 17000 tall is past WebP's 16383 at its own width and at 720 (which it already is)
+    const pageId = await chapterPage(cookie, { width: 720, height: 17_000 });
+    for (const w of ["720", "full"]) {
+      const res = await get(`/read/api/pages/${pageId}/image?w=${w}`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toBe("image/png");
+      expect(res.headers.get("etag")).toMatch(/-png"$/);
+      expect(await imageOf(res)).toMatchObject({ format: "png", width: 720, height: 17_000 });
+      const again = await get(`/read/api/pages/${pageId}/image?w=${w}`, { headers: { "if-none-match": res.headers.get("etag")! } });
+      expect(again.status).toBe(304);
+    }
+    expect(cacheFiles(pageId)).toEqual([]);
+  });
+
+  test("a narrower size that fits is still a WebP", async () => {
+    const { cookie } = await signedIn("contributor");
+    const pageId = await chapterPage(cookie, { width: 1600, height: 20_000 });
+    const res = await get(`/read/api/pages/${pageId}/image?w=720`);
+    expect(res.headers.get("content-type")).toBe("image/webp");
+    expect(await imageOf(res)).toMatchObject({ width: 720, height: 9000 });
+    expect((await get(`/read/api/pages/${pageId}/image?w=full`)).headers.get("content-type")).toBe("image/png");
   });
 });
 

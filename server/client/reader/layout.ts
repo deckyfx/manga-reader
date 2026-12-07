@@ -25,37 +25,42 @@ export const TAP_ZOOM = 2.5;
 
 export const clampZoom = (zoom: number): number => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
 
+/** Whether a page's size is known. A page is stored at 0 × 0 until its size has been read. */
+export const hasSize = (page: PageShape): boolean => page.width > 0 && page.height > 0;
+
 /**
- * Each page's size on screen, before zooming.
+ * Each page's size on screen, before zooming; null for a page whose size isn't known, which is drawn at the image's
+ * own size once it has loaded rather than in a box made up for it.
  *
- * In a row the pages share one height, so a spread lines up: fit height shows all of it in the view, fit width fills
- * the view's width (and may scroll down), original shows the pages at their own pixels. In a column each page is
- * sized on its own: fit width fills the width, fit height shows the whole page in the view.
+ * In a row the pages of a spread share one height when fitted, so they line up: fit height shows all of it in the
+ * view, fit width fills the view's width (and may scroll down). Original size is each page's own pixels, the shorter
+ * page of a spread centred against the taller. In a column each page is sized on its own: fit width fills the width,
+ * fit height shows the whole page in the view, original is its own pixels.
  */
-export function fitPages(pages: readonly PageShape[], fit: FitMode, view: Size, flow: Flow): Size[] {
-  const usable = pages.map((page) => ({ width: Math.max(1, page.width), height: Math.max(1, page.height) }));
+export function fitPages(pages: readonly PageShape[], fit: FitMode, view: Size, flow: Flow): (Size | null)[] {
+  const own = (page: PageShape): Size => ({ width: page.width, height: page.height });
+  if (fit === "original") return pages.map((page) => (hasSize(page) ? own(page) : null));
   if (flow === "column") {
-    return usable.map((page) => {
-      const scale = fit === "original" ? 1
-        : fit === "width" ? view.width / page.width
-        : Math.min(view.width / page.width, view.height / page.height);
+    return pages.map((page) => {
+      if (!hasSize(page)) return null;
+      const scale = fit === "width" ? view.width / page.width : Math.min(view.width / page.width, view.height / page.height);
       return { width: page.width * scale, height: page.height * scale };
     });
   }
-  // Width per unit of height, summed across the spread
-  const aspect = usable.reduce((sum, page) => sum + page.width / page.height, 0);
-  const height = fit === "original" ? Math.max(...usable.map((page) => page.height))
-    : fit === "width" ? view.width / aspect
-    : Math.min(view.height, view.width / aspect);
-  return usable.map((page) => ({ width: (page.width / page.height) * height, height }));
+  // Width per unit of height, summed across the pages of the spread whose size is known
+  const aspect = pages.filter(hasSize).reduce((sum, page) => sum + page.width / page.height, 0);
+  if (aspect === 0) return pages.map(() => null);
+  const height = fit === "width" ? view.width / aspect : Math.min(view.height, view.width / aspect);
+  return pages.map((page) => (hasSize(page) ? { width: (page.width / page.height) * height, height } : null));
 }
 
-/** The box the pages take together. */
-export function contentSize(sizes: readonly Size[], flow: Flow): Size {
+/** The box the pages take together; a page without a size takes none. */
+export function contentSize(sizes: readonly (Size | null)[], flow: Flow): Size {
+  const known = sizes.filter((size): size is Size => size !== null);
   if (flow === "row") {
-    return { width: sizes.reduce((sum, size) => sum + size.width, 0), height: Math.max(0, ...sizes.map((size) => size.height)) };
+    return { width: known.reduce((sum, size) => sum + size.width, 0), height: Math.max(0, ...known.map((size) => size.height)) };
   }
-  return { width: Math.max(0, ...sizes.map((size) => size.width)), height: sizes.reduce((sum, size) => sum + size.height, 0) };
+  return { width: Math.max(0, ...known.map((size) => size.width)), height: known.reduce((sum, size) => sum + size.height, 0) };
 }
 
 /** Content smaller than the view sits in its middle; this is how far in it starts along one axis. */
@@ -88,19 +93,33 @@ export function scrollForZoom(scroll: Point, focus: Point, view: Size, content: 
 }
 
 /**
- * Which page of a column is being read at this scroll position: the one crossing a line a third of the way down the
- * view, so a page counts as reached once it fills most of the screen.
+ * The line in the strip that decides which page is being read: just below the top of the view. A page chosen from
+ * outside is placed with its top there (`pageTop`), so the page placed is the page read back; the few pixels allow for
+ * a scroll position the browser rounds.
  */
-export function pageAtScroll(heights: readonly number[], scrollTop: number, viewHeight: number, offset = 0): number {
-  const line = scrollTop + viewHeight / 3 - offset;
+export const READING_LINE = 4;
+
+/** Where a page of a column starts, from the top of the content. */
+export const pageTop = (heights: readonly number[], index: number): number =>
+  heights.slice(0, Math.max(0, index)).reduce((sum, height) => sum + height, 0);
+
+/**
+ * Which page of a column is being read at this scroll position: the one crossing the reading line, or the last page
+ * once the strip is scrolled to its very end — which, the chapter's end being shown below it, can stop short of
+ * bringing a short last page up to the line.
+ */
+export function pageAtScroll(heights: readonly number[], scroll: { top: number; view: number; content: number }, offset = 0): number {
+  if (heights.length === 0) return 0;
+  if (scroll.content > scroll.view + 1 && scroll.top + scroll.view >= scroll.content - 1) return heights.length - 1;
+  const line = scroll.top + READING_LINE - offset;
   let top = 0;
   for (let i = 0; i < heights.length; i++) {
     top += heights[i]!;
     if (line < top) return i;
   }
-  return Math.max(0, heights.length - 1);
+  return heights.length - 1;
 }
 
-/** Where a page of a column starts, from the top of the content. */
-export const pageTop = (heights: readonly number[], index: number): number =>
-  heights.slice(0, Math.max(0, index)).reduce((sum, height) => sum + height, 0);
+/** Whether a scroller has room to move further up (-1) or down (1). */
+export const canScroll = (scroll: { top: number; view: number; content: number }, direction: 1 | -1): boolean =>
+  direction < 0 ? scroll.top > 1 : scroll.top + scroll.view < scroll.content - 1;

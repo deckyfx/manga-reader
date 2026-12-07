@@ -10,7 +10,7 @@ import { Reviews } from "../components/Reviews";
 import { useSaveReadingProgress } from "../hooks/useReadingProgress";
 import { loadLayout, saveLayout, type ReadMode, type SeriesLayout } from "../reader/prefs";
 import { ReaderView, type Side, type ViewControls } from "../reader/ReaderView";
-import { pairPages, spreadOf } from "../reader/spreads";
+import { pairPages, spreadOf, stepFrom } from "../reader/spreads";
 import { useReadingStore, type FitMode } from "../stores/reading";
 
 /** How far one press of + or − zooms. */
@@ -66,8 +66,10 @@ export function ReaderPage() {
   );
   const groupIndex = spreadOf(groups, pageNumber - 1);
   const shown = mode === "strip" ? [pageNumber - 1] : (groups[groupIndex] ?? [pageNumber - 1]);
-  const atEnd = mode === "strip" ? pageNumber === pages.length : shown.includes(pages.length - 1);
-  const atStart = mode === "strip" ? pageNumber === 1 : groupIndex === 0;
+  const forwardStep = useMemo(() => stepFrom(groups, pageNumber - 1, pages.length, 1, mode === "strip"), [groups, pageNumber, pages.length, mode]);
+  const backStep = useMemo(() => stepFrom(groups, pageNumber - 1, pages.length, -1, mode === "strip"), [groups, pageNumber, pages.length, mode]);
+  const atEnd = "chapter" in forwardStep;
+  const atStart = "chapter" in backStep;
 
   // Chapters of the series in order, so the ends of this one step into its neighbours (skipping empty ones)
   const chapters = useMemo(
@@ -88,14 +90,14 @@ export function ReaderPage() {
 
   /** Next in reading order: the following page or spread, or the first page of the next chapter. */
   const next = useCallback(() => {
-    if (!atEnd) goToPage(mode === "strip" ? pageNumber + 1 : groups[groupIndex + 1]![0]! + 1);
+    if ("page" in forwardStep) goToPage(forwardStep.page);
     else if (nextChapter) navigate(`/read/chapters/${nextChapter.id}/pages/1`);  // a new chapter starts at its first page
-  }, [atEnd, mode, pageNumber, groups, groupIndex, goToPage, nextChapter, navigate]);
+  }, [forwardStep, goToPage, nextChapter, navigate]);
 
   const previous = useCallback(() => {
-    if (!atStart) goToPage(mode === "strip" ? pageNumber - 1 : groups[groupIndex - 1]![0]! + 1);
+    if ("page" in backStep) goToPage(backStep.page);
     else if (previousChapter) navigate(`/read/chapters/${previousChapter.id}/pages/${previousChapter.pages}`);
-  }, [atStart, mode, pageNumber, groups, groupIndex, goToPage, previousChapter, navigate]);
+  }, [backStep, goToPage, previousChapter, navigate]);
 
   // Arrow keys follow the reading direction; space pages forward, Home / End jump to the ends. In the strip they
   // scroll it instead, a screen at a time; + and − zoom, 0 puts the zoom back
@@ -184,15 +186,20 @@ export function ReaderPage() {
 
   // Right is next and left is previous whatever the reading direction: the side you tap is where you're going in the
   // chapter, not across the spread. The arrow keys and swipes follow the direction
+  // In the strip a side only comes here once the strip can't scroll that way any more: it steps into the chapter there
   const onTapSide = (side: Side): boolean => {
+    if (mode === "strip") {
+      const chapter = side === "right" ? nextChapter : previousChapter;
+      if (!chapter) return false;
+      navigate(`/read/chapters/${chapter.id}/pages/${side === "right" ? 1 : chapter.pages}`);
+      return true;
+    }
     if (side === "left" && !(atStart && !previousChapter)) {
-      if (mode === "strip") controls.current?.scrollByView(-0.9);
-      else previous();
+      previous();
       return true;
     }
     if (side === "right" && !(atEnd && !nextChapter)) {
-      if (mode === "strip") controls.current?.scrollByView(0.9);
-      else next();
+      next();
       return true;
     }
     return false;
