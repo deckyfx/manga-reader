@@ -19,8 +19,11 @@ export interface PageCanvasHandle {
   clearHistory: () => void;
   /** Runs `task` in the canvas's queue, after every change queued before it and before any queued after. */
   exclusive: <T>(task: () => Promise<T>) => Promise<T>;
-  /** Letters several blocks in a named style (null: none) as one undo step, keeping where each one's text sits. */
-  applyStyleToBlocks: (ids: readonly number[], styleId: number | null) => void;
+  /**
+   * Letters several blocks in a named style (null: none) as one undo step, keeping where each one's text sits. Settles
+   * once the change is saved, or has failed.
+   */
+  applyStyleToBlocks: (ids: readonly number[], styleId: number | null) => Promise<void>;
 }
 
 export interface PageCanvasProps {

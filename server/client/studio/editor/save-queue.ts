@@ -45,8 +45,6 @@ export class SaveQueue<T> {
    * before its pause (the entry may have been closed meanwhile, and is then saved as a closed group anyway).
    */
   private flushTarget: Pending<T> | null = null;
-  /** The promise of the value scheduled last: saves run one at a time, in order, so once it settles every earlier one has. */
-  private last: Promise<void> | null = null;
 
   constructor(private readonly delay: number, private readonly hooks: SaveQueueHooks) {}
 
@@ -71,7 +69,6 @@ export class SaveQueue<T> {
         settle = { resolve, reject };
       });
       this.pending = { value, group, save, onError, ...settle };
-      this.last = promise;
       track(promise);
     }
     this.stopTimer();
@@ -83,12 +80,6 @@ export class SaveQueue<T> {
   /** Saves what is waiting now (after the save running, if one is). */
   flush(): void {
     this.sendNext(true);
-  }
-
-  /** Sends what is waiting now, and resolves once every value scheduled so far is saved; rejects if the last failed. */
-  async settled(): Promise<void> {
-    this.flush();
-    await this.last;
   }
 
   private stopTimer(): void {

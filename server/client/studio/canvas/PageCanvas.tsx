@@ -327,10 +327,19 @@ export function PageCanvas({
    * before it (two quick clicks each see the other's result), and what undo puts back is what the server answered
    * with: each block as it was just before, under the page's lock.
    */
-  const editBlocksAsOne = useCallback((ids: readonly number[], label: string, editFor: (block: StudioBlock) => BlockPatch, onSaved?: () => void) => {
+  const editBlocksAsOne = useCallback((ids: readonly number[], label: string, editFor: (block: StudioBlock) => BlockPatch, onSaved?: () => void): Promise<void> => {
     // One request or none: more than it takes is refused before anything is queued, with the history kept
     const tooMany = tooManyBlocks(ids.length);
-    if (tooMany) return setError(tooMany);
+    if (tooMany) {
+      setError(tooMany);
+      return Promise.reject(new Error(tooMany));
+    }
+    /** Settles when the step is first made, so a caller can wait for it (Burn lettering waits for a style choice). */
+    let made = { resolve: (): void => {}, reject: (_err: unknown): void => {} };
+    const done = new Promise<void>((resolve, reject) => {
+      made = { resolve, reject };
+    });
+    let first = true;
     const pageId = live.current.pageId;
     /** By the id each block was chosen under; worked out on the first run and sent again by a redo. */
     let after: (BlockPatch & { idx: number })[] | null = null;
@@ -344,6 +353,23 @@ export function PageCanvas({
     perform({
       label,
       redo: async () => {
+        const once = first;
+        first = false;
+        try {
+          await makeEdits();
+          if (once) made.resolve();
+        } catch (err) {
+          if (once) made.reject(err);
+          throw err;
+        }
+      },
+      undo: async () => {
+        if (before.length > 0) await send(before);
+      },
+    });
+    return done;
+
+    async function makeEdits(): Promise<void> {
         if (!after) {
           const page = await getPage(pageId);
           after = ids.flatMap((id) => {
@@ -356,14 +382,14 @@ export function PageCanvas({
         const result = await send(edits);
         before = edits.map((edit, i) => {
           const was = result.before[i];
-          return { idx: edit.idx, ...(was ? undoPatch(was, edit) : {}) };
+          return { idx: edit.idx, ...(was ? undoPatch(was, edit, canName) : {}) };
         });
-      },
-      undo: async () => {
-        if (before.length > 0) await send(before);
-      },
-    });
+    }
   }, [history, perform]);
+
+  /** Whether a block on this page may be put back in this named style: its workspace's (see undoPatch). */
+  const canName = (styleId: number): boolean =>
+    live.current.styles.some((s) => s.id === styleId && s.workspace_id === live.current.workspaceId);
 
   /**
    * Gives several blocks the same style settings, each keeping the rest of its own: shown at once from what the canvas
@@ -394,9 +420,9 @@ export function PageCanvas({
    * Letters several blocks in a named style (null: none) as one step: each keeps where its text sits, and loses the look
    * it had, as one block does (see applyStyle in the page editor). Undo gives each its style and look back.
    */
-  const applyStyleToBlocks = useCallback((ids: readonly number[], styleId: number | null) => {
+  const applyStyleToBlocks = useCallback((ids: readonly number[], styleId: number | null): Promise<void> => {
     const name = styleId === null ? null : live.current.styles.find((s) => s.id === styleId)?.name;
-    editBlocksAsOne(
+    return editBlocksAsOne(
       ids,
       name ? `Letter ${ids.length} regions in ${name}` : `Take ${ids.length} regions out of their style`,
       (block) => ({ style_id: styleId, style: placementOf((block.style ?? null) as TextStyle | null) }),
@@ -429,7 +455,7 @@ export function PageCanvas({
         // An edit worked out from the block reads it now, in its turn
         const stored = typeof edit === "function" || !history.joins(step, at) ? await getBlock(pageId, history.resolve(id)) : null;
         const after = typeof edit === "function" ? edit(stored!) : edit;
-        const before = history.joins(step, at) || !stored ? null : undoPatch(stored, after);
+        const before = history.joins(step, at) || !stored ? null : undoPatch(stored, after, canName);
         const detail = await apply(after);
         history.push({
           label: step.label,

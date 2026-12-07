@@ -22,6 +22,12 @@ export interface LetteringContextValue {
   choosingStyle: ReadonlySet<number>;
   /** Lets a control's waiting edits be sent before an action; returns the way to unregister. */
   registerFlush: (flush: () => void) => () => void;
+  /** Sends the edits waiting and waits for every save under way; rejects if one fails. */
+  whenSaved: () => Promise<void>;
+  /** Named styles being deleted: the look of a block in one can't be edited until that is done. */
+  heldStyles: ReadonlySet<number>;
+  /** Holds a style's blocks' look while it is deleted; returns the way to let go. */
+  holdStyle: (styleId: number) => () => void;
 }
 
 export const LetteringContext = createContext<LetteringContextValue>({
@@ -31,6 +37,9 @@ export const LetteringContext = createContext<LetteringContextValue>({
   applyStyle: () => {},
   choosingStyle: new Set(),
   registerFlush: () => () => {},
+  whenSaved: async () => {},
+  heldStyles: new Set(),
+  holdStyle: () => () => {},
 });
 
 export const useLettering = (): LetteringContextValue => useContext(LetteringContext);

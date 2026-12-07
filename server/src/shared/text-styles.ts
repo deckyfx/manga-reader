@@ -14,7 +14,7 @@ export type LookField = (typeof LOOK_FIELDS)[number];
 export type StyleLook = Pick<TextStyle, LookField>;
 
 /** What a look field is when nothing sets it: the automatic lettering. */
-export const AUTOMATIC_LOOK: StyleLook = { font: "bold", align: "center", uppercase: true };
+export const AUTOMATIC_LOOK: StyleLook = { font: "bold", align: "center", uppercase: true, line_height: 1.1 };
 
 /**
  * A change of a block's own look fields, over `base` (its named style's look, or none): a value it would have anyway
@@ -23,8 +23,11 @@ export const AUTOMATIC_LOOK: StyleLook = { font: "bold", align: "center", upperc
  */
 export function lookOverride(patch: Partial<TextStyle>, base: StyleLook | null | undefined): Partial<TextStyle> {
   const out: Record<string, unknown> = { ...patch };
+  // Colours are #rrggbb in either case: the same colour in another case is the same colour
+  const same = (field: LookField, a: unknown, b: unknown): boolean =>
+    (field === "fill" || field === "stroke") && typeof a === "string" && typeof b === "string" ? a.toLowerCase() === b.toLowerCase() : a === b;
   for (const field of LOOK_FIELDS) {
-    if (patch[field] !== undefined && patch[field] === (base?.[field] ?? AUTOMATIC_LOOK[field])) out[field] = undefined;
+    if (patch[field] !== undefined && same(field, patch[field], base?.[field] ?? AUTOMATIC_LOOK[field])) out[field] = undefined;
   }
   return out as Partial<TextStyle>;
 }

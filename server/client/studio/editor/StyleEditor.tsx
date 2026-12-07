@@ -53,10 +53,7 @@ export function useDebouncedSave<T>(
     queue.schedule(value, saveNow, track, { group: groupOf?.(value), onError: failed });
   };
 
-  /** Sends what is waiting now and resolves once every value scheduled so far is saved; rejects if the last failed. */
-  const settle = useCallback(() => queue.settled(), [queue]);
-
-  return { schedule, flush, settle, saving, error };
+  return { schedule, flush, saving, error };
 }
 
 /** Drops unset fields; an empty style means automatic lettering. */
@@ -180,9 +177,10 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
   /** Starts expanded (the floating lettering panel). */
   open?: boolean;
 }) {
-  const { styles, workspaceId, installedFonts, applyStyle, choosingStyle, registerFlush } = useLettering();
-  // While a style chosen for the block waits to be saved, its look stays as it is: the choice replaces it on landing
-  const choosing = choosingStyle.has(block.id);
+  const { styles, workspaceId, installedFonts, applyStyle, choosingStyle, registerFlush, heldStyles } = useLettering();
+  // While a style chosen for the block waits to be saved, its look stays as it is: the choice replaces it on landing.
+  // So does the look of a block whose style is being deleted, which gives the block the look it has then
+  const choosing = choosingStyle.has(block.id) || (block.style_id !== null && heldStyles.has(block.style_id));
   const locked = disabled || choosing;
   /**
    * The latest style scheduled for saving: later edits build on it (not on `block.style`, which a page refresh can

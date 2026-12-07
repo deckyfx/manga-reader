@@ -173,7 +173,9 @@ describe("a workspace's styles", () => {
     }
     // A style can't be stored with placement: a box belongs to a block
     const placed = await call<Style>("POST", base, { name: "Placed", style: { font: "italic", box: { x: 0, y: 0, w: 10, h: 10 } } }, { cookie });
-    expect(placed.status === 201 ? Object.keys(placed.body.style) : placed.status).not.toContain("box");
+    // Taken, with the box dropped by the body's normalisation: a look has no such field
+    expect(placed.status).toBe(201);
+    expect(Object.keys(placed.body.style)).toEqual(["font"]);
   });
 });
 
@@ -321,6 +323,26 @@ describe("a block in a style", () => {
     expect(blocks.find((b) => b.id === 2)).toMatchObject({ style_id: null, style: { font: "regular", fill: "#00ff00" } });
   });
 
+  test("comes back from undoing its deletion with the look another workspace's style had then, not the one it has now", async () => {
+    const { cookie } = await signedIn("contributor");
+    const here = await workspacePage(cookie);
+    const there = await workspacePage(cookie);
+    const theirs = await newStyle(there.workspaceId, cookie, "Theirs", { font: "regular" });
+    // As a page copied from that workspace keeps it
+    await PageStore.updateBlock(here.pageId, 1, { styleId: theirs.body.id });
+    const deleted = await call<{ deleted: Record<string, unknown>[] }>("POST", `/studio/api/pages/${here.pageId}/blocks/delete`, { ids: [1] }, { cookie });
+    expect(deleted.body.deleted[0]!.named_style).toEqual({ font: "regular" });
+    await call("PATCH", `/studio/api/workspaces/${there.workspaceId}/styles/${theirs.body.id}`, { style: { font: "italic" } }, { cookie });
+    const b = deleted.body.deleted[0]!;
+    const restored = await call("POST", `/studio/api/pages/${here.pageId}/blocks/restore`, { blocks: [{
+      idx: b.id, kind: b.kind, x: b.x, y: b.y, w: b.w, h: b.h, include: b.include, include_edited: b.include_edited,
+      source_text: b.source_text, translated_text: b.translated_text, source_edited: b.source_edited,
+      translation_edited: b.translation_edited, style: b.style, style_id: b.style_id, named_style: b.named_style,
+    }] }, { cookie });
+    expect(restored.status).toBe(200);
+    expect((await detail(here.pageId, cookie)).blocks[0]).toMatchObject({ style_id: null, style: { font: "regular" } });
+  });
+
   test("several at once go through the batch edit with the same rules: their own workspace's styles, stale only when the look changes", async () => {
     const { cookie } = await signedIn("contributor");
     const { workspaceId, pageId } = await workspacePage(cookie);
@@ -353,6 +375,12 @@ describe("a block in a style", () => {
     expect(lookOverride({ font: "italic", align: "left" }, { font: "italic" })).toEqual({ font: undefined, align: "left" });
     expect(lookOverride({ uppercase: true, rotation: 4 }, { uppercase: false })).toEqual({ uppercase: true, rotation: 4 });
     expect(lookOverride({ font_size: undefined }, { font_size: 30 })).toEqual({ font_size: undefined });
+    // The typesetter's own line height is what an unset one is; another one set by the style is overridden by it
+    expect(lookOverride({ line_height: 1.1 }, undefined)).toEqual({ line_height: undefined });
+    expect(lookOverride({ line_height: 1.1 }, { line_height: 1.4 })).toEqual({ line_height: 1.1 });
+    // A colour in another case is the same colour
+    expect(lookOverride({ fill: "#ff0000", stroke: "#00FF00" }, { fill: "#FF0000", stroke: "#00ff00" })).toEqual({ fill: undefined, stroke: undefined });
+    expect(lookOverride({ fill: "#ff0001" }, { fill: "#FF0000" })).toEqual({ fill: "#ff0001" });
   });
 
   test("shows which of its fields override the style, and those can be cleared", () => {

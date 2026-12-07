@@ -811,7 +811,8 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
         if (!block.style_id) return { style: block.style, styleId: null };
         const style = looks.get(block.style_id);
         if (style && style.workspaceId === check.page.workspaceId) return { style: block.style, styleId: style.id };
-        return { style: bakeStyle(style?.look ?? block.named_style, block.style), styleId: null };
+        // The look it had when it was deleted; the style's own only for a client that didn't send it
+        return { style: bakeStyle(block.named_style ?? style?.look, block.style), styleId: null };
       };
       const ids = await PageStore.restoreBlocks(
         params.id,

@@ -4,7 +4,8 @@
  * or straight to the server when it isn't (the Compare view has no canvas, and nothing to undo with).
  */
 import { createContext, useContext } from "react";
-import { getBlock, updateBlock, type BlockPatch, type StudioBlock, type StudioPageDetail } from "../../api";
+import { getBlock, updateBlock, type BlockPatch, type StudioBlock, type StudioPageDetail, type TextStyle } from "../../api";
+import { bakeStyle } from "../../../src/shared/text-styles";
 
 /** How an edit shows on the undo stack. */
 export interface EditStep {
@@ -49,8 +50,9 @@ export async function saveBlockNow(pageId: string, blockId: number, after: Block
  * cleaning choice, the style.
  */
 export function undoPatch(
-  block: Pick<StudioBlock, "source_text" | "source_edited" | "needs_ocr" | "translated_text" | "translation_edited" | "include" | "include_edited" | "style" | "style_id">,
+  block: Pick<StudioBlock, "source_text" | "source_edited" | "needs_ocr" | "translated_text" | "translation_edited" | "include" | "include_edited" | "style" | "style_id" | "named_style">,
   after: BlockPatch,
+  canName: (styleId: number) => boolean = () => true,
 ): BlockPatch {
   const before: BlockPatch = {};
   // A source text never read goes back as null, still waiting to be read: not "", which says it was read as nothing
@@ -59,7 +61,14 @@ export function undoPatch(
   // And a sound effect a level chose goes back to being the level's
   if (after.include !== undefined) Object.assign(before, { include: block.include, include_edited: block.include_edited });
   if (after.style !== undefined) before.style = (block.style ?? null) as BlockPatch["style"];
-  if (after.style_id !== undefined) before.style_id = block.style_id;
+  if (after.style_id !== undefined) {
+    // A style the page may not name any more (another workspace's, kept by a copied page, which the server takes only
+    // while the block still has it) goes back as the look it gave: the same lettering, without the style
+    if (block.style_id !== null && !canName(block.style_id)) {
+      before.style_id = null;
+      before.style = bakeStyle(block.named_style, block.style as TextStyle | null) as BlockPatch["style"];
+    } else before.style_id = block.style_id;
+  }
   return before;
 }
 

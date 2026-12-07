@@ -28,8 +28,9 @@ export function StylesPanel({ pageId, selectedBlock, disabled, trackSave }: {
   const qc = useQueryClient();
   const createM = useMutation({
     mutationFn: (newName: string) => createStyle(workspaceId ?? 0, newName),
-    onSuccess: () => {
-      setName("");
+    onSuccess: (_style, submitted) => {
+      // Only the name that was made: one typed since stays, to be added next
+      setName((current) => (current.trim() === submitted ? "" : current));
       void refreshPages(qc);
     },
   });
@@ -124,7 +125,7 @@ function StyleRow({ pageId, workspaceId, style, index, onMoveUp, canApply, onApp
   disabled: boolean;
   trackSave: (save: Promise<unknown>) => void;
 }) {
-  const { installedFonts } = useLettering();
+  const { installedFonts, registerFlush, whenSaved, holdStyle } = useLettering();
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(style.name);
   /** The name field holds an edit of somebody's here, not yet saved: a refreshed name mustn't replace it. */
@@ -142,7 +143,7 @@ function StyleRow({ pageId, workspaceId, style, index, onMoveUp, canApply, onApp
   /** Shows the look on this page at once; the save replaces it with the server's answer. */
   const preview = (next: StyleLook) => qc.setQueryData<StudioPageDetail>(["studio-page", pageId], (current) =>
     current && { ...current, styles: current.styles.map((s) => (s.id === style.id ? { ...s, style: next } : s)) });
-  const { schedule, settle, saving, error } = useDebouncedSave<StyleLook>(
+  const { schedule, flush, saving, error } = useDebouncedSave<StyleLook>(
     500,
     (next) => updateStyle(workspaceId, style.id, { style: next }).then(() => refreshPages(qc)).finally(() => {
       if (draft.current?.look === next) draft.current = null;
@@ -150,6 +151,11 @@ function StyleRow({ pageId, workspaceId, style, index, onMoveUp, canApply, onApp
     trackSave,
     () => void refreshPages(qc),
   );
+  // An action (deleting this style, Burn lettering) sends a look still in its pause first
+  useEffect(() => registerFlush(flush), [registerFlush, flush]);
+  /** Deleting it: from the confirmation until the delete has answered, its look and its blocks' looks are held. */
+  const [deleting, setDeleting] = useState(false);
+
   const change = (patch: Partial<StyleLook>) => {
     const next = (compactStyle({ ...look, ...patch }) ?? {}) as StyleLook;
     draft.current = { look: next };
@@ -188,14 +194,20 @@ function StyleRow({ pageId, workspaceId, style, index, onMoveUp, canApply, onApp
       ? `${style.blocks} block${style.blocks === 1 ? "" : "s"} on ${style.pages} page${style.pages === 1 ? "" : "s"} use it. They keep its look as their own and stop following it; nothing needs burning again.`
       : "No block uses it.";
     if (!(await confirm({ title: `Delete the style “${style.name}”?`, message: used, confirmLabel: "Delete style", danger: true }))) return;
-    // Its blocks keep the look it has on the server when it goes: a look still being saved is saved first. If that
-    // fails, the style stays and the row shows why
+    setDeleting(true);
+    const letGo = holdStyle(style.id);
     try {
-      await settle();
+      // Its blocks keep the look they have on the server when it goes: this style's look and any block edits still
+      // being saved go first. If one of those fails, the style stays and the row says why. A save that failed before
+      // and was reported is over, and doesn't stand in the way
+      await whenSaved();
+      await deleteM.mutateAsync();
     } catch {
-      return;
+      // Shown by the failed save, or by the delete
+    } finally {
+      letGo();
+      setDeleting(false);
     }
-    deleteM.mutate();
   };
   const failure = error ?? renameM.error?.message ?? deleteM.error?.message;
 
@@ -225,7 +237,7 @@ function StyleRow({ pageId, workspaceId, style, index, onMoveUp, canApply, onApp
         >
           <ArrowUp size={12} />
         </button>
-        <button type="button" disabled={disabled || deleteM.isPending} onClick={() => void remove()} title="Delete this style" className="p-1 rounded text-gray-400 hover:text-red-200 hover:bg-red-900/50 disabled:opacity-30">
+        <button type="button" disabled={disabled || deleting} onClick={() => void remove()} title="Delete this style" className="p-1 rounded text-gray-400 hover:text-red-200 hover:bg-red-900/50 disabled:opacity-30">
           <Trash2 size={12} />
         </button>
       </div>
@@ -259,7 +271,7 @@ function StyleRow({ pageId, workspaceId, style, index, onMoveUp, canApply, onApp
               className="min-w-0 flex-1 bg-gray-900 border border-gray-700 rounded px-1 py-0.5 text-gray-200"
             />
           </label>
-          <LookFields shown={look} base={{}} onChange={change} disabled={disabled} installedFonts={installedFonts} />
+          <LookFields shown={look} base={{}} onChange={change} disabled={disabled || deleting} installedFonts={installedFonts} />
           <p className="col-span-2 text-[11px] text-gray-500">
             A change shows here at once. Pages using this style need Burn lettering again; they are marked for it, not burned.
           </p>

@@ -173,13 +173,6 @@ function noteHandEditIn(tx: Tx, pageId: string): void {
   tx.update(pages).set({ handEdited: true }).where(eq(pages.id, pageId)).run();
 }
 
-/** The looks of these named styles, by id; one that is gone is left out. */
-async function namedLooks(ids: readonly number[]): Promise<Map<number, StyleLook>> {
-  if (ids.length === 0) return new Map();
-  const rows = await db.select({ id: textStyles.id, styleJson: textStyles.styleJson }).from(textStyles).where(inArray(textStyles.id, [...new Set(ids)]));
-  return new Map(rows.map((row) => [row.id, lookOf(JSON.parse(row.styleJson) as TextStyle)]));
-}
-
 /** What one block edit stores: see `PageStore.updateBlock`. Undefined leaves a field as it is. */
 export interface BlockFields {
   /** Null: not read yet. */
@@ -658,8 +651,14 @@ export class PageStore {
   static async readJob(pageId: string): Promise<PageJob | null> {
     const page = await PageStore.findById(pageId);
     if (!page || page.width === 0) return null;
-    const rows = await db.select().from(pageBlocks).where(eq(pageBlocks.pageId, pageId)).orderBy(pageBlocks.idx);
-    const looks = await namedLooks(rows.flatMap((r) => (r.styleId === null ? [] : [r.styleId])));
+    // The blocks and their styles' looks in one transaction: a style deleted between the two reads would leave a block
+    // naming it with no look to letter in
+    const { rows, looks } = db.transaction((tx) => {
+      const rows = tx.select().from(pageBlocks).where(eq(pageBlocks.pageId, pageId)).orderBy(pageBlocks.idx).all();
+      const ids = [...new Set(rows.flatMap((r) => (r.styleId === null ? [] : [r.styleId])))];
+      const styles = ids.length === 0 ? [] : tx.select({ id: textStyles.id, styleJson: textStyles.styleJson }).from(textStyles).where(inArray(textStyles.id, ids)).all();
+      return { rows, looks: new Map(styles.map((style) => [style.id, lookOf(JSON.parse(style.styleJson) as TextStyle)])) };
+    });
     return {
       source: page.source,
       width: page.width,

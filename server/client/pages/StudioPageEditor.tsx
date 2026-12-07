@@ -24,6 +24,7 @@ import {
 import {
   deleteBlock,
   getChapter,
+  editBlocks,
   getPage,
   getPageChecks,
   PAGE_IMAGES,
@@ -444,10 +445,41 @@ export function StudioPageEditor() {
     for (const flush of flushers.current) flush();
     const earlier = [...pendingSaves.current];
     const chosen = [...ids];
-    const save = styleChoices.current.then(() => Promise.allSettled(earlier)).then(() => {
-      canvasHandle.current?.applyStyleToBlocks(chosen, styleId);
+    const save = styleChoices.current.then(() => Promise.allSettled(earlier)).then(async () => {
+      // On the canvas, as one undo step; with none open (Compare), straight to the server for this page
+      const canvas = canvasHandle.current;
+      if (canvas) return canvas.applyStyleToBlocks(chosen, styleId);
+      const page = await getPage(id);
+      const edits = chosen.flatMap((idx) => {
+        const block = page.blocks.find((b) => b.id === idx);
+        return block ? [{ idx, style_id: styleId, style: placementOf(block.style as TextStyle | null) }] : [];
+      });
+      if (edits.length === 0) return;
+      const result = await editBlocks(id, edits);
+      if (useEditorStore.getState().pageId === id) setDetail(result.page);
     });
-    styleChoices.current = save;
+    styleChoices.current = save.catch(() => {});
+    // Burn lettering and the other page actions wait for it
+    trackSave(save);
+  }, [id, trackSave]);
+
+  /**
+   * Sends every edit waiting for its pause and waits for every save under way: rejects if one of those fails. Deleting a
+   * style waits on it, so the look it gives its blocks is the one they were last saved with.
+   */
+  const whenSaved = useCallback(async () => {
+    for (const flush of flushers.current) flush();
+    await Promise.all([...pendingSaves.current]);
+  }, []);
+  /** Styles being deleted: blocks in them can't change their look until it is done (see StylesPanel). */
+  const [heldStyles, setHeldStyles] = useState<ReadonlySet<number>>(() => new Set());
+  const holdStyle = useCallback((styleId: number) => {
+    setHeldStyles((held) => new Set(held).add(styleId));
+    return () => setHeldStyles((held) => {
+      const next = new Set(held);
+      next.delete(styleId);
+      return next;
+    });
   }, []);
 
   // Lettering as the burn would draw it, from the same shared typesetter the server uses
@@ -468,7 +500,10 @@ export function StudioPageEditor() {
     applyStyle,
     choosingStyle,
     registerFlush,
-  }), [pageStyles, workspaceId, fontsQ.data, applyStyle, choosingStyle, registerFlush]);
+    whenSaved,
+    heldStyles,
+    holdStyle,
+  }), [pageStyles, workspaceId, fontsQ.data, applyStyle, choosingStyle, registerFlush, whenSaved, heldStyles, holdStyle]);
 
   // The keys 1–9 letter the selected block in the workspace's first nine styles
   useEffect(() => {
