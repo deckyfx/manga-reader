@@ -142,7 +142,7 @@ function StyleRow({ pageId, workspaceId, style, index, onMoveUp, canApply, onApp
   /** Shows the look on this page at once; the save replaces it with the server's answer. */
   const preview = (next: StyleLook) => qc.setQueryData<StudioPageDetail>(["studio-page", pageId], (current) =>
     current && { ...current, styles: current.styles.map((s) => (s.id === style.id ? { ...s, style: next } : s)) });
-  const { schedule, saving, error } = useDebouncedSave<StyleLook>(
+  const { schedule, settle, saving, error } = useDebouncedSave<StyleLook>(
     500,
     (next) => updateStyle(workspaceId, style.id, { style: next }).then(() => refreshPages(qc)).finally(() => {
       if (draft.current?.look === next) draft.current = null;
@@ -159,14 +159,27 @@ function StyleRow({ pageId, workspaceId, style, index, onMoveUp, canApply, onApp
 
   /** Counts edits of the name field, so a rename that ends only lets go of the field when nothing newer was typed. */
   const nameEdit = useRef(0);
+  /**
+   * The name last sent and not yet answered: what the server will have once the renames waiting are in. A name typed
+   * is compared with it (not with `style.name`, which lags until the refresh), so going back to the shown name while
+   * another rename is under way is saved too. `release` is the field's edit that its landing lets go of: typing away
+   * and back to the name on its way leaves the field to that rename rather than sending it twice.
+   */
+  const sent = useRef<{ name: string; edit: number; release: number } | null>(null);
   const renameM = useMutation({
     mutationFn: ({ newName }: { newName: string; edit: number }) => updateStyle(workspaceId, style.id, { name: newName }),
+    // One style's renames reach the server in the order they were made, so an older one can't land last
+    scope: { id: `style-rename-${style.id}` },
     onSuccess: () => void refreshPages(qc),
     onError: (_error, { edit }) => {
       if (edit === nameEdit.current) setName(style.name);
     },
     onSettled: (_data, _error, { edit }) => {
-      if (edit === nameEdit.current) renaming.current = false;
+      const latest = sent.current;
+      if (latest?.edit === edit) {
+        sent.current = null;
+        if (latest.release === nameEdit.current) renaming.current = false;
+      } else if (edit === nameEdit.current) renaming.current = false;
     },
   });
   const deleteM = useMutation({ mutationFn: () => deleteStyle(workspaceId, style.id), onSuccess: () => void refreshPages(qc) });
@@ -174,7 +187,15 @@ function StyleRow({ pageId, workspaceId, style, index, onMoveUp, canApply, onApp
     const used = style.blocks > 0
       ? `${style.blocks} block${style.blocks === 1 ? "" : "s"} on ${style.pages} page${style.pages === 1 ? "" : "s"} use it. They keep its look as their own and stop following it; nothing needs burning again.`
       : "No block uses it.";
-    if (await confirm({ title: `Delete the style “${style.name}”?`, message: used, confirmLabel: "Delete style", danger: true })) deleteM.mutate();
+    if (!(await confirm({ title: `Delete the style “${style.name}”?`, message: used, confirmLabel: "Delete style", danger: true }))) return;
+    // Its blocks keep the look it has on the server when it goes: a look still being saved is saved first. If that
+    // fails, the style stays and the row shows why
+    try {
+      await settle();
+    } catch {
+      return;
+    }
+    deleteM.mutate();
   };
   const failure = error ?? renameM.error?.message ?? deleteM.error?.message;
 
@@ -222,9 +243,15 @@ function StyleRow({ pageId, workspaceId, style, index, onMoveUp, canApply, onApp
                 setName(e.target.value);
               }}
               onBlur={() => {
-                // Typed back to the name shown while another rename is saving: that one would still land, so this goes too
-                if (name.trim() && (name.trim() !== style.name || renameM.isPending)) renameM.mutate({ newName: name.trim(), edit: nameEdit.current });
-                else {
+                const typed = name.trim();
+                const pending = sent.current;
+                if (typed && typed !== (pending?.name ?? style.name)) {
+                  sent.current = { name: typed, edit: nameEdit.current, release: nameEdit.current };
+                  renameM.mutate({ newName: typed, edit: nameEdit.current });
+                } else if (pending && typed === pending.name) {
+                  // The name already on its way: the field is let go when it lands
+                  sent.current = { ...pending, release: nameEdit.current };
+                } else {
                   renaming.current = false;
                   setName(style.name);
                 }

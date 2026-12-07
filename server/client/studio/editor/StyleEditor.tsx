@@ -50,6 +50,8 @@ export function useDebouncedSave<T>(
   const inFlight = useRef(false);
   /** A flush was asked for while a save was running: run it when that save ends. */
   const flushAfter = useRef(false);
+  /** The promise of the value scheduled last: saves run one at a time, so once it settles every earlier one has. */
+  const last = useRef<Promise<void> | null>(null);
 
   const flush = useCallback(function flushPending() {
     if (timer.current) clearTimeout(timer.current);
@@ -97,13 +99,20 @@ export function useDebouncedSave<T>(
         settle = { resolve, reject };
       });
       pending.current = { value, save: latest.current.save, onError: latest.current.onError, ...settle };
+      last.current = promise;
       latest.current.trackSave(promise);
     }
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(flush, delay);
   };
 
-  return { schedule, flush, saving, error };
+  /** Sends what is waiting now and resolves once every value scheduled so far is saved; rejects if the last failed. */
+  const settle = useCallback(async () => {
+    flush();
+    await last.current;
+  }, [flush]);
+
+  return { schedule, flush, settle, saving, error };
 }
 
 /** Drops unset fields; an empty style means automatic lettering. */
