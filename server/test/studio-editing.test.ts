@@ -120,7 +120,7 @@ describe("the undo stack and the work around it", () => {
     expect([history.canUndo, history.canRedo]).toEqual([false, false]);
   });
 
-  test("whether a save joins the step before is asked and pushed at one moment, and the two agree", () => {
+  test("whether a save joins the step before is asked and pushed at one moment, and the two agree", async () => {
     let now = 0;
     const history = new CommandHistory(() => {}, 100, () => now);
     const step = { merge: "style:1", mergeWithin: 1500 };
@@ -133,6 +133,9 @@ describe("the undo stack and the work around it", () => {
     history.push({ label: "b", ...step, undo: async () => { throw new Error("never run: it joined"); }, redo: async () => {} }, at);
     expect(history.undoLabel).toBe("b");
     expect(history.joins(step)).toBe(false);
+    // One step, undone by the first save's undo: the second's would throw
+    await history.undo();
+    expect(history.canUndo).toBe(false);
   });
 
   test("what an undo sends back is the server's block, for the fields the save changes", () => {
