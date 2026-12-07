@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import { getChapter, type ReadPage } from "../api";
 import { Reviews } from "../components/Reviews";
-import { clearProgress, saveProgress } from "../lib/read-progress";
+import { useSaveReadingProgress } from "../hooks/useReadingProgress";
 import { loadLayout, saveLayout, type ReadMode, type SeriesLayout } from "../reader/prefs";
 import { ReaderView, type Side, type ViewControls } from "../reader/ReaderView";
 import { pairPages, spreadOf } from "../reader/spreads";
@@ -78,12 +78,9 @@ export function ReaderPage() {
   const nextChapter = chapterIndex >= 0 ? chapters.slice(chapterIndex + 1).find((c) => c.pages > 0) : undefined;
   const previousChapter = chapterIndex > 0 ? [...chapters.slice(0, chapterIndex)].reverse().find((c) => c.pages > 0) : undefined;
 
-  useEffect(() => {
-    if (!page) return;
-    // The last page means the chapter is finished: forget it, so the next visit starts at the beginning
-    if (atEnd) clearProgress(chapterId);
-    else saveProgress(chapterId, pageNumber);
-  }, [chapterId, pageNumber, page, atEnd]);
+  // Where this chapter was left: the account's place when signed in, this browser's otherwise. Two pages side by side
+  // show the last one with the one before it, so the spread that holds it counts as the end of the chapter
+  useSaveReadingProgress(chapterId, atEnd ? pages.length : pageNumber, pages.length, page !== undefined);
 
   const goToPage = useCallback((target: number) => {
     navigate(`/read/chapters/${chapterId}/pages/${target}`, { replace: true });

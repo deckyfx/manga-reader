@@ -14,8 +14,8 @@
  * covering dark bubbles / white text, text over screentone, joined bubbles, colour pages, tall webtoon strips,
  * horizontal text and Chinese. data/ is gitignored, so the pages and the baseline stay on this machine.
  *
- * Per page it records the blocks (count, boxes, OCR text), how the clean went (flat fill vs LaMa, leftover ink from
- * services/clean-check.ts) and the time taken. Against the baseline it reports block-count and OCR changes, the
+ * Per page it records the blocks (count, boxes, OCR text), how the clean went (flat fill, gradient fill or LaMa,
+ * leftover ink from services/clean-check.ts) and the time taken. Against the baseline it reports block-count and OCR changes, the
  * change in leftover ink, and how far the cleaned image moved. More leftover ink is what counts as worse; the rest is
  * shown for judgement.
  */
@@ -52,6 +52,8 @@ interface PageMetrics {
   height: number;
   blocks: { id: number; kind: string; box: Box; include: boolean; source_text: string | null; translated_text: string | null }[];
   flat: number;
+  /** Absent in a baseline from before the gradient fill. */
+  gradient?: number;
   lama: number;
   /** Leftover ink over all cleaned text blocks, 0–1. */
   ink: number;
@@ -133,6 +135,7 @@ async function runPage(name: string, image: string, engines: { ocr: PipelineEngi
       id: b.id, kind: b.kind, box: { x: b.x, y: b.y, w: b.w, h: b.h }, include: b.include, source_text: b.source_text, translated_text: b.translated_text,
     })),
     flat: (text?.flat ?? 0) + (sfx?.flat ?? 0),
+    gradient: (text?.gradient ?? 0) + (sfx?.gradient ?? 0),
     lama: (text?.lama ?? 0) + (sfx?.lama ?? 0),
     ink: overallInk(inkByBlock),
     inkByBlock,
@@ -237,7 +240,7 @@ if (pages.length === 0) {
 
 console.log(`Loading engines…`);
 const engines = { ocr: await ocrEngine(), ...(flag("--full") ? { translate: await translateEngine() } : {}) };
-const rows: string[][] = [["page", "covers", "text", "sfx", "ocr vs baseline", "leftover ink", "image moved", "flat/lama", "time", "verdict"]];
+const rows: string[][] = [["page", "covers", "text", "sfx", "ocr vs baseline", "leftover ink", "image moved", "flat/gradient/lama", "time", "verdict"]];
 let worse = 0;
 for (const page of pages) {
   process.stdout.write(`  ${page.name}… `);
@@ -248,7 +251,7 @@ for (const page of pages) {
   if (result.verdict === "worse") worse++;
   rows.push([
     page.name, metrics.covers.join(", ") || "-", result.textBlocks, result.sfxBlocks, result.ocr, result.ink, result.imageDiff,
-    `${metrics.flat}/${metrics.lama}`, `${(time / 1000).toFixed(1)}s`, result.verdict,
+    `${metrics.flat}/${metrics.gradient ?? 0}/${metrics.lama}`, `${(time / 1000).toFixed(1)}s`, result.verdict,
   ]);
   if (flag("--accept")) await accept(page.name);
 }

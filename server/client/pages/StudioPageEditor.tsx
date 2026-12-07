@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
@@ -15,6 +15,7 @@ import {
   PanelRightOpen,
   RefreshCw,
   RotateCcw,
+  ScrollText,
   Send,
   Trash2,
   TriangleAlert,
@@ -148,6 +149,18 @@ export function StudioPageEditor() {
   };
   const canvasHandle = useRef<PageCanvasHandle>(null);
 
+  // Opened from the script on one of its lines (`?block=`): that block starts selected, once the page has it
+  const [searchParams] = useSearchParams();
+  const askedBlock = Number(searchParams.get("block"));
+  const selectedAsked = useRef(false);
+  useEffect(() => {
+    if (selectedAsked.current || !pageQ.data || !Number.isInteger(askedBlock) || askedBlock < 1) return;
+    // A cached copy of the page may not have the block yet (a region drawn since): wait for the fetch that does
+    if (!pageQ.data.blocks.some((b) => b.id === askedBlock)) return;
+    selectedAsked.current = true;
+    selectBlock(askedBlock);
+  }, [pageQ.data, askedBlock]);
+
   const [published, setPublished] = useState<{ revision: number; notified: number } | null>(null);
   const onPublished = (result: { revision: number; notified: number }) => {
     setPublished(result);
@@ -214,6 +227,16 @@ export function StudioPageEditor() {
   const chooseImage = (next: PageImage) => {
     setCanvasImage(next);
     saveToolset(toolScope, { canvasImage: next });
+  };
+  /**
+   * Shows the cleaned page, for what is judged or painted against it (lettering, the retouch brushes). A page not cleaned
+   * yet keeps its background rather than pointing at an image that doesn't exist.
+   */
+  const showCleaned = (): void => {
+    if (canvasImage === "clean-text.png" || canvasImage === "clean-sfx.png") return;
+    const status = (name: string) => pageQ.data?.stages.find((s) => s.stage === name)?.status;
+    if (status("clean_sfx") === "fresh") chooseImage("clean-sfx.png");
+    else if (status("clean_text") !== undefined) chooseImage("clean-text.png");
   };
   const here = neighbours.findIndex((neighbour) => neighbour.id === id);
   const previousPage = here > 0 ? neighbours[here - 1] : undefined;
@@ -314,6 +337,43 @@ export function StudioPageEditor() {
     }, 700);
     return () => clearTimeout(timer);
   }, [pageQ.data, id, qc]);
+
+  // The page the lettering is placed on was retouched or cleaned again in places: the text areas are found again on
+  // it, as the burn will, so the preview doesn't letter into areas found on the page before. Once the changes rest
+  const [retouches, setRetouches] = useState(0);
+  /** The page whose text areas are waiting on the pause after its last change, if one is. */
+  const placePending = useRef<string | null>(null);
+  useEffect(() => {
+    if (retouches === 0) return;
+    placePending.current = id;
+    const timer = setTimeout(() => {
+      placePending.current = null;
+      placeText(id).then(
+        (next) => {
+          if (!showingThisPage()) return;
+          setPlaceError(null);
+          qc.setQueryData(["studio-page", id], next);
+        },
+        (err: unknown) => {
+          if (showingThisPage()) setPlaceError(err instanceof Error ? err.message : String(err));
+        },
+      );
+    }, 700);
+    return () => clearTimeout(timer);
+  }, [retouches, id, qc]);
+
+  // Leaving the page (or the editor) before the pause is over still places it: its stored areas would otherwise stay
+  // the ones found before the change, and reopening the page doesn't look again while it has areas. Nothing of the
+  // editor is needed for it; the answer only refreshes that page's copy in the cache.
+  useEffect(() => () => {
+    const pending = placePending.current;
+    if (pending === null) return;
+    placePending.current = null;
+    placeText(pending).then(
+      (next) => qc.setQueryData(["studio-page", pending], next),
+      (err: unknown) => console.warn(`Placing the text of page ${pending} after a retouch failed:`, err),
+    );
+  }, [id, qc]);
 
   const detail = pageQ.data;
   if (pageQ.isLoading) return <Loader2 className="m-4 animate-spin text-gray-500" />;
@@ -554,6 +614,15 @@ export function StudioPageEditor() {
         ) : (
           <h1 className="max-w-[min(36rem,60vw)] truncate text-base font-semibold" title={page.name ?? undefined}>{page.name ?? `Page ${page.id.slice(-8)}`}</h1>
         )}
+        {(workspaceId !== null || chapterId !== null) && (
+          <Link
+            to={`${workspaceId !== null ? `/studio/w/${workspaceId}` : `/studio/chapters/${chapterId}`}/script${selectedBlock !== null ? `?line=${id}:${selectedBlock}` : ""}`}
+            title={`Every line of the ${workspaceId !== null ? "workspace" : "chapter"} in reading order, to read through and confirm`}
+            className="flex items-center gap-1 text-xs text-gray-400 hover:text-gray-50"
+          >
+            <ScrollText size={14} aria-hidden /> Script
+          </Link>
+        )}
         <StatusBadge status={pageStatus(page)} />
         {page.has_edits ? (
           <span
@@ -626,6 +695,7 @@ export function StudioPageEditor() {
             onDetail={setDetail}
             onReload={() => void qc.invalidateQueries({ queryKey: ["studio-page", id] })}
             onImagesChanged={() => { if (showingThisPage()) imagesChanged(); }}
+            onPageRetouched={() => { if (thisEditor()) setRetouches((n) => n + 1); }}
             lettering={letteringPlan.items}
             textPreviewAvailable={canvasImage === "clean-text.png" || canvasImage === "clean-sfx.png"}
             onStylePreview={setBlockStyle}
@@ -634,13 +704,10 @@ export function StudioPageEditor() {
             onToolsetChange={(patch) => saveToolset(toolScope, patch)}
             onTurnPage={turnPage}
             onModeChange={(mode) => {
-              // Lettering is judged against the cleaned page, where it will be burned; a page not cleaned yet keeps its
-              // background rather than pointing at an image that doesn't exist
-              if (mode === "lettering" && canvasImage !== "clean-text.png" && canvasImage !== "clean-sfx.png") {
-                if (stageStatus("clean_sfx") === "fresh") chooseImage("clean-sfx.png");
-                else if (stageStatus("clean_text") !== undefined) chooseImage("clean-text.png");
-              }
+              // Lettering is judged against the cleaned page, where it will be burned
+              if (mode === "lettering") showCleaned();
             }}
+            onWantsCleaned={showCleaned}
             renderLetteringPanel={(blockId) => {
               const block = blocks.find((b) => b.id === blockId);
               return block ? (

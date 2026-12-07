@@ -1,6 +1,6 @@
 /**
  * Manga text removal. Regions on a plain background (speech bubbles, caption boxes) are flat-filled with
- * the background colour; everything else uses LaMa fine-tuned on anime/manga (dreMaz/AnimeMangaInpainting,
+ * the background colour, regions on a smooth shading with that shading continued across them; everything else uses LaMa fine-tuned on anime/manga (dreMaz/AnimeMangaInpainting,
  * dynamic-size ONNX export from ogkalu/lama-manga-onnx-dynamic).
  * LaMa inputs `image` float32[1,3,H,W] and `mask` float32[1,1,H,W] in [0,1]; output `inpainted` in [0,1].
  */
@@ -14,8 +14,9 @@ import { inferenceHandlers } from "@/queue/inference-queue";
 import { childLogger } from "@/lib/logger";
 import { colourDistance, medianColour } from "@/lib/colour";
 import { dilateMask, type Box } from "@/lib/mask";
-import { findSurround } from "@/services/lettering-surround";
-import { DEFAULT_FLAT_TOLERANCE, DEFAULT_MASK_DILATE } from "@/shared/page-tuning";
+import { fitSurface } from "@/lib/surface-fit";
+import { findSurround, type Surround } from "@/services/lettering-surround";
+import { DEFAULT_FLAT_TOLERANCE, DEFAULT_GRADIENT_TOLERANCE, DEFAULT_MASK_DILATE } from "@/shared/page-tuning";
 
 const log = childLogger("inpaint");
 
@@ -25,18 +26,19 @@ const CONTEXT_MARGIN = 48;
 const STRIDE = 8;
 /** Width of the ring around the mask sampled to decide whether a region sits on a plain background. */
 const RING = 6;
-/** Share of ring pixels that must be background for a flat fill. */
+/** Share of ring pixels that must be background for a flat (or gradient) fill. */
 const FLAT_SHARE = 0.9;
 const MIN_RING_PIXELS = 50;
 
 /**
  * The page's own cleaning thresholds (see shared/page-tuning.ts), each defaulting when absent: how far text strokes
- * are grown so anti-aliased edges go too, and how far (per colour channel, 0–255) from the ring's median colour a pixel
- * may be and still count as background.
+ * are grown so anti-aliased edges go too, how far (per colour channel, 0–255) from the ring's median colour a pixel
+ * may be and still count as background, and how far from a smooth shading fitted to the ring.
  */
 export interface CleanTuning {
   maskDilate?: number;
   flatTolerance?: number;
+  gradientTolerance?: number;
 }
 
 export interface InpaintInput {
@@ -67,13 +69,15 @@ export interface Lettering {
   blocks: number;
 }
 
-/** How a region was cleaned: painted with the background colour, or redrawn by LaMa. */
-export type CleanMethod = "flat" | "lama";
+/** How a region was cleaned: painted with the background colour, painted with the shading around it, or redrawn by LaMa. */
+export type CleanMethod = "flat" | "gradient" | "lama";
 
 export interface InpaintResult {
   rgb: Buffer;
   /** Regions painted with their background colour. */
   flat: number;
+  /** Regions painted with the smooth shading around them. */
+  gradient: number;
   /** Regions sent to LaMa. */
   lama: number;
   /** How each region given was cleaned, in the order they were given: letters filled on a box count as flat. */
@@ -163,6 +167,66 @@ export function flatFill(
   return true;
 }
 
+/**
+ * Smooth-shading fast path, for a region flat fill turned down: when the ring around the region's mask is a smooth
+ * shading (a soft gradient behind the lettering), paint the masked pixels — and the faint halos in the ring — with that
+ * shading continued across them. LaMa is slow on these and can leave a smear.
+ *
+ * The shading is a quadratic surface per colour channel fitted to the ring (lib/surface-fit.ts). It is fitted twice:
+ * once to the whole ring, then again to the share of it closest to the first fit, so a bubble's outline or a stray
+ * line in the ring doesn't bend it. It is taken only when nearly all of the ring is within `gradientTolerance` of it —
+ * which screentone is not: its dots sit on either side of any smooth surface, however fine they are, and so does any
+ * busy art. `keep` (see Lettering) is left as it is when it is only in the ring: before the fill, such a block went to
+ * LaMa, which redraws nothing but the mask. Exported for its tests.
+ */
+export function gradientFill(
+  source: Buffer,
+  result: Buffer,
+  width: number,
+  height: number,
+  pending: Uint8Array,
+  ring: Uint8Array,
+  region: Box,
+  { maskDilate = DEFAULT_MASK_DILATE, flatTolerance = DEFAULT_FLAT_TOLERANCE, gradientTolerance = DEFAULT_GRADIENT_TOLERANCE }: CleanTuning = {},
+  keep?: Uint8Array,
+): boolean {
+  if (gradientTolerance <= 0) return false;
+  const area = expand(region, maskDilate + RING, width, height);
+  const samples: number[] = [];
+  for (let y = area.y; y < area.y + area.h; y++) {
+    for (let x = area.x; x < area.x + area.w; x++) {
+      const p = y * width + x;
+      if (ring[p] && !pending[p]) samples.push(p);
+    }
+  }
+  if (samples.length < MIN_RING_PIXELS) return false;
+
+  const rough = fitSurface(source, width, samples);
+  if (!rough) return false;
+  // The ring as the surface sees it, nearest first: refitted on as much as the acceptance below has to hold for
+  const nearest = samples
+    .map((p) => ({ p, d: rough.distance(source, p) }))
+    .sort((a, b) => a.d - b.d)
+    .slice(0, Math.ceil(samples.length * FLAT_SHARE))
+    .map(({ p }) => p);
+  const surface = fitSurface(source, width, nearest);
+  if (!surface) return false;
+  let smooth = 0;
+  for (const p of samples) if (surface.distance(source, p) <= gradientTolerance) smooth++;
+  if (smooth / samples.length < FLAT_SHARE) return false;
+
+  for (let y = area.y; y < area.y + area.h; y++) {
+    for (let x = area.x; x < area.x + area.w; x++) {
+      const p = y * width + x;
+      // A halo is anything in the ring close enough to the shading to pass for background, as flat fill has it
+      if (!pending[p] && (keep?.[p] || !(ring[p] && surface.distance(source, p) <= flatTolerance))) continue;
+      result.set(surface.colour(p), p * 3);
+      pending[p] = 0;
+    }
+  }
+  return true;
+}
+
 /** A clean up to the point where LaMa is needed: the fills done, and what is left for it. */
 export interface CleanPlan extends Pick<InpaintResult, "methods" | "redrawn"> {
   /** The page with the filled letters gone. */
@@ -190,14 +254,24 @@ export function planClean(
   const ring = dilateMask(pending, width, height, RING);
   const result = Buffer.from(rgb);
 
-  const methods: CleanMethod[] = regions.map((region) => (flatFill(rgb, result, width, height, pending, ring, region, tuning) ? "flat" : "lama"));
+  // Flat first, as it is exact; then a smooth shading; LaMa for the rest. What is round the letters is looked for only
+  // where the background isn't plain: an outline the colour of the bubble it is in is gone with the fill
+  const surrounds: (Surround | null)[] = [];
+  const methods: CleanMethod[] = regions.map((region, i) => {
+    if (flatFill(rgb, result, width, height, pending, ring, region, tuning)) return "flat";
+    const surround = lettering && i < lettering.blocks ? findSurround(rgb, width, height, lettering.strokes, region, lettering.keep) : null;
+    surrounds[i] = surround;
+    // An outline of their own goes with the letters, which the shading fill can't take: it reaches past the ring, and
+    // what of it is in the ring is off the shading
+    if (surround?.kind !== "outline" && gradientFill(rgb, result, width, height, pending, ring, region, tuning, lettering?.keep)) return "gradient";
+    return "lama";
+  });
   // The regions with something left for LaMa
   const redrawn = methods.map((method) => method === "lama");
   const reach = regions.map((region) => ({ ...region }));
-  // Only where the background isn't plain: an outline the colour of the bubble it is in is gone with the fill
   for (const [i, region] of regions.entries()) {
-    if (!lettering || i >= lettering.blocks || methods[i] === "flat") continue;
-    const surround = findSurround(rgb, width, height, lettering.strokes, region, lettering.keep);
+    if (methods[i] !== "lama") continue;
+    const surround = surrounds[i];
     if (surround?.kind === "outline") {
       let [x0, y0, x1, y1] = [region.x, region.y, region.x + region.w, region.y + region.h];
       for (const p of surround.pixels) {
@@ -243,7 +317,8 @@ export class MangaInpainter {
   }
 
   /**
-   * Remove `mask` pixels (grown slightly) inside `regions`: flat fill on plain backgrounds, LaMa on
+   * Remove `mask` pixels (grown slightly) inside `regions`: flat fill on plain backgrounds, the shading continued on
+   * smooth ones, LaMa on
    * merged windows elsewhere at native resolution. Unmasked pixels stay byte-identical. `tuning` is the page's own
    * thresholds, where it has any. With `lettering`, what is drawn round the letters is taken into account as well.
    */
@@ -302,8 +377,8 @@ export class MangaInpainter {
         }
       }
     }
-    const flat = methods.filter((method) => method === "flat").length;
-    return { rgb: result, flat, lama: regions.length - flat, methods, redrawn };
+    const count = (method: CleanMethod): number => methods.filter((m) => m === method).length;
+    return { rgb: result, flat: count("flat"), gradient: count("gradient"), lama: count("lama"), methods, redrawn };
   }
 }
 

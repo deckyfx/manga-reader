@@ -7,9 +7,10 @@ import { db } from "@/db/index";
 import { env } from "@/env";
 import { childLogger } from "@/lib/logger";
 import { noteEditUnderLock, pagesBeingEdited } from "@/queue/page-queue";
-import { pageBlocks, pages, pageStages, type NewPage, type Page, type PageStageRow } from "@/db/schema";
+import { pageBlocks, pages, pageStages, type NewPage, type Page, type PageBlockRow, type PageStageRow } from "@/db/schema";
 import type { BlockShape, JobRepository, PageBlock, PageJob } from "@/services/page-pipeline";
-import { pageLines, type TranslatedLine } from "@/services/translation-context";
+import { pageLines, pageSpokenLines, transcriptLines, transcriptOf, transcriptSpokenLines, type TranscriptLine, type TranslatedLine } from "@/services/translation-context";
+import { SeriesNotesStore } from "@/stores/series-notes-store";
 import type { StoredArea, TextStyle } from "@/shared/typeset";
 import type { PageTuning } from "@/shared/page-tuning";
 
@@ -50,6 +51,32 @@ export const pageDir = (id: string): string => join(PAGE_JOBS_DIR, id);
 
 type RenderInfo = NonNullable<PageBlock["render"]>;
 
+/** A stored block as the pipeline works with it. */
+const blockOfRow = (r: PageBlockRow): PageBlock => ({
+  id: r.idx,
+  kind: r.kind === "sfx" ? "sfx" : "text",
+  x: r.x,
+  y: r.y,
+  w: r.w,
+  h: r.h,
+  include: r.include,
+  ...(r.includeEdited === null ? {} : { include_edited: r.includeEdited }),
+  source_text: r.sourceText,
+  translated_text: r.translatedText,
+  ...(r.renderJson ? { render: JSON.parse(r.renderJson) as RenderInfo } : {}),
+  ...(r.shapeJson ? { shape: JSON.parse(r.shapeJson) as BlockShape } : {}),
+  ...(r.styleJson ? { style: JSON.parse(r.styleJson) as TextStyle } : {}),
+  ...(r.areaJson ? { area: JSON.parse(r.areaJson) as StoredArea } : {}),
+  ...(r.cleanJson ? { clean: JSON.parse(r.cleanJson) as PageBlock["clean"] } : {}),
+  ...(r.needsTranslate ? { needs_translate: true } : {}),
+  ...(r.needsRender ? { needs_render: true } : {}),
+  ...(r.needsOcr ? { needs_ocr: true } : {}),
+  ...(r.sourceEdited ? { source_edited: true } : {}),
+  ...(r.translationEdited === null ? {} : { translation_edited: r.translationEdited }),
+  ...(r.confirmed ? { confirmed: true } : {}),
+  text_rev: r.textRev,
+});
+
 /** A write transaction (bun-sqlite transactions are synchronous). */
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -61,6 +88,19 @@ function markStaleIn(tx: Tx, pageId: string, stages: readonly StageName[]): void
     .where(and(eq(pageStages.pageId, pageId), inArray(pageStages.stage, [...stages])))
     .run();
 }
+
+/**
+ * A new text revision for one of the page's blocks, from the page's counter (`pages.text_seq`), which only goes up: a
+ * block made again under an old number can never come back to a revision somebody read before.
+ */
+function nextTextRev(tx: Tx, pageId: string): number {
+  const row = tx.update(pages).set({ textSeq: sql`${pages.textSeq} + 1` }).where(eq(pages.id, pageId)).returning({ seq: pages.textSeq }).get();
+  if (!row) throw new Error("page not found");
+  return row.seq;
+}
+
+/** Whether two texts differ as stored text (null and "" both say nothing). */
+const textDiffers = (a: string | null | undefined, b: string | null | undefined): boolean => (a ?? "") !== (b ?? "");
 
 /** Told of every edit as it is saved, while they listen: see `PageStore.onHandEdit`. */
 const handEditListeners = new Set<(pageId: string) => void>();
@@ -153,7 +193,12 @@ export class PageStore {
       .limit(options.limit ?? 100);
   }
 
-  /** Copies a page's stage state and blocks onto another page, replacing whatever that one had. */
+  /**
+   * Copies a page's stage state and blocks onto another page, replacing whatever that one had.
+   *
+   * A finalized page given blocks this way — a draft published over a chapter page that was finalized — now says what
+   * they say, so its transcript is made again from them: the pages after it would otherwise go on reading the old one.
+   */
   static async copyStagesAndBlocks(fromId: string, toId: string): Promise<void> {
     const [stages, blocks] = await Promise.all([
       db.select().from(pageStages).where(eq(pageStages.pageId, fromId)),
@@ -166,8 +211,11 @@ export class PageStore {
         tx.insert(pageStages).values({ ...stage, pageId: toId }).run();
       }
       for (const block of blocks) {
-        tx.insert(pageBlocks).values({ ...block, pageId: toId }).run();
+        // Revisions are the target page's own: what a reader of it saw at some revision is not this text
+        tx.insert(pageBlocks).values({ ...block, pageId: toId, textRev: nextTextRev(tx, toId) }).run();
       }
+      const finalized = tx.select({ at: pages.finalizedAt }).from(pages).where(eq(pages.id, toId)).get()?.at != null;
+      if (finalized) tx.update(pages).set({ transcriptJson: JSON.stringify(transcriptOf(blocks.map(blockOfRow))) }).where(eq(pages.id, toId)).run();
     });
   }
 
@@ -178,6 +226,12 @@ export class PageStore {
    */
   static async listByChapter(chapterId: number): Promise<Page[]> {
     return db.select().from(pages).where(eq(pages.chapterId, chapterId)).orderBy(pages.sortOrder, pages.createdAt, pages.id);
+  }
+
+  /** The pages of several chapters at once, each chapter's in the order {@link listByChapter} gives them. */
+  static async listByChapters(chapterIds: readonly number[]): Promise<Page[]> {
+    if (chapterIds.length === 0) return [];
+    return db.select().from(pages).where(inArray(pages.chapterId, [...chapterIds])).orderBy(pages.chapterId, pages.sortOrder, pages.createdAt, pages.id);
   }
 
   /**
@@ -348,18 +402,35 @@ export class PageStore {
   /**
    * Finalizes a page's row: flagged, and its blocks and stage state gone with the working files they described — in one
    * transaction, so nothing ever sees a finalized page that still claims to have stages to run.
+   *
+   * What its blocks said is kept as a transcript first, for the translator's context of the pages after it. A page
+   * finalized already (and now losing its original too) has no blocks left to say it, so its transcript stays as it is.
    */
   static markFinalized(id: string, rawDeleted: boolean): void {
     db.transaction((tx) => {
-      tx.update(pages).set({ finalizedAt: sql`(datetime('now'))`, rawDeleted, handEdited: false, updatedAt: sql`(datetime('now'))` }).where(eq(pages.id, id)).run();
+      const finalized = tx.select({ at: pages.finalizedAt }).from(pages).where(eq(pages.id, id)).get()?.at != null;
+      const transcript = finalized ? undefined : JSON.stringify(transcriptOf(tx.select().from(pageBlocks).where(eq(pageBlocks.pageId, id)).all().map(blockOfRow)));
+      tx.update(pages)
+        .set({ finalizedAt: sql`(datetime('now'))`, rawDeleted, handEdited: false, transcriptJson: transcript, updatedAt: sql`(datetime('now'))` })
+        .where(eq(pages.id, id))
+        .run();
       tx.delete(pageBlocks).where(eq(pageBlocks.pageId, id)).run();
       tx.delete(pageStages).where(eq(pageStages.pageId, id)).run();
     });
   }
 
-  /** A finalized page (original kept) being redone: it is a working page again. */
+  /** A finalized page (original kept) being redone: it is a working page again, and its blocks say what it says. */
   static async clearFinalized(id: string): Promise<void> {
-    await db.update(pages).set({ finalizedAt: null, updatedAt: sql`(datetime('now'))` }).where(eq(pages.id, id));
+    await db.update(pages).set({ finalizedAt: null, transcriptJson: null, updatedAt: sql`(datetime('now'))` }).where(eq(pages.id, id));
+  }
+
+  /**
+   * What a page said, for the translator's context of the pages after it: its transcript once it is finalized, and its
+   * blocks while it is worked on. Undefined for a finalized page that has no transcript (finalized before one was kept).
+   */
+  private static async sayings(page: Page): Promise<{ blocks: PageBlock[] } | { transcript: TranscriptLine[] } | undefined> {
+    if (page.finalizedAt !== null) return page.transcriptJson ? { transcript: JSON.parse(page.transcriptJson) as TranscriptLine[] } : undefined;
+    return { blocks: (await PageStore.readJob(page.id))?.blocks ?? [] };
   }
 
   /** Pages whose publish state was never recorded: every page of a library from before it was, and none after. */
@@ -433,42 +504,33 @@ export class PageStore {
       source: page.source,
       width: page.width,
       height: page.height,
-      blocks: rows.map((r) => ({
-        id: r.idx,
-        kind: r.kind === "sfx" ? "sfx" : "text",
-        x: r.x,
-        y: r.y,
-        w: r.w,
-        h: r.h,
-        include: r.include,
-        ...(r.includeEdited === null ? {} : { include_edited: r.includeEdited }),
-        source_text: r.sourceText,
-        translated_text: r.translatedText,
-        ...(r.renderJson ? { render: JSON.parse(r.renderJson) as RenderInfo } : {}),
-        ...(r.shapeJson ? { shape: JSON.parse(r.shapeJson) as BlockShape } : {}),
-        ...(r.styleJson ? { style: JSON.parse(r.styleJson) as TextStyle } : {}),
-        ...(r.areaJson ? { area: JSON.parse(r.areaJson) as StoredArea } : {}),
-        ...(r.cleanJson ? { clean: JSON.parse(r.cleanJson) as PageBlock["clean"] } : {}),
-        ...(r.needsTranslate ? { needs_translate: true } : {}),
-        ...(r.needsRender ? { needs_render: true } : {}),
-        ...(r.needsOcr ? { needs_ocr: true } : {}),
-        ...(r.sourceEdited ? { source_edited: true } : {}),
-        ...(r.translationEdited === null ? {} : { translation_edited: r.translationEdited }),
-      })),
+      blocks: rows.map(blockOfRow),
     };
   }
 
-  /** Replaces the page's blocks and size in one transaction. */
+  /**
+   * Replaces the page's blocks and size in one transaction. A block keeps its text revision only when it is the same
+   * block (same number, kind and box) saying the same thing; any other — new text from a run, or a block detection
+   * made again — gets a new one.
+   */
   static writeJob(pageId: string, job: PageJob): void {
     db.transaction((tx) => {
       tx.update(pages)
         .set({ width: job.width, height: job.height, updatedAt: sql`(datetime('now'))` })
         .where(eq(pages.id, pageId))
         .run();
+      const before = new Map(tx.select().from(pageBlocks).where(eq(pageBlocks.pageId, pageId)).all().map((row) => [row.idx, row]));
+      const revOf = (b: PageBlock): number => {
+        const old = before.get(b.id);
+        const same = old !== undefined && old.kind === b.kind && old.x === b.x && old.y === b.y && old.w === b.w && old.h === b.h
+          && !textDiffers(old.sourceText, b.source_text) && !textDiffers(old.translatedText, b.translated_text);
+        return same ? old.textRev : nextTextRev(tx, pageId);
+      };
+      const revs = job.blocks.map(revOf);
       tx.delete(pageBlocks).where(eq(pageBlocks.pageId, pageId)).run();
       if (job.blocks.length === 0) return;
       tx.insert(pageBlocks)
-        .values(job.blocks.map((b) => ({
+        .values(job.blocks.map((b, i) => ({
           pageId,
           idx: b.id,
           kind: b.kind,
@@ -490,6 +552,8 @@ export class PageStore {
           needsOcr: b.needs_ocr ?? false,
           sourceEdited: b.source_edited ?? false,
           translationEdited: b.translation_edited ?? null,
+          confirmed: b.confirmed ?? false,
+          textRev: revs[i] ?? 0,
         })))
         .run();
     });
@@ -502,23 +566,32 @@ export class PageStore {
    * `sourceEdited` / `translationEdited` say who the text belongs to from now on, and are given only with a text that
    * changed. A source text somebody typed needs no reading, and a translation somebody typed needs no translating: it
    * answers the source text as it is now. A changed `include` belongs to a person in the same way.
+   *
+   * `confirmed` sets or takes back the line's confirmation from the chapter's script; the caller decides it, since only
+   * the caller knows whether the text changed. A new confirmation is a person's work, though it outdates nothing.
    */
   static async updateBlock(
     pageId: string,
     idx: number,
-    fields: { sourceText?: string; translatedText?: string; include?: boolean; includeEdited?: boolean; style?: TextStyle | null; sourceEdited?: boolean; translationEdited?: boolean },
+    fields: { sourceText?: string; translatedText?: string; include?: boolean; includeEdited?: boolean; style?: TextStyle | null; sourceEdited?: boolean; translationEdited?: boolean; confirmed?: boolean },
     staleStages: readonly StageName[] = [],
   ): Promise<boolean> {
     // The block is out of date for exactly the stages this edit makes stale; a flag already set stays set
     const needsTranslate = fields.translationEdited ? false : staleStages.includes("translate") ? true : undefined;
     const needsRender = staleStages.includes("render") ? true : undefined;
     return db.transaction((tx) => {
-      // A choice about cleaning newly made is a person's work, though it may change nothing yet
-      const newChoice = fields.includeEdited === true && !tx
-        .select({ includeEdited: pageBlocks.includeEdited })
+      const current = tx
+        .select({ includeEdited: pageBlocks.includeEdited, confirmed: pageBlocks.confirmed, sourceText: pageBlocks.sourceText, translatedText: pageBlocks.translatedText })
         .from(pageBlocks)
         .where(and(eq(pageBlocks.pageId, pageId), eq(pageBlocks.idx, idx)))
-        .get()?.includeEdited;
+        .get();
+      // A choice about cleaning newly made is a person's work, though it may change nothing yet; so is a line newly
+      // confirmed, which a start over would lose
+      const newChoice = (fields.includeEdited === true && !current?.includeEdited) || (fields.confirmed === true && current?.confirmed === false);
+      // New text is a new revision of it, whoever wrote it
+      const textChanged = current !== undefined
+        && ((fields.sourceText !== undefined && textDiffers(fields.sourceText, current.sourceText))
+          || (fields.translatedText !== undefined && textDiffers(fields.translatedText, current.translatedText)));
       const rows = tx
         .update(pageBlocks)
         .set({
@@ -531,6 +604,8 @@ export class PageStore {
           needsOcr: fields.sourceEdited === undefined ? undefined : false,
           sourceEdited: fields.sourceEdited,
           translationEdited: fields.translationEdited,
+          confirmed: fields.confirmed,
+          textRev: textChanged ? nextTextRev(tx, pageId) : undefined,
           styleJson: fields.style === undefined ? undefined : fields.style === null ? null : JSON.stringify(fields.style),
           updatedAt: sql`(datetime('now'))`,
         })
@@ -587,6 +662,7 @@ export class PageStore {
           needsTranslate: kind === "text" && Boolean(content.sourceText?.trim()) && !content.translatedText?.trim(),
           sourceEdited: Boolean(content.sourceText?.trim()) && (content.sourceEdited ?? true),
           translationEdited: Boolean(content.translatedText?.trim()) && (content.translationEdited ?? true),
+          textRev: nextTextRev(tx, pageId),
         })
         .run();
       markStaleIn(tx, pageId, staleStages);
@@ -649,14 +725,23 @@ export class PageStore {
       write: async (job) => PageStore.writeJob(pageId, job),
       resultChanged: () => PageStore.noteResultChanged(pageId),
       tuning: () => PageStore.tuning(pageId),
-      previousBlocks: async () => {
+      previousLines: async () => {
         const previous = await PageStore.previousPage(pageId);
-        return (previous && (await PageStore.readJob(previous.id))?.blocks) ?? [];
+        const said = previous && (await PageStore.sayings(previous));
+        if (!said) return [];
+        return "transcript" in said ? transcriptSpokenLines(said.transcript) : pageSpokenLines(said.blocks);
       },
       earlierLines: async () => {
         const lines: TranslatedLine[][] = [];
-        for (const page of await PageStore.earlierPages(pageId)) lines.push(pageLines((await PageStore.readJob(page.id))?.blocks ?? []));
+        for (const page of await PageStore.earlierPages(pageId)) {
+          const said = await PageStore.sayings(page);
+          lines.push(!said ? [] : "transcript" in said ? transcriptLines(said.transcript) : pageLines(said.blocks));
+        }
         return lines;
+      },
+      seriesNotes: async () => {
+        const seriesId = await SeriesNotesStore.seriesOfPage(pageId);
+        return seriesId === null ? null : SeriesNotesStore.read(seriesId);
       },
     };
   }

@@ -27,7 +27,9 @@ import { blockExclusion, readsAsNothing } from "@/services/block-filter";
 import { joinedShare, levelTakes } from "@/services/sfx-choice";
 import type { SfxLevel } from "@/shared/sfx-level";
 import { pageContext, type TranslatedLine, type TranslationContext } from "@/services/translation-context";
+import type { SeriesNotes } from "@/stores/series-notes-store";
 import { rectArea, shiftArea, storedArea, typesetPage, type StoredArea, type TextStyle, type TypesetEntry } from "@/shared/typeset";
+import { cleanPatch, latestCleaned, RETOUCH_FILE, withRetouch, type CleanPatch } from "@/services/retouch";
 
 export type PageStage = "detecting" | "ocr" | "translating" | "cleaning" | "typesetting";
 
@@ -69,6 +71,13 @@ export interface PageBlock extends Box {
   source_edited?: boolean;
   /** A person wrote `translated_text`: a `translate` of the whole page leaves it alone. Undefined: not known. */
   translation_edited?: boolean;
+  /**
+   * A person confirmed the line in the chapter's script. It vouches for the text as it is, so a reading or a
+   * translation that changes the text takes it back.
+   */
+  confirmed?: boolean;
+  /** The revision of its texts as stored (see `page_blocks.text_rev`); the store gives every new text a new one. */
+  text_rev?: number;
 }
 
 /**
@@ -153,6 +162,7 @@ export interface CleanResult {
   regions: number;
   total: number;
   flat: number;
+  gradient: number;
   lama: number;
 }
 
@@ -179,8 +189,11 @@ export const MASK_LAYER_FILES: Record<MaskLayer, string> = {
   erase: "mask-erase.png",
 };
 
-/** Files produced after `detect`, removed when a page is detected again. */
-const DERIVED_OUTPUTS = ["crops", "clean-text.png", "clean-sfx.png", "patches", "render-overlay.png", "result.png", ...Object.values(MASK_LAYER_FILES)];
+/**
+ * Files produced after `detect`, removed when a page is detected again. The retouch layer goes with them: it was
+ * painted over leftovers of this detection's cleaning, which the next one may not leave where it did.
+ */
+const DERIVED_OUTPUTS = ["crops", "clean-text.png", "clean-sfx.png", "patches", "render-overlay.png", "result.png", ...Object.values(MASK_LAYER_FILES), RETOUCH_FILE];
 
 /** Model files the pipeline cannot run without (the bubble detector is optional). */
 export function missingPipelineModels(): string[] {
@@ -249,10 +262,12 @@ export interface JobRepository {
   resultChanged?(): Promise<void>;
   /** The page's own thresholds (shared/page-tuning.ts); without it, every default. */
   tuning?(): Promise<PageTuning>;
-  /** The blocks of the page read before this one, for a translator's context; without it, the page stands alone. */
-  previousBlocks?(): Promise<PageBlock[]>;
+  /** What the page read before this one says, a line each, for a translator's context; without it, the page stands alone. */
+  previousLines?(): Promise<string[]>;
   /** The translated lines of every page read before this one, first page first; without it, there are none. */
   earlierLines?(): Promise<TranslatedLine[][]>;
+  /** What is written down about the page's series for its translator; without it, or for a page with no series, nothing. */
+  seriesNotes?(): Promise<SeriesNotes | null>;
 }
 
 /** Stores the job as blocks.json inside the job directory. */
@@ -279,7 +294,7 @@ export class PagePipeline {
   /** The page's threshold overrides, as the cleaning stages take them. */
   private async cleanTuning(): Promise<CleanTuning> {
     const tuning = (await this.repository.tuning?.()) ?? {};
-    return { maskDilate: tuning.mask_dilate, flatTolerance: tuning.flat_tolerance };
+    return { maskDilate: tuning.mask_dilate, flatTolerance: tuning.flat_tolerance, gradientTolerance: tuning.gradient_tolerance };
   }
 
   /** Path of a file inside the job directory. */
@@ -384,6 +399,8 @@ export class PagePipeline {
       if (changed) {
         b.needs_translate = true;
         b.needs_render = true;
+        // What was confirmed is not what the page says now
+        if (b.confirmed) b.confirmed = false;
         // Outdated by this reading, so a translation of unknown origin counts as the machine's from here on
         b.translation_edited ??= false;
         // A new reading that says nothing at all — no text, or only punctuation, which reads the same in either
@@ -425,7 +442,11 @@ export class PagePipeline {
     this.report({ stage: "translating", message: `Translating ${targets.length} text blocks…`, fraction: 0 });
     let engine: string | null = null;
     // The whole page whatever is being translated: one bubble done again needs its neighbours as much as the first time
-    const contextOf = pageContext(job.blocks, await this.repository.previousBlocks?.(), async () => (await this.repository.earlierLines?.()) ?? []);
+    const contextOf = pageContext(job.blocks, {
+      previous: (await this.repository.previousLines?.()) ?? [],
+      earlier: async () => (await this.repository.earlierLines?.()) ?? [],
+      notes: async () => (await this.repository.seriesNotes?.()) ?? null,
+    });
     const size = Math.max(1, engines.batchSize());
     for (let from = 0; from < targets.length; from += size) {
       const batch = targets.slice(from, from + size);
@@ -441,7 +462,11 @@ export class PagePipeline {
       if (out.texts.length !== batch.length) throw new Error(`the translator answered with ${out.texts.length} translations for ${batch.length} blocks`);
       for (const [i, b] of batch.entries()) {
         const translated = out.texts[i] ?? "";
-        if (translated !== b.translated_text) b.needs_render = true;
+        if (translated !== b.translated_text) {
+          b.needs_render = true;
+          // A confirmation vouched for the old English
+          if (b.confirmed) b.confirmed = false;
+        }
         b.translated_text = translated;
         b.needs_translate = false;
         b.translation_edited = false;
@@ -525,7 +550,7 @@ export class PagePipeline {
     }
 
     const inpainter = await getInpainter();
-    const { rgb: cleaned, flat, lama, methods } = await inpainter.inpaintRgb(
+    const { rgb: cleaned, flat, gradient, lama, methods } = await inpainter.inpaintRgb(
       rgb, width, height, target, [...regions, ...paintedRegions], undefined, await this.cleanTuning(), { strokes, keep, blocks: regions.length },
     );
     await sharp(cleaned, { raw: { width, height, channels: 3 } }).png().toFile(staged);
@@ -544,9 +569,9 @@ export class PagePipeline {
     // The other stages save the job themselves; this one has the self-check to record
     await this.writeJob(job);
     const painted = paintedRegions.length > 0 ? ` and ${paintedRegions.length} painted area${paintedRegions.length === 1 ? "" : "s"}` : "";
-    this.report({ stage: "cleaning", message: `Cleaned ${regions.length} ${label}${painted} (${flat} flat fill, ${lama} LaMa)`, fraction: 1 });
+    this.report({ stage: "cleaning", message: `Cleaned ${regions.length} ${label}${painted} (${flat} flat fill, ${gradient} gradient fill, ${lama} LaMa)`, fraction: 1 });
     // Painted areas count as cleaned regions too (a page may have nothing but painted areas)
-    return { output, regions: regions.length + paintedRegions.length, total: total + paintedRegions.length, flat, lama };
+    return { output, regions: regions.length + paintedRegions.length, total: total + paintedRegions.length, flat, gradient, lama };
   }
 
   /**
@@ -630,18 +655,20 @@ export class PagePipeline {
 
   /**
    * Re-clean only `areas` of the latest cleaned page (the image render reads: clean-sfx.png when present, otherwise
-   * clean-text.png), removing the effective mask inside them. Everything outside the areas stays byte-identical, so a
-   * missed stroke can be painted and fixed without re-cleaning the page. Block ownership doesn't apply here: the user
-   * picked the areas.
+   * clean-text.png), removing the effective mask inside them — or, with `painted`, the pixels painted there instead
+   * (the Studio's remove brush, for what a clean left behind that was never in the mask). Everything outside the areas
+   * stays byte-identical, so a missed stroke can be painted and fixed without re-cleaning the page. Block ownership
+   * doesn't apply here: the user picked the areas. The result carries what changed, before and after, for undo.
    */
-  async recleanAreas(areas: Box[]): Promise<CleanResult> {
-    const output = existsSync(this.path("clean-sfx.png")) ? "clean-sfx.png" : "clean-text.png";
+  async recleanAreas(areas: Box[], painted?: Uint8Array): Promise<CleanResult & { patch: CleanPatch | null }> {
+    const output = latestCleaned(this.dir);
     if (!existsSync(this.path(output))) throw new Error("No cleaned page yet — clean the text blocks first");
     this.report({ stage: "cleaning", message: `Re-cleaning ${areas.length} area${areas.length === 1 ? "" : "s"}…`, fraction: 0 });
 
     const { data: rgb, info } = await sharp(this.path(output)).removeAlpha().toColourspace("srgb").raw().toBuffer({ resolveWithObject: true });
-    const { mask, width, height } = await this.effectiveMask();
-    if (width !== info.width || height !== info.height) throw new Error(`mask.png size does not match ${output}`);
+    const { width, height } = info;
+    const mask = painted ?? (await this.effectiveMask()).mask;
+    if (mask.length !== width * height) throw new Error(`${painted ? "the painted mask" : "mask.png"} size does not match ${output}`);
 
     const target = new Uint8Array(width * height);
     // Whole pixels covering each area (callers other than the route may pass fractions), clipped to the page
@@ -663,11 +690,13 @@ export class PagePipeline {
       }
     }
 
+    const before = Buffer.from(rgb);
     const inpainter = await getInpainter();
-    const { rgb: cleaned, flat, lama } = await inpainter.inpaintRgb(rgb, width, height, target, clipped, undefined, await this.cleanTuning());
+    const { rgb: cleaned, flat, gradient, lama } = await inpainter.inpaintRgb(rgb, width, height, target, clipped, undefined, await this.cleanTuning());
     await sharp(cleaned, { raw: { width, height, channels: 3 } }).png().toFile(this.path(output));
-    this.report({ stage: "cleaning", message: `Re-cleaned ${clipped.length} area${clipped.length === 1 ? "" : "s"} (${flat} flat fill, ${lama} LaMa)`, fraction: 1 });
-    return { output, regions: clipped.length, total: clipped.length, flat, lama };
+    this.report({ stage: "cleaning", message: `Re-cleaned ${clipped.length} area${clipped.length === 1 ? "" : "s"} (${flat} flat fill, ${gradient} gradient fill, ${lama} LaMa)`, fraction: 1 });
+    const patch = await cleanPatch({ data: before, width, height, channels: 3 }, { data: cleaned, width, height, channels: 3 });
+    return { output, regions: clipped.length, total: clipped.length, flat, gradient, lama, patch };
   }
 
   /**
@@ -675,7 +704,7 @@ export class PagePipeline {
    * re-clean of a few areas, which fixes what the blocks' own clean left behind.
    */
   async refreshCleanCheck(job: PageJob): Promise<void> {
-    const output = existsSync(this.path("clean-sfx.png")) ? "clean-sfx.png" : "clean-text.png";
+    const output = latestCleaned(this.dir);
     if (!existsSync(this.path(output))) return;
     const checked = job.blocks.filter((b) => b.clean);
     if (checked.length === 0) return;
@@ -692,9 +721,11 @@ export class PagePipeline {
    * bubble; a sound effect's own box. Returns the page and its pixels for a burn that follows.
    */
   private async findAreas(job: PageJob): Promise<{ input: string; page: Buffer; rgb: Buffer; width: number; height: number; areas: Map<number, TextArea> }> {
-    const input = existsSync(this.path("clean-sfx.png")) ? "clean-sfx.png" : "clean-text.png";
+    const input = latestCleaned(this.dir);
     if (!existsSync(this.path(input))) throw new Error("No cleaned page yet — clean the text blocks first");
-    const page = Buffer.from(await Bun.file(this.path(input)).arrayBuffer());
+    // What the Studio's clone and restore brushes painted goes over the cleaned page first: the bubbles are found,
+    // and the lettering drawn, on the page as it will be read
+    const page = await withRetouch(this.dir, Buffer.from(await Bun.file(this.path(input)).arrayBuffer()));
     const { data: rgb, info } = await sharp(page).removeAlpha().toColourspace("srgb").raw().toBuffer({ resolveWithObject: true });
     const { width, height } = info;
 

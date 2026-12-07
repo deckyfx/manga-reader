@@ -4,7 +4,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Languages, Loader2, PencilLine, ScanText, Trash2, TriangleAlert } from "lucide-react";
+import { CheckCircle2, Languages, Loader2, PencilLine, ScanText, Trash2, TriangleAlert } from "lucide-react";
 import { runStage, updateBlock, type TextStyle, type StudioBlock, type StudioPageDetail } from "../../api";
 import { Toggle } from "../../components/Toggle";
 import { StyleEditor, IconButton } from "./StyleEditor";
@@ -63,6 +63,11 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
         <span className="font-semibold text-sky-400">#{block.id}</span>
         <BlockNeeds block={block} />
         <ByHand block={block} />
+        {block.confirmed && (
+          <span className="flex items-center gap-1 text-emerald-400" title="Confirmed in the script; changing its text takes that back">
+            <CheckCircle2 size={12} aria-hidden /> confirmed
+          </span>
+        )}
         {block.render && !block.render.fits && (
           <span className="flex items-center gap-1 text-amber-400" title="The text did not fit its area">
             <TriangleAlert size={12} /> overflow
@@ -223,6 +228,13 @@ export function SfxBlockRow({ pageId, block, disabled, onChanged, trackSave, sel
   );
 }
 
+/** How the self-check's methods read in a sentence; an unknown one is taken for LaMa, as the server records it. */
+const CLEANED_BY: Readonly<Record<string, string>> = {
+  flat: "filled with the background colour",
+  gradient: "filled with the shading around it",
+  lama: "redrawn by LaMa",
+};
+
 /** Share of a block's lettering that may still show after a clean before it is worth a look. */
 const INK_LEFT = 0.12;
 
@@ -235,7 +247,7 @@ export function blockCheck(block: StudioBlock): { label: string; detail: string 
     return {
       label: "ink left",
       detail: `About ${Math.round(block.clean.ink * 100)}% of this block's lettering still shows after the clean (${
-        block.clean.method === "flat" ? "filled with the background colour" : "redrawn by LaMa"
+        CLEANED_BY[block.clean.method] ?? "redrawn by LaMa"
       }). Paint the missed strokes with the mask brush and re-clean, or check the region.`,
     };
   }

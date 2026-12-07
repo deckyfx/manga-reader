@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BookOpen, Check, CheckSquare, FolderInput, ImageUp, Link2, Loader2, Pencil, Play, Send, Trash2 } from "lucide-react";
+import { ArrowLeft, BookOpen, Check, CheckSquare, FolderInput, ImageUp, Link2, Loader2, Pencil, Play, ScrollText, Send, Trash2 } from "lucide-react";
 import {
   deleteWorkspace,
   getWorkspace,
@@ -228,6 +228,14 @@ export function StudioWorkspacePage() {
         )}
 
         <div className="ml-auto flex items-center gap-2">
+          <Link
+            to={`/studio/w/${workspace.id}/script`}
+            aria-disabled={pages.length === 0}
+            title="Every line of these pages in reading order, to read through and confirm"
+            className={`flex items-center gap-2 rounded-lg border border-gray-700 px-3 py-1.5 text-sm text-gray-300 transition-colors hover:bg-gray-800 ${pages.length === 0 ? "pointer-events-none opacity-40" : ""}`}
+          >
+            <ScrollText size={14} /> Script
+          </Link>
           <button
             onClick={() => (selection.selecting ? selection.stop() : selection.start())}
             aria-pressed={selection.selecting}
