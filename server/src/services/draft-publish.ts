@@ -11,6 +11,7 @@ import { withPageLock } from "@/queue/page-queue";
 import { awaitsStartOver } from "@/services/page-batch";
 import { checkPage } from "@/services/page-checks";
 import { copyPageImages } from "@/services/page-copy";
+import { hasUnpublishedEdits } from "@/services/page-history";
 import { publishPage } from "@/services/page-publish";
 import { pageDir, PageStore } from "@/stores/page-store";
 import type { Page } from "@/db/schema";
@@ -51,6 +52,24 @@ async function openChecksOf(pageId: string): Promise<number | null> {
       return null;
     },
   );
+}
+
+/**
+ * Publishes a page that has something new to publish and is fit to (see {@link publishBlocker}): under its lock, on a
+ * fresh read. What Manage's publish and copy routes go through, as the Studio's and filing do, so none of them puts
+ * out a render that a later edit made stale — whose bubbles, taken from the edited blocks, would then disagree with
+ * its image.
+ */
+export async function publishWhenFit(pageId: string): Promise<{ ok: true; revision: number } | { ok: false; code: 404 | 409; error: string }> {
+  return withPageLock(pageId, async () => {
+    const page = await PageStore.findById(pageId);
+    if (!page) return { ok: false as const, code: 404 as const, error: "page not found" };
+    const blocker = publishBlocker(page, await PageStore.listStages(pageId));
+    if (blocker) return { ok: false as const, code: 409 as const, error: blocker };
+    if (!hasUnpublishedEdits(page)) return { ok: false as const, code: 409 as const, error: "this page has nothing new to publish" };
+    const { revision } = await publishPage(pageId);
+    return { ok: true as const, revision };
+  });
 }
 
 /**

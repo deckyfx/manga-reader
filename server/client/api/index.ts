@@ -257,7 +257,7 @@ export type { PageJobEvent } from "../../src/stores/translation-job-store";
 // ── Workspaces: folders of Studio pages ───────────────────────────────────────
 
 /** Readers' reports on lines: open ones by default, of one page or chapter when asked. */
-export const listReports = (query: { status?: "open" | "resolved" | "all"; page_id?: string; chapter_id?: number } = {}) =>
+export const listReports = (query: { status?: "open" | "resolved" | "all"; page_id?: string; chapter_id?: number; offset?: number; limit?: number } = {}) =>
   unwrap(api.studio.api.reports.get({ query }));
 
 export const setReportStatus = (id: number, status: "open" | "resolved") => unwrap(api.studio.api.reports({ id }).patch({ status }));
@@ -573,7 +573,7 @@ export const searchDialogue = (q: string, seriesId?: number) =>
   unwrap(api.read.api.search.get({ query: { q, ...(seriesId !== undefined ? { series_id: seriesId } : {}) } }));
 
 /** "This line is wrong": any signed-in account, about one bubble of a published page. */
-export const reportLine = (body: { page_id: string; place: number; note?: string | null }) => unwrap(api.manage.api.reports.post(body));
+export const reportLine = (body: { page_id: string; place: number; revision: number; note?: string | null }) => unwrap(api.manage.api.reports.post(body));
 
 export type ChapterBubbles = Awaited<ReturnType<typeof getChapterBubbles>>;
 export type ReaderBubble = ChapterBubbles["pages"][number]["bubbles"][number];

@@ -607,6 +607,11 @@ export const lineReports = sqliteTable("line_reports", {
   lineReportsPageIdx: index("line_reports_page_status_idx").on(table.pageId, table.status),
   // Counting what one account sent lately (the rate limit) and whether it already reported a line
   lineReportsUserIdx: index("line_reports_user_created_idx").on(table.userId, table.createdAt),
+  // One open report per reader per line: a second is refused, and so is reopening one while another is open. A
+  // constraint rather than a check before writing, so two requests at once can't both get through
+  lineReportsOpenIdx: uniqueIndex("line_reports_open_once_idx")
+    .on(table.userId, table.pageId, table.blockIdx)
+    .where(sql`${table.status} = 'open'`),
 }));
 
 // ── Type exports ─────────────────────────────────────────────────────────────

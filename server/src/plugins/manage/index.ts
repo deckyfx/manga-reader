@@ -55,7 +55,7 @@ import { importIntoChapter, type ImportSource } from "@/services/chapter-import"
 import { importUrlsIntoChapter, MAX_URLS_PER_IMPORT, tidyUrls } from "@/services/url-import";
 import { sendChapterToStudio } from "@/services/chapter-to-studio";
 import { hasUnpublishedEdits } from "@/services/page-history";
-import { publishPage } from "@/services/page-publish";
+import { publishWhenFit } from "@/services/draft-publish";
 import { withPageLock } from "@/queue/page-queue";
 import { CoverTooLargeError, deleteCover, saveCover } from "@/services/library-covers";
 import { CoverStore } from "@/stores/cover-store";
@@ -570,8 +570,10 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
       // A page that arrives already translated is published at once: readers only ever see published snapshots, and a
       // page nobody has read yet has nothing to protect from a publish
       // Read again: the copy or move just changed what it has and what it has published
+      // A page whose render went stale after an edit arrives unpublished, as filing leaves one: publishing it would put
+      // out an image the edit isn't in
       const arrived = await PageStore.findById(filed.id);
-      if (arrived && hasUnpublishedEdits(arrived)) await withPageLock(arrived.id, () => publishPage(arrived.id));
+      if (arrived && hasUnpublishedEdits(arrived)) await publishWhenFit(arrived.id);
       return (await chapterDetail(params.id)) ?? status(404, { error: "chapter not found" });
     },
     {
@@ -678,15 +680,32 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
       const pages = await PageStore.listByChapter(params.id);
       // Only pages holding work readers can't see yet; a page still in the pipeline is left for the next publish
       const pending = pages.filter((page) => page.status !== "queued" && page.status !== "running" && hasUnpublishedEdits(page));
-      for (const page of pending) await withPageLock(page.id, () => publishPage(page.id));
+      let published = 0;
+      const skipped: { page_id: string; reason: string }[] = [];
+      for (const page of pending) {
+        // Each page checked again under its lock: one edited since its render is left out, with why
+        const outcome = await publishWhenFit(page.id);
+        if (outcome.ok) published++;
+        else if (outcome.code === 409) skipped.push({ page_id: page.id, reason: outcome.error });
+      }
+      // Nothing went out and something was refused: that is the answer, not a chapter that looks published
+      if (published === 0 && skipped.length > 0) return status(409, { error: skipped[0]!.reason });
       const detail = await chapterDetail(params.id);
       if (!detail) return status(404, { error: "chapter not found" });
-      log.info({ chapterId: params.id, published: pending.length }, "Published a chapter's edits");
-      return { ...detail, published: pending.length };
+      log.info({ chapterId: params.id, published, skipped: skipped.length }, "Published a chapter's edits");
+      return { ...detail, published, skipped };
     },
     {
       params: t.Object({ id: IdParam }),
-      response: { 200: t.Composite([ChapterDetail, t.Object({ published: t.Integer() })]), 404: ErrBody },
+      response: {
+        200: t.Composite([ChapterDetail, t.Object({
+          published: t.Integer(),
+          /** Pages with unpublished work that weren't fit to publish (a render gone stale), and why. */
+          skipped: t.Array(t.Object({ page_id: t.String(), reason: t.String() })),
+        })]),
+        404: ErrBody,
+        409: ErrBody,
+      },
     },
   )
 
@@ -871,9 +890,8 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
     async ({ params, status }) => {
       const page = await PageStore.findById(params.id);
       if (!page) return status(404, { error: "page not found" });
-      if (page.status === "queued" || page.status === "running") return status(409, { error: "page is still being translated" });
-      if (!hasUnpublishedEdits(page)) return status(409, { error: "this page has nothing new to publish" });
-      await withPageLock(params.id, () => publishPage(params.id));
+      const outcome = await publishWhenFit(params.id);
+      if (!outcome.ok) return status(outcome.code, { error: outcome.error });
       const updated = await PageStore.findById(params.id);
       return updated ? toPage(updated) : status(404, { error: "page not found" });
     },

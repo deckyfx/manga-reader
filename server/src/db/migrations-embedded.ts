@@ -35,6 +35,7 @@ import m0030 from "./migrations/0030_safe_naoko.sql" with { type: "text" };
 import m0031 from "./migrations/0031_wise_hairball.sql" with { type: "text" };
 import m0032 from "./migrations/0032_heavy_starbolt.sql" with { type: "text" };
 import m0033 from "./migrations/0033_bubble_search.sql" with { type: "text" };
+import m0034 from "./migrations/0034_fuzzy_forgotten_one.sql" with { type: "text" };
 
 const files: Record<string, string> = {
   "0000_tidy_namor.sql": m0000,
@@ -71,6 +72,7 @@ const files: Record<string, string> = {
   "0031_wise_hairball.sql": m0031,
   "0032_heavy_starbolt.sql": m0032,
   "0033_bubble_search.sql": m0033,
+  "0034_fuzzy_forgotten_one.sql": m0034,
 };
 
 /** Embedded migration SQL keyed by filename, plus the raw journal JSON. */

@@ -9,10 +9,11 @@ import Elysia, { t } from "elysia";
 import { LINE_REPORT_STATUSES } from "@/db/schema";
 import { ErrBody } from "@/lib/schemas";
 import { authContext } from "@/plugins/auth/index";
-import { LineReportStore, type ReportWithPlace } from "@/stores/report-store";
+import { AlreadyReported, LineReportStore, type ReportWithPlace } from "@/stores/report-store";
 
-/** How many reports one list returns at most. */
-const LIST_LIMIT = 500;
+/** How many reports one page of the list holds unless asked otherwise, and at most. */
+export const REPORTS_PAGE = 100;
+const REPORTS_PAGE_MAX = 500;
 
 export const ReportSchema = t.Object({
   id: t.Integer(),
@@ -64,8 +65,13 @@ export const reportsPlugin = new Elysia({ name: "studio-reports" })
     "/reports",
     async ({ query }) => {
       const status = query.status === "all" ? undefined : (query.status ?? "open");
-      const list = await LineReportStore.list({ status, pageId: query.page_id, chapterId: query.chapter_id, limit: LIST_LIMIT });
-      return { reports: list.map(toReport), open: await LineReportStore.openCount() };
+      const filter = { status, pageId: query.page_id, chapterId: query.chapter_id };
+      const [list, total, open] = await Promise.all([
+        LineReportStore.list({ ...filter, limit: query.limit ?? REPORTS_PAGE, offset: query.offset ?? 0 }),
+        LineReportStore.count(filter),
+        LineReportStore.openCount(),
+      ]);
+      return { reports: list.map(toReport), total, open };
     },
     {
       query: t.Object({
@@ -73,15 +79,26 @@ export const reportsPlugin = new Elysia({ name: "studio-reports" })
         status: t.Optional(t.UnionEnum([...LINE_REPORT_STATUSES, "all"])),
         page_id: t.Optional(t.String({ pattern: "^[A-Za-z0-9-]+$", maxLength: 64 })),
         chapter_id: t.Optional(t.Integer({ minimum: 1 })),
+        /** A page of the list: how many to skip, in the list's order, and how many to give. */
+        offset: t.Optional(t.Integer({ minimum: 0 })),
+        limit: t.Optional(t.Integer({ minimum: 1, maximum: REPORTS_PAGE_MAX })),
       }),
-      response: { 200: t.Object({ reports: t.Array(ReportSchema), open: t.Integer() }) },
+      /** `total`: how many match, over every page of the list; `open`: how many are open anywhere. */
+      response: { 200: t.Object({ reports: t.Array(ReportSchema), total: t.Integer(), open: t.Integer() }) },
     },
   )
   .patch(
     "/reports/:id",
     async ({ params, body, principal, status }) => {
       if (!principal) return status(401, { error: "sign in first" });
-      const updated = await LineReportStore.setStatus(params.id, body.status, principal.user.id);
+      let updated;
+      try {
+        updated = await LineReportStore.setStatus(params.id, body.status, principal.user.id);
+      } catch (err) {
+        // Its reader has reported the line again since this one was resolved: that newer report is the open one
+        if (err instanceof AlreadyReported) return status(409, { error: "the same reader has another open report on this line — deal with that one" });
+        throw err;
+      }
       if (!updated) return status(404, { error: "no such report" });
       const [entry] = await LineReportStore.list({ id: updated.id, limit: 1 });
       return entry ? toReport(entry) : status(404, { error: "no such report" });
@@ -89,6 +106,6 @@ export const reportsPlugin = new Elysia({ name: "studio-reports" })
     {
       params: t.Object({ id: t.Integer({ minimum: 1 }) }),
       body: t.Object({ status: t.UnionEnum([...LINE_REPORT_STATUSES]) }),
-      response: { 200: ReportSchema, 401: ErrBody, 404: ErrBody },
+      response: { 200: ReportSchema, 401: ErrBody, 404: ErrBody, 409: ErrBody },
     },
   );

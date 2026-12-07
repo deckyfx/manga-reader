@@ -6,6 +6,8 @@
  * that, but only while the page is being worked on — they change before anybody publishes, and finalizing a page
  * deletes them — so each publish keeps its own copy (`page_bubbles`), taken from the blocks under the page lock.
  */
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { childLogger } from "@/lib/logger";
 import { readingOrder } from "@/lib/mask";
 import { withPageLock } from "@/queue/page-queue";
@@ -13,7 +15,7 @@ import { readsAsNothing } from "@/services/block-filter";
 import { hasUnpublishedEdits } from "@/services/page-history";
 import type { PageBlock } from "@/services/page-pipeline";
 import { PageBubbleStore, type BubbleSnapshot } from "@/stores/bubble-store";
-import { PageStore } from "@/stores/page-store";
+import { pageDir, PageStore } from "@/stores/page-store";
 import { ServerSettingStore } from "@/stores/settings-store";
 
 const log = childLogger("published-bubbles");
@@ -65,9 +67,11 @@ const RAN_AT_KEY = "bubble_backfill_at";
  * Pages published before bubbles were recorded have none. Where the blocks still say what the published image shows,
  * they are recorded now, once per server.
  *
- * "Still say" is decided conservatively: published, not finalized (its blocks are gone), nothing burnt since the
- * publish, and no edit since the last render. A page that fails that waits for its next publish rather than getting
- * bubbles that disagree with its image.
+ * "Still say" is decided conservatively: published, not finalized (its blocks are gone), a result that is the one
+ * published, and a render on record that is fresh — so the blocks are what that image was drawn from. A page with no
+ * render on record proves nothing: a forced run that failed halfway replaced its blocks and removed its result, while
+ * its published image stayed. A page that fails any of it waits for its next publish rather than getting bubbles that
+ * disagree with its image.
  */
 export async function backfillBubblesOnce(): Promise<number | null> {
   if ((await ServerSettingStore.get(RAN_AT_KEY)) !== undefined) return null;
@@ -79,9 +83,9 @@ export async function backfillBubblesOnce(): Promise<number | null> {
         const current = await PageStore.findById(page.id);
         if (!current || current.revision === 0 || current.finalizedAt !== null) return false;
         if (await PageBubbleStore.hasAny(page.id)) return false;
-        if (hasUnpublishedEdits(current)) return false;
+        if (!existsSync(join(pageDir(page.id), "result.png")) || hasUnpublishedEdits(current)) return false;
         const stages = await PageStore.listStages(page.id);
-        if (stages.some((stage) => stage.stage === "render" && stage.status !== "fresh")) return false;
+        if (stages.find((stage) => stage.stage === "render")?.status !== "fresh") return false;
         const bubbles = await currentBubbles(page.id);
         if (bubbles.length === 0) return false;
         PageBubbleStore.record(page.id, current.revision, bubbles);

@@ -7,7 +7,7 @@
  */
 import { rm } from "node:fs/promises";
 import { childLogger } from "@/lib/logger";
-import { HISTORY_LIMIT, historyFile, pruneHistory, snapshotResult } from "@/services/page-history";
+import { historyFile, listHistory, pruneHistory, snapshotResult } from "@/services/page-history";
 import { bubblesOfRevision, currentBubbles } from "@/services/published-bubbles";
 import { PageBubbleStore } from "@/stores/bubble-store";
 import { resultUrl } from "@/services/page-jobs";
@@ -48,8 +48,10 @@ export async function publishPage(id: string, options: { bubblesOf?: number } = 
   // failure here is logged and nothing more — the extra snapshots go on the next publish, and the tabs waiting
   // for this revision still get told about it.
   await pruneHistory(id).catch((err: unknown) => log.warn({ err, pageId: id, revision }, "Couldn't prune the publish history"));
-  // The bubbles of the revisions whose images that pruned: nothing can roll back to them any more
-  await PageBubbleStore.pruneThrough(id, revision - HISTORY_LIMIT)
+  // Then the bubbles of revisions whose images are gone, and only those: an image the pruning failed to remove is
+  // still offered as a rollback, and its bubbles go back with it
+  await listHistory(id)
+    .then((kept) => PageBubbleStore.pruneExcept(id, kept.map((entry) => entry.revision)))
     .catch((err: unknown) => log.warn({ err, pageId: id, revision }, "Couldn't prune old bubbles"));
 
   const notified = pageLive.publish({ type: "page-updated", page_id: id, revision, result_url: resultUrl(id, revision) });

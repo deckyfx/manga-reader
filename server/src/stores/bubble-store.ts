@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, inArray, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db/index";
 import { chapters, pageBubbles, pages, series, type PageBubble } from "@/db/schema";
 
@@ -83,10 +83,13 @@ export class PageBubbleStore {
     return (await db.select({ id: pageBubbles.id }).from(pageBubbles).where(eq(pageBubbles.pageId, pageId)).limit(1)).length > 0;
   }
 
-  /** Bubbles of revisions at or below `revision`: the ones whose images have been pruned from the history too. */
-  static async pruneThrough(pageId: string, revision: number): Promise<void> {
-    if (revision < 1) return;
-    await db.delete(pageBubbles).where(and(eq(pageBubbles.pageId, pageId), lte(pageBubbles.revision, revision)));
+  /**
+   * Removes the bubbles of every revision but these: the ones whose images the history still keeps. Nothing when
+   * `kept` is empty, which a page that has published can't have — that is a history that couldn't be read.
+   */
+  static async pruneExcept(pageId: string, kept: readonly number[]): Promise<void> {
+    if (kept.length === 0) return;
+    await db.delete(pageBubbles).where(and(eq(pageBubbles.pageId, pageId), notInArray(pageBubbles.revision, [...kept])));
   }
 
   /**

@@ -11,7 +11,7 @@ import { authContext } from "@/plugins/auth/index";
 import { visibleChapter } from "@/plugins/read/index";
 import { PageBubbleStore } from "@/stores/bubble-store";
 import { PageStore } from "@/stores/page-store";
-import { LineReportStore } from "@/stores/report-store";
+import { AlreadyReported, LineReportStore } from "@/stores/report-store";
 
 /** How many reports one account may send in REPORT_WINDOW_MS: enough for a careful reader, not for a flood. */
 export const REPORTS_PER_WINDOW = 20;
@@ -23,6 +23,8 @@ export const REPORT_NOTE_MAX = 500;
 const sqliteTime = (ms: number): string => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
 
 export const ReportCreated = t.Object({ id: t.Integer() });
+
+const ALREADY_REPORTED = "you've already reported this line, and nobody has dealt with it yet";
 
 export const lineReportPlugin = new Elysia({ prefix: "/manage/api" })
   .use(authContext)
@@ -38,30 +40,43 @@ export const lineReportPlugin = new Elysia({ prefix: "/manage/api" })
       }
       const bubble = await PageBubbleStore.currentAt(page.id, body.place);
       if (!bubble) return status(404, { error: "that line isn't on the page any more — reload it" });
+      // The report is about what the reader saw. Published again since, place N may be another line, or the same one
+      // already put right: the reader is told and gets the page's lines again rather than reporting the new text
+      if (bubble.revision !== body.revision) {
+        return status(409, { error: "this page was published again since you opened it — look at the line again" });
+      }
 
       const userId = principal.user.id;
       if (await LineReportStore.openBy(userId, page.id, bubble.blockIdx)) {
-        return status(409, { error: "you've already reported this line, and nobody has dealt with it yet" });
+        return status(409, { error: ALREADY_REPORTED });
       }
       if ((await LineReportStore.countSince(userId, sqliteTime(Date.now() - REPORT_WINDOW_MS))) >= REPORTS_PER_WINDOW) {
         return status(429, { error: `that's ${REPORTS_PER_WINDOW} reports in an hour — try again later` });
       }
-      const report = await LineReportStore.create({
-        pageId: page.id,
-        blockIdx: bubble.blockIdx,
-        place: bubble.place,
-        revision: bubble.revision,
-        sourceText: bubble.sourceText,
-        translatedText: bubble.translatedText,
-        note: body.note?.trim() || null,
-        userId,
-      });
-      return { id: report.id };
+      try {
+        const report = await LineReportStore.create({
+          pageId: page.id,
+          blockIdx: bubble.blockIdx,
+          place: bubble.place,
+          revision: bubble.revision,
+          sourceText: bubble.sourceText,
+          translatedText: bubble.translatedText,
+          note: body.note?.trim() || null,
+          userId,
+        });
+        return { id: report.id };
+      } catch (err) {
+        // The same line reported twice at once: the check above let both through, the index stopped the second
+        if (err instanceof AlreadyReported) return status(409, { error: ALREADY_REPORTED });
+        throw err;
+      }
     },
     {
       body: t.Object({
         page_id: t.String({ pattern: "^[A-Za-z0-9-]+$", maxLength: 64 }),
         place: t.Integer({ minimum: 1 }),
+        /** The publish the reader was looking at (the bubbles route says it): a report is about that text. */
+        revision: t.Integer({ minimum: 1 }),
         note: t.Optional(t.Nullable(t.String({ maxLength: REPORT_NOTE_MAX }))),
       }),
       response: { 200: ReportCreated, 401: ErrBody, 404: ErrBody, 409: ErrBody, 429: ErrBody },

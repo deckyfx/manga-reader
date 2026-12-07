@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX `line_reports_open_once_idx` ON `line_reports` (`user_id`,`page_id`,`block_idx`) WHERE "line_reports"."status" = 'open';

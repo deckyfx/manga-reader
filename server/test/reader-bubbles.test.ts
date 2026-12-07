@@ -43,7 +43,7 @@ async function chapterOf(pages = 1, { adult = false, title = `Bubbles ${crypto.r
   const chapterId = chapter.body.unsorted[0]!.id;
   const form = new FormData();
   for (let i = 0; i < pages; i++) form.append("files", new File([await png("#ffffff", 300, 400)], `${i + 1}.png`, { type: "image/png" }));
-  expect((await call("POST", `/manage/api/chapters/${chapterId}/pages`, form, { cookie: owner.cookie })).status).toBe(200);
+  if (pages > 0) expect((await call("POST", `/manage/api/chapters/${chapterId}/pages`, form, { cookie: owner.cookie })).status).toBe(200);
   const ids = (await PageStore.listByChapter(chapterId)).map((page) => page.id);
   return { seriesId: made.body.series.id, chapterId, pageIds: ids };
 }
@@ -65,8 +65,9 @@ const bubblesOf = async (chapterId: number, cookie?: string) =>
 const search = (q: string, cookie?: string, seriesId?: number) =>
   call<SearchReply>("GET", `/read/api/search?q=${encodeURIComponent(q)}${seriesId ? `&series_id=${seriesId}` : ""}`, undefined, { cookie });
 
-const report = (cookie: string, body: { page_id: string; place: number; note?: string | null }) =>
-  call<{ id: number; error?: string }>("POST", "/manage/api/reports", body, { cookie });
+/** A report, about revision 1 unless said otherwise: what the reader was shown. */
+const report = (cookie: string, body: { page_id: string; place: number; revision?: number; note?: string | null }) =>
+  call<{ id: number; error?: string }>("POST", "/manage/api/reports", { revision: 1, ...body }, { cookie });
 
 /** Turns the reader's own adult switch on, as the profile page does. */
 async function wantsAdult(cookie: string): Promise<void> {
@@ -242,10 +243,61 @@ describe("this line is wrong", () => {
     const pageId = pageIds[0]!;
     await translateAndPublish(pageId, [block(1, 10, 10, "元", "Old")]);
     const reader = await signedIn("reader");
-    await report(reader.cookie, { page_id: pageId, place: 1 });
+    expect((await report(reader.cookie, { page_id: pageId, place: 1 })).status).toBe(200);
     await translateAndPublish(pageId, [block(1, 10, 10, "元", "Fixed")]);
     const listed = await call<{ reports: { en: string | null; note: string | null; revision: number }[] }>("GET", `/studio/api/reports?page_id=${pageId}`, undefined, { cookie: owner.cookie });
     expect(listed.body.reports[0]).toMatchObject({ en: "Old", note: null, revision: 1 });
+  });
+
+  test("is about the publish the reader saw: one published since is refused, and the line is looked at again", async () => {
+    const { pageIds } = await chapterOf();
+    const pageId = pageIds[0]!;
+    await translateAndPublish(pageId, [block(1, 10, 10, "前", "Before")]);
+    await translateAndPublish(pageId, [block(1, 10, 10, "後", "After")]);
+    const reader = await signedIn("reader");
+    const stale = await report(reader.cookie, { page_id: pageId, place: 1, revision: 1 });
+    expect(stale.status).toBe(409);
+    expect(stale.body.error).toContain("published again");
+    expect((await call<{ reports: unknown[] }>("GET", `/studio/api/reports?page_id=${pageId}`, undefined, { cookie: owner.cookie })).body.reports).toEqual([]);
+    expect((await report(reader.cookie, { page_id: pageId, place: 1, revision: 2 })).status).toBe(200);
+  });
+
+  test("isn't opened again while its reader has a newer report on the line open", async () => {
+    const { pageIds } = await chapterOf();
+    const pageId = pageIds[0]!;
+    await translateAndPublish(pageId, [block(1, 10, 10, "二度", "Twice")]);
+    const reader = await signedIn("reader");
+    const first = await report(reader.cookie, { page_id: pageId, place: 1 });
+    await call("PATCH", `/studio/api/reports/${first.body.id}`, { status: "resolved" }, { cookie: owner.cookie });
+    const second = await report(reader.cookie, { page_id: pageId, place: 1 });
+    expect(second.status).toBe(200);
+    const reopen = await call<{ error: string }>("PATCH", `/studio/api/reports/${first.body.id}`, { status: "open" }, { cookie: owner.cookie });
+    expect(reopen.status).toBe(409);
+    const all = await call<{ reports: { id: number; status: string }[] }>("GET", `/studio/api/reports?page_id=${pageId}&status=all`, undefined, { cookie: owner.cookie });
+    expect(all.body.reports.map((entry) => [entry.id, entry.status]).sort()).toEqual([[first.body.id, "resolved"], [second.body.id, "open"]].sort());
+    // The database says so too, whatever got past the route's own check
+    const { LineReportStore, AlreadyReported } = await import("@/stores/report-store");
+    const row = (await LineReportStore.findById(second.body.id))!;
+    await expect(LineReportStore.create({ ...row, id: undefined })).rejects.toBeInstanceOf(AlreadyReported);
+  });
+
+  test("lists a page at a time in the Studio, saying how many there are", async () => {
+    const lines = Array.from({ length: 5 }, (_, i) => block(i + 1, 10, 10 + i * 70, `頁${i}`, `Line ${i}`, { h: 50 }));
+    const { pageIds } = await chapterOf();
+    const pageId = pageIds[0]!;
+    await translateAndPublish(pageId, lines);
+    const reader = await signedIn("reader");
+    for (let place = 1; place <= 5; place++) await report(reader.cookie, { page_id: pageId, place });
+    const pageOf = (offset: number) =>
+      call<{ reports: { place: number }[]; total: number }>("GET", `/studio/api/reports?page_id=${pageId}&limit=2&offset=${offset}`, undefined, { cookie: owner.cookie });
+    const places = [];
+    for (const offset of [0, 2, 4]) {
+      const reply = await pageOf(offset);
+      expect(reply.body.total).toBe(5);
+      places.push(...reply.body.reports.map((entry) => entry.place));
+    }
+    expect(places).toEqual([1, 2, 3, 4, 5]);
+    expect((await call("GET", `/studio/api/reports?limit=501`, undefined, { cookie: owner.cookie })).status).toBe(422);
   });
 
   test("is resolved in the Studio, and then leaves the open list", async () => {
@@ -267,9 +319,9 @@ describe("this line is wrong", () => {
     const { pageIds } = await chapterOf();
     const pageId = pageIds[0]!;
     await translateAndPublish(pageId, [block(1, 10, 10, "誰", "Who")]);
-    expect((await call("POST", "/manage/api/reports", { page_id: pageId, place: 1 })).status).toBe(401);
+    expect((await call("POST", "/manage/api/reports", { page_id: pageId, place: 1, revision: 1 })).status).toBe(401);
     const key = await call<{ key: string }>("POST", "/auth/api/keys", { name: "tool" }, { cookie: owner.cookie });
-    expect((await call("POST", "/manage/api/reports", { page_id: pageId, place: 1 }, { key: key.body.key })).status).toBe(403);
+    expect((await call("POST", "/manage/api/reports", { page_id: pageId, place: 1, revision: 1 }, { key: key.body.key })).status).toBe(403);
     const reader = await signedIn("reader");
     expect((await call("GET", "/studio/api/reports", undefined, { cookie: reader.cookie })).status).toBe(403);
     const sent = await report(reader.cookie, { page_id: pageId, place: 1 });
@@ -436,8 +488,8 @@ describe("pages published before bubbles were kept", () => {
     const { eq, inArray } = await import("drizzle-orm");
     const { pageBubbles, serverSettings } = await import("@/db/schema");
     const { backfillBubblesOnce } = await import("@/services/published-bubbles");
-    const { chapterId, pageIds } = await chapterOf(3);
-    const [kept, edited, finalized] = pageIds as [string, string, string];
+    const { chapterId, pageIds } = await chapterOf(4);
+    const [kept, edited, finalized, unrendered] = pageIds as [string, string, string, string];
     for (const pageId of pageIds) await translateAndPublish(pageId, [block(1, 10, 10, "昔", "Long ago")]);
     await call("POST", "/studio/api/pages/finalize", { ids: [finalized] }, { cookie: owner.cookie });
     // As a library from before: published, with nothing recorded
@@ -445,13 +497,102 @@ describe("pages published before bubbles were kept", () => {
     // Edited since: its blocks no longer say what readers see
     PageStore.writeJob(edited, { source: "upload", width: 300, height: 400, blocks: [block(1, 10, 10, "今", "Now")] });
     await PageStore.markStale(edited, ["render"]);
+    // A forced run that failed halfway: new blocks, no result and no render on record, the old image still published
+    PageStore.writeJob(unrendered, { source: "upload", width: 300, height: 400, blocks: [block(1, 10, 10, "途中", "Halfway")] });
+    await PageStore.clearStages(unrendered);
+    const { rmSync } = await import("node:fs");
+    rmSync(join(pageDir(unrendered), "result.png"));
     await db.delete(serverSettings).where(eq(serverSettings.key, "bubble_backfill_at"));
 
     expect(await backfillBubblesOnce()).toBeGreaterThanOrEqual(1);
     const pages = (await bubblesOf(chapterId)).body.pages;
-    expect(pages.map((page) => page.bubbles.map((bubble) => bubble.ja))).toEqual([["昔"], [], []]);
+    expect(pages.map((page) => page.bubbles.map((bubble) => bubble.ja))).toEqual([["昔"], [], [], []]);
     expect(pages[0]!.page_id).toBe(kept);
     // Once per server: the next boot leaves them be
     expect(await backfillBubblesOnce()).toBeNull();
   });
+});
+
+describe("publishing from Manage", () => {
+  /** A published page edited since: a new result, then an edit after it, so the render is stale. */
+  async function editedSinceRender(pageId: string): Promise<void> {
+    PageStore.writeJob(pageId, { source: "upload", width: 300, height: 400, blocks: [block(1, 10, 10, "編集後", "Edited")] });
+    await Bun.write(join(pageDir(pageId), "result.png"), await png("#202020", 300, 400));
+    await PageStore.noteResultChanged(pageId);
+    await PageStore.setStage(pageId, "render", "stale");
+  }
+
+  test("refuses a page whose render an edit made stale, so its image and its bubbles can't disagree", async () => {
+    const { chapterId, pageIds } = await chapterOf();
+    const pageId = pageIds[0]!;
+    await translateAndPublish(pageId, [block(1, 10, 10, "公開", "Published")]);
+    await editedSinceRender(pageId);
+    const refused = await call<{ error: string }>("POST", `/manage/api/pages/${pageId}/publish`, undefined, { cookie: owner.cookie });
+    expect(refused.status).toBe(409);
+    expect(refused.body.error).toContain("re-render");
+    expect((await bubblesOf(chapterId)).body.pages[0]).toMatchObject({ revision: 1, bubbles: [{ ja: "公開" }] });
+  });
+
+  test("publishes a chapter's fit pages and leaves out, with why, the ones that aren't", async () => {
+    const { chapterId, pageIds } = await chapterOf(2);
+    const [fit, stale] = pageIds as [string, string];
+    await translateAndPublish(fit, [block(1, 10, 10, "一", "One")]);
+    await translateAndPublish(stale, [block(1, 10, 10, "二", "Two")]);
+    await editedSinceRender(stale);
+    // Only the stale one waits: the chapter answers 409, and nothing is published
+    const refused = await call<{ error: string }>("POST", `/manage/api/chapters/${chapterId}/publish`, undefined, { cookie: owner.cookie });
+    expect(refused.status).toBe(409);
+    expect(refused.body.error).toContain("re-render");
+
+    await Bun.write(join(pageDir(fit), "result.png"), await png("#101010", 300, 400));
+    await PageStore.noteResultChanged(fit);
+    const done = await call<{ published: number; skipped: { page_id: string; reason: string }[] }>(
+      "POST", `/manage/api/chapters/${chapterId}/publish`, undefined, { cookie: owner.cookie },
+    );
+    expect(done.status).toBe(200);
+    expect(done.body.published).toBe(1);
+    expect(done.body.skipped).toEqual([{ page_id: stale, reason: expect.stringContaining("re-render") }]);
+    expect((await bubblesOf(chapterId)).body.pages.map((entry) => entry.revision)).toEqual([2, 1]);
+  });
+
+  test("copies a draft whose render is stale into a chapter without publishing it", async () => {
+    const { chapterId } = await chapterOf(0);
+    const workspace = await WorkspaceStore.create({ name: `Drafts ${crypto.randomUUID()}` });
+    const form = new FormData();
+    form.append("files", new File([await png("#ffffff", 300, 400)], "1.png", { type: "image/png" }));
+    form.append("start_index", "0");
+    const upload = await call<{ pages: { id: string }[] }>("POST", `/studio/api/workspaces/${workspace.id}/pages`, form, { cookie: owner.cookie });
+    const draft = upload.body.pages[0]!.id;
+    PageStore.writeJob(draft, { source: "upload", width: 300, height: 400, blocks: [block(1, 10, 10, "下書き", "Draft")] });
+    await Bun.write(join(pageDir(draft), "result.png"), await png("#000000", 300, 400));
+    await PageStore.noteResultChanged(draft);
+    await PageStore.setStage(draft, "render", "stale");
+    expect((await call("POST", `/manage/api/chapters/${chapterId}/pages/${draft}`, {}, { cookie: owner.cookie })).status).toBe(200);
+    const [copy] = await PageStore.listByChapter(chapterId);
+    expect(copy?.revision).toBe(0);
+    expect((await bubblesOf(chapterId)).body.pages[0]!.bubbles).toEqual([]);
+  });
+});
+
+test("an old revision's bubbles stay while its image does, when pruning the history fails", async () => {
+  const { chapterId, pageIds } = await chapterOf();
+  const pageId = pageIds[0]!;
+  await translateAndPublish(pageId, [block(1, 10, 10, "最初", "First")]);
+  // An image the pruning can't remove: a folder where revision 1's file was
+  const { rmSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const first = join(pageDir(pageId), "history", "1.png");
+  rmSync(first);
+  mkdirSync(first);
+  writeFileSync(join(first, "keep"), "x");
+  const { HISTORY_LIMIT } = await import("@/services/page-history");
+  for (let i = 0; i < HISTORY_LIMIT; i++) await translateAndPublish(pageId, [block(1, 10, 10, `版${i}`, "x")]);
+  const { PageBubbleStore } = await import("@/stores/bubble-store");
+  expect((await PageBubbleStore.forRevision(pageId, 1)).map((row) => row.sourceText)).toEqual(["最初"]);
+  expect((await bubblesOf(chapterId)).body.pages[0]!.revision).toBe(HISTORY_LIMIT + 1);
+  // Once it can go, so do its bubbles, with the image
+  rmSync(first, { recursive: true });
+  await translateAndPublish(pageId, [block(1, 10, 10, "次", "x")]);
+  expect(await PageBubbleStore.forRevision(pageId, 1)).toEqual([]);
+  expect(await PageBubbleStore.forRevision(pageId, 2)).toEqual([]);
+  expect(await PageBubbleStore.forRevision(pageId, 3)).toHaveLength(1);
 });

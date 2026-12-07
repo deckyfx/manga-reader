@@ -17,11 +17,44 @@ export interface ReportWithPlace {
 
 const resolver = alias(users, "resolver");
 
+/** What a list of reports can be narrowed to. */
+export interface ReportFilter {
+  status?: LineReportStatus;
+  pageId?: string;
+  chapterId?: number;
+}
+
+/** The conditions of a filter, over `line_reports` joined to `pages`. */
+function reportConditions(filter: ReportFilter): SQL[] {
+  const conditions: SQL[] = [];
+  if (filter.status) conditions.push(eq(lineReports.status, filter.status));
+  if (filter.pageId) conditions.push(eq(lineReports.pageId, filter.pageId));
+  if (filter.chapterId !== undefined) conditions.push(eq(pages.chapterId, filter.chapterId));
+  return conditions;
+}
+
+/** The reader already has an open report on that line (`line_reports_open_once_idx`). */
+export class AlreadyReported extends Error {
+  constructor() {
+    super("this reader already has an open report on that line");
+    this.name = "AlreadyReported";
+  }
+}
+
+/** Whether a write failed on the one-open-report-per-line index. */
+const isAlreadyReported = (err: unknown): boolean =>
+  err instanceof Error && /UNIQUE constraint failed: line_reports\./.test(err.message);
+
 export class LineReportStore {
+  /** Stores a report; throws {@link AlreadyReported} when the reader has one open on that line already. */
   static async create(entry: NewLineReport): Promise<LineReport> {
-    const [row] = await db.insert(lineReports).values(entry).returning();
-    if (!row) throw new Error("the report wasn't stored");
-    return row;
+    try {
+      const [row] = await db.insert(lineReports).values(entry).returning();
+      if (!row) throw new Error("the report wasn't stored");
+      return row;
+    } catch (err) {
+      throw isAlreadyReported(err) ? new AlreadyReported() : err;
+    }
   }
 
   /** How many reports this account sent since `since` (SQLite `datetime` text), for the rate limit. */
@@ -50,13 +83,11 @@ export class LineReportStore {
    * @param filter.pageId    one page's
    * @param filter.chapterId one chapter's
    * @param filter.id        just this one
+   * @param filter.offset    how many to skip, for the pages after the first
    */
-  static async list(filter: { status?: LineReportStatus; pageId?: string; chapterId?: number; id?: number; limit: number }): Promise<ReportWithPlace[]> {
-    const conditions: SQL[] = [];
+  static async list(filter: ReportFilter & { id?: number; limit: number; offset?: number }): Promise<ReportWithPlace[]> {
+    const conditions = reportConditions(filter);
     if (filter.id !== undefined) conditions.push(eq(lineReports.id, filter.id));
-    if (filter.status) conditions.push(eq(lineReports.status, filter.status));
-    if (filter.pageId) conditions.push(eq(lineReports.pageId, filter.pageId));
-    if (filter.chapterId !== undefined) conditions.push(eq(pages.chapterId, filter.chapterId));
     return db
       .select({
         report: lineReports,
@@ -79,7 +110,17 @@ export class LineReportStore {
         asc(sql`${series.title} IS NULL`), asc(series.title), asc(chapters.sortOrder), asc(chapters.id),
         asc(pages.sortOrder), asc(pages.id), asc(lineReports.place), desc(lineReports.id),
       )
-      .limit(filter.limit);
+      .limit(filter.limit)
+      .offset(filter.offset ?? 0);
+  }
+
+  /** How many reports a filter matches, over every page of the list. */
+  static async count(filter: ReportFilter): Promise<number> {
+    const conditions = reportConditions(filter);
+    const [row] = await db.select({ n: count() }).from(lineReports)
+      .innerJoin(pages, eq(pages.id, lineReports.pageId))
+      .where(conditions.length > 0 ? and(...conditions) : undefined);
+    return row?.n ?? 0;
   }
 
   /** How many reports are open, for the Studio's link to them. */
@@ -88,14 +129,22 @@ export class LineReportStore {
     return row?.n ?? 0;
   }
 
-  /** Marks a report resolved by somebody, or open again (which forgets who resolved it). */
+  /**
+   * Marks a report resolved by somebody, or open again (which forgets who resolved it). Throws
+   * {@link AlreadyReported} when reopening it would give its reader two open reports on one line; it is then left
+   * as it was.
+   */
   static async setStatus(id: number, status: LineReportStatus, by: number): Promise<LineReport | undefined> {
-    const [row] = await db.update(lineReports)
-      .set(status === "resolved"
-        ? { status, resolvedBy: by, resolvedAt: sql`(datetime('now'))` }
-        : { status, resolvedBy: null, resolvedAt: null })
-      .where(eq(lineReports.id, id))
-      .returning();
-    return row;
+    try {
+      const [row] = await db.update(lineReports)
+        .set(status === "resolved"
+          ? { status, resolvedBy: by, resolvedAt: sql`(datetime('now'))` }
+          : { status, resolvedBy: null, resolvedAt: null })
+        .where(eq(lineReports.id, id))
+        .returning();
+      return row;
+    } catch (err) {
+      throw isAlreadyReported(err) ? new AlreadyReported() : err;
+    }
   }
 }
