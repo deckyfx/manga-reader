@@ -15,6 +15,11 @@ export interface LetteringContextValue {
   installedFonts: InstalledFont[];
   /** Letters the block in this style (null: none); its look overrides go, where its text sits stays. */
   applyStyle: (blockId: number, styleId: number | null) => void;
+  /**
+   * Blocks whose style choice is still waiting to be saved. Their look can't be edited meanwhile: the choice replaces
+   * the look when it lands, so an edit made while it waits would be lost.
+   */
+  choosingStyle: ReadonlySet<number>;
   /** Lets a control's waiting edits be sent before an action; returns the way to unregister. */
   registerFlush: (flush: () => void) => () => void;
 }
@@ -24,6 +29,7 @@ export const LetteringContext = createContext<LetteringContextValue>({
   workspaceId: null,
   installedFonts: [],
   applyStyle: () => {},
+  choosingStyle: new Set(),
   registerFlush: () => () => {},
 });
 

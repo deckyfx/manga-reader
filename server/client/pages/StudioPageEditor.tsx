@@ -363,9 +363,15 @@ export function StudioPageEditor() {
    * waiting are saved in the order they were made, and the last one stands.
    */
   const styleChoices = useRef(Promise.resolve());
+  /** Style choices still waiting to be saved, per block; the block's look controls are held while any is. */
+  const choicesWaiting = useRef(new Map<number, number>());
+  const [choosingStyle, setChoosingStyle] = useState<ReadonlySet<number>>(() => new Set());
   const applyStyle = useCallback((blockId: number, styleId: number | null) => {
     const shown = qc.getQueryData<StudioPageDetail>(["studio-page", id])?.blocks.find((b) => b.id === blockId);
     if (!shown) return;
+    const waiting = choicesWaiting.current;
+    waiting.set(blockId, (waiting.get(blockId) ?? 0) + 1);
+    setChoosingStyle(new Set(waiting.keys()));
     const preview = placementOf(shown.style as TextStyle | null);
     qc.setQueryData<StudioPageDetail>(["studio-page", id], (current) =>
       current && { ...current, blocks: current.blocks.map((b) => (b.id === blockId ? { ...b, style_id: styleId, style: preview } : b)) });
@@ -393,6 +399,12 @@ export function StudioPageEditor() {
     );
     styleChoices.current = save.catch(() => {});
     trackSave(save);
+    void save.catch(() => {}).finally(() => {
+      const left = (waiting.get(blockId) ?? 1) - 1;
+      if (left > 0) waiting.set(blockId, left);
+      else waiting.delete(blockId);
+      setChoosingStyle(new Set(waiting.keys()));
+    });
   }, [qc, id, trackSave]);
 
   // Lettering as the burn would draw it, from the same shared typesetter the server uses
@@ -411,8 +423,9 @@ export function StudioPageEditor() {
     workspaceId,
     installedFonts: (fontsQ.data?.installed ?? []).map((font) => font.file as LetteringContextValue["installedFonts"][number]),
     applyStyle,
+    choosingStyle,
     registerFlush,
-  }), [pageStyles, workspaceId, fontsQ.data, applyStyle, registerFlush]);
+  }), [pageStyles, workspaceId, fontsQ.data, applyStyle, choosingStyle, registerFlush]);
 
   // The keys 1–9 letter the selected block in the workspace's first nine styles
   useEffect(() => {

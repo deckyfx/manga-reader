@@ -229,7 +229,10 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
   /** Starts expanded (the floating lettering panel). */
   open?: boolean;
 }) {
-  const { styles, workspaceId, installedFonts, applyStyle, registerFlush } = useLettering();
+  const { styles, workspaceId, installedFonts, applyStyle, choosingStyle, registerFlush } = useLettering();
+  // While a style chosen for the block waits to be saved, its look stays as it is: the choice replaces it on landing
+  const choosing = choosingStyle.has(block.id);
+  const locked = disabled || choosing;
   /**
    * The latest style scheduled for saving: later edits build on it (not on `block.style`, which a page refresh can
    * reset before the save lands), so quick successive changes can't drop each other. Cleared once that save is done.
@@ -273,7 +276,7 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
         {named && <span className="text-sky-300">{named.name}</span>}
         {(named ? overrides.length > 0 : custom) && <span className="text-violet-300">custom</span>}
         {!previewable && <span className="text-gray-600">· placing…</span>}
-        {saving && <Loader2 size={11} className="animate-spin" />}
+        {(saving || choosing) && <Loader2 size={11} className="animate-spin" />}
       </summary>
       <div className="grid grid-cols-2 gap-x-3 gap-y-2 px-2 pb-2 pt-1 text-xs text-gray-400">
         <label className="col-span-2 flex items-center justify-between gap-2">
@@ -305,7 +308,7 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
               <button
                 key={field}
                 type="button"
-                disabled={disabled}
+                disabled={locked}
                 onClick={() => change({ [field]: undefined })}
                 title={`Clear: use the style's ${FIELD_LABELS[field]}`}
                 className="flex items-center gap-0.5 rounded bg-violet-900/40 px-1.5 py-0.5 text-violet-200 hover:bg-violet-800/60 disabled:opacity-40"
@@ -316,12 +319,12 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
             ))}
           </div>
         )}
-        <LookFields shown={shown} base={base} onChange={change} disabled={disabled} installedFonts={installedFonts} />
-        <NumberField label="Rotation °" value={style.rotation} min={-180} max={180} step={1} placeholder="0" disabled={disabled}
+        <LookFields shown={shown} base={base} onChange={change} disabled={locked} installedFonts={installedFonts} />
+        <NumberField label="Rotation °" value={style.rotation} min={-180} max={180} step={1} placeholder="0" disabled={locked}
           onChange={(v) => change({ rotation: v === 0 ? undefined : v })} />
         <div className="flex items-center justify-end">
           {style.box || style.offset ? (
-            <button type="button" disabled={disabled} onClick={() => change({ box: undefined, offset: undefined })} className="text-violet-300 hover:text-violet-200 disabled:opacity-40">
+            <button type="button" disabled={locked} onClick={() => change({ box: undefined, offset: undefined })} className="text-violet-300 hover:text-violet-200 disabled:opacity-40">
               Back to bubble
             </button>
           ) : (
@@ -331,7 +334,7 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
         {named ? (
           <button
             type="button"
-            disabled={disabled || overrides.length === 0}
+            disabled={locked || overrides.length === 0}
             onClick={() => change(Object.fromEntries(LOOK_FIELDS.map((field) => [field, undefined])))}
             className="col-span-2 justify-self-start text-gray-400 hover:text-gray-50 disabled:opacity-40"
           >
@@ -340,7 +343,7 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
         ) : (
           <button
             type="button"
-            disabled={disabled || !custom}
+            disabled={locked || !custom}
             onClick={() => change({ ...Object.fromEntries(LOOK_FIELDS.map((field) => [field, undefined])), rotation: undefined, box: undefined, offset: undefined })}
             className="col-span-2 justify-self-start text-gray-400 hover:text-gray-50 disabled:opacity-40"
           >

@@ -157,12 +157,16 @@ function StyleRow({ pageId, workspaceId, style, index, onMoveUp, canApply, onApp
     schedule(next);
   };
 
+  /** Counts edits of the name field, so a rename that ends only lets go of the field when nothing newer was typed. */
+  const nameEdit = useRef(0);
   const renameM = useMutation({
-    mutationFn: (newName: string) => updateStyle(workspaceId, style.id, { name: newName }),
+    mutationFn: ({ newName }: { newName: string; edit: number }) => updateStyle(workspaceId, style.id, { name: newName }),
     onSuccess: () => void refreshPages(qc),
-    onError: () => setName(style.name),
-    onSettled: () => {
-      renaming.current = false;
+    onError: (_error, { edit }) => {
+      if (edit === nameEdit.current) setName(style.name);
+    },
+    onSettled: (_data, _error, { edit }) => {
+      if (edit === nameEdit.current) renaming.current = false;
     },
   });
   const deleteM = useMutation({ mutationFn: () => deleteStyle(workspaceId, style.id), onSuccess: () => void refreshPages(qc) });
@@ -213,11 +217,13 @@ function StyleRow({ pageId, workspaceId, style, index, onMoveUp, canApply, onApp
               maxLength={60}
               disabled={disabled}
               onChange={(e) => {
+                nameEdit.current += 1;
                 renaming.current = true;
                 setName(e.target.value);
               }}
               onBlur={() => {
-                if (name.trim() && name.trim() !== style.name) renameM.mutate(name.trim());
+                // Typed back to the name shown while another rename is saving: that one would still land, so this goes too
+                if (name.trim() && (name.trim() !== style.name || renameM.isPending)) renameM.mutate({ newName: name.trim(), edit: nameEdit.current });
                 else {
                   renaming.current = false;
                   setName(style.name);
