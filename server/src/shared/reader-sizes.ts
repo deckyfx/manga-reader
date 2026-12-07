@@ -33,12 +33,15 @@ export function fitsWebp(width: number, height: number, size: ReaderSize): boole
 }
 
 /**
- * The WebP sizes worth offering for a page of this size, with the width each one comes out at: the widths clearly
- * narrower than the page (one within a tenth of it would be the same download twice), then the page at its own width —
- * leaving out any WebP can't hold. None at all means the page is read from the stored image.
+ * The WebP sizes worth offering for a page of this size, with the width each one comes out at: the widths narrower than
+ * the page, then the page at its own width — leaving out any WebP can't hold. A width within a tenth of the page's own
+ * would be the same download twice, so it is left out while the page's own width is offered, and kept when that is too
+ * tall for WebP (an 800 × 18000 strip page still has a 720-wide WebP). None at all means the page is read from the
+ * stored image.
  */
 export function readerSizesFor(width: number, height: number): { size: ReaderSize; width: number }[] {
   if (!(width > 0 && height > 0)) return [];
-  const offers: { size: ReaderSize; width: number }[] = [...WIDTHS.filter((entry) => entry.width < width * 0.9), { size: "full", width }];
-  return offers.filter((offer) => fitsWebp(width, height, offer.size));
+  const fullFits = fitsWebp(width, height, "full");
+  const narrower = WIDTHS.filter((entry) => entry.width < (fullFits ? width * 0.9 : width) && fitsWebp(width, height, entry.size));
+  return [...narrower, ...(fullFits ? [{ size: "full" as const, width }] : [])];
 }

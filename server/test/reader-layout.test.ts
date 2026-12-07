@@ -206,6 +206,8 @@ describe("the sizes a page is fetched at", () => {
   test("none WebP can't hold: a long strip page comes as stored, or at the widths that fit", () => {
     expect(readerSizesFor(720, 18_000)).toEqual([]);
     expect(readerSizesFor(1600, 20_000)).toEqual([{ size: "720", width: 720 }, { size: "1080", width: 1080 }]);
+    // A width close to the page's own stands in for it when the page itself is too tall for WebP
+    expect(readerSizesFor(800, 18_000)).toEqual([{ size: "720", width: 720 }]);
     expect(fitsWebp(1600, 20_000, "1080")).toBe(true);
     expect(fitsWebp(1600, 20_000, "1600")).toBe(false);
     expect(fitsWebp(20_000, 1000, "full")).toBe(false);

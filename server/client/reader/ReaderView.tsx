@@ -174,9 +174,12 @@ export function ReaderView(props: ReaderViewProps) {
    */
   const placedAt = useRef<number | null>(null);
   const contentTop = centredOffset(view.height, content.height * zoom);
+  // Where the chosen page starts depends on every page above it: one whose size isn't known yet (measured once its
+  // image loads) leaves the placement waiting, and it is made when the last of them is measured
+  const placeable = strip && sizes.length > pageIndex && sizes.slice(0, pageIndex + 1).every((size) => size !== null && size !== undefined);
   useLayoutEffect(() => {
     const scroller = scrollerRef.current;
-    if (!strip || !scroller || view.height === 0 || heights.length === 0) return;
+    if (!strip || !scroller || view.height === 0 || heights.length === 0 || !placeable) return;
     if (reported.current === pageIndex && placedIn.current === pages) return;
     reported.current = pageIndex;
     placedIn.current = pages;
@@ -185,7 +188,7 @@ export function ReaderView(props: ReaderViewProps) {
     placedAt.current = scroller.scrollTop;
     // Only a change of page, chapter or the strip's own layout moves it; a zoom keeps its own focus
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [strip, pages, pageIndex, view.width, view.height, fit, heights.length]);
+  }, [strip, pages, pageIndex, view.width, view.height, fit, heights.length, placeable]);
   useEffect(() => {
     if (!strip) reported.current = null;
   }, [strip]);
@@ -290,6 +293,8 @@ export function ReaderView(props: ReaderViewProps) {
             const page = pages[index]!;
             const size = sizes[k];
             if (size === undefined) return null;
+            // The strip fetches the page being read and the next few now, the rest as they come near
+            const eager = !strip || (index >= pageIndex - 1 && index <= pageIndex + 3);
             if (size === null) {
               // No size stored for this page yet: drawn as the image is, and measured once it has loaded so the
               // layout can size it properly. No srcset either (see pageSources), so what loads is the image itself
@@ -297,7 +302,7 @@ export function ReaderView(props: ReaderViewProps) {
                 <img
                   key={page.id}
                   src={pageSources(page).src}
-                  loading="eager"
+                  loading={eager ? "eager" : "lazy"}
                   draggable={false}
                   alt={page.name ?? `Page ${index + 1}`}
                   className="block max-w-none"
@@ -311,8 +316,6 @@ export function ReaderView(props: ReaderViewProps) {
             const width = size.width * zoom;
             const height = size.height * zoom;
             const sources = pageSources(page);
-            // The strip fetches the page being read and the next few now, the rest as they come near
-            const eager = !strip || (index >= pageIndex - 1 && index <= pageIndex + 3);
             return (
               <img
                 key={page.id}
