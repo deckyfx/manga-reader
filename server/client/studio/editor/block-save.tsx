@@ -1,0 +1,61 @@
+/**
+ * How the side panel and the lettering panel save a block's text, cleaning choice or style: through the canvas while
+ * it is open, so the edit lands on its undo stack (and undoing it is another edit, sent to the server like the first),
+ * or straight to the server when it isn't (the Compare view has no canvas, and nothing to undo with).
+ */
+import { createContext, useContext } from "react";
+import { updateBlock, type BlockPatch, type StudioBlock, type StudioPageDetail } from "../../api";
+
+/** How an edit shows on the undo stack. */
+export interface EditStep {
+  /** What Undo says it undoes. */
+  label: string;
+  /** Saves with the same key, one after another, are one step: see Command.merge. */
+  merge?: string;
+  mergeWithin?: number;
+}
+
+/**
+ * Saves `after` on the block as a step Undo can take back. What Undo puts back is read from the server when the save's
+ * turn comes, after every change queued before it (an undo still running included), not from the page as the caller
+ * sees it. Resolves with the page as the server returns it.
+ */
+export type SaveBlock = (blockId: number, after: BlockPatch, step: EditStep) => Promise<StudioPageDetail>;
+
+export const BlockSaveContext = createContext<SaveBlock | null>(null);
+
+/** The way to save a block on this page: the canvas's, when the editor provides one. */
+export function useSaveBlock(pageId: string): SaveBlock {
+  const save = useContext(BlockSaveContext);
+  return save ?? ((blockId, after) => updateBlock(pageId, blockId, after));
+}
+
+/**
+ * What puts back the fields `after` changes, from the block as the server has it: each text with who wrote it, the
+ * cleaning choice, the style.
+ */
+export function undoPatch(
+  block: Pick<StudioBlock, "source_text" | "source_edited" | "needs_ocr" | "translated_text" | "translation_edited" | "include" | "include_edited" | "style">,
+  after: BlockPatch,
+): BlockPatch {
+  const before: BlockPatch = {};
+  // A source text never read goes back as null, still waiting to be read: not "", which says it was read as nothing
+  if (after.source_text !== undefined) Object.assign(before, { source_text: block.source_text, source_edited: block.source_edited, needs_ocr: block.needs_ocr });
+  if (after.translated_text !== undefined) Object.assign(before, { translated_text: block.translated_text ?? "", translation_edited: block.translation_edited });
+  // And a sound effect a level chose goes back to being the level's
+  if (after.include !== undefined) Object.assign(before, { include: block.include, include_edited: block.include_edited });
+  if (after.style !== undefined) before.style = (block.style ?? null) as BlockPatch["style"];
+  return before;
+}
+
+let visits = 0;
+
+/**
+ * A new visit to a text field, for the undo step its saves make together. Counted over the page editor's whole life,
+ * not the field's: the lettering panel is made again for each block chosen, and coming back to a block must not
+ * continue the step of the visit before.
+ */
+export const nextVisit = (): number => ++visits;
+
+/** Style changes to one block within this long of each other are one undo step (a colour dragged, a size typed). */
+export const STYLE_STEP_MS = 1500;

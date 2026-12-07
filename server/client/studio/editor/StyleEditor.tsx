@@ -5,89 +5,40 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { AlignCenter, AlignLeft, AlignRight, Loader2, Trash2 } from "lucide-react";
-import { updateBlock, type FontVariant, type TextAlign, type TextStyle, type StudioBlock, type StudioPageDetail } from "../../api";
+import { type FontVariant, type TextAlign, type TextStyle, type StudioBlock, type StudioPageDetail } from "../../api";
 import { Toggle } from "../../components/Toggle";
+import { nextVisit, STYLE_STEP_MS, useSaveBlock } from "./block-save";
+import { SaveQueue } from "./save-queue";
 
 /**
- * Saves the latest value after `delay` ms without changes. The save is registered with `trackSave` as soon as it's
- * scheduled (not when the timer fires), so page actions such as Burn lettering or Publish wait for edits made just
- * before them. Only one save runs at a time: values changed meanwhile are coalesced into one save that starts after
- * it, so an older response can never overwrite a newer value. A save still pending when the component goes away is
- * sent right then. `onError` runs when a save fails (e.g. to reload the server's state over optimistic updates).
+ * Saves the latest value after `delay` ms without changes, one save at a time (see SaveQueue). The save is registered
+ * with `trackSave` as soon as it's scheduled, so page actions wait for it; a save still pending when the component
+ * goes away is sent right then. `onError` runs when a save fails (e.g. to reload the server's state over optimistic
+ * updates). Values whose `group` differs are saved separately, in order.
  */
 export function useDebouncedSave<T>(
   delay: number,
   save: (value: T) => Promise<unknown>,
   trackSave: (save: Promise<unknown>) => void,
   onError?: (err: unknown) => void,
+  group?: (value: T) => string,
 ) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const latest = useRef({ save, trackSave, onError });
-  latest.current = { save, trackSave, onError };
-  /** The value to save with the callbacks it was scheduled with, so it always goes to its original target. */
-  const pending = useRef<{
-    value: T;
-    save: (value: T) => Promise<unknown>;
-    onError?: (err: unknown) => void;
-    resolve: () => void;
-    reject: (err: unknown) => void;
-  } | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const inFlight = useRef(false);
-  /** A flush was asked for while a save was running: run it when that save ends. */
-  const flushAfter = useRef(false);
-
-  const flush = useCallback(function flushPending() {
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = null;
-    if (inFlight.current) {
-      flushAfter.current = true;
-      return;
-    }
-    const next = pending.current;
-    if (!next) return;
-    pending.current = null;
-    inFlight.current = true;
-    setSaving(true);
-    next.save(next.value)
-      .then(
-        () => {
-          setError(null);
-          next.resolve();
-        },
-        (err: unknown) => {
-          setError(err instanceof Error ? err.message : String(err));
-          next.onError?.(err);
-          next.reject(err);
-        },
-      )
-      .finally(() => {
-        inFlight.current = false;
-        setSaving(false);
-        if (flushAfter.current) {
-          flushAfter.current = false;
-          flushPending();
-        }
-      });
-  }, []);
+  const latest = useRef({ save, trackSave, onError, group });
+  latest.current = { save, trackSave, onError, group };
+  const [queue] = useState(() => new SaveQueue<T>(delay, {
+    saving: setSaving,
+    error: setError,
+    setTimer: (run, ms) => setTimeout(run, ms),
+    clearTimer: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
+  }));
+  const flush = useCallback(() => queue.flush(), [queue]);
   useEffect(() => flush, [flush]);
 
   const schedule = (value: T) => {
-    if (pending.current) {
-      pending.current.value = value;
-      pending.current.save = latest.current.save;
-      pending.current.onError = latest.current.onError;
-    } else {
-      let settle: { resolve: () => void; reject: (err: unknown) => void } = { resolve: () => {}, reject: () => {} };
-      const promise = new Promise<void>((resolve, reject) => {
-        settle = { resolve, reject };
-      });
-      pending.current = { value, save: latest.current.save, onError: latest.current.onError, ...settle };
-      latest.current.trackSave(promise);
-    }
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(flush, delay);
+    const { save: saveNow, trackSave: track, onError: failed, group: groupOf } = latest.current;
+    queue.schedule(value, saveNow, track, { group: groupOf?.(value), onError: failed });
   };
 
   return { schedule, flush, saving, error };
@@ -120,10 +71,15 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
    */
   const draft = useRef<{ style: TextStyle | null } | null>(null);
   const qc = useQueryClient();
+  const saveBlock = useSaveBlock(pageId);
   const style = (draft.current ? draft.current.style ?? {} : block.style ?? {}) as TextStyle;
   const { schedule, saving, error } = useDebouncedSave<TextStyle | null>(
     400,
-    (next) => updateBlock(pageId, block.id, { style: next }).then(onChanged).finally(() => {
+    (next) => saveBlock(block.id, { style: next }, {
+      label: "Change lettering style",
+      merge: `style:${block.id}`,
+      mergeWithin: STYLE_STEP_MS,
+    }).then(onChanged).finally(() => {
       if (draft.current?.style === next) draft.current = null;
     }),
     trackSave,
@@ -245,12 +201,25 @@ export function LetteringPanel({ pageId, block, disabled, onChanged, trackSave, 
   useEffect(() => {
     if (!editing.current) setText(saved);
   }, [saved]);
-  const { schedule: scheduleText, flush: flushText, saving, error } = useDebouncedSave<string>(
+  const saveBlock = useSaveBlock(pageId);
+  /**
+   * Counts visits to the field: the saves of one visit are one undo step. What that step puts back is read from the
+   * server by the canvas when the visit's first save has its turn, so an undo still running when the field was
+   * entered is already in it.
+   */
+  const visit = useRef(0);
+  // Each text goes with the visit it was typed in, read when it is scheduled: a save that waits for the one before
+  // can run after the field was entered again, and must still count as the visit it came from
+  const { schedule: scheduleText, flush: flushText, saving, error } = useDebouncedSave<{ text: string; visit: number }>(
     600,
-    (next) => updateBlock(pageId, block.id, { translated_text: next }).then(onChanged),
+    (next) => saveBlock(block.id, { translated_text: next.text }, {
+      label: "Type lettering",
+      merge: `lettering:${block.id}:${next.visit}`,
+    }).then(onChanged),
     trackSave,
     // The preview showed the unsaved text: go back to what the server has
     () => void qc.invalidateQueries({ queryKey: ["studio-page", pageId] }),
+    (next) => String(next.visit),
   );
 
   const isSfx = block.kind === "sfx";
@@ -278,6 +247,7 @@ export function LetteringPanel({ pageId, block, disabled, onChanged, trackSave, 
         rows={3}
         onFocus={() => {
           editing.current = true;
+          visit.current = nextVisit();
         }}
         onBlur={() => {
           editing.current = false;
@@ -287,7 +257,9 @@ export function LetteringPanel({ pageId, block, disabled, onChanged, trackSave, 
           const next = e.target.value;
           setText(next);
           setBlockText(block.id, next);
-          scheduleText(next);
+          // Typed without the field having been entered (focus can be put there by script): a visit of its own
+          if (visit.current === 0) visit.current = nextVisit();
+          scheduleText({ text: next, visit: visit.current });
         }}
         placeholder={isSfx ? "New lettering for this sound effect" : "Translation"}
         title="Enter starts a new line in the lettering; otherwise the text wraps to the bubble"

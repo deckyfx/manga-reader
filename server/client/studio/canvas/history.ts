@@ -1,8 +1,15 @@
-/** One undoable canvas change; both directions call the server. */
+/** One undoable change on the page (a region, the mask, a block's text or style); both directions call the server. */
 export interface Command {
   label: string;
   undo(): Promise<void>;
   redo(): Promise<void>;
+  /**
+   * Changes that are one step to the person: a command pushed right after one with the same key joins it, so one undo
+   * goes back to before the first. Typing saves as it goes, and one stretch of typing is one step.
+   */
+  merge?: string;
+  /** How long after the previous change with its key this one still joins it, in ms. Unset: however long. */
+  mergeWithin?: number;
 }
 
 /**
@@ -13,10 +20,18 @@ export class CommandHistory {
   private past: Command[] = [];
   private future: Command[] = [];
   private readonly aliases = new Map<number, number>();
+  /** The latest push and when it was made: only that one can be joined, and only while nothing was undone since. */
+  private lastPush: { command: Command; at: number } | null = null;
+  /**
+   * Bumped by `clear`. An undo or redo whose answer comes after the history was cleared (a find and replace changed
+   * the texts it would put back) must not bring its step back onto a stack that has been emptied for a reason.
+   */
+  private generation = 0;
 
   constructor(
     private readonly onChange: () => void,
     private readonly limit = 100,
+    private readonly now: () => number = () => Date.now(),
   ) {}
 
   get canUndo(): boolean {
@@ -52,10 +67,35 @@ export class CommandHistory {
     if (from !== to) this.aliases.set(from, to);
   }
 
-  /** Adds a change that has already been applied; clears the redo stack. */
-  push(command: Command): void {
-    this.past.push(command);
+  /** The history's clock, for a caller that asks `joins` and then pushes at the same moment. */
+  time(): number {
+    return this.now();
+  }
+
+  /**
+   * Whether a command with this `merge` key, pushed `at` this time, would join the latest change: same key, within its
+   * `mergeWithin`, and nothing undone or redone since. A joining command's `undo` is never run, so a caller can skip
+   * working out what it would put back.
+   */
+  joins(command: Pick<Command, "merge" | "mergeWithin">, at: number = this.now()): boolean {
+    const last = this.past.at(-1);
+    return command.merge !== undefined && last !== undefined && this.lastPush?.command === last && last.merge === command.merge
+      && at - this.lastPush.at <= (command.mergeWithin ?? Infinity);
+  }
+
+  /**
+   * Adds a change that has already been applied; clears the redo stack. One that continues the latest change (see
+   * `joins`) replaces it with a step that undoes both and redoes to the newest. `at` is when it counts as pushed, for a
+   * caller that asked `joins` first and must get the same answer.
+   */
+  push(command: Command, at: number = this.now()): void {
+    const last = this.past.at(-1);
+    const joins = this.joins(command, at);
+    const step: Command = joins && last ? { ...command, undo: last.undo } : command;
+    if (joins) this.past[this.past.length - 1] = step;
+    else this.past.push(step);
     if (this.past.length > this.limit) this.past.shift();
+    this.lastPush = { command: step, at };
     this.future = [];
     this.onChange();
   }
@@ -64,9 +104,11 @@ export class CommandHistory {
   async undo(): Promise<void> {
     const command = this.past.pop();
     if (!command) return;
+    this.lastPush = null;
+    const generation = this.generation;
     try {
       await command.undo();
-      this.future.push(command);
+      if (generation === this.generation) this.future.push(command);
     } catch (err) {
       this.clear();
       throw err;
@@ -79,9 +121,11 @@ export class CommandHistory {
   async redo(): Promise<void> {
     const command = this.future.pop();
     if (!command) return;
+    this.lastPush = null;
+    const generation = this.generation;
     try {
       await command.redo();
-      this.past.push(command);
+      if (generation === this.generation) this.past.push(command);
     } catch (err) {
       this.clear();
       throw err;
@@ -91,6 +135,8 @@ export class CommandHistory {
   }
 
   clear(): void {
+    this.generation += 1;
+    this.lastPush = null;
     this.past = [];
     this.future = [];
     this.aliases.clear();
