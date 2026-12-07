@@ -16,7 +16,7 @@ import { pageMaxFontSize, rectArea, typesetBlock, typesetPage, type FontChoice, 
 import { pageDir, PageStore } from "@/stores/page-store";
 import { SESSION_COOKIE } from "@/services/auth";
 import type { StudioPageDetail } from "../client/api";
-import { buildLettering } from "../client/studio/text/typesetter";
+import { addInstalledFonts, buildLettering } from "../client/studio/text/typesetter";
 import { restoredLettering } from "../client/studio/canvas/restore-lettering";
 import { holdsHandEdits } from "@/services/hand-edits";
 import { app, call, png, signedIn } from "./harness";
@@ -498,6 +498,30 @@ describe("installed fonts", () => {
     await copyFile(FONT_FILES.regular, join(dir, name));
     expect((await getTypesetter([name])).hasFont(name)).toBe(true);
   }));
+});
+
+describe("the Studio's installed fonts", () => {
+  test("a font that failed to load is asked for again; one that loaded is not", async () => {
+    const typesetter = await getTypesetter();
+    const name = `Flaky ${crypto.randomUUID().slice(0, 8)}.ttf` as InstalledFont;
+    const bytes = await Bun.file(FONT_FILES.bold).arrayBuffer();
+    const real = globalThis.fetch;
+    let asked = 0, up = false;
+    globalThis.fetch = (async () => {
+      asked++;
+      return up ? new Response(bytes) : new Response("down", { status: 503 });
+    }) as unknown as typeof fetch;
+    try {
+      expect(await addInstalledFonts(typesetter, [name])).toBe(false);
+      up = true;
+      expect(await addInstalledFonts(typesetter, [name])).toBe(true);
+      expect(await addInstalledFonts(typesetter, [name])).toBe(false);
+      expect(asked).toBe(2);
+      expect(typesetter.hasFont(name)).toBe(true);
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
 });
 
 /** Runs `body` with FONTS_DIR pointed at a folder of its own under the test data folder, put back afterwards. */

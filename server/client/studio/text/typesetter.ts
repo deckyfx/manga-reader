@@ -51,7 +51,7 @@ export function useTypesetter(): { typesetter: Typesetter | null; error: string 
 const requested = new Map<InstalledFont, Promise<boolean>>();
 
 /** Fetches and adds the installed fonts the typesetter hasn't got; true when any was added. A font that fails is skipped. */
-async function addInstalledFonts(typesetter: Typesetter, fonts: readonly InstalledFont[]): Promise<boolean> {
+export async function addInstalledFonts(typesetter: Typesetter, fonts: readonly InstalledFont[]): Promise<boolean> {
   const added = await Promise.all(fonts.filter((font) => !typesetter.hasFont(font)).map((font) => {
     let load = requested.get(font);
     if (!load) {
