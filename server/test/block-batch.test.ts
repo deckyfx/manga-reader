@@ -187,10 +187,13 @@ describe("what an undo puts back through the block edit", () => {
     // A region drawn without text: nothing read yet
     await call("POST", `/studio/api/pages/${pageId}/blocks`, { kind: "text", x: 120, y: 10, w: 50, h: 40 }, { cookie });
     await call("PATCH", `/studio/api/pages/${pageId}/blocks/6`, { source_text: "typed" }, { cookie });
+    for (const stage of ALL_STAGES) await PageStore.setStage(pageId, stage, "fresh");
     const undone = await call<Detail>("PATCH", `/studio/api/pages/${pageId}/blocks/6`, { source_text: null, source_edited: false, needs_ocr: false }, { cookie });
     expect(undone.status).toBe(200);
     const block = (await call<Block & { needs_ocr: boolean }>("GET", `/studio/api/pages/${pageId}/blocks/6`, undefined, { cookie })).body;
     expect([block.source_text, block.source_edited]).toEqual([null, false]);
+    // A change of source text like any other: what was translated from "typed" no longer stands
+    expect(await stale(pageId)).toEqual(["translate", "render"]);
     // A region moved since it was read waits to be read again, and an undo puts that back too
     await call("PATCH", `/studio/api/pages/${pageId}/blocks/1`, { source_text: "直した" }, { cookie });
     await call("PATCH", `/studio/api/pages/${pageId}/blocks/1`, { source_text: "元1", source_edited: false, needs_ocr: true }, { cookie });
