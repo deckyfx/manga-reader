@@ -43,6 +43,8 @@ interface CanvasState {
   /** Changes in flight; while any is, undo and redo wait. */
   busyCount: number;
   error: string | null;
+  /** The original page is shown over everything while a key (O) or the toolbar's button is held. */
+  peekOriginal: boolean;
   /** Counts page openings. A request that outlives the page it was started on is recognised by this. */
   session: number;
 
@@ -64,6 +66,7 @@ interface CanvasState {
   setRecleaning: (running: boolean) => void;
   addBusy: (delta: number) => void;
   setError: (error: string | null) => void;
+  setPeekOriginal: (shown: boolean) => void;
   /** Opens a page: the toolset it was left with, and nothing painted or failing yet. */
   open: (toolset: Toolset) => void;
 }
@@ -113,6 +116,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   recleaning: false,
   busyCount: 0,
   error: null,
+  peekOriginal: false,
   session: 0,
 
   setTool: (tool) => {
@@ -140,6 +144,9 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   setRecleaning: (recleaning) => set({ recleaning }),
   addBusy: (delta) => set({ busyCount: Math.max(0, get().busyCount + delta) }),
   setError: (error) => set({ error }),
+  setPeekOriginal: (peekOriginal) => {
+    if (get().peekOriginal !== peekOriginal) set({ peekOriginal });
+  },
   open: (toolset) => set({
     // The boxes are this browser's habit and the tool is the workspace's: hidden boxes win, as they do in setShowBoxes
     tool: toolset.tool && (get().showBoxes || !drawsRegions(toolset.tool)) ? toolset.tool : "select",
@@ -154,6 +161,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     recleaning: false,
     busyCount: 0,
     error: null,
+    peekOriginal: false,
     session: get().session + 1,
   }),
 }));

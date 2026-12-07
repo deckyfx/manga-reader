@@ -1,8 +1,8 @@
 import { create } from "zustand";
 import type { PageScope } from "../api";
+import type { FitMode } from "../reader/layout";
 
-/** How a page is sized in the reader. */
-export type FitMode = "height" | "width" | "original";
+export type { FitMode };
 
 const FIT_KEY = "read-fit-mode";
 const SCOPE_KEY = "studio-scope";

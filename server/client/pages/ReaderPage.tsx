@@ -1,29 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, ChevronLeft, ChevronRight, Loader2, Maximize, Minimize, MoveHorizontal, MoveVertical, Scan, MessageSquare } from "lucide-react";
-import { getChapter, readPageImageUrl, type ReadPage } from "../api";
+import {
+  ArrowLeft, BookOpen, ChevronLeft, ChevronRight, Columns2, GalleryVertical, Loader2, Maximize, MessageSquare, Minimize,
+  MoveHorizontal, MoveVertical, RectangleVertical, Scan,
+} from "lucide-react";
+import { getChapter, type ReadPage } from "../api";
 import { Reviews } from "../components/Reviews";
 import { useSaveReadingProgress } from "../hooks/useReadingProgress";
+import { loadLayout, saveLayout, type ReadMode, type SeriesLayout } from "../reader/prefs";
+import { ReaderView, type Side, type ViewControls } from "../reader/ReaderView";
+import { pairPages, spreadOf, stepFrom } from "../reader/spreads";
 import { useReadingStore, type FitMode } from "../stores/reading";
 
-const FIT_CLASS: Record<FitMode, string> = {
-  height: "max-h-full max-w-full object-contain",
-  width: "w-full h-auto object-contain",
-  original: "max-w-none",
-};
-
-/** The outer third of the visible view a pointer is over, or null for the middle (where a click does nothing). */
-function sideAt(e: { clientX: number; currentTarget: HTMLElement }): "left" | "right" | null {
-  const box = e.currentTarget.getBoundingClientRect();
-  const x = (e.clientX - box.left) / box.width;
-  return x < 1 / 3 ? "left" : x > 2 / 3 ? "right" : null;
-}
+/** How far one press of + or − zooms. */
+const KEY_ZOOM = 1.25;
 
 /**
- * The reader: one page at a time, right to left by default (the volume decides). Click the right side for the next
- * page and the left for the previous, or use the arrow keys (which follow the reading direction); neighbouring pages
- * are preloaded, and the chapter's last page steps into the next chapter.
+ * The reader: one page at a time, two side by side, or the chapter as one long strip, right to left by default (the
+ * series decides). Click or tap the right side for the next page and the left for the previous, swipe, or use the
+ * arrow keys (which follow the reading direction); pinch, double tap the middle or Ctrl + wheel to zoom. The pages
+ * ahead are fetched before they are needed, and the chapter's last page steps into the next chapter.
  */
 export function ReaderPage() {
   const { id = "", n = "1" } = useParams();
@@ -39,13 +36,41 @@ export function ReaderPage() {
   const { setFit, setShowReviews } = useReadingStore.getState();
   const [immersive, setImmersive] = useState(false);
   const frameRef = useRef<HTMLDivElement>(null);
-  const scrollerRef = useRef<HTMLDivElement>(null);
+  const controls = useRef<ViewControls | null>(null);
   /** Which third of the view the pointer is over, to show that side's arrow. */
-  const [hoverSide, setHoverSide] = useState<"left" | "right" | null>(null);
+  const [hoverSide, setHoverSide] = useState<Side | null>(null);
 
-  const pages = chapterQ.data?.pages ?? [];
+  const emptyPages = useMemo<ReadPage[]>(() => [], []);
+  const pages = chapterQ.data?.pages ?? emptyPages;
   const rtl = (chapterQ.data?.series.reading_direction ?? "rtl") === "rtl";
   const page: ReadPage | undefined = pages[pageNumber - 1];
+
+  // How this series is read here: one page, spreads or a strip. Read from storage for each series, and kept in
+  // state once changed so the change shows at once
+  const seriesId = chapterQ.data?.series.id;
+  const [chosen, setChosen] = useState<{ seriesId: number; layout: SeriesLayout } | null>(null);
+  const layout = seriesId === undefined ? null : chosen?.seriesId === seriesId ? chosen.layout : loadLayout(seriesId);
+  const mode: ReadMode = layout?.mode ?? "single";
+  const firstAlone = layout?.firstAlone ?? true;
+  const changeLayout = (change: Partial<SeriesLayout>) => {
+    if (seriesId === undefined || !layout) return;
+    const next = { ...layout, ...change };
+    saveLayout(seriesId, next);
+    setChosen({ seriesId, layout: next });
+  };
+
+  // What is shown together: spreads in double-page mode, else each page alone
+  const groups = useMemo(
+    () => (mode === "double" ? pairPages(pages, firstAlone) : pages.map((_, i) => [i])),
+    [mode, pages, firstAlone],
+  );
+  const groupIndex = spreadOf(groups, pageNumber - 1);
+  const shown = mode === "strip" ? [pageNumber - 1] : (groups[groupIndex] ?? [pageNumber - 1]);
+  const forwardStep = useMemo(() => stepFrom(groups, pageNumber - 1, pages.length, 1, mode === "strip"), [groups, pageNumber, pages.length, mode]);
+  const backStep = useMemo(() => stepFrom(groups, pageNumber - 1, pages.length, -1, mode === "strip"), [groups, pageNumber, pages.length, mode]);
+  const atEnd = "chapter" in forwardStep;
+  const atStart = "chapter" in backStep;
+
   // Chapters of the series in order, so the ends of this one step into its neighbours (skipping empty ones)
   const chapters = useMemo(
     () => [...(chapterQ.data?.siblings ?? [])].sort((a, b) => a.sort_order - b.sort_order || a.id - b.id),
@@ -55,48 +80,43 @@ export function ReaderPage() {
   const nextChapter = chapterIndex >= 0 ? chapters.slice(chapterIndex + 1).find((c) => c.pages > 0) : undefined;
   const previousChapter = chapterIndex > 0 ? [...chapters.slice(0, chapterIndex)].reverse().find((c) => c.pages > 0) : undefined;
 
-  // Where this chapter was left: the account's place when signed in, this browser's otherwise
-  useSaveReadingProgress(chapterId, pageNumber, pages.length, page !== undefined);
-
-  // Neighbouring pages are fetched ahead, so turning the page is instant
-  useEffect(() => {
-    for (const neighbour of [pages[pageNumber], pages[pageNumber - 2]]) {
-      if (!neighbour) continue;
-      const img = new Image();
-      img.src = readPageImageUrl(neighbour.id, `${neighbour.revision}-${neighbour.updated_at}`);
-    }
-  }, [pages, pageNumber]);
-
-  // A new page starts at its top, not wherever the last one was scrolled to
-  useEffect(() => {
-    scrollerRef.current?.scrollTo({ top: 0, left: 0 });
-  }, [chapterId, pageNumber]);
+  // Where this chapter was left: the account's place when signed in, this browser's otherwise. Two pages side by side
+  // show the last one with the one before it, so the spread that holds it counts as the end of the chapter
+  useSaveReadingProgress(chapterId, atEnd ? pages.length : pageNumber, pages.length, page !== undefined);
 
   const goToPage = useCallback((target: number) => {
     navigate(`/read/chapters/${chapterId}/pages/${target}`, { replace: true });
   }, [chapterId, navigate]);
 
-  /** Next in reading order: the following page, or the first page of the next chapter. */
+  /** Next in reading order: the following page or spread, or the first page of the next chapter. */
   const next = useCallback(() => {
-    if (pageNumber < pages.length) goToPage(pageNumber + 1);
+    if ("page" in forwardStep) goToPage(forwardStep.page);
     else if (nextChapter) navigate(`/read/chapters/${nextChapter.id}/pages/1`);  // a new chapter starts at its first page
-  }, [pageNumber, pages.length, goToPage, nextChapter, navigate]);
+  }, [forwardStep, goToPage, nextChapter, navigate]);
 
   const previous = useCallback(() => {
-    if (pageNumber > 1) goToPage(pageNumber - 1);
+    if ("page" in backStep) goToPage(backStep.page);
     else if (previousChapter) navigate(`/read/chapters/${previousChapter.id}/pages/${previousChapter.pages}`);
-  }, [pageNumber, goToPage, previousChapter, navigate]);
+  }, [backStep, goToPage, previousChapter, navigate]);
 
-  // Arrow keys follow the reading direction; space pages forward, Home / End jump to the ends
+  // Arrow keys follow the reading direction; space pages forward, Home / End jump to the ends. In the strip they
+  // scroll it instead, a screen at a time; + and − zoom, 0 puts the zoom back
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       // Keys aimed at a control belong to that control: Space on a focused button would otherwise press it and
       // turn the page at once
       const target = e.target;
       if (target instanceof Element && target.closest('button, a[href], input, textarea, select, [contenteditable="true"]')) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       const forward = rtl ? "ArrowLeft" : "ArrowRight";
       const backward = rtl ? "ArrowRight" : "ArrowLeft";
-      if (e.key === forward || e.key === "ArrowDown" || e.key === "PageDown" || (e.key === " " && !e.shiftKey)) {
+      const view = controls.current;
+      if (mode === "strip" && view && [forward, backward, "ArrowDown", "ArrowUp", "PageDown", "PageUp", " "].includes(e.key)) {
+        e.preventDefault();
+        const back = e.key === backward || e.key === "ArrowUp" || e.key === "PageUp" || (e.key === " " && e.shiftKey);
+        const share = e.key === "ArrowDown" || e.key === "ArrowUp" ? 0.2 : 0.9;
+        view.scrollByView(back ? -share : share);
+      } else if (e.key === forward || e.key === "ArrowDown" || e.key === "PageDown" || (e.key === " " && !e.shiftKey)) {
         e.preventDefault();
         next();
       } else if (e.key === backward || e.key === "ArrowUp" || e.key === "PageUp" || (e.key === " " && e.shiftKey)) {
@@ -104,13 +124,16 @@ export function ReaderPage() {
         previous();
       } else if (e.key === "Home") goToPage(1);
       else if (e.key === "End" && pages.length > 0) goToPage(pages.length);
+      else if (e.key === "+" || e.key === "=") view?.zoomBy(KEY_ZOOM);
+      else if (e.key === "-") view?.zoomBy(1 / KEY_ZOOM);
+      else if (e.key === "0") view?.resetZoom();
       else if (e.key === "f") void toggleImmersive();
       else if (e.key === "Escape" && document.fullscreenElement) void document.exitFullscreen();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [next, previous, goToPage, pages.length, rtl]);
+  }, [next, previous, goToPage, pages.length, rtl, mode]);
 
   useEffect(() => {
     const onChange = () => setImmersive(document.fullscreenElement !== null);
@@ -146,17 +169,48 @@ export function ReaderPage() {
     );
   }
 
-  const fitButton = (mode: FitMode, icon: React.ReactNode, label: string) => (
+  const toolButton = (pressed: boolean, onClick: () => void, icon: React.ReactNode, label: string) => (
     <button
-      onClick={() => setFit(mode)}
-      aria-pressed={fit === mode}
+      onClick={onClick}
+      aria-pressed={pressed}
       title={label}
       aria-label={label}
-      className={`p-1.5 rounded-md ${fit === mode ? "bg-gray-700 text-gray-50" : "text-gray-400 hover:bg-gray-800"}`}
+      className={`p-1.5 rounded-md ${pressed ? "bg-gray-700 text-gray-50" : "text-gray-400 hover:bg-gray-800"}`}
     >
       {icon}
     </button>
   );
+  const fitButton = (value: FitMode, icon: React.ReactNode, label: string) => toolButton(fit === value, () => setFit(value), icon, label);
+  const modeButton = (value: ReadMode, icon: React.ReactNode, label: string) =>
+    toolButton(mode === value, () => changeLayout({ mode: value }), icon, label);
+
+  // Right is next and left is previous whatever the reading direction: the side you tap is where you're going in the
+  // chapter, not across the spread. The arrow keys and swipes follow the direction
+  // In the strip a side only comes here once the strip can't scroll that way any more: it steps into the chapter there
+  const onTapSide = (side: Side): boolean => {
+    if (mode === "strip") {
+      const chapter = side === "right" ? nextChapter : previousChapter;
+      if (!chapter) return false;
+      navigate(`/read/chapters/${chapter.id}/pages/${side === "right" ? 1 : chapter.pages}`);
+      return true;
+    }
+    if (side === "left" && !(atStart && !previousChapter)) {
+      previous();
+      return true;
+    }
+    if (side === "right" && !(atEnd && !nextChapter)) {
+      next();
+      return true;
+    }
+    return false;
+  };
+  // A swipe pulls the next page in from where it lies: from the left in a right-to-left book
+  const onSwipe = (direction: "left" | "right") => {
+    if ((direction === "right") === rtl) next();
+    else previous();
+  };
+
+  const shownLabel = shown.length > 1 ? `${shown[0]! + 1}–${shown[shown.length - 1]! + 1}` : String(pageNumber);
 
   return (
     <div ref={frameRef} className="flex flex-col h-full bg-gray-950">
@@ -166,11 +220,21 @@ export function ReaderPage() {
         </Link>
         <span className="text-sm font-medium truncate">{chapterQ.data.chapter.title}</span>
         <span className="text-xs text-gray-500 tabular-nums">
-          {pageNumber} / {pages.length}
+          {shownLabel} / {pages.length}
         </span>
         <span className="text-xs text-gray-600" title={rtl ? "Right to left (manga)" : "Left to right"}>{rtl ? "RTL" : "LTR"}</span>
 
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto flex flex-wrap items-center gap-1">
+          {modeButton("single", <RectangleVertical size={15} />, "One page")}
+          {modeButton("double", <BookOpen size={15} />, "Two pages")}
+          {modeButton("strip", <GalleryVertical size={15} />, "Long strip")}
+          {mode === "double" && toolButton(
+            firstAlone,
+            () => changeLayout({ firstAlone: !firstAlone }),
+            <Columns2 size={15} />,
+            firstAlone ? "First page alone (turn off if spreads are split across two views)" : "First page paired (turn on if spreads are split across two views)",
+          )}
+          <span className="mx-1 h-4 w-px bg-gray-800" aria-hidden />
           {fitButton("height", <MoveVertical size={15} />, "Fit height")}
           {fitButton("width", <MoveHorizontal size={15} />, "Fit width")}
           {fitButton("original", <Scan size={15} />, "Original size")}
@@ -181,33 +245,34 @@ export function ReaderPage() {
       </div>
 
       {/*
-        The page scrolls inside `scrollerRef`; the sides are worked out from where a click lands in the visible
-        window, not from overlays inside the scrolling box. Overlays scrolled away with the page, so a reader who had
-        scrolled down found nothing to click; and they sat over the page, taking the wheel away from it.
+        The page scrolls inside the view; the sides are worked out from where a tap lands in the visible window, not
+        from overlays inside the scrolling box. Overlays scrolled away with the page, so a reader who had scrolled down
+        found nothing to click; and they sat over the page, taking the wheel away from it.
       */}
-      <div className="flex-1 min-h-0 relative">
-        <div
-          ref={scrollerRef}
-          className={`absolute inset-0 ${fit === "height" ? "overflow-hidden" : "overflow-auto"} ${hoverSide ? "cursor-pointer" : ""}`}
-          // Right is next and left is previous whatever the reading direction: the side you tap is where you're going
-          // in the chapter, not across the spread. The arrow keys still follow the direction (see above)
-          onClick={(e) => {
-            const side = sideAt(e);
-            if (side === "left") previous();
-            else if (side === "right") next();
-          }}
-          onMouseMove={(e) => setHoverSide(sideAt(e))}
-          onMouseLeave={() => setHoverSide(null)}
-        >
-          <div className={`min-h-full flex items-center justify-center ${fit === "height" ? "h-full" : ""}`}>
-            <img
-              key={page.id}
-              src={readPageImageUrl(page.id, `${page.revision}-${page.updated_at}`)}
-              alt={page.name ?? `Page ${pageNumber}`}
-              className={FIT_CLASS[fit]}
-            />
-          </div>
-        </div>
+      <div className={`flex-1 min-h-0 relative ${hoverSide ? "cursor-pointer" : ""}`}>
+        <ReaderView
+          pages={pages}
+          mode={mode}
+          groups={groups}
+          pageIndex={pageNumber - 1}
+          fit={fit}
+          rtl={rtl}
+          controls={controls}
+          onTapSide={onTapSide}
+          onSwipe={onSwipe}
+          onScrolledTo={(index) => goToPage(index + 1)}
+          onHoverSide={setHoverSide}
+          stripEnd={
+            <div className="flex flex-col items-center gap-2 py-10 text-sm text-gray-500">
+              <span>End of {chapterQ.data.chapter.title}</span>
+              {nextChapter && (
+                <button onClick={() => navigate(`/read/chapters/${nextChapter.id}/pages/1`)} className="rounded-md bg-gray-800 px-3 py-1.5 text-gray-200 hover:bg-gray-700">
+                  {nextChapter.title} →
+                </button>
+              )}
+            </div>
+          }
+        />
 
         {/* The keyboard's and a screen reader's way in, and a hint for the mouse; they stay put while the page scrolls */}
         <button
@@ -233,8 +298,8 @@ export function ReaderPage() {
       )}
 
       <div className="flex items-center gap-3 px-4 py-2 border-t border-gray-800 text-xs text-gray-500">
-        <button onClick={previous} disabled={pageNumber === 1 && !previousChapter} className="px-2 py-1 rounded-md hover:bg-gray-800 disabled:opacity-40">
-          {pageNumber === 1 && previousChapter ? `← ${previousChapter.title}` : "← Previous"}
+        <button onClick={previous} disabled={atStart && !previousChapter} className="px-2 py-1 rounded-md hover:bg-gray-800 disabled:opacity-40">
+          {atStart && previousChapter ? `← ${previousChapter.title}` : "← Previous"}
         </button>
         <input
           type="number"
@@ -259,10 +324,10 @@ export function ReaderPage() {
         </button>
         <button
           onClick={next}
-          disabled={pageNumber === pages.length && !nextChapter}
+          disabled={atEnd && !nextChapter}
           className="ml-auto px-2 py-1 rounded-md hover:bg-gray-800 disabled:opacity-40"
         >
-          {pageNumber === pages.length && nextChapter ? `${nextChapter.title} →` : "Next →"}
+          {atEnd && nextChapter ? `${nextChapter.title} →` : "Next →"}
         </button>
       </div>
     </div>

@@ -2,13 +2,27 @@
  * The page editor's block list: a text block's editor, a sound effect's row, whether each is cleaned, and what each
  * is waiting for. Split out of pages/StudioPageEditor.tsx.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { CheckCircle2, Languages, Loader2, PencilLine, ScanText, Trash2, TriangleAlert } from "lucide-react";
-import { runStage, updateBlock, type TextStyle, type StudioBlock, type StudioPageDetail } from "../../api";
+import { runStage, type TextStyle, type StudioBlock, type StudioPageDetail } from "../../api";
 import { Toggle } from "../../components/Toggle";
+import { isTyping } from "../canvas/config";
+import { useSaveBlock } from "./block-save";
 import { StyleEditor, IconButton } from "./StyleEditor";
 import { CLEANED_BY, INK_LEFT } from "../../../src/shared/page-checks";
+
+/**
+ * A click on a block's card: Shift or Ctrl (⌘) adds it to the blocks chosen together, or takes it out; a plain click
+ * selects it alone. Not a click in one of its fields, where Shift-click selects text.
+ */
+export function cardClick(onSelect: () => void, onPick: () => void) {
+  return (e: MouseEvent) => {
+    if (isTyping(e.target)) return;
+    if (e.shiftKey || e.ctrlKey || e.metaKey) onPick();
+    else onSelect();
+  };
+}
 
 /** A textarea that saves when it loses focus, and follows the server value when that changes. */
 export function useSavedText(saved: string) {
@@ -18,7 +32,7 @@ export function useSavedText(saved: string) {
 }
 
 /** One text block: editable source text and translation, plus per-block OCR and translation re-runs. */
-export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, afterSaves, queued, selected, onSelect, setBlockStyle, onDelete }: {
+export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, afterSaves, queued, selected, picked, onSelect, onPick, setBlockStyle, onDelete }: {
   pageId: string;
   block: StudioBlock;
   disabled: boolean;
@@ -31,7 +45,10 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
   queued: ReadonlySet<string>;
   /** Selected on the canvas: highlighted and scrolled into view. */
   selected: boolean;
+  /** One of several blocks chosen together. */
+  picked: boolean;
   onSelect: () => void;
+  onPick: () => void;
   setBlockStyle: (blockId: number, style: TextStyle | null) => void;
   onDelete: () => void;
 }) {
@@ -43,8 +60,11 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
   const translateKey = `block:${block.id}:translate`;
   const source = useSavedText(block.source_text ?? "");
   const translation = useSavedText(block.translated_text ?? "");
+  const saveBlock = useSaveBlock(pageId);
   const saveM = useMutation({
-    mutationFn: (text: { source_text?: string; translated_text?: string }) => updateBlock(pageId, block.id, text),
+    mutationFn: (text: { source_text: string } | { translated_text: string }) => "source_text" in text
+      ? saveBlock(block.id, text, { label: "Edit source text" })
+      : saveBlock(block.id, text, { label: "Edit translation" }),
     onSuccess: onChanged,
   });
   const runM = useMutation({
@@ -57,8 +77,8 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
   return (
     <div
       ref={cardRef}
-      onClick={onSelect}
-      className={`bg-gray-900 border rounded-lg p-2.5 space-y-1.5 transition-colors ${selected ? "border-sky-400" : "border-gray-800"}`}
+      onClick={cardClick(onSelect, onPick)}
+      className={`bg-gray-900 border rounded-lg p-2.5 space-y-1.5 transition-colors ${selected ? "border-sky-400" : picked ? "border-amber-300" : "border-gray-800"}`}
     >
       <div className="flex items-center gap-2 text-xs">
         <span className="font-semibold text-sky-400">#{block.id}</span>
@@ -125,8 +145,10 @@ export function IncludeToggle({ pageId, block, disabled, onChanged, trackSave, t
   trackSave: (save: Promise<unknown>) => void;
   title: string;
 }) {
+  const saveBlock = useSaveBlock(pageId);
   const includeM = useMutation({
-    mutationFn: (include: boolean) => updateBlock(pageId, block.id, { include }),
+    mutationFn: (include: boolean) =>
+      saveBlock(block.id, { include }, { label: include ? "Clean the region" : "Leave the region uncleaned" }),
     onSuccess: onChanged,
   });
   const checked = includeM.isPending && includeM.variables !== undefined ? includeM.variables : block.include;
@@ -174,14 +196,16 @@ function ByHand({ block }: { block: StudioBlock }) {
 }
 
 /** One sound-effect region: selectable, with its include-in-cleaning toggle and optional new lettering. */
-export function SfxBlockRow({ pageId, block, disabled, onChanged, trackSave, selected, onSelect, setBlockStyle, onDelete }: {
+export function SfxBlockRow({ pageId, block, disabled, onChanged, trackSave, selected, picked, onSelect, onPick, setBlockStyle, onDelete }: {
   pageId: string;
   block: StudioBlock;
   disabled: boolean;
   onChanged: (detail: StudioPageDetail) => void;
   trackSave: (save: Promise<unknown>) => void;
   selected: boolean;
+  picked: boolean;
   onSelect: () => void;
+  onPick: () => void;
   setBlockStyle: (blockId: number, style: TextStyle | null) => void;
   onDelete: () => void;
 }) {
@@ -190,15 +214,16 @@ export function SfxBlockRow({ pageId, block, disabled, onChanged, trackSave, sel
     if (selected) rowRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [selected]);
   const lettering = useSavedText(block.translated_text ?? "");
+  const saveBlock = useSaveBlock(pageId);
   const saveM = useMutation({
-    mutationFn: (text: string) => updateBlock(pageId, block.id, { translated_text: text }),
+    mutationFn: (text: string) => saveBlock(block.id, { translated_text: text }, { label: "Edit lettering" }),
     onSuccess: onChanged,
   });
   return (
     <div
       ref={rowRef}
-      onClick={onSelect}
-      className={`bg-gray-900 border rounded-lg px-2.5 py-1.5 text-xs space-y-1.5 cursor-pointer transition-colors ${selected ? "border-orange-400" : "border-gray-800"}`}
+      onClick={cardClick(onSelect, onPick)}
+      className={`bg-gray-900 border rounded-lg px-2.5 py-1.5 text-xs space-y-1.5 cursor-pointer transition-colors ${selected ? "border-orange-400" : picked ? "border-amber-300" : "border-gray-800"}`}
     >
       <div className="flex items-center gap-2">
         <span className="font-semibold text-orange-400">#{block.id}</span>

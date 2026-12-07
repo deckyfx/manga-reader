@@ -15,7 +15,7 @@ export interface LetteredBlock extends Box {
   translated_text: string | null;
   style?: TextStyle | null;
   /** The look of the named style it is lettered in, when it has one (as the server reads a page's blocks). */
-  named_style?: StyleLook;
+  named_style?: StyleLook | null;
   area?: StoredArea | null;
 }
 

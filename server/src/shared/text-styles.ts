@@ -13,6 +13,22 @@ export type LookField = (typeof LOOK_FIELDS)[number];
 /** A named style's look. */
 export type StyleLook = Pick<TextStyle, LookField>;
 
+/** What a look field is when nothing sets it: the automatic lettering. */
+export const AUTOMATIC_LOOK: StyleLook = { font: "bold", align: "center", uppercase: true };
+
+/**
+ * A change of a block's own look fields, over `base` (its named style's look, or none): a value it would have anyway
+ * without setting it — the style's, or the automatic one — is left unset, so the block keeps following its style there.
+ * Other fields, and unset ones, pass as they are.
+ */
+export function lookOverride(patch: Partial<TextStyle>, base: StyleLook | null | undefined): Partial<TextStyle> {
+  const out: Record<string, unknown> = { ...patch };
+  for (const field of LOOK_FIELDS) {
+    if (patch[field] !== undefined && patch[field] === (base?.[field] ?? AUTOMATIC_LOOK[field])) out[field] = undefined;
+  }
+  return out as Partial<TextStyle>;
+}
+
 /** The fields that place a block's lettering, which a named style never touches. */
 export const PLACEMENT_FIELDS = ["rotation", "box", "offset"] as const;
 

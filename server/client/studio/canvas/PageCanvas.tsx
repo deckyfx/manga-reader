@@ -1,9 +1,15 @@
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Canvas, Circle, Ellipse, FabricImage, Line, Point, Polyline, Rect, util, type FabricObject } from "fabric";
 import {
-  ApiError,
   createBlock,
   deleteBlock,
+  deleteBlocks,
+  editBlocks,
+  getBlock,
+  getPage,
+  restoreBlocks,
+  type RestoredBlock,
+  type StudioBlock,
   putCleanedPatch,
   recleanAreas,
   saveMaskLayer,
@@ -12,12 +18,12 @@ import {
   updateBlock,
   updateBlockGeometry,
   type BlockGeometry,
+  type BlockPatch,
   type MaskLayerName,
   type TextStyle,
   type StudioPageDetail,
 } from "../../api";
 import {
-  blockGeometry,
   blockIdOf,
   blockKind,
   draftOptions,
@@ -38,6 +44,32 @@ import { pageTurner } from "./page-turner";
 import { wheelIntent } from "./wheel";
 import type { Toolset } from "../toolset";
 import { canvasSession, ifCurrent, showsTextLayer, useCanvasStore } from "../../stores/canvas";
+import { undoPatch, type BlockAfter, type SaveBlock } from "../editor/block-save";
+import { blocksInArea, patchStyle } from "./pick";
+import { lookOverride, placementOf } from "../../../src/shared/text-styles";
+import { tooManyBlocks } from "../../../src/shared/block-batch";
+import { PickedBar } from "./PickedBar";
+
+/** A deleted block as the restore takes it back. */
+const restorable = (block: StudioBlock): RestoredBlock => ({
+  idx: block.id,
+  kind: blockKind(block),
+  x: block.x,
+  y: block.y,
+  w: block.w,
+  h: block.h,
+  ...(block.shape ? { shape: block.shape as BlockGeometry["shape"] } : {}),
+  include: block.include,
+  include_edited: block.include_edited,
+  source_text: block.source_text,
+  translated_text: block.translated_text,
+  source_edited: block.source_edited,
+  translation_edited: block.translation_edited,
+  style: block.style,
+  // Its named style comes back with it; the server keeps the look instead if that style can't be named again
+  style_id: block.style_id,
+  named_style: block.named_style,
+});
 
 /** What the canvas is set to right now, for handlers registered once (see the store). */
 const canvasState = () => useCanvasStore.getState();
@@ -49,6 +81,7 @@ import {
   NOT_CLEANED,
   paints,
   PANEL_OUTER_HEIGHT,
+  PICK_COLOR,
   PANEL_WIDTH,
   type CanvasActions,
   type EditMode,
@@ -59,7 +92,6 @@ import { CanvasToolbar } from "./CanvasToolbar";
 import { LetteringPanelFrame } from "./LetteringPanelFrame";
 import { hiddenBoxCount, recleanPlan, syncLettering, syncRegions, type Entry } from "./layer-sync";
 import type { PageCanvasHandle, PageCanvasProps } from "./props";
-import { restoredLettering, type DeletedLettering } from "./restore-lettering";
 import { useCanvasShortcuts } from "./useCanvasShortcuts";
 
 export type { EditMode, Tool } from "./config";
@@ -78,10 +110,12 @@ interface PolygonDraft {
  * redraws from the returned blocks.
  */
 export function PageCanvas({
-  pageId, imageUrl, page, blocks, styles = [], workspaceId = null, disabled, selectedId, onSelect, onDetail, onReload, toolbarStart, onImagesChanged,
-  lettering, textPreviewAvailable, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, renderLetteringPanel, initialToolset, onToolsetChange, ref,
+  pageId, imageUrl, originalUrl, page, blocks, styles = [], workspaceId = null, disabled, selectedId, onSelect, picked: pickedIds, onPick, onPickArea, afterSaves, onDetail, onReload, toolbarStart, onImagesChanged,
+  lettering, textPreviewAvailable, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, renderLetteringPanel, initialToolset, onToolsetChange, onNamedStyle, ref,
 }: PageCanvasProps) {
   const hostRef = useRef<HTMLDivElement>(null);
+  // Only blocks the page still has: one chosen may have been deleted, or the page reloaded, since
+  const picked = useMemo(() => pickedIds.filter((id) => blocks.some((b) => b.id === id)), [pickedIds, blocks]);
   const canvasRef = useRef<Canvas | null>(null);
   const entriesRef = useRef(new Map<number, Entry>());
   const actionsRef = useRef<CanvasActions | null>(null);
@@ -102,7 +136,7 @@ export function PageCanvas({
     opened.current = true;
     useCanvasStore.getState().open(startingToolset);
   }, [startingToolset]);
-  const { tool, kind, brushLayer, retouchBrush, brushSize, showMask, showText, showBoxes, mode, paintedAreas, recleaning, zoom, busyCount, error } = useCanvasStore();
+  const { tool, kind, brushLayer, retouchBrush, brushSize, showMask, showText, showBoxes, mode, paintedAreas, recleaning, zoom, busyCount, error, peekOriginal } = useCanvasStore();
   /**
    * The page these rendered values belong to. The first render of a new canvas reads the store before the layout
    * effect above opens it, so it holds the *previous* page's tools — and an effect from that render runs all the
@@ -147,12 +181,12 @@ export function PageCanvas({
   // those handlers read with getState()
   const showTextLayer = showsTextLayer(useCanvasStore.getState(), textPreviewAvailable);
   const live = useRef({
-    pageId, page, blocks, styles, workspaceId, disabled, selectedId, lettering, textPreviewAvailable,
-    onSelect, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, onToolsetChange,
+    pageId, page, blocks, styles, workspaceId, disabled, selectedId, picked, lettering, textPreviewAvailable, afterSaves,
+    onSelect, onPick, onPickArea, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, onToolsetChange,
   });
   live.current = {
-    pageId, page, blocks, styles, workspaceId, disabled, selectedId, lettering, textPreviewAvailable,
-    onSelect, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, onToolsetChange,
+    pageId, page, blocks, styles, workspaceId, disabled, selectedId, picked, lettering, textPreviewAvailable, afterSaves,
+    onSelect, onPick, onPickArea, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, onToolsetChange,
   };
 
   // Every toolset change is handed on, so the workspace's next page opens with it
@@ -228,69 +262,216 @@ export function PageCanvas({
     perform({ label: "Move or resize region", redo: apply(after), undo: apply(before) });
   }, [history, perform]);
 
-  const deleteRegion = useCallback((id: number) => {
-    const block = live.current.blocks.find((b) => b.id === id);
-    if (!block) return;
-    const snapshot = {
-      kind: blockKind(block),
-      // The canvas geometry is ahead of `blocks` while an edit is still being saved: undo must restore that shape
-      geometry: entriesRef.current.get(id)?.geometry ?? blockGeometry(block),
-      content: {
-        include: block.include,
-        include_edited: block.include_edited,
-        source_text: block.source_text,
-        translated_text: block.translated_text,
-        source_edited: block.source_edited,
-        translation_edited: block.translation_edited,
-      },
-      // Its lettering style (font, colours, rotation, offset, text box) comes back too, including a canvas change that
-      // hasn't reached `blocks` yet, and the named style under it with that style's look now, in case it can't be
-      // named again
-      lettering: {
-        style: currentStyle(id),
-        styleId: block.style_id,
-        look: block.style_id === null ? undefined : live.current.styles.find((s) => s.id === block.style_id)?.style,
-      } satisfies DeletedLettering,
-    };
+  /**
+   * Deletes regions as one step; undo brings each back with its text, cleaning choice and lettering style. Both ways
+   * are one request, so a failure leaves all of them as they were rather than some. What undo puts back is what the
+   * server answered the delete with — the regions as they were when they went, including a save that landed a moment
+   * before — and they go back under their own ids, so nothing needs remapping unless an id was taken meanwhile.
+   */
+  const deleteRegions = useCallback((ids: readonly number[]) => {
+    if (ids.length === 0) return;
+    // Refused here rather than by the server: a refused request would cost the undo history, and nothing changed
+    const tooMany = tooManyBlocks(ids.length);
+    if (tooMany) return setError(tooMany);
     // The deletion belongs to this page: queued work must not delete or recreate a block on a page opened meanwhile
     const pageId = live.current.pageId;
-    let current = id;
+    /** Each region's id now, by the id it was chosen under: it changes only if undo has to put it back elsewhere. */
+    const current = new Map(ids.map((id) => [id, id]));
+    const idNow = (id: number): number => history.resolve(current.get(id) ?? id);
+    /** The regions as the last delete removed them, with the id each was chosen under. */
+    let removed: { chosen: number; block: StudioBlock }[] = [];
     perform({
-      label: "Delete region",
+      label: ids.length === 1 ? "Delete region" : `Delete ${ids.length} regions`,
       redo: async () => {
-        const detail = await deleteBlock(pageId, history.resolve(current));
+        const result = await deleteBlocks(pageId, ids.map(idNow));
+        const byId = new Map(result.deleted.map((block) => [block.id, block]));
+        removed = ids.flatMap((chosen) => {
+          const block = byId.get(idNow(chosen));
+          return block ? [{ chosen, block }] : [];
+        });
         if (live.current.pageId !== pageId) return;
-        live.current.onDetail(detail);
+        live.current.onDetail(result.page);
         live.current.onSelect(null);
       },
       undo: async () => {
-        // One request brings back geometry, include flag, text and style together, so a failure can't leave a blank region
-        const { styleId } = snapshot.lettering;
-        const assignable = styleId !== null && live.current.pageId === pageId
-          && live.current.styles.some((s) => s.id === styleId && s.workspace_id === live.current.workspaceId);
-        const restore = (named: boolean) =>
-          createBlock(pageId, snapshot.kind, snapshot.geometry, { ...snapshot.content, ...restoredLettering(snapshot.lettering, named) });
-        // A style deleted since this page last heard of it is refused: the look is kept instead
-        const detail = await restore(assignable).catch((err: unknown) => {
-          if (assignable && err instanceof ApiError && err.status === 422) return restore(false);
-          throw err;
+        const result = await restoreBlocks(pageId, removed.map(({ block }) => restorable(block)));
+        removed.forEach(({ chosen, block }, i) => {
+          const restored = result.ids[i] ?? block.id;
+          // Only when its own id was taken: other steps then find the region under the new one
+          if (restored !== block.id) history.alias(block.id, restored);
+          current.set(chosen, restored);
         });
-        const restored = newestId(detail);
-        history.alias(history.resolve(current), restored);
-        current = restored;
         if (live.current.pageId !== pageId) return;
-        live.current.onDetail(detail);
-        live.current.onSelect(restored);
+        live.current.onDetail(result.page);
+        // They come back chosen, as they were when deleted
+        live.current.onPickArea(result.ids);
       },
     });
   }, [history, perform]);
 
+  /**
+   * Deletes once the edits waiting to be saved are in (a field just left, a style change still in its pause), as
+   * deleting from the side list does: one landing after the delete would find its block gone, and the failure would
+   * take the undo history with it.
+   */
+  const deleteWhenSaved = useCallback((ids: readonly number[]) => {
+    const chosen = [...ids];
+    const afterSaves = live.current.afterSaves;
+    if (afterSaves) afterSaves(`delete:${chosen.join(",")}`, () => deleteRegions(chosen));
+    else deleteRegions(chosen);
+  }, [deleteRegions]);
+
+  /**
+   * One edit on several blocks as one step, made in one request so a failure leaves all of them as they were. What
+   * each block gets is worked out from the server's copy when the step's turn comes in the queue, after the steps
+   * before it (two quick clicks each see the other's result), and what undo puts back is what the server answered
+   * with: each block as it was just before, under the page's lock.
+   */
+  const editBlocksAsOne = useCallback((ids: readonly number[], label: string, editFor: (block: StudioBlock) => BlockPatch, onSaved?: () => void) => {
+    // One request or none: more than it takes is refused before anything is queued, with the history kept
+    const tooMany = tooManyBlocks(ids.length);
+    if (tooMany) return setError(tooMany);
+    const pageId = live.current.pageId;
+    /** By the id each block was chosen under; worked out on the first run and sent again by a redo. */
+    let after: (BlockPatch & { idx: number })[] | null = null;
+    let before: (BlockPatch & { idx: number })[] = [];
+    const send = async (edits: (BlockPatch & { idx: number })[]) => {
+      const result = await editBlocks(pageId, edits.map((edit) => ({ ...edit, idx: history.resolve(edit.idx) })));
+      if (live.current.pageId === pageId) live.current.onDetail(result.page);
+      onSaved?.();
+      return result;
+    };
+    perform({
+      label,
+      redo: async () => {
+        if (!after) {
+          const page = await getPage(pageId);
+          after = ids.flatMap((id) => {
+            const block = page.blocks.find((b) => b.id === history.resolve(id));
+            return block ? [{ idx: id, ...editFor(block) }] : [];
+          });
+        }
+        const edits = after;
+        if (edits.length === 0) return;
+        const result = await send(edits);
+        before = edits.map((edit, i) => {
+          const was = result.before[i];
+          return { idx: edit.idx, ...(was ? undoPatch(was, edit) : {}) };
+        });
+      },
+      undo: async () => {
+        if (before.length > 0) await send(before);
+      },
+    });
+  }, [history, perform]);
+
+  /**
+   * Gives several blocks the same style settings, each keeping the rest of its own: shown at once from what the canvas
+   * shows, stored from what the server has (see editBlocksAsOne).
+   */
+  const restyleBlocks = useCallback((ids: readonly number[], patch: Partial<TextStyle>, label: string) => {
+    // Nothing shown for a change that won't be made
+    const tooMany = tooManyBlocks(ids.length);
+    if (tooMany) return setError(tooMany);
+    // A block in a named style is given what it sets over that style: "bold" on a block whose style is italic is an
+    // override, while on one with no style it is the automatic font, and stored as nothing
+    const namedLookOf = (id: number) => {
+      const styleId = live.current.blocks.find((b) => b.id === id)?.style_id ?? null;
+      return styleId === null ? undefined : live.current.styles.find((s) => s.id === styleId)?.style;
+    };
+    const shown = new Map(ids.map((id) => [id, patchStyle(currentStyle(id), lookOverride(patch, namedLookOf(id)))]));
+    for (const [id, style] of shown) {
+      styleBaselineRef.current.set(id, style);
+      live.current.onStylePreview(id, style);
+    }
+    editBlocksAsOne(ids, label, (block) => ({ style: patchStyle((block.style ?? null) as TextStyle | null, lookOverride(patch, block.named_style)) }), () => {
+      // Saved: the server's styles are current again, unless a later change on the canvas is waiting
+      for (const [id, style] of shown) if (styleBaselineRef.current.get(id) === style) styleBaselineRef.current.delete(id);
+    });
+  }, [editBlocksAsOne]);
+
+  /**
+   * Letters several blocks in a named style (null: none) as one step: each keeps where its text sits, and loses the look
+   * it had, as one block does (see applyStyle in the page editor). Undo gives each its style and look back.
+   */
+  const applyStyleToBlocks = useCallback((ids: readonly number[], styleId: number | null) => {
+    const name = styleId === null ? null : live.current.styles.find((s) => s.id === styleId)?.name;
+    editBlocksAsOne(
+      ids,
+      name ? `Letter ${ids.length} regions in ${name}` : `Take ${ids.length} regions out of their style`,
+      (block) => ({ style_id: styleId, style: placementOf((block.style ?? null) as TextStyle | null) }),
+    );
+  }, [editBlocksAsOne]);
+
+  /** Whether the clean passes remove several blocks, as one step; undo gives each its own choice back, and whose it was. */
+  const includeBlocks = useCallback((ids: readonly number[], include: boolean) => {
+    editBlocksAsOne(ids, include ? `Clean ${ids.length} regions` : `Leave ${ids.length} regions uncleaned`, () => ({ include }));
+  }, [editBlocksAsOne]);
+
+  /**
+   * A block's text, cleaning choice or style from the side panel or the lettering panel: saved after the canvas's own
+   * changes and recorded, so Undo takes it back — by saving what was there, an edit like any other. What was there is
+   * read from the server when this save's turn comes, not taken from the caller: an undo queued before it may still be
+   * changing that block, and a field entered meanwhile would hold the text from before the undo.
+   */
+  const saveBlock: SaveBlock = useCallback((id: number, edit: BlockAfter, step) => new Promise((resolve, reject) => {
+    const pageId = live.current.pageId;
+    const apply = async (patch: BlockPatch): Promise<StudioPageDetail> => {
+      const detail = await updateBlock(pageId, history.resolve(id), patch);
+      if (live.current.pageId === pageId) live.current.onDetail(detail);
+      return detail;
+    };
+    enqueue(async () => {
+      try {
+        // A save that continues the step before (the same visit to a field) is undone with that step, and needs no
+        // "before" of its own; asked and pushed at one moment, so the answer can't change in between
+        const at = history.time();
+        // An edit worked out from the block reads it now, in its turn
+        const stored = typeof edit === "function" || !history.joins(step, at) ? await getBlock(pageId, history.resolve(id)) : null;
+        const after = typeof edit === "function" ? edit(stored!) : edit;
+        const before = history.joins(step, at) || !stored ? null : undoPatch(stored, after);
+        const detail = await apply(after);
+        history.push({
+          label: step.label,
+          merge: step.merge,
+          mergeWithin: step.mergeWithin,
+          undo: async () => {
+            if (before) await apply(before);
+          },
+          redo: async () => void (await apply(after)),
+        }, at);
+        resolve(detail);
+      } catch (err) {
+        reject(err);
+        // The queue shows the error, forgets the history and reloads the page, as for any failed change
+        throw err;
+      }
+    });
+  }), [enqueue, history]);
+
+  /**
+   * Runs work from outside the canvas (a find and replace) in the canvas's queue: what was queued before it, an undo
+   * included, has finished, and nothing queued after it starts until it has. Its failure is the caller's to report.
+   */
+  const exclusive = <T,>(task: () => Promise<T>): Promise<T> => {
+    const session = canvasSession();
+    addBusy(1);
+    const result = queueRef.current.then(task);
+    queueRef.current = result.then(() => {}, () => {}).finally(() => ifCurrent(session, () => addBusy(-1)));
+    return result;
+  };
+
   useImperativeHandle(ref, () => ({
     deleteBlock: (id: number) => {
       if (live.current.disabled) return;
-      deleteRegion(id);
+      deleteRegions([id]);
     },
-  }), [deleteRegion]);
+    saveBlock,
+    exclusive,
+    applyStyleToBlocks,
+    clearHistory: () => history.clear(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [deleteRegions, saveBlock, applyStyleToBlocks, history]);
 
   /**
    * Saves the painted layers a stroke changed, to the page and layers it was painted on (the user may have moved to
@@ -573,6 +754,11 @@ export function PageCanvas({
     let polygon: PolygonDraft | null = null;
     let panning: { x: number; y: number } | null = null;
     let painting = false;
+    /** A Shift-drag choosing every block it touches. */
+    let marquee: { rect: Rect; start: { x: number; y: number } } | null = null;
+    /** Shift, Ctrl or ⌘ held on a click: the block is added to those chosen (or taken out) instead of selected alone. */
+    const addsToPick = (e: Event | undefined): boolean =>
+      e instanceof MouseEvent && (e.shiftKey || e.ctrlKey || e.metaKey);
 
     // Outline of the mask brush under the pointer, sized in page pixels
     const brushCursor = new Circle({
@@ -683,10 +869,15 @@ export function PageCanvas({
     };
 
     const deleteSelected = () => {
+      // Several chosen: all of them, as one step
+      if (live.current.picked.length > 1) {
+        if (!live.current.disabled) deleteWhenSaved(live.current.picked);
+        return;
+      }
       const active = canvas.getActiveObject();
       // Lettering stands for its region: deleting it removes the region (undoable)
       const id = blockIdOf(active) ?? letteringIdOf(active) ?? (canvasState().mode === "lettering" ? live.current.selectedId ?? undefined : undefined);
-      if (id !== undefined && !live.current.disabled) deleteRegion(id);
+      if (id !== undefined && !live.current.disabled) deleteWhenSaved([id]);
     };
 
     actionsRef.current = {
@@ -723,6 +914,21 @@ export function PageCanvas({
       // A focused form control (e.g. the stage picker) would swallow Delete / Backspace and the tool keys
       const focused = document.activeElement;
       if (focused instanceof HTMLElement && isTyping(focused)) focused.blur();
+      // Pan: space-drag or middle-drag with any tool, or dragging empty space with the select tool or in Lettering mode
+      const panTool = canvasState().mode === "lettering" || canvasState().tool === "select";
+      // Shift-drag on empty space where a drag would pan chooses the blocks it touches instead; not while the boxes are
+      // hidden, since nothing is picked that can't be seen
+      if (e.shiftKey && !opt.target && panTool && !spaceRef.current && e.button === 0 && canvasState().showBoxes && !live.current.disabled) {
+        const start = pagePoint(opt.scenePoint, live.current.page);
+        const rect = new Rect({
+          left: start.x, top: start.y, width: 1, height: 1, originX: "left", originY: "top",
+          fill: "rgba(252, 211, 77, 0.08)", stroke: PICK_COLOR, strokeWidth: 1, strokeUniform: true, strokeDashArray: [4, 3],
+          selectable: false, evented: false, objectCaching: false,
+        });
+        canvas.add(rect);
+        marquee = { rect, start };
+        return;
+      }
       // Lettering mode: pressing a region that has no lettering yet selects it (so its lettering can be typed)
       if (canvasState().mode === "lettering" && !opt.target && !spaceRef.current && e.button !== 1) {
         const p = opt.scenePoint;
@@ -730,10 +936,9 @@ export function PageCanvas({
         const hit = !canvasState().showBoxes ? undefined : live.current.blocks
           .filter((b) => (b.kind === "text" || b.kind === "sfx") && p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h)
           .sort((a, b) => a.w * a.h - b.w * b.h)[0];
-        live.current.onSelect(hit ? hit.id : null);
+        if (hit && addsToPick(e)) live.current.onPick(hit.id);
+        else live.current.onSelect(hit ? hit.id : null);
       }
-      // Pan: space-drag or middle-drag with any tool, or dragging empty space with the select tool or in Lettering mode
-      const panTool = canvasState().mode === "lettering" || canvasState().tool === "select";
       if (spaceRef.current || e.button === 1 || (panTool && !opt.target)) {
         panning = { x: e.clientX, y: e.clientY };
         canvas.setCursor("grabbing");
@@ -807,6 +1012,14 @@ export function PageCanvas({
         return;
       }
       const p = pagePoint(opt.scenePoint, live.current.page);
+      if (marquee) {
+        marquee.rect.set({
+          left: Math.min(p.x, marquee.start.x), top: Math.min(p.y, marquee.start.y),
+          width: Math.max(1, Math.abs(p.x - marquee.start.x)), height: Math.max(1, Math.abs(p.y - marquee.start.y)),
+        });
+        canvas.requestRenderAll();
+        return;
+      }
       if (canvasState().mode === "regions" && paints(canvasState().tool)) {
         const { tool, retouchBrush, brushSize } = canvasState();
         brushCursor.set({ left: p.x, top: p.y, radius: brushSize / 2, visible: true });
@@ -836,6 +1049,24 @@ export function PageCanvas({
     });
 
     canvas.on("mouse:up", () => {
+      if (marquee) {
+        const { rect, start } = marquee;
+        marquee = null;
+        canvas.remove(rect);
+        canvas.requestRenderAll();
+        const area = { x: rect.left, y: rect.top, w: rect.width, h: rect.height };
+        if (area.w < 3 && area.h < 3) {
+          // A Shift-click, not a drag: in Lettering mode it adds the region under it, as on a region with lettering
+          if (canvasState().mode !== "lettering") return;
+          const hit = blocksInArea(live.current.blocks.filter((b) => b.kind === "text" || b.kind === "sfx"), { x: start.x, y: start.y, w: 1, h: 1 })
+            .map((id) => live.current.blocks.find((b) => b.id === id)!)
+            .sort((a, b) => a.w * a.h - b.w * b.h)[0];
+          if (hit) live.current.onPick(hit.id);
+          return;
+        }
+        live.current.onPickArea(blocksInArea(live.current.blocks, area));
+        return;
+      }
       if (panning) {
         panning = null;
         canvas.setCursor(spaceRef.current ? "grab" : "default");
@@ -888,12 +1119,15 @@ export function PageCanvas({
     });
 
     // ── Selection and edits ───────────────────────────────────────────────────
-    const selectFrom = (selected: FabricObject[] | undefined) => {
+    const selectFrom = (selected: FabricObject[] | undefined, e: Event | undefined) => {
       const id = blockIdOf(selected?.[0]) ?? letteringIdOf(selected?.[0]);
-      if (id !== undefined) live.current.onSelect(id);
+      if (id === undefined) return;
+      // Shift / Ctrl: one more of several (the canvas lets go of it as the one selected when two or more are chosen)
+      if (addsToPick(e)) live.current.onPick(id);
+      else live.current.onSelect(id);
     };
-    canvas.on("selection:created", (e) => selectFrom(e.selected));
-    canvas.on("selection:updated", (e) => selectFrom(e.selected));
+    canvas.on("selection:created", (e) => selectFrom(e.selected, e.e));
+    canvas.on("selection:updated", (e) => selectFrom(e.selected, e.e));
     canvas.on("selection:cleared", (e) => {
       // Only a user deselect clears the panel's selection (programmatic discards pass no event)
       if (e.e) live.current.onSelect(null);
@@ -953,6 +1187,7 @@ export function PageCanvas({
 
     return () => {
       resize.disconnect();
+      peekRef.current = null;
       // A live re-wrap queued during a resize must not run against the disposed canvas
       cancelAnimationFrame(relayoutFrame);
       actionsRef.current = null;
@@ -966,7 +1201,7 @@ export function PageCanvas({
       void canvas.dispose();
       host.replaceChildren();
     };
-  }, [createRegion, deleteRegion, reshapeRegion, paintStroke, restyle]);
+  }, [createRegion, deleteRegions, deleteWhenSaved, reshapeRegion, paintStroke, restyle]);
 
   // Background image: the chosen stage image at page scale; fit the page into view once
   useEffect(() => {
@@ -1000,7 +1235,43 @@ export function PageCanvas({
     return () => {
       cancelled = true;
     };
-  }, [imageUrl, createRegion, deleteRegion, reshapeRegion, paintStroke]);
+  }, [imageUrl, createRegion, deleteRegions, reshapeRegion, paintStroke]);
+
+  // Holding O (or the toolbar's eye) shows the page as it came in over everything; letting go puts the work back
+  const peekRef = useRef<{ url: string; image: FabricImage } | null>(null);
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !peekOriginal) return;
+    let cancelled = false;
+    let shown: FabricImage | null = null;
+    const show = (image: FabricImage) => {
+      if (cancelled || canvasRef.current !== canvas) return;
+      shown = image;
+      canvas.add(image);
+      canvas.bringObjectToFront(image);
+      canvas.requestRenderAll();
+    };
+    const cached = peekRef.current;
+    if (cached?.url === originalUrl) show(cached.image);
+    else {
+      FabricImage.fromURL(originalUrl)
+        .then((image) => {
+          image.set({ originX: "left", originY: "top", left: 0, top: 0, selectable: false, evented: false });
+          peekRef.current = { url: originalUrl, image };
+          show(image);
+        })
+        .catch(() => {
+          if (!cancelled) setError("Could not load the original page");
+        });
+    }
+    return () => {
+      cancelled = true;
+      if (shown && canvasRef.current === canvas) {
+        canvas.remove(shown);
+        canvas.requestRenderAll();
+      }
+    };
+  }, [peekOriginal, originalUrl, createRegion, deleteRegions, reshapeRegion, paintStroke]);
 
   // Mask overlay: the detector's mask and the painted layers, loaded per page and again after a failed save
   useEffect(() => {
@@ -1028,7 +1299,7 @@ export function PageCanvas({
         maskRef.current = null;
       }
     };
-  }, [pageId, page.width, page.height, layersNonce, createRegion, deleteRegion, reshapeRegion, paintStroke]);
+  }, [pageId, page.width, page.height, layersNonce, createRegion, deleteRegions, reshapeRegion, paintStroke]);
 
   // Retouch layer: loaded per page and again after a failed save, like the mask layers
   useEffect(() => {
@@ -1061,7 +1332,7 @@ export function PageCanvas({
         retouchRef.current = null;
       }
     };
-  }, [pageId, page.width, page.height, layersNonce, createRegion, deleteRegion, reshapeRegion, paintStroke]);
+  }, [pageId, page.width, page.height, layersNonce, createRegion, deleteRegions, reshapeRegion, paintStroke]);
 
   // The retouch layer is drawn on the cleaned page: shown over it, and not over the original or the burned result
   useEffect(() => {
@@ -1084,7 +1355,7 @@ export function PageCanvas({
     if (!canvas) return;
     syncLettering(canvas, letteringRef.current, lettering, { mode, disabled, showTextLayer, selectedId, showBoxes });
     updatePanelRef.current();
-  }, [lettering, mode, showTextLayer, showBoxes, disabled, selectedId, createRegion, deleteRegion, reshapeRegion, paintStroke, restyle]);
+  }, [lettering, mode, showTextLayer, showBoxes, disabled, selectedId, createRegion, deleteRegions, reshapeRegion, paintStroke, restyle]);
 
   /** Loads the original for the restore brush; a failure shows the error, and picking the tool again tries again. */
   function loadOriginal(layer: RetouchLayer): void {
@@ -1103,8 +1374,8 @@ export function PageCanvas({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    syncRegions(canvas, entriesRef.current, blocks, { mode, disabled, selectedId, showBoxes }, letteringRef.current);
-  }, [blocks, disabled, selectedId, showBoxes, mode, createRegion, deleteRegion, reshapeRegion, paintStroke, restyle]);
+    syncRegions(canvas, entriesRef.current, blocks, { mode, disabled, selectedId, showBoxes }, letteringRef.current, picked);
+  }, [blocks, disabled, selectedId, picked, showBoxes, mode, createRegion, deleteRegions, reshapeRegion, paintStroke, restyle]);
 
   // Hiding the boxes lets go of the selected region too: its box and handles would be the one thing left in the way
   const boxesShown = useRef(showBoxes);
@@ -1230,7 +1501,20 @@ export function PageCanvas({
         actionsRef={actionsRef}
         selectedId={selectedId}
         hiddenBoxes={hiddenBoxCount(blocks, selectedId)}
+        picked={picked.length}
       />
+      {picked.length > 1 && (
+        <PickedBar
+          count={picked.length}
+          disabled={disabled}
+          onStyle={(patch, label) => restyleBlocks(picked, patch, label)}
+          styles={styles.filter((s) => s.workspace_id === workspaceId)}
+          onNamedStyle={(styleId) => onNamedStyle?.(picked, styleId)}
+          onInclude={(include) => includeBlocks(picked, include)}
+          onDelete={() => deleteWhenSaved(picked)}
+          onClear={() => onSelect(null)}
+        />
+      )}
       <div ref={panelHostRef} className="relative flex-1 min-h-0 overflow-hidden">
         <div ref={hostRef} className="absolute inset-0" />
         {mode === "lettering" && panelPosition && panelSpot && selectedId !== null && renderLetteringPanel && (

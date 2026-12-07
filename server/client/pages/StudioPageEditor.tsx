@@ -14,6 +14,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   RefreshCw,
+  Replace,
   RotateCcw,
   ScrollText,
   Send,
@@ -61,6 +62,8 @@ import { BlockEditor, SfxBlockRow } from "../studio/editor/BlockRows";
 import { LetteringPanel } from "../studio/editor/StyleEditor";
 import { HistoryPanel } from "../studio/editor/HistoryPanel";
 import { TuningPanel } from "../studio/editor/TuningPanel";
+import { BlockSaveContext, saveBlockNow, type SaveBlock } from "../studio/editor/block-save";
+import { FindReplaceDialog } from "../studio/editor/FindReplaceDialog";
 import { ChecksPanel, GroupChecks, publishWarning, type CheckScope } from "../studio/editor/ChecksPanel";
 
 const isBusy = (status: string | undefined) => status === "queued" || status === "running";
@@ -171,7 +174,7 @@ export function StudioPageEditor() {
   // What the editor is showing: shared with the canvas, the block list and the lettering panel. Page-specific
   // state comes through useEditorPage, which holds the defaults until the store is this page's; the panel is a
   // habit of the person's, not a property of the page
-  const { view, canvasImage, selectedBlock, imagesNonce } = useEditorPage(id);
+  const { view, canvasImage, selectedBlock, picked, imagesNonce } = useEditorPage(id);
   const panelCollapsed = useEditorStore((state) => state.panelCollapsed);
   const { setView, setCanvasImage, selectBlock: setSelectedBlock, setPanelCollapsed, imagesChanged } = useEditorStore.getState();
   // A page opens fresh: nothing selected, no image rewritten yet. In a layout effect, not during render: this
@@ -205,7 +208,21 @@ export function StudioPageEditor() {
   const selectBlock = (blockId: number | null): void => {
     if (thisEditor()) setSelectedBlock(blockId);
   };
+  /** Adds a block to those chosen together, or takes it out; only for the editor that asked, like selecting. */
+  const pickBlock = (blockId: number): void => {
+    if (thisEditor()) useEditorStore.getState().pickBlock(blockId);
+  };
+  const pickBlocks = (blockIds: readonly number[]): void => {
+    if (thisEditor()) useEditorStore.getState().pickBlocks(blockIds);
+  };
   const canvasHandle = useRef<PageCanvasHandle>(null);
+  /**
+   * How the side panel and the lettering panel save a block: through the canvas, onto its undo stack, while it is
+   * open; straight to the server in the Compare view, which has nothing to undo with.
+   */
+  const saveBlock: SaveBlock = useCallback((blockId, after, step) =>
+    canvasHandle.current ? canvasHandle.current.saveBlock(blockId, after, step) : saveBlockNow(id, blockId, after), [id]);
+  const [findOpen, setFindOpen] = useState(false);
 
   // Opened from the script on one of its lines (`?block=`): that block starts selected, once the page has it
   const [searchParams] = useSearchParams();
@@ -310,6 +327,17 @@ export function StudioPageEditor() {
     if (focused instanceof HTMLElement && isTyping(focused)) focused.blur();
     void navigate(`/studio/pages/${target.id}`);
   };
+  // Ctrl+Shift+F (⌘⇧F) opens find and replace; plain Ctrl+F stays the browser's own find in the page
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setFindOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
   // Every wheel event, also while the page is loading and no view is there to take it: see PageTurner.seen
   useEffect(() => {
     const onWheel = (e: WheelEvent) => pageTurner.seen(e.timeStamp);
@@ -379,12 +407,13 @@ export function StudioPageEditor() {
     for (const flush of flushers.current) flush();
     const earlier = [...pendingSaves.current];
     const save = styleChoices.current.then(() => Promise.allSettled(earlier)).then(async () => {
-      // Placement as the server has it once those saves are in: a move saved meanwhile is kept
-      const block = (await getPage(id)).blocks.find((b) => b.id === blockId);
-      if (!block) return;
-      const style = placementOf(block.style as TextStyle | null);
-      if (block.style_id === styleId && JSON.stringify(style) === JSON.stringify(block.style)) return;
-      const next = await updateBlock(id, blockId, { style_id: styleId, style });
+      // Through the canvas, onto its undo stack, after every change queued before it; where the block's text sits is
+      // read as the server has it in its turn, so a move saved meanwhile is kept
+      const next = await saveBlock(
+        blockId,
+        (block) => ({ style_id: styleId, style: placementOf(block.style as TextStyle | null) }),
+        { label: styleId === null ? "Take the region out of its style" : "Letter the region in a style" },
+      );
       if (useEditorStore.getState().pageId === id) qc.setQueryData(["studio-page", id], next);
     }).then(
       () => {
@@ -405,7 +434,21 @@ export function StudioPageEditor() {
       else waiting.delete(blockId);
       setChoosingStyle(new Set(waiting.keys()));
     });
-  }, [qc, id, trackSave]);
+  }, [qc, id, trackSave, saveBlock]);
+
+  /**
+   * Letters several chosen blocks in a named style (null: none) as one undo step, after the look edits being saved and
+   * the style choices before it, as one block's choice waits (see applyStyle).
+   */
+  const applyStyleToMany = useCallback((ids: readonly number[], styleId: number | null) => {
+    for (const flush of flushers.current) flush();
+    const earlier = [...pendingSaves.current];
+    const chosen = [...ids];
+    const save = styleChoices.current.then(() => Promise.allSettled(earlier)).then(() => {
+      canvasHandle.current?.applyStyleToBlocks(chosen, styleId);
+    });
+    styleChoices.current = save;
+  }, []);
 
   // Lettering as the burn would draw it, from the same shared typesetter the server uses
   const { typesetter, error: typesetterError } = useTypesetter();
@@ -433,15 +476,22 @@ export function StudioPageEditor() {
       if (isTyping(e.target) || e.ctrlKey || e.metaKey || e.altKey || e.key < "1" || e.key > "9" || e.key.length !== 1) return;
       // Not behind a dialog: the keys belong to it while it is open
       if (document.querySelector("[aria-modal='true']")) return;
-      const selected = useEditorStore.getState().selectedBlock;
+      const { selectedBlock: selected, picked: chosen } = useEditorStore.getState();
       const style = lettering.styles.filter((s) => s.workspace_id === workspaceId)[Number(e.key) - 1];
-      if (selected === null || !style || isBusy(pageQ.data?.page.status) || pageQ.data?.page.finalized) return;
+      if (!style || isBusy(pageQ.data?.page.status) || pageQ.data?.page.finalized) return;
+      // Several chosen: all of them, as the strip's Style menu does
+      if (chosen.length > 1) {
+        e.preventDefault();
+        applyStyleToMany(chosen, style.id);
+        return;
+      }
+      if (selected === null) return;
       e.preventDefault();
       lettering.applyStyle(selected, style.id);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [lettering, workspaceId, pageQ.data]);
+  }, [lettering, workspaceId, pageQ.data, applyStyleToMany]);
   const relayout = useCallback(
     (blockId: number, box: { x: number; y: number; w: number; h: number }) =>
       typesetter && previewDetail ? relayoutBlock(typesetter, previewDetail, blockId, box, letteringPlan) : null,
@@ -702,8 +752,11 @@ export function StudioPageEditor() {
       ]
     : pageActions;
 
+  const findScope = workspaceId !== null ? { workspace_id: workspaceId } : page.location ? { chapter_id: page.location.chapter_id } : null;
+
   return (
     <LetteringContext.Provider value={lettering}>
+    <BlockSaveContext.Provider value={saveBlock}>
     <div className="flex flex-col h-full">
       <div className="flex flex-wrap items-center gap-3 px-4 py-3 border-b border-gray-800">
         <Link
@@ -817,6 +870,17 @@ export function StudioPageEditor() {
           )}
         </div>
 
+        <button
+          onClick={() => setFindOpen(true)}
+          disabled={workspaceId === null && !page.location}
+          title={workspaceId === null && !page.location
+            ? "Find and replace works over a workspace or a chapter; this page is in neither"
+            : `Find and replace in this ${workspaceId !== null ? "workspace" : "chapter"} (Ctrl+Shift+F)`}
+          className="flex items-center gap-1.5 rounded-md border border-gray-700 px-2.5 py-1 text-xs text-gray-300 hover:bg-gray-800 disabled:opacity-40"
+        >
+          <Replace size={13} />
+          Replace
+        </button>
         <div className="flex items-center rounded-md border border-gray-700 overflow-hidden text-xs" role="group" aria-label="Editor view">
           {(["canvas", "compare"] as const).map((value) => (
             <button
@@ -851,15 +915,21 @@ export function StudioPageEditor() {
         {view === "canvas" ? (
           <PageCanvas
             ref={canvasHandle}
+            afterSaves={afterSaves}
             pageId={page.id}
             imageUrl={pageFileUrl(page.id, canvasImage, version)}
+            originalUrl={pageFileUrl(page.id, "original.png", version)}
             page={{ width: page.width, height: page.height }}
             blocks={blocks}
             styles={detail.styles}
             workspaceId={workspaceId}
+            onNamedStyle={applyStyleToMany}
             disabled={busy}
             selectedId={selectedBlock}
             onSelect={selectBlock}
+            picked={picked}
+            onPick={pickBlock}
+            onPickArea={pickBlocks}
             onDetail={setDetail}
             onReload={() => void qc.invalidateQueries({ queryKey: ["studio-page", id] })}
             onImagesChanged={() => { if (showingThisPage()) imagesChanged(); }}
@@ -960,13 +1030,13 @@ export function StudioPageEditor() {
           {typesetterError && <p className="text-xs text-red-400">Lettering preview unavailable: {typesetterError}</p>}
           {placeError && <p className="text-xs text-amber-400">Couldn't place the lettering yet: {placeError}</p>}
           {textBlocks.map((block) => (
-            <BlockEditor key={block.id} pageId={page.id} block={block} disabled={busy} onChanged={setDetail} trackSave={trackSave} afterSaves={afterSaves} queued={queued} selected={selectedBlock === block.id} onSelect={() => selectBlock(block.id)} setBlockStyle={setBlockStyle} onDelete={() => void removeBlock(block.id)} />
+            <BlockEditor key={block.id} pageId={page.id} block={block} disabled={busy} onChanged={setDetail} trackSave={trackSave} afterSaves={afterSaves} queued={queued} selected={selectedBlock === block.id} picked={picked.includes(block.id)} onSelect={() => selectBlock(block.id)} onPick={() => pickBlock(block.id)} setBlockStyle={setBlockStyle} onDelete={() => void removeBlock(block.id)} />
           ))}
           {sfxBlocks.length > 0 && (
             <div className="pt-2 border-t border-gray-800 space-y-1.5">
               <div className="text-xs text-gray-400">Sound effects · ticked ones are removed by Clean SFX; give one lettering to draw it again</div>
               {sfxBlocks.map((block) => (
-                <SfxBlockRow key={block.id} pageId={page.id} block={block} disabled={busy} onChanged={setDetail} trackSave={trackSave} selected={selectedBlock === block.id} onSelect={() => selectBlock(block.id)} setBlockStyle={setBlockStyle} onDelete={() => void removeBlock(block.id)} />
+                <SfxBlockRow key={block.id} pageId={page.id} block={block} disabled={busy} onChanged={setDetail} trackSave={trackSave} selected={selectedBlock === block.id} picked={picked.includes(block.id)} onSelect={() => selectBlock(block.id)} onPick={() => pickBlock(block.id)} setBlockStyle={setBlockStyle} onDelete={() => void removeBlock(block.id)} />
               ))}
             </div>
           )}
@@ -1021,8 +1091,34 @@ export function StudioPageEditor() {
           }}
         />
       )}
+      {findOpen && findScope && (
+        <FindReplaceDialog
+          scope={findScope}
+          scopeName={workspaceId !== null ? "workspace" : "chapter"}
+          afterSaves={(action) => afterSaves("find-replace", action)}
+          runReplace={(apply) => {
+            const canvas = canvasHandle.current;
+            if (!canvas) return apply();
+            // In the canvas's queue: an undo or save queued before it has finished, and nothing queued after it starts
+            // until this page's history is cleared — undo would put back texts the replace has since changed
+            return canvas.exclusive(async () => {
+              try {
+                const result = await apply();
+                if (result.applied.some((change) => change.page_id === id)) canvas.clearHistory();
+                return result;
+              } catch (err) {
+                // Whether it reached this page can't be told
+                canvas.clearHistory();
+                throw err;
+              }
+            });
+          }}
+          onClose={() => setFindOpen(false)}
+        />
+      )}
       <ResourceHud />
     </div>
+    </BlockSaveContext.Provider>
     </LetteringContext.Provider>
   );
 }

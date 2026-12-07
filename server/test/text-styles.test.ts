@@ -11,13 +11,12 @@ import { env } from "@/env";
 import { withPageLock } from "@/queue/page-queue";
 import { PagePipeline } from "@/services/page-pipeline";
 import { FONT_FILES, getTypesetter } from "@/services/typeset-service";
-import { bakeStyle, overriddenFields, resolveStyle } from "@/shared/text-styles";
+import { bakeStyle, lookOverride, overriddenFields, resolveStyle } from "@/shared/text-styles";
 import { pageMaxFontSize, rectArea, typesetBlock, typesetPage, type FontChoice, type InstalledFont, type TypesetEntry } from "@/shared/typeset";
 import { pageDir, PageStore } from "@/stores/page-store";
 import { SESSION_COOKIE } from "@/services/auth";
 import type { StudioPageDetail } from "../client/api";
 import { addInstalledFonts, buildLettering } from "../client/studio/text/typesetter";
-import { restoredLettering } from "../client/studio/canvas/restore-lettering";
 import { holdsHandEdits } from "@/services/hand-edits";
 import { app, call, png, signedIn } from "./harness";
 
@@ -298,11 +297,62 @@ describe("a block in a style", () => {
     expect(made.body.blocks.at(-1)).toMatchObject({ style_id: style.body.id, style: { fill: "#00ff00" } });
   });
 
-  test("comes back from undoing its deletion in its style, or with that style's look when it can't be named again", () => {
-    const deleted = { style: { fill: "#00ff00", rotation: 5 }, styleId: 7, look: { font: "italic" as const, fill: "#ff0000" } };
-    expect(restoredLettering(deleted, true)).toEqual({ style: { fill: "#00ff00", rotation: 5 }, style_id: 7 });
-    expect(restoredLettering(deleted, false)).toEqual({ style: { font: "italic", fill: "#00ff00", rotation: 5 }, style_id: null });
-    expect(restoredLettering({ style: null, styleId: null, look: undefined }, false)).toEqual({ style: null, style_id: null });
+  test("comes back from undoing its deletion in its style, or with that style's look when it can't be named again", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { workspaceId, pageId } = await workspacePage(cookie);
+    const kept = await newStyle(workspaceId, cookie, "Kept", { font: "italic" });
+    const gone = await newStyle(workspaceId, cookie, "Gone", { font: "regular", fill: "#ff0000" });
+    await call("POST", `/studio/api/pages/${pageId}/blocks`, { kind: "sfx", x: 30, y: 150, w: 100, h: 60, translated_text: "HM" }, { cookie });
+    await call("PATCH", `/studio/api/pages/${pageId}/blocks/1`, { style_id: kept.body.id, style: { rotation: 5 } }, { cookie });
+    await call("PATCH", `/studio/api/pages/${pageId}/blocks/2`, { style_id: gone.body.id, style: { fill: "#00ff00" } }, { cookie });
+    const deleted = await call<{ deleted: Record<string, unknown>[] }>("POST", `/studio/api/pages/${pageId}/blocks/delete`, { ids: [1, 2] }, { cookie });
+    expect(deleted.body.deleted.map((b) => b.named_style)).toEqual([{ font: "italic" }, { font: "regular", fill: "#ff0000" }]);
+    // The second style goes while the regions are deleted, so it found no block to give its look to
+    await call("DELETE", `/studio/api/workspaces/${workspaceId}/styles/${gone.body.id}`, undefined, { cookie });
+    const restorable = deleted.body.deleted.map((b) => ({
+      idx: b.id, kind: b.kind, x: b.x, y: b.y, w: b.w, h: b.h, include: b.include, include_edited: b.include_edited,
+      source_text: b.source_text, translated_text: b.translated_text, source_edited: b.source_edited,
+      translation_edited: b.translation_edited, style: b.style, style_id: b.style_id, named_style: b.named_style,
+    }));
+    const restored = await call("POST", `/studio/api/pages/${pageId}/blocks/restore`, { blocks: restorable }, { cookie });
+    expect(restored.status).toBe(200);
+    const blocks = (await detail(pageId, cookie)).blocks;
+    expect(blocks.find((b) => b.id === 1)).toMatchObject({ style_id: kept.body.id, style: { rotation: 5 } });
+    expect(blocks.find((b) => b.id === 2)).toMatchObject({ style_id: null, style: { font: "regular", fill: "#00ff00" } });
+  });
+
+  test("several at once go through the batch edit with the same rules: their own workspace's styles, stale only when the look changes", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { workspaceId, pageId } = await workspacePage(cookie);
+    const there = await workspacePage(cookie);
+    await call("POST", `/studio/api/pages/${pageId}/blocks`, { kind: "sfx", x: 30, y: 150, w: 100, h: 60, translated_text: "HM" }, { cookie });
+    await PageStore.setStage(pageId, "render", "fresh");
+    const theirs = await newStyle(there.workspaceId, cookie, "Theirs", { font: "italic" });
+    const refused = await call<{ error: string }>("POST", `/studio/api/pages/${pageId}/blocks/edit`, {
+      edits: [{ idx: 1, style_id: theirs.body.id }, { idx: 2, style_id: theirs.body.id }],
+    }, { cookie });
+    expect(refused.status).toBe(422);
+    expect(refused.body.error).toContain("another workspace");
+    const plain = await newStyle(workspaceId, cookie, "Dialogue", {});
+    const applied = await call<{ page: Detail; before: { style_id: number | null }[] }>("POST", `/studio/api/pages/${pageId}/blocks/edit`, {
+      edits: [{ idx: 1, style_id: plain.body.id, style: null }, { idx: 2, style_id: plain.body.id, style: null }],
+    }, { cookie });
+    expect(applied.status).toBe(200);
+    expect(applied.body.page.blocks.map((b) => b.style_id)).toEqual([plain.body.id, plain.body.id]);
+    // What an undo puts back
+    expect(applied.body.before.map((b) => b.style_id)).toEqual([null, null]);
+    expect(await renderStatus(pageId)).toBe("fresh");
+    const italic = await newStyle(workspaceId, cookie, "Thought", { font: "italic" });
+    await call("POST", `/studio/api/pages/${pageId}/blocks/edit`, { edits: [{ idx: 1, style_id: italic.body.id }] }, { cookie });
+    expect(await renderStatus(pageId)).toBe("stale");
+  });
+
+  test("a look set over a style is stored only where it differs from what the block would have anyway", () => {
+    expect(lookOverride({ font: "bold" }, undefined)).toEqual({ font: undefined });
+    expect(lookOverride({ font: "bold" }, { font: "italic" })).toEqual({ font: "bold" });
+    expect(lookOverride({ font: "italic", align: "left" }, { font: "italic" })).toEqual({ font: undefined, align: "left" });
+    expect(lookOverride({ uppercase: true, rotation: 4 }, { uppercase: false })).toEqual({ uppercase: true, rotation: 4 });
+    expect(lookOverride({ font_size: undefined }, { font_size: 30 })).toEqual({ font_size: undefined });
   });
 
   test("shows which of its fields override the style, and those can be cleared", () => {

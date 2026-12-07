@@ -9,7 +9,11 @@
  * POST  /studio/api/pages/:id/blocks             add a region drawn in the Studio (rect / ellipse / polygon)
  * PUT   /studio/api/pages/:id/blocks/:idx        move / resize / reshape a region
  * DELETE /studio/api/pages/:id/blocks/:idx       remove a region
- * PATCH /studio/api/pages/:id/blocks/:idx        edit source text / translation / include-in-cleaning / lettering style / named style (marks later stages stale), confirm a line
+ * GET   /studio/api/pages/:id/blocks/:idx        one block as stored (what an undo puts back is read through it)
+ * POST  /studio/api/pages/:id/blocks/delete      remove several regions at once, answering with them as they were
+ * POST  /studio/api/pages/:id/blocks/restore     put deleted regions back, under their own indices while those are free
+ * PATCH /studio/api/pages/:id/blocks/:idx        edit source text / translation / include-in-cleaning / lettering style / named style (marks later stages stale)
+ * POST  /studio/api/pages/:id/blocks/edit        the same edit on several blocks at once, all or none, answering with them as they were, confirm a line
  * GET   /studio/api/fonts                        the installed fonts a style can use besides Anime Ace
  * GET   /studio/api/fonts/:name                  a lettering font (regular / bold / italic / symbols), for the Studio's live preview
  * GET   /studio/api/fonts/installed/:file        an installed font, for the Studio's live preview
@@ -28,8 +32,9 @@
  * GET   /studio/api/pages/:id/history/:revision  a snapshot image
  * POST  /studio/api/pages/:id/rollback           publish an earlier snapshot again
  *
- * Workspaces live in ./workspaces.ts and their lettering styles in ./styles.ts, a chapter's script (every line in
- * reading order) in ./script.ts, and the checks before publishing in ./checks.ts.
+ * Workspaces live in ./workspaces.ts and their lettering styles in ./styles.ts, find and replace over a chapter in
+ * ./find-replace.ts, a chapter's script (every line in reading order) in ./script.ts, and the checks before publishing
+ * in ./checks.ts.
  *
  * Mutations of one page (edit, run, publish, rollback) run under a per-page lock so their steps never interleave.
  */
@@ -54,21 +59,24 @@ import { MASK_LAYER_FILES, PagePipeline, sfxChosen, type BlockShape, type PageBl
 import { runPageStage, sfxLevelFor, type RunnableStage } from "@/services/page-stages";
 import { FONT_FILES, installedFontFile, listInstalledFonts } from "@/services/typeset-service";
 import { applyTuning, staleStagesFor, tuningError, type TuningKey } from "@/shared/page-tuning";
-import { resolveStyle } from "@/shared/text-styles";
+import { bakeStyle, type StyleLook } from "@/shared/text-styles";
 import { FONT_NAMES, INSTALLED_FONT_PATTERN, type TextStyle } from "@/shared/typeset";
-import { NamedStyleSchema, StyleSchema, toNamedStyle } from "@/plugins/studio/style-schemas";
+import { LookSchema, NamedStyleSchema, StyleSchema, toNamedStyle } from "@/plugins/studio/style-schemas";
 import { stylesPlugin } from "@/plugins/studio/styles";
 import { TextStyleStore, type NamedStyle } from "@/stores/text-style-store";
 import { SYMBOL_FONT_LICENCE } from "@/lib/licences";
 import { imageSize, maskFromImage, maskToPng } from "@/lib/mask";
-import { pageDir, PageStore, type StageName } from "@/stores/page-store";
+import { pageDir, PageStore, type BlockFields, type StageName } from "@/stores/page-store";
+import { planBlockEdit } from "@/services/block-edit";
+import { MAX_BLOCKS_AT_ONCE } from "@/shared/block-batch";
+import { editablePage } from "@/services/page-editable";
 import { cropRaw, insidePage, latestCleaned, pasteRaw, readRaw, RETOUCH_FILE, undoablePatch, writeRetouch } from "@/services/retouch";
 import sharp from "@/lib/sharp";
 import { PageSummary, toSummary } from "@/plugins/studio/page-summary";
 import { workspacesPlugin } from "@/plugins/studio/workspaces";
+import { findReplacePlugin } from "@/plugins/studio/find-replace";
 import { checksPlugin } from "@/plugins/studio/checks";
 import { scriptPlugin } from "@/plugins/studio/script";
-import { editablePage } from "@/plugins/studio/editable";
 import { requestedSfxLevel, SfxRequest, sfxLevelWhenOn } from "@/lib/sfx-request";
 
 const log = childLogger("studio");
@@ -78,15 +86,6 @@ const PAGE_FILES = [
   "original.png", "overlay.png", "mask.png", "mask-add.png", "mask-erase.png",
   "clean-text.png", "clean-sfx.png", RETOUCH_FILE, "render-overlay.png", "result.png",
 ] as const;
-
-/** Two lettering styles are the same whatever order their keys were written in (null = automatic). */
-function sameStyle(a: TextStyle | null, b: TextStyle | null): boolean {
-  const canonical = (value: unknown): unknown =>
-    value && typeof value === "object" && !Array.isArray(value)
-      ? Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined).sort(([x], [y]) => x.localeCompare(y)).map(([k, v]) => [k, canonical(v)]))
-      : value;
-  return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
-}
 
 /** Largest encoded mask layer accepted (a 1-bit page PNG is far smaller). */
 const MAX_MASK_BYTES = 8 * 1024 * 1024;
@@ -224,6 +223,8 @@ const BlockSchema = t.Object({
   style: t.Nullable(StyleSchema),
   /** The named style it is lettered in (one of the detail's `styles`); null for none. */
   style_id: t.Nullable(t.Integer()),
+  /** That style's look as the block was read; null without one. What a deleted block's undo keeps if the style goes. */
+  named_style: t.Nullable(LookSchema),
   /** Where the last render placed the text (run-length mask), for the live preview; null before a render. */
   area: t.Nullable(StoredAreaSchema),
   /**
@@ -235,6 +236,8 @@ const BlockSchema = t.Object({
   needs_translate: t.Boolean(),
   /** It changed since the page was last rendered: this block is why the render is out of date. */
   needs_render: t.Boolean(),
+  /** Moved or reshaped since its text was read, so a reading of the page reads it again. */
+  needs_ocr: t.Boolean(),
   /** A person wrote its source text / its translation: only a run on this very block, or starting the page over, replaces it. */
   source_edited: t.Boolean(),
   translation_edited: t.Boolean(),
@@ -320,18 +323,20 @@ function toStage(row: PageStageRow) {
   return { stage: row.stage, status: row.status, file: row.file, error: row.errorMessage, updated_at: row.updatedAt };
 }
 
-function toBlock({ named_style: _look, ...block }: PageBlock, page: { width: number; height: number }) {
+function toBlock(block: PageBlock, page: { width: number; height: number }) {
   return {
     ...block,
     render: block.render ?? null,
     shape: block.shape ?? null,
     style: block.style ?? null,
     style_id: block.style_id ?? null,
+    named_style: block.style_id === undefined ? null : block.named_style ?? null,
     area: block.area ?? null,
     clean: block.clean ?? null,
     include_edited: block.kind === "sfx" ? sfxChosen(block, page) : block.include_edited ?? false,
     needs_translate: block.needs_translate ?? false,
     needs_render: block.needs_render ?? false,
+    needs_ocr: block.needs_ocr ?? false,
     source_edited: block.source_edited ?? false,
     translation_edited: block.translation_edited ?? false,
     confirmed: block.confirmed ?? false,
@@ -376,9 +381,90 @@ async function styleForBlock(page: Page, styleId: number, current?: number): Pro
   return { style };
 }
 
+/**
+ * The look of the named style an edit gives the block, for planning it (see `planBlockEdit`), or why the block may not
+ * have it. Nothing to look up when the edit names none, or takes it off.
+ */
+async function namedLookForEdit(page: Page, block: PageBlock, styleId: number | null | undefined): Promise<{ error: string } | { look?: StyleLook }> {
+  if (styleId === undefined || styleId === null) return {};
+  const found = await styleForBlock(page, styleId, block.style_id);
+  return "error" in found ? found : { look: found.style.look };
+}
+
+/** An edit of a block's text, cleaning choice or style, as PATCH .../blocks/:idx and the batch edit take it. */
+const BlockEditBody = {
+  /** Null puts back a source text that was never read (an undo of typing one); it then counts as nobody's. */
+  source_text: t.Optional(t.Nullable(t.String({ maxLength: 2000 }))),
+  translated_text: t.Optional(t.String({ maxLength: 2000 })),
+  /**
+   * Whether the clean pass removes this block's lettering, as a person decided it: whatever it says is recorded as
+   * their choice (`include_edited`), which no sound-effect level changes. Leave it out of any other save.
+   */
+  include: t.Optional(t.Boolean()),
+  /** Whether `include` is a person's choice; taken to be so when left out. An undo sends it. Only alongside `include`. */
+  include_edited: t.Optional(t.Boolean()),
+  /** Lettering overrides, replacing the stored ones; null or {} resets to automatic (or to just the named style). */
+  style: t.Optional(t.Nullable(StyleSchema)),
+  /**
+   * The workspace's named style to letter it in, under its own style; null for none. Its overrides are left as they
+   * are: send `style` with it to clear them.
+   */
+  style_id: t.Optional(t.Nullable(t.Integer({ minimum: 1 }))),
+  /**
+   * Whether a person wrote the text sent with this edit; taken to be so (when it isn't empty) when left out. An undo
+   * sends it to give a machine's text back to the machine, and it is stored even when the text is the same. Only
+   * alongside that text.
+   */
+  source_edited: t.Optional(t.Boolean()),
+  translation_edited: t.Optional(t.Boolean()),
+  /** Whether the region still has to be read, as an undo puts it back. Only alongside `source_text`. */
+  needs_ocr: t.Optional(t.Boolean()),
+  /**
+   * Confirm the line (true) or take that back (false), as the chapter's script does. Sent with a new text it
+   * confirms that text; a text changed without it takes back an earlier confirmation.
+   */
+  confirmed: t.Optional(t.Boolean()),
+  /**
+   * The block's text revision (`text_rev`) its sender read. Given, the request is refused (409) when the block
+   * holds another revision now. Required with `confirmed: true`, which approves both texts at that revision.
+   * The canvas sends none, and writes over whatever is there.
+   */
+  rev: t.Optional(t.Integer({ minimum: 0 })),
+};
+
+/** Why an edit of `block` can't be made as sent, or null when it can. */
+function editRefusal(
+  page: Page,
+  block: PageBlock | undefined,
+  body: {
+    source_text?: string | null; translated_text?: string; include?: boolean; include_edited?: boolean; style?: TextStyle | null;
+    style_id?: number | null; source_edited?: boolean; translation_edited?: boolean; needs_ocr?: boolean; confirmed?: boolean; rev?: number;
+  },
+): { code: 404 | 409 | 422; error: string } | null {
+  if (body.source_text === undefined && body.translated_text === undefined && body.include === undefined && body.style === undefined
+    && body.style_id === undefined && body.confirmed === undefined) {
+    return { code: 422, error: "nothing to update" };
+  }
+  if ((body.source_edited !== undefined && body.source_text === undefined) || (body.translation_edited !== undefined && body.translated_text === undefined)) {
+    return { code: 422, error: "who wrote a text can only be said along with that text" };
+  }
+  if (body.needs_ocr !== undefined && body.source_text === undefined) return { code: 422, error: "whether to read a region again goes with its source text" };
+  if (body.include_edited !== undefined && body.include === undefined) return { code: 422, error: "whose choice the cleaning is goes with that choice" };
+  const box = body.style?.box;
+  if (box && (box.x + box.w > page.width || box.y + box.h > page.height)) return { code: 422, error: "text box extends outside the page" };
+  if (!block) return { code: 404, error: "block not found" };
+  // A writer that names the text revision it read (the script always does) is refused when the block has moved on
+  // since — an edit on the canvas, a run, a block detection made again — rather than overwriting text it never
+  // saw. A confirmation names it always: it approves both texts exactly as they were at that revision
+  if (body.confirmed === true && body.rev === undefined) return { code: 422, error: "a confirmation says which text revision it approves (rev)" };
+  if (body.rev !== undefined && body.rev !== (block.text_rev ?? 0)) return { code: 409, error: "this line changed since it was read — look at it again" };
+  return null;
+}
+
 export const studioPlugin = new Elysia({ prefix: "/studio/api" })
   .use(workspacesPlugin)
   .use(stylesPlugin)
+  .use(findReplacePlugin)
   .use(checksPlugin)
   .use(scriptPlugin)
 
@@ -525,98 +611,62 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
     ({ params, body, status }) => withPageLock(params.id, async () => {
       const check = await editablePage(params.id);
       if ("code" in check) return status(check.code, { error: check.error });
-      if (body.source_text === undefined && body.translated_text === undefined && body.include === undefined && body.style === undefined && body.style_id === undefined && body.confirmed === undefined) {
-        return status(422, { error: "nothing to update" });
-      }
-      const box = body.style?.box;
-      if (box && (box.x + box.w > check.page.width || box.y + box.h > check.page.height)) {
-        return status(422, { error: "text box extends outside the page" });
-      }
       const block = (await PageStore.readJob(params.id))?.blocks.find((b) => b.id === params.idx);
+      const refused = editRefusal(check.page, block, body);
+      if (refused) return status(refused.code, { error: refused.error });
       if (!block) return status(404, { error: "block not found" });
-      // A writer that names the text revision it read (the script always does) is refused when the block has moved on
-      // since — an edit on the canvas, a run, a block detection made again — rather than overwriting text it never
-      // saw. A confirmation names it always: it approves both texts exactly as they were at that revision
-      if (body.confirmed === true && body.rev === undefined) {
-        return status(422, { error: "a confirmation says which text revision it approves (rev)" });
-      }
-      if (body.rev !== undefined && body.rev !== (block.text_rev ?? 0)) {
-        return status(409, { error: "this line changed since it was read — look at it again" });
-      }
-      let named = block.named_style;
-      if (body.style_id !== undefined && body.style_id !== null) {
-        const found = await styleForBlock(check.page, body.style_id, block.style_id);
-        if ("error" in found) return status(422, { error: found.error });
-        named = found.style.look;
-      } else if (body.style_id === null) named = undefined;
-      // A new source text makes its translation stale too; a new translation only needs typesetting again; toggling
-      // whether a block is cleaned affects its clean pass (text cleaning also feeds the sfx pass) and the result.
-      // The edit and the stale marking commit together.
-      // Only what actually changes: saving a field back unchanged (a blur on an untouched box, a re-save of the same
-      // style) leaves the stages as they were, instead of asking for a re-render that would produce the same image
-      const stale = new Set<StageName>();
-      const newSource = body.source_text !== undefined && body.source_text !== (block.source_text ?? "") ? body.source_text : undefined;
-      const newTranslation = body.translated_text !== undefined && body.translated_text !== (block.translated_text ?? "") ? body.translated_text : undefined;
-      if (newSource !== undefined) stale.add("translate").add("render");
-      if (newTranslation !== undefined) stale.add("render");
-      // A text somebody typed is theirs, and a run over the whole page leaves it alone; clearing it gives it back to the
-      // machine. A hand-written translation stays when the source text under it changes: the block then says it needs
-      // translating, and a person decides. One nobody knows the author of counts as the machine's from here on, or
-      // correcting the text of an older page would never get it translated again
-      const sourceEdited = newSource === undefined ? undefined : newSource.trim() !== "";
-      const translationEdited = newTranslation !== undefined
-        ? newTranslation.trim() !== ""
-        : newSource !== undefined && block.translation_edited === undefined ? false : undefined;
-      // An empty style is the automatic layout: stored as none
-      const style = body.style === undefined ? undefined : body.style && Object.keys(body.style).length > 0 ? body.style : null;
-      // Lettering changes only need the text burned again: what the block is lettered with, its named style's look under
-      // its own fields, compared before and after
-      const lettering = resolveStyle(named, style === undefined ? block.style : style);
-      if (!sameStyle(lettering, resolveStyle(block.named_style, block.style))) stale.add("render");
-      // `include` is sent when a person decides, and nothing else sends it: keeping a block in is as much their choice as
-      // taking it out, and a level then leaves it either way. Only a change outdates anything
-      const includeEdited = body.include !== undefined ? true : undefined;
-      if (body.include !== undefined && body.include !== block.include) {
-        for (const s of block.kind === "sfx" ? (["clean_sfx", "render"] as const) : (["clean_text", "clean_sfx", "render"] as const)) stale.add(s);
-      }
-      // A confirmation vouches for the text it comes with: sent with an edit, it confirms the new text; an edit without
-      // one takes back whatever was confirmed before, whichever screen it was made on
-      const textChanged = newSource !== undefined || newTranslation !== undefined;
-      const confirmed = body.confirmed ?? (textChanged && block.confirmed ? false : undefined);
-      const fields = { sourceText: body.source_text, translatedText: body.translated_text, include: body.include, includeEdited, style, styleId: body.style_id, sourceEdited, translationEdited, confirmed };
-      if (!(await PageStore.updateBlock(params.id, params.idx, fields, [...stale]))) return status(404, { error: "block not found" });
+      const named = await namedLookForEdit(check.page, block, body.style_id);
+      if ("error" in named) return status(422, { error: named.error });
+      // The edit and the stale marking commit together
+      const { fields, stale } = planBlockEdit(block, body, { namedLook: named.look });
+      if (!(await PageStore.updateBlock(params.id, params.idx, fields, stale))) return status(404, { error: "block not found" });
       return (await pageDetail(params.id)) ?? status(404, { error: "page not found" });
     }),
     {
       params: t.Object({ id: IdParam, idx: t.Integer({ minimum: 1 }) }),
-      body: t.Object({
-        source_text: t.Optional(t.String({ maxLength: 2000 })),
-        translated_text: t.Optional(t.String({ maxLength: 2000 })),
-        /**
-         * Whether the clean pass removes this block's lettering, as a person decided it: whatever it says is recorded as
-         * their choice (`include_edited`), which no sound-effect level changes. Leave it out of any other save.
-         */
-        include: t.Optional(t.Boolean()),
-        /** Lettering overrides, replacing the stored ones; null or {} resets to automatic (or to just the named style). */
-        style: t.Optional(t.Nullable(StyleSchema)),
-        /**
-         * The workspace's named style to letter it in, under its own style; null for none. Its overrides are left as
-         * they are: send `style` with it to clear them.
-         */
-        style_id: t.Optional(t.Nullable(t.Integer({ minimum: 1 }))),
-        /**
-         * Confirm the line (true) or take that back (false), as the chapter's script does. Sent with a new text it
-         * confirms that text; a text changed without it takes back an earlier confirmation.
-         */
-        confirmed: t.Optional(t.Boolean()),
-        /**
-         * The block's text revision (`text_rev`) its sender read. Given, the request is refused (409) when the block
-         * holds another revision now. Required with `confirmed: true`, which approves both texts at that revision.
-         * The canvas sends none, and writes over whatever is there.
-         */
-        rev: t.Optional(t.Integer({ minimum: 0 })),
-      }),
+      body: t.Object(BlockEditBody),
       response: { 200: PageDetail, 404: ErrBody, 409: ErrBody, 422: ErrBody },
+    },
+  )
+
+  .post(
+    "/pages/:id/blocks/edit",
+    ({ params, body, status }) => withPageLock(params.id, async () => {
+      const check = await editablePage(params.id);
+      if ("code" in check) return status(check.code, { error: check.error });
+      const job = await PageStore.readJob(params.id);
+      if (!job) return status(404, { error: "block not found" });
+      // Each edit is planned from the block as stored, so a block named twice would have its second edit planned
+      // without the first (a confirmation on one and a new text on the other would store that text as confirmed)
+      const named = body.edits.map((edit) => edit.idx);
+      const twice = named.find((idx, i) => named.indexOf(idx) !== i);
+      if (twice !== undefined) return status(422, { error: `#${twice}: one edit per block` });
+      const planned: { idx: number; fields: BlockFields; staleStages: StageName[] }[] = [];
+      const before: PageBlock[] = [];
+      for (const { idx, ...edit } of body.edits) {
+        const block = job.blocks.find((b) => b.id === idx);
+        const refused = editRefusal(check.page, block, edit);
+        if (refused) return status(refused.code, { error: `#${idx}: ${refused.error}` });
+        if (!block) return status(404, { error: `#${idx}: block not found` });
+        const look = await namedLookForEdit(check.page, block, edit.style_id);
+        if ("error" in look) return status(422, { error: `#${idx}: ${look.error}` });
+        const { fields, stale } = planBlockEdit(block, edit, { namedLook: look.look });
+        planned.push({ idx, fields, staleStages: stale });
+        before.push(block);
+      }
+      if (!(await PageStore.updateBlocks(params.id, planned))) return status(404, { error: "block not found" });
+      const page = await pageDetail(params.id);
+      if (!page) return status(404, { error: "page not found" });
+      // Each block as it was just before, read under the lock and in the order the edits came: what an undo puts back
+      return { page, before: before.map((block) => toBlock(block, job)) };
+    }),
+    {
+      params: IdParams,
+      body: t.Object({
+        /** One edit per block, as PATCH .../blocks/:idx takes it; all of them are made, or none is. */
+        edits: t.Array(t.Object({ idx: t.Integer({ minimum: 1 }), ...BlockEditBody }), { minItems: 1, maxItems: MAX_BLOCKS_AT_ONCE }),
+      }),
+      response: { 200: t.Object({ page: PageDetail, before: t.Array(BlockSchema) }), 404: ErrBody, 409: ErrBody, 422: ErrBody },
     },
   )
 
@@ -700,6 +750,111 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
     {
       params: t.Object({ id: IdParam, idx: t.Integer({ minimum: 1 }) }),
       response: { 200: PageDetail, 404: ErrBody, 409: ErrBody },
+    },
+  )
+
+  .get(
+    "/pages/:id/blocks/:idx",
+    async ({ params, status }) => {
+      const job = await PageStore.readJob(params.id);
+      const block = job?.blocks.find((b) => b.id === params.idx);
+      return job && block ? toBlock(block, job) : status(404, { error: "block not found" });
+    },
+    { params: t.Object({ id: IdParam, idx: t.Integer({ minimum: 1 }) }), response: { 200: BlockSchema, 404: ErrBody } },
+  )
+
+  .post(
+    "/pages/:id/blocks/delete",
+    ({ params, body, status }) => withPageLock(params.id, async () => {
+      const check = await editablePage(params.id);
+      if ("code" in check) return status(check.code, { error: check.error });
+      const job = await PageStore.readJob(params.id);
+      const wanted = new Set(body.ids);
+      const deleted = (job?.blocks ?? []).filter((b) => wanted.has(b.id));
+      if (!job || deleted.length !== wanted.size) return status(404, { error: "block not found" });
+      const stale = new Set<StageName>();
+      for (const block of deleted) for (const stage of block.kind === "sfx" ? ["clean_sfx", "render"] as const : ["clean_text", "clean_sfx", "render"] as const) stale.add(stage);
+      if (!(await PageStore.deleteBlocks(params.id, [...wanted], [...stale]))) return status(404, { error: "block not found" });
+      const page = await pageDetail(params.id);
+      if (!page) return status(404, { error: "page not found" });
+      // Each block as it was when it went, read under the lock: what an undo puts back is what was deleted, including
+      // an edit saved a moment before that the client's copy of the page may not show yet
+      return { page, deleted: deleted.map((block) => toBlock(block, job)) };
+    }),
+    {
+      params: IdParams,
+      body: t.Object({ ids: t.Array(t.Integer({ minimum: 1 }), { minItems: 1, maxItems: MAX_BLOCKS_AT_ONCE }) }),
+      response: { 200: t.Object({ page: PageDetail, deleted: t.Array(BlockSchema) }), 404: ErrBody, 409: ErrBody, 422: ErrBody },
+    },
+  )
+
+  .post(
+    "/pages/:id/blocks/restore",
+    ({ params, body, status }) => withPageLock(params.id, async () => {
+      const check = await editablePage(params.id);
+      if ("code" in check) return status(check.code, { error: check.error });
+      const geometryOf = (block: (typeof body.blocks)[number]) =>
+        ({ x: block.x, y: block.y, w: block.w, h: block.h, ...(block.shape ? { shape: block.shape } : {}) });
+      for (const block of body.blocks) {
+        const invalid = geometryError(check.page, geometryOf(block));
+        if (invalid) return status(422, { error: `#${block.idx}: ${invalid}` });
+        const box = block.style?.box;
+        if (box && (box.x + box.w > check.page.width || box.y + box.h > check.page.height)) {
+          return status(422, { error: `#${block.idx}: text box extends outside the page` });
+        }
+      }
+      // A block comes back in its named style while the page can still use it; one deleted since, or another
+      // workspace's (a copied page's), gives the block the look it had instead, as deleting it would have
+      const looks = new Map<number, NamedStyle>();
+      for (const style of await TextStyleStore.byIds(body.blocks.flatMap((block) => (block.style_id ? [block.style_id] : [])))) looks.set(style.id, style);
+      const lettering = (block: (typeof body.blocks)[number]): { style: TextStyle | null; styleId: number | null } => {
+        if (!block.style_id) return { style: block.style, styleId: null };
+        const style = looks.get(block.style_id);
+        if (style && style.workspaceId === check.page.workspaceId) return { style: block.style, styleId: style.id };
+        return { style: bakeStyle(style?.look ?? block.named_style, block.style), styleId: null };
+      };
+      const ids = await PageStore.restoreBlocks(
+        params.id,
+        body.blocks.map((block) => ({
+          idx: block.idx,
+          kind: block.kind,
+          geometry: geometryOf(block),
+          include: block.include,
+          content: {
+            includeEdited: block.include_edited,
+            sourceText: block.source_text,
+            translatedText: block.translated_text,
+            ...lettering(block),
+            sourceEdited: block.source_edited,
+            translationEdited: block.translation_edited,
+          },
+        })),
+        [...new Set(body.blocks.flatMap((block) => stagesAffectedBy(block.kind)))],
+      );
+      const page = await pageDetail(params.id);
+      return page ? { page, ids } : status(404, { error: "page not found" });
+    }),
+    {
+      params: IdParams,
+      body: t.Object({
+        /** Deleted blocks as the delete answered with them; each goes back under its own index while that is free. */
+        blocks: t.Array(t.Object({
+          idx: t.Integer({ minimum: 1 }),
+          kind: t.UnionEnum(["text", "sfx"]),
+          include: t.Boolean(),
+          include_edited: t.Boolean(),
+          source_text: t.Nullable(t.String({ maxLength: 2000 })),
+          translated_text: t.Nullable(t.String({ maxLength: 2000 })),
+          source_edited: t.Boolean(),
+          translation_edited: t.Boolean(),
+          style: t.Nullable(StyleSchema),
+          /** Its named style, and that style's look when it was deleted: kept when the style can't be named again. */
+          style_id: t.Optional(t.Nullable(t.Integer({ minimum: 1 }))),
+          named_style: t.Optional(t.Nullable(LookSchema)),
+          ...GeometryBody,
+        }), { minItems: 1, maxItems: MAX_BLOCKS_AT_ONCE }),
+      }),
+      response: { 200: t.Object({ page: PageDetail, ids: t.Array(t.Integer()) }), 404: ErrBody, 409: ErrBody, 422: ErrBody },
     },
   )
 
