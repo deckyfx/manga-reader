@@ -58,3 +58,25 @@ export function pagesToPreload(shown: readonly number[], pageCount: number, ahea
   const before = Array.from({ length: behind }, (_, k) => first - 1 - k).filter((index) => index >= 0);
   return [...after, ...before];
 }
+
+/** Where turning the page goes: to a page of this chapter (numbered from 1), or across into the chapter beside it. */
+export type Step = { page: number } | { chapter: true };
+
+/**
+ * Where a step forward (1) or back (-1) from the page at `pageIndex` goes: the neighbouring spread's first page (or the
+ * next page, in the strip), or the chapter beside this one at either end.
+ *
+ * Safe whatever the state: a chapter with no pages (or still loading) has nothing to step within, so a step leaves
+ * it; a page number past the end steps back onto the last page that exists, so a stale address can still be left
+ * the way it came.
+ */
+export function stepFrom(groups: readonly number[][], pageIndex: number, pageCount: number, direction: 1 | -1, strip: boolean): Step {
+  if (pageCount === 0) return { chapter: true };
+  if (pageIndex >= pageCount) return direction < 0 ? { page: pageCount } : { chapter: true };
+  if (strip) {
+    const target = pageIndex + direction;
+    return target >= 0 && target < pageCount ? { page: target + 1 } : { chapter: true };
+  }
+  const neighbour = groups[spreadOf(groups, pageIndex) + direction];
+  return neighbour && neighbour.length > 0 ? { page: neighbour[0]! + 1 } : { chapter: true };
+}

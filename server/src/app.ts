@@ -7,11 +7,13 @@ import { cors } from "@elysiajs/cors";
 import { api } from "@/api";
 import { authGuard } from "@/plugins/auth/guard";
 import { authPlugin } from "@/plugins/auth/index";
+import { komgaPlugin } from "@/plugins/komga/index";
 import { managePlugin } from "@/plugins/manage/index";
 import { lineReportPlugin } from "@/plugins/manage/reports";
 import { loggerPlugin } from "@/plugins/plugin-logger";
 import { plainParams } from "@/plugins/plugin-plain-params";
 import { readPlugin } from "@/plugins/read/index";
+import { progressPlugin } from "@/plugins/read/progress";
 import { routeResources } from "@/plugins/route-resources";
 import { routeSettings } from "@/plugins/route-settings";
 import { routeRoot, spaRoutes } from "@/plugins/route-spa";
@@ -30,8 +32,10 @@ export const app = new Elysia({ serve: { routes: spaRoutes } })
   .use(routeResources)
   .use(studioPlugin)
   .use(readPlugin)
+  .use(progressPlugin)
   .use(managePlugin)
   .use(lineReportPlugin)
+  .use(komgaPlugin)
   .use(routeRoot);
 
 export type App = typeof app;

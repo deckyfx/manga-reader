@@ -202,6 +202,16 @@ describe("the page before", () => {
     expect(asked[0]!.context).toBe("前の頁\n次の頁");
   });
 
+  test("finalized, it still says what it said: its transcript stands in for the blocks it no longer has", async () => {
+    const chapter = await newChapter();
+    const before = await chapterPage(chapter, 1, [block(1, "前の頁"), block(2, "……"), block(3, "外", { include: false }), block(4, "最後", { translated_text: "Last" })]);
+    const page = await chapterPage(chapter, 2, [block(1, "次の頁")]);
+    PageStore.markFinalized(before, false);
+    expect((await PageStore.readJob(before))?.blocks).toEqual([]);
+    await translate(page);
+    expect(asked[0]!.context).toBe("前の頁\n最後\n次の頁");
+  });
+
   test("a loose page stands alone, and so does the first of a chapter", async () => {
     await loosePage([block(1, "別の話")]);
     const loose = await loosePage([block(1, "一人")]);

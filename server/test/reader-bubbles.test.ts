@@ -6,7 +6,7 @@
  * and finalizing a page deletes them.
  */
 import { describe, expect, test } from "bun:test";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import sharp from "sharp";
 import { app, call, png, signedIn } from "./harness";
@@ -14,6 +14,7 @@ import { db } from "@/db/index";
 import { lineReports } from "@/db/schema";
 import { REPORTS_PER_WINDOW } from "@/plugins/manage/reports";
 import { SESSION_COOKIE } from "@/services/auth";
+import { PRUNE_AFTER_MS } from "@/services/reader-images";
 import type { PageBlock } from "@/services/page-pipeline";
 import { pageDir, PageStore } from "@/stores/page-store";
 import { WorkspaceStore } from "@/stores/workspace-store";
@@ -181,8 +182,12 @@ describe("the original beside the translation", () => {
     const pageId = pageIds[0]!;
     await translateAndPublish(pageId, [block(1, 10, 10, "一", "One")]);
     await get(`/read/api/pages/${pageId}/image?w=full`);
+    // Old enough that a variant of the same kind made now would remove it
+    const dir = join(pageDir(pageId), "reader");
+    const long = (Date.now() - PRUNE_AFTER_MS - 5_000) / 1000;
+    for (const name of readdirSync(dir)) utimesSync(join(dir, name), long, long);
     await get(`/read/api/pages/${pageId}/image?src=original&w=full`);
-    const cached = readdirSync(join(pageDir(pageId), "reader")).sort();
+    const cached = readdirSync(dir).sort();
     expect(cached).toHaveLength(2);
     expect(cached.some((name) => name.startsWith("original-"))).toBe(true);
     expect(cached.some((name) => name.startsWith("1-"))).toBe(true);

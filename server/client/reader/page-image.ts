@@ -9,6 +9,7 @@ import { readPageImageUrl } from "../api";
 export interface SizedPage {
   id: string;
   width: number;
+  height: number;
   revision: number;
   updated_at: string;
 }
@@ -37,14 +38,15 @@ export interface ComparablePage {
 export const drawsOriginal = (page: ComparablePage, originals: boolean): boolean => originals && page.has_result && page.has_original;
 
 /**
- * `src` and `srcSet` for a page, or for its original. A page whose width isn't known gets the stored PNG alone, as
- * before: a width descriptor that isn't the image's would make the browser pick the wrong one.
+ * `src` and `srcSet` for a page, or for its original. A page whose size isn't known gets the stored PNG alone, as
+ * before: a width descriptor that isn't the image's would make the browser pick the wrong one. So does a page no WebP
+ * can hold (a long strip page); one that only some sizes can hold is offered those.
  */
 export function pageSources(page: SizedPage, original = false): PageSources {
   const version = versionOf(page);
   const base = `${readPageImageUrl(page.id, version)}${original ? "&src=original" : ""}`;
-  if (!(page.width > 0)) return { src: base };
-  const offers = readerSizesFor(page.width);
+  const offers = readerSizesFor(page.width, page.height);
+  if (offers.length === 0) return { src: base };
   const srcSet = offers.map((offer) => `${base}&w=${offer.size} ${offer.width}w`).join(", ");
   // The fallback for a browser without srcset: the smallest that is still a whole reading size
   const fallback = offers.find((offer) => offer.width >= 1080) ?? offers[offers.length - 1]!;

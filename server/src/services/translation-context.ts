@@ -13,6 +13,7 @@
 import { readingOrder } from "@/lib/mask";
 import { readsAsNothing } from "@/services/block-filter";
 import type { PageBlock } from "@/services/page-pipeline";
+import type { SeriesNotes } from "@/stores/series-notes-store";
 
 /** The language pages are written in: the server's text readers are both Japanese ones. */
 export const PAGE_LANGUAGE = "ja";
@@ -28,6 +29,18 @@ export interface TranslatedLine {
   en: string;
 }
 
+/**
+ * A line of a finalized page, kept when its blocks go (`pages.transcript_json`): what a block it was taken to say
+ * something with said, and the English it ended up with — empty when it had none that counts. Enough for the pages
+ * after it to read it as they would read its blocks.
+ */
+export interface TranscriptLine {
+  /** Where it stood among the page's blocks in reading order, from 1, as a {@link TranslatedLine}'s place. */
+  place: number;
+  ja: string;
+  en: string;
+}
+
 /** What has been translated already, for an engine that goes on from it rather than starting over with every page. */
 export interface TranslatedStory {
   /** The place of each text being translated, in the order they were given, counted as a {@link TranslatedLine}'s is. */
@@ -36,6 +49,8 @@ export interface TranslatedStory {
   settled: TranslatedLine[];
   /** The translated lines of the pages before this one, first page first. Read only when an engine asks. */
   earlier: () => Promise<TranslatedLine[][]>;
+  /** What the people translating the page's series wrote down for it; null for a page with no series. Read only when an engine asks. */
+  notes: () => Promise<SeriesNotes | null>;
 }
 
 /** What the page says around the texts being translated. */
@@ -80,6 +95,35 @@ const translatedLines = (ordered: readonly PageBlock[]): TranslatedLine[] =>
 /** What a page's translated lines are, for the pages after it. */
 export const pageLines = (blocks: readonly PageBlock[]): TranslatedLine[] => translatedLines(inOrder(blocks));
 
+/** What a page says, a line each in reading order, for the page after it. */
+export const pageSpokenLines = (blocks: readonly PageBlock[]): string[] => spokenLines(inOrder(blocks));
+
+/**
+ * What to keep of a page that is being finalized: every block it is taken to say something with, in reading order,
+ * with the English that counts as its translation (as {@link pageLines} decides). Read back by {@link transcriptLines}
+ * and {@link transcriptSpokenLines}, which give what {@link pageLines} and {@link pageSpokenLines} gave of the blocks.
+ */
+export const transcriptOf = (blocks: readonly PageBlock[]): TranscriptLine[] =>
+  inOrder(blocks).flatMap((b, i) => {
+    const ja = b.source_text?.trim();
+    return ja ? [{ place: i + 1, ja, en: (!b.needs_translate && b.translated_text?.trim()) || "" }] : [];
+  });
+
+/** A finalized page's translated lines, for the pages after it. */
+export const transcriptLines = (transcript: readonly TranscriptLine[]): TranslatedLine[] => transcript.filter((line) => line.en);
+
+/** What a finalized page says, a line each in reading order, for the page after it. */
+export const transcriptSpokenLines = (transcript: readonly TranscriptLine[]): string[] =>
+  transcript.filter((line) => !readsAsNothing(line.ja)).map((line) => line.ja);
+
+/** What the page before says, what the pages before have been translated as, and what is written down about the series. */
+export interface PageSurroundings {
+  /** The lines of the page read just before, in reading order. */
+  previous?: readonly string[];
+  earlier?: () => Promise<TranslatedLine[][]>;
+  notes?: () => Promise<SeriesNotes | null>;
+}
+
 /**
  * The context of a page's requests: always the whole page, and for each batch of its blocks, where they stand in it.
  *
@@ -88,12 +132,11 @@ export const pageLines = (blocks: readonly PageBlock[]): TranslatedLine[] => tra
  */
 export function pageContext(
   blocks: readonly PageBlock[],
-  previousBlocks: readonly PageBlock[] = [],
-  earlier: () => Promise<TranslatedLine[][]> = async () => [],
+  { previous: before = [], earlier = async () => [], notes = async () => null }: PageSurroundings = {},
 ): (batch: readonly PageBlock[], later?: readonly PageBlock[]) => TranslationContext {
   const ordered = inOrder(blocks);
   const page = spokenLines(ordered);
-  const previous = spokenLines(inOrder(previousBlocks)).slice(-PREVIOUS_LINES);
+  const previous = before.slice(-PREVIOUS_LINES);
   const positions = new Map<number, number>();
   let line = 0;
   for (const b of ordered) {
@@ -111,6 +154,7 @@ export function pageContext(
         places: batch.map((b) => places.get(b.id) ?? ordered.length + 1),
         settled: translatedLines(ordered.map((b) => (work.has(b.id) ? { ...b, translated_text: null } : b))),
         earlier,
+        notes,
       },
     };
   };

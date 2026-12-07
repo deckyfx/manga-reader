@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { childLogger } from "@/lib/logger";
 import { withPageLock } from "@/queue/page-queue";
 import { awaitsStartOver } from "@/services/page-batch";
+import { checkPage } from "@/services/page-checks";
 import { copyPageImages } from "@/services/page-copy";
 import { publishPage } from "@/services/page-publish";
 import { pageDir, PageStore } from "@/stores/page-store";
@@ -17,7 +18,14 @@ import type { Page } from "@/db/schema";
 const log = childLogger("draft-publish");
 
 export type PublishOutcome =
-  | { ok: true; revision: number; notified: number; pageId: string }
+  | {
+    ok: true;
+    revision: number;
+    notified: number;
+    pageId: string;
+    /** Checks nobody dismissed on the page that went out, when asked for; null when they couldn't be counted. */
+    openChecks?: number | null;
+  }
   | { ok: false; code: 404 | 409; error: string };
 
 /** Why this page can't be published right now, or null. */
@@ -32,13 +40,29 @@ export function publishBlocker(page: Page, stages: { stage: string; status: stri
 }
 
 /**
- * Publishes `draft`. The caller already holds the draft's page lock; the origin's lock is taken here, in that order
- * everywhere, so the two can't deadlock.
+ * Open checks on a page just published. The publish has happened by now: a failure to count them is logged, and the
+ * count is unknown (null).
  */
-export async function publishDraft(draft: Page): Promise<PublishOutcome> {
+async function openChecksOf(pageId: string): Promise<number | null> {
+  return checkPage(pageId).then(
+    (checks) => checks?.open ?? 0,
+    (err: unknown) => {
+      log.warn({ err, pageId }, "Couldn't count the open checks of a published page");
+      return null;
+    },
+  );
+}
+
+/**
+ * Publishes `draft`. The caller already holds the draft's page lock; the origin's lock is taken here, in that order
+ * everywhere, so the two can't deadlock. With `countChecks`, the open checks of the page that went out are counted
+ * while its lock is still held, so an edit queued behind the publish isn't counted with it.
+ */
+export async function publishDraft(draft: Page, { countChecks = false }: { countChecks?: boolean } = {}): Promise<PublishOutcome> {
   if (draft.originPageId === null) {
     const { revision, notified } = await publishPage(draft.id);
-    return { ok: true, revision, notified, pageId: draft.id };
+    const openChecks = countChecks ? await openChecksOf(draft.id) : undefined;
+    return { ok: true, revision, notified, pageId: draft.id, openChecks };
   }
 
   return withPageLock(draft.originPageId, async () => {
@@ -69,6 +93,8 @@ export async function publishDraft(draft: Page): Promise<PublishOutcome> {
     // The draft's work is what readers now see, so the draft has nothing left to publish until it is edited again
     await PageStore.markResultPublished(draft.id);
     log.info({ draftId: draft.id, originPageId: origin.id, revision }, "Published a draft over its chapter page");
-    return { ok: true, revision, notified, pageId: origin.id };
+    // Counted on the page that went out: a draft of a chapter page publishes over that page, compared with its chapter
+    const openChecks = countChecks ? await openChecksOf(origin.id) : undefined;
+    return { ok: true, revision, notified, pageId: origin.id, openChecks };
   });
 }

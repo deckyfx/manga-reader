@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { getMe, setShowAdult } from "../../api";
+import { PROGRESS_KEY } from "../../hooks/useReadingProgress";
 import { when } from "../../lib/format";
 import type { Account } from "../../api";
 import { Toggle } from "../../components/Toggle";
@@ -68,6 +69,8 @@ function AdultToggle({ account }: { account: Account }) {
       // The library and every series page filter on this, so they all have to be asked again
       void qc.invalidateQueries({ queryKey: ["series"] });
       void qc.invalidateQueries({ queryKey: ["chapter"] });
+      // So do continue reading and the read marks: an adult series must leave them as soon as the switch is off
+      void qc.invalidateQueries({ queryKey: [PROGRESS_KEY] });
     },
   });
 

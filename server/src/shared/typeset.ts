@@ -121,7 +121,8 @@ const ANIME_ACE: FaceTraits = { plainI: "i" };
 /** A font added here says for itself whether its I works that way. */
 export const FACE_TRAITS: Record<FontVariant, FaceTraits> = { regular: ANIME_ACE, bold: ANIME_ACE, italic: ANIME_ACE };
 const LINE_HEIGHT = 1.1;
-const MIN_FONT_SIZE = 10;
+/** The smallest size an automatic layout goes down to before it lets the text overflow. */
+export const MIN_FONT_SIZE = 10;
 const STROKE_RATIO = 0.14;
 /** Word widths are measured once at this size and scaled (advance width is linear in font size). */
 const MEASURE_SIZE = 100;
@@ -520,6 +521,19 @@ export class Typesetter {
 
   private faceFor(style: TextStyle): LetteringFace {
     return this.faces[style.font ?? DEFAULT_FONT] ?? this.faces[DEFAULT_FONT];
+  }
+
+  /**
+   * The characters of `text` that would be drawn as the font's empty box: no glyph of the block's face draws them, nor
+   * anything that stands in for one (see {@link LetteringFace.drawable}). Each once, in the order they come.
+   */
+  undrawable(text: string, style: TextStyle = {}): string[] {
+    const face = this.faceFor(style);
+    const drawn = face.drawable(text);
+    const letters = style.uppercase ?? true ? drawn.toUpperCase() : drawn;
+    const missing = new Set<string>();
+    for (const char of letters) if (!/\s/.test(char) && !face.has(char)) missing.add(char);
+    return [...missing];
   }
 
   /**

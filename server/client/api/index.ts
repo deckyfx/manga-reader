@@ -2,6 +2,7 @@ import { treaty } from "@elysiajs/eden";
 import type { FontName, TextStyle } from "../../src/shared/typeset";
 import type { App } from "../../src/app";
 import type { SfxLevel } from "../../src/shared/sfx-level";
+import { newSession } from "../lib/session-epoch";
 
 /** Type-safe API client via Eden Treaty; request and response shapes come from the server's route schemas. */
 export const api = treaty<App>(
@@ -64,35 +65,46 @@ export type UserRole = "admin" | "contributor" | "reader";
 export type RegistrationRole = Exclude<UserRole, "admin">;
 export type SecondFactor = "totp" | "passkey";
 
+/**
+ * Every request that can start or end a session goes through this, which marks the session as changing before the
+ * request is sent: anything made for the session before (a reading-progress save still waiting) is then dropped
+ * rather than sent with the new session's cookie. See `lib/session-epoch.ts`.
+ */
+function changingSession<T>(call: () => Promise<T>): Promise<T> {
+  newSession();
+  return call();
+}
+
 /** Who is signed in, what guards the account, and whether the server is still waiting to be set up. */
 export const getMe = () => unwrap(api.auth.api.me.get());
 
 /** Creates the first admin on an empty server; the route closes behind itself. */
 export const setupFirstAdmin = (body: { username: string; password: string; display_name?: string | null }) =>
-  unwrap(api.auth.api.setup.post(body));
+  changingSession(() => unwrap(api.auth.api.setup.post(body)));
 
 /** Creates your own account, when an admin has switched registration on. */
 export const register = (body: { username: string; password: string; display_name?: string | null }) =>
-  unwrap(api.auth.api.register.post(body));
+  changingSession(() => unwrap(api.auth.api.register.post(body)));
 
 /**
  * Signs in. An account with a second factor gets no session yet: the answer carries `mfa_required`, the methods it
  * accepts and a short-lived challenge to finish with.
  */
-export const login = (body: { username: string; password: string }) => unwrap(api.auth.api.login.post(body));
+export const login = (body: { username: string; password: string }) => changingSession(() => unwrap(api.auth.api.login.post(body)));
 
-export const loginWithTotp = (body: { challenge: string; code: string }) => unwrap(api.auth.api.login.totp.post(body));
+export const loginWithTotp = (body: { challenge: string; code: string }) =>
+  changingSession(() => unwrap(api.auth.api.login.totp.post(body)));
 
 export const loginWithRecoveryCode = (body: { challenge: string; code: string }) =>
-  unwrap(api.auth.api.login.recovery.post(body));
+  changingSession(() => unwrap(api.auth.api.login.recovery.post(body)));
 
 /** The WebAuthn request for a sign-in waiting on a passkey. */
 export const passkeyLoginOptions = (challenge: string) => unwrap(api.auth.api.login.passkey.options.post({ challenge }));
 
 export const loginWithPasskey = (body: { challenge: string; response: unknown }) =>
-  unwrap(api.auth.api.login.passkey.post(body));
+  changingSession(() => unwrap(api.auth.api.login.passkey.post(body)));
 
-export const logout = () => unwrap(api.auth.api.logout.post());
+export const logout = () => changingSession(() => unwrap(api.auth.api.logout.post()));
 
 /** Whether the reader shows this account adult series. */
 export const setShowAdult = (show: boolean) => unwrap(api.auth.api.me.patch({ show_adult: show }));
@@ -288,7 +300,9 @@ export const startWorkspaceRun = (id: number, body: { force?: boolean; sfx_level
 export const getWorkspaceRun = (id: number) => unwrap(api.studio.api.workspaces({ id }).run.get());
 
 /** Publishes every page of the workspace holding work readers can't see yet (a draft publishes over its origin). */
-export const publishWorkspace = (id: number) => unwrap(api.studio.api.workspaces({ id }).publish.post());
+/** Publishes the workspace's edited pages, or only these of them (the ones the person was told about). */
+export const publishWorkspace = (id: number, pageIds?: string[]) =>
+  unwrap(api.studio.api.workspaces({ id }).publish.post(pageIds ? { page_ids: pageIds } : {}));
 
 /** Works on a chapter in the Studio: a workspace of draft copies, made or extended. */
 export const sendChapterToStudio = (id: number) => unwrap(api.manage.api.chapters({ id })["to-studio"].post());
@@ -304,13 +318,29 @@ export type { FontVariant, LetteringPaths, TextAlign, TextPatch, TextStyle } fro
 
 /**
  * Edits a block's text, whether the clean pass removes its lettering (`include`), or its lettering style (`style`
- * replaces the stored overrides; null or {} resets to automatic).
+ * replaces the stored overrides; null or {} resets to automatic). `confirmed` confirms the line (with any text sent
+ * along) or takes that back; a text changed without it takes back an earlier confirmation.
  */
 export const updateBlock = (
   id: string,
   idx: number,
-  fields: { source_text?: string; translated_text?: string; include?: boolean; style?: TextStyle | null },
+  fields: {
+    source_text?: string; translated_text?: string; include?: boolean; style?: TextStyle | null; confirmed?: boolean;
+    /** The text revision the sender read; the server refuses the save when the block holds another. */
+    rev?: number;
+  },
 ) => unwrap(api.studio.api.pages({ id }).blocks({ idx }).patch(fields));
+
+/** Which pages a script covers: a Studio workspace's, or a chapter's. */
+export type ScriptScope = { workspace_id: number } | { chapter_id: number };
+
+/** Every line of a workspace's or a chapter's pages in reading order, and what the rest of its series translated them as. */
+export const getScript = (scope: ScriptScope) => unwrap(api.studio.api.script.get({ query: scope }));
+
+export type Script = Awaited<ReturnType<typeof getScript>>;
+export type ScriptPage = Script["pages"][number];
+export type ScriptLine = ScriptPage["lines"][number];
+export type { RememberedTranslation } from "../../src/shared/script-line";
 
 /**
  * Sets the page's threshold overrides: a number sets one, null puts it back to the default, a key left out is kept.
@@ -332,9 +362,33 @@ export type MaskLayerName = "add" | "erase";
 export const saveMaskLayer = (id: string, layer: MaskLayerName, image: string) =>
   unwrap(api.studio.api.pages({ id }).mask({ layer }).put({ image }));
 
-/** Cleans only these areas of the latest cleaned page again, using the detector mask plus the painted layers. */
-export const recleanAreas = (id: string, areas: { x: number; y: number; w: number; h: number }[]) =>
-  unwrap(api.studio.api.pages({ id }).reclean.post({ areas }));
+/**
+ * Cleans only these areas of the latest cleaned page again, using the detector mask plus the painted layers — or, with
+ * `mask` (a page-size PNG data URL, white where painted), only the pixels painted there. Answers with the page and what
+ * changed on the cleaned page (null when nothing did), which `putCleanedPatch` can undo.
+ */
+export const recleanAreas = (id: string, areas: { x: number; y: number; w: number; h: number }[], mask?: string) =>
+  unwrap(api.studio.api.pages({ id }).reclean.post(mask === undefined ? { areas } : { areas, mask }));
+
+/** What a re-clean changed: the box, and its pixels before and after as PNG data URLs. */
+export type CleanPatch = NonNullable<Awaited<ReturnType<typeof recleanAreas>>["patch"]>;
+
+/**
+ * Puts `image` into the latest cleaned page at (x, y), provided the page still holds `expect` there: the undo and redo
+ * of a re-clean, with the two sides of its patch.
+ */
+export const putCleanedPatch = (id: string, patch: { x: number; y: number; image: string; expect: string }) =>
+  unwrap(api.studio.api.pages({ id }).cleaned.put(patch));
+
+/** The Studio's retouch brushes: clean a spot again, copy pixels from elsewhere, or paint the original back. */
+export type RetouchBrush = "remove" | "clone" | "restore";
+
+/**
+ * Replaces the retouch layer's pixels in a box with `image` (a PNG data URL with transparency, placed at x, y): the
+ * clone and restore brushes' strokes, and their undo.
+ */
+export const saveRetouchPatch = (id: string, x: number, y: number, image: string) =>
+  unwrap(api.studio.api.pages({ id }).retouch.put({ x, y, image }));
 
 /** Region outline stored with a block; rect is the default (returned as null). */
 export type BlockShape =
@@ -387,6 +441,27 @@ export const rollbackPage = (id: string, revision: number) =>
   unwrap(api.studio.api.pages({ id }).rollback.post({ revision }));
 
 export const historyImageUrl = (id: string, revision: number) => `/studio/api/pages/${id}/history/${revision}`;
+
+// ── Checks before publishing ──────────────────────────────────────────────────
+
+/** What on a page is probably wrong, dismissed ones marked. */
+export const getPageChecks = (id: string) => unwrap(api.studio.api.pages({ id }).checks.get());
+export type PageChecks = Awaited<ReturnType<typeof getPageChecks>>;
+export type CheckIssue = PageChecks["issues"][number];
+
+/** Lets a check stand as it was seen; it comes back once its block, or what it found, changes. */
+export const dismissCheck = (id: string, issue: Pick<CheckIssue, "key" | "block_id" | "fingerprint">) =>
+  unwrap(api.studio.api.pages({ id }).checks.dismissals.put({ key: issue.key, block_id: issue.block_id, fingerprint: issue.fingerprint }));
+
+/** Shows a dismissed check again. */
+export const restoreCheck = (id: string, issue: Pick<CheckIssue, "key" | "block_id">) =>
+  unwrap(api.studio.api.pages({ id }).checks.dismissals.delete({ key: issue.key, block_id: issue.block_id }));
+
+/** Every page's checks in a chapter, in reading order. */
+export const getChapterChecks = (id: number) => unwrap(api.studio.api.chapters({ id }).checks.get());
+/** …and in a workspace, in its order. */
+export const getWorkspaceChecks = (id: number) => unwrap(api.studio.api.workspaces({ id }).checks.get());
+export type ListedChecks = Awaited<ReturnType<typeof getWorkspaceChecks>>;
 
 // ── Read (library + reader, read-only) ────────────────────────────────────────
 
@@ -451,6 +526,45 @@ export type ChapterBubbles = Awaited<ReturnType<typeof getChapterBubbles>>;
 export type ReaderBubble = ChapterBubbles["pages"][number]["bubbles"][number];
 export type DialogueSearch = Awaited<ReturnType<typeof searchDialogue>>;
 
+// ── Reading progress (a signed-in account's own) ─────────────────────────────
+
+/** Per series, the chapter read last, when that reading stopped short of the end; newest first. */
+export const getContinueReading = () => unwrap(api.read.api.progress.continue.get());
+
+/** When what was read, newest first. */
+export const getReadingHistory = (limit?: number) =>
+  unwrap(api.read.api.progress.history.get({ query: limit === undefined ? {} : { limit } }));
+
+/** The account's place in each chapter of a series it has opened (chapters never opened are absent). */
+export const getSeriesProgress = (seriesId: number) => unwrap(api.read.api.progress.series({ id: seriesId }).get());
+
+/**
+ * Saves the page the reader is at. `keepalive` lets the request finish after the tab is closed or hidden, which is
+ * the last chance to save a place the debounce hadn't sent yet. `tab` and `seq` put it in order among this tab's
+ * saves, so the server can tell an older one that arrives late (see `lib/progress-saver.ts`). `accountId` is who the
+ * page thinks is signed in; the server refuses the save (409) when the session is somebody else's.
+ */
+export const saveChapterProgress = (save: { chapterId: number; page: number; accountId: number; keepalive: boolean; tab: string; seq: number }) =>
+  unwrap(api.read.api.progress.chapters({ id: save.chapterId }).put(
+    { page: save.page, account_id: save.accountId, tab: save.tab, seq: save.seq },
+    save.keepalive ? { fetch: { keepalive: true } } : undefined,
+  ));
+
+/**
+ * Marks a chapter read (its place moves to the end) or unread (its place is forgotten), for the account the page
+ * shows — refused (409) when the session has become somebody else's. `issued` is this tab's save order so far, so an
+ * unread mark outranks the tab's saves still on the way.
+ */
+export const setChapterFinished = (chapterId: number, finished: boolean, accountId: number, issued?: { tab: string; seq: number }) =>
+  unwrap(api.read.api.progress.chapters({ id: chapterId }).finished.put({ finished, account_id: accountId, ...issued }));
+
+/**
+ * Carries this browser's progress into the account it was started for. The server refuses it (409) when the session
+ * has become somebody else's since.
+ */
+export const mergeProgress = (accountId: number, entries: { chapter_id: number; page: number; finished: boolean; read_at: number }[]) =>
+  unwrap(api.read.api.progress.merge.post({ account_id: accountId, entries }));
+
 // ── Manage (library editing) ──────────────────────────────────────────────────
 
 export const createSeries = (body: {
@@ -473,6 +587,19 @@ export const updateSeries = (id: number, body: {
   /** Replaces the whole tag set. */
   tags?: string[];
 }) => unwrap(api.manage.api.series({ id }).put(body));
+
+// ── Translation notes: what the language model is told with every page of a series ──
+
+/** The series' notes, character sheet and glossary. Contributors only: readers are never served them. */
+export const getSeriesNotes = (id: number) => unwrap(api.manage.api.series({ id }).notes.get());
+
+/** Replaces all three at once; the next page translated reads the new ones. */
+export const saveSeriesNotes = (id: number, body: Parameters<ReturnType<typeof api.manage.api.series>["notes"]["put"]>[0]) =>
+  unwrap(api.manage.api.series({ id }).notes.put(body));
+
+export type SeriesNotes = Awaited<ReturnType<typeof getSeriesNotes>>;
+export type CharacterEntry = SeriesNotes["characters"][number];
+export type TermEntry = SeriesNotes["terms"][number];
 
 // ── Cover art: a series may hold several; the pinned one shows, else the newest ──
 
@@ -575,6 +702,9 @@ export type ChapterSummary = SeriesDetail["unsorted"][number];
 export type ChapterDetail = Awaited<ReturnType<typeof getChapter>>;
 export type ReadPage = ChapterDetail["pages"][number];
 export type ChapterRunState = Awaited<ReturnType<typeof getChapterRun>>;
+export type ChapterProgress = Awaited<ReturnType<typeof getSeriesProgress>>[number];
+export type ContinueItem = Awaited<ReturnType<typeof getContinueReading>>[number];
+export type HistoryItem = Awaited<ReturnType<typeof getReadingHistory>>[number];
 
 export type StudioPageSummary = Awaited<ReturnType<typeof listPages>>[number];
 export type StudioPageDetail = Awaited<ReturnType<typeof getPage>>;
@@ -596,8 +726,8 @@ export const PAGE_IMAGES = [
 
 export type PageImage = (typeof PAGE_IMAGES)[number]["file"];
 
-/** Every image the Studio loads for a page: the stage images plus the painted mask layers. */
-export type PageFile = PageImage | "mask-add.png" | "mask-erase.png";
+/** Every image the Studio loads for a page: the stage images, the painted mask layers and the retouch layer. */
+export type PageFile = PageImage | "mask-add.png" | "mask-erase.png" | "retouch.png";
 
 /** URL of a page image; `version` changes after edits so the browser doesn't show a cached copy. */
 export const pageFileUrl = (id: string, file: PageFile, version?: string | number) =>

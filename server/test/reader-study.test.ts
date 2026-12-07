@@ -118,7 +118,7 @@ test("a box is drawn as percentages of its page, so it follows any zoom", () => 
 });
 
 describe("the originals", () => {
-  const sized = { id: "p1", width: 1100, revision: 3, updated_at: "x" };
+  const sized = { id: "p1", width: 1100, height: 1600, revision: 3, updated_at: "x" };
 
   test("are drawn only for a translated page whose original is still kept", () => {
     expect(drawsOriginal({ has_result: true, has_original: true }, true)).toBe(true);

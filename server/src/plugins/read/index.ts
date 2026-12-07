@@ -1,6 +1,7 @@
 /**
  * Reader API (`/read/api`): everything a reader needs, read-only. Creating and changing anything lives in
- * `/manage/api`, so the two areas stay apart (and can later be gated separately).
+ * `/manage/api`, so the two areas stay apart (and can later be gated separately). The one exception is a reader's
+ * own place in what they read, under `/read/api/progress` (see `progress.ts`), which needs an account.
  *
  * GET /read/api/series             the library, filtered by title, tags and status; sorted by title or recency
  * GET /read/api/series/tags        every tag in use, with how many series carry it
@@ -409,7 +410,7 @@ const asLibrary = (query: { library?: string } | undefined): boolean => query?.l
  * 404 rather than 403 on purpose: 403 would confirm the series exists, which is the one thing hiding it is meant to
  * avoid. Somebody who can't see it should get the same answer as for a series that was never there.
  */
-async function visibleSeries(id: number, principal: Principal | null | undefined, library = false): Promise<Series | undefined> {
+export async function visibleSeries(id: number, principal: Principal | null | undefined, library = false): Promise<Series | undefined> {
   const row = await SeriesStore.findById(id);
   if (!row) return undefined;
   return row.adult && !seesAdult(principal, library) ? undefined : row;
@@ -605,7 +606,7 @@ export const readPlugin = new Elysia({ prefix: "/read/api" })
       if (request.headers.get("if-none-match")?.split(",").some((tag) => tag.trim() === image.etag)) {
         return new Response(null, { status: 304, headers });
       }
-      return new Response(Bun.file(image.file), { headers: { ...headers, "content-type": "image/webp" } });
+      return new Response(Bun.file(image.file), { headers: { ...headers, "content-type": image.type } });
     },
     {
       params: t.Object({ id: PageIdParam }),
@@ -613,7 +614,8 @@ export const readPlugin = new Elysia({ prefix: "/read/api" })
         LibraryQuery,
         t.Object({
           /**
-           * A WebP this wide (never wider than the page), or the page's own width; absent, the PNG as it is stored. A
+           * A WebP this wide (never wider than the page), or the page's own width; absent, the PNG as it is stored, as
+           * it is too for a page past what WebP can hold (see `fitsWebp`, which the reader's srcset follows). A
            * pattern rather than an enum: Elysia fills an absent enum with its first value, which would turn every plain
            * request into a sized one.
            */

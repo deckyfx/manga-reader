@@ -27,10 +27,11 @@ export interface Rect {
 
 /**
  * Where each page shown sits inside the content, zoomed, in the order of `sizes` (reading order). In a row a right-to-
- * left book puts the first page on the right; in a column every page is centred across the widest.
+ * left book puts the first page on the right; in a column every page is centred across the widest. A page whose size
+ * isn't known yet (null) takes no room, as the layout counts it, and no tap can land on it.
  */
-export function pageRects(sizes: readonly Size[], flow: Flow, zoom: number, rtl: boolean): Rect[] {
-  const zoomed = sizes.map((size) => ({ width: size.width * zoom, height: size.height * zoom }));
+export function pageRects(sizes: readonly (Size | null)[], flow: Flow, zoom: number, rtl: boolean): Rect[] {
+  const zoomed = sizes.map((size) => ({ width: (size?.width ?? 0) * zoom, height: (size?.height ?? 0) * zoom }));
   if (flow === "column") {
     const widest = Math.max(0, ...zoomed.map((size) => size.width));
     let top = 0;

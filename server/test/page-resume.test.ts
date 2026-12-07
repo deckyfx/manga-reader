@@ -655,6 +655,8 @@ describe("pages waiting for a forced run", () => {
       ["PUT", `${at}/mask/add`, { image: painted }],
       ["DELETE", `${at}/mask/add`],
       ["POST", `${at}/reclean`, { areas: [{ x: 0, y: 0, w: 9, h: 9 }] }],
+      ["PUT", `${at}/cleaned`, { x: 0, y: 0, image: painted, expect: painted }],
+      ["PUT", `${at}/retouch`, { x: 0, y: 0, image: painted }],
       ["PATCH", `${at}/tuning`, { mask_dilate: 6 }],
       ["POST", `${at}/run`, { stage: "render" }],
       ["POST", `${at}/place`],

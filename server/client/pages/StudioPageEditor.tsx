@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
   ArrowLeft,
@@ -16,6 +16,7 @@ import {
   PanelRightOpen,
   RefreshCw,
   RotateCcw,
+  ScrollText,
   Send,
   Trash2,
   TriangleAlert,
@@ -24,6 +25,7 @@ import {
   deleteBlock,
   getChapter,
   getPage,
+  getPageChecks,
   PAGE_IMAGES,
   pageFileUrl,
   placeText,
@@ -33,6 +35,7 @@ import {
   type TextStyle,
   type PageImage,
   type StudioPageDetail,
+  type PageChecks,
   getWorkspace,
   listReports,
 } from "../api";
@@ -52,10 +55,11 @@ import { buildLettering, relayoutBlock, useTypesetter } from "../studio/text/typ
 import { readToolset, saveToolset, toolsetScope } from "../studio/toolset";
 import { useEditorPage, useEditorStore } from "../stores/editor";
 import { ProcessingView, StageCompare, FinalizedView } from "../studio/editor/views";
-import { BlockEditor, blockCheck, SfxBlockRow } from "../studio/editor/BlockRows";
+import { BlockEditor, SfxBlockRow } from "../studio/editor/BlockRows";
 import { LetteringPanel } from "../studio/editor/StyleEditor";
 import { HistoryPanel } from "../studio/editor/HistoryPanel";
 import { TuningPanel } from "../studio/editor/TuningPanel";
+import { ChecksPanel, GroupChecks, publishWarning, type CheckScope } from "../studio/editor/ChecksPanel";
 
 const isBusy = (status: string | undefined) => status === "queued" || status === "running";
 
@@ -80,7 +84,51 @@ export function StudioPageEditor() {
     // The page can be re-run from elsewhere (extension, New page): poll so the editor notices, faster while it runs
     refetchInterval: (query) => (isBusy(query.state.data?.page.status) ? 2000 : 5000),
   });
-  const setDetail = (detail: StudioPageDetail) => qc.setQueryData(["studio-page", id], detail);
+  const setDetail = (detail: StudioPageDetail) => {
+    qc.setQueryData(["studio-page", id], detail);
+    // A save can change what the checks find without changing what their key is made of (a lettering style already
+    // previewed, then saved): ask again, and the list across pages too
+    void qc.invalidateQueries({ queryKey: ["studio-checks", id] });
+    void qc.invalidateQueries({ queryKey: ["studio-group-checks"] });
+  };
+
+  // Checks before publishing, asked again whenever what they are made from changes: the blocks' content, the stages,
+  // the page's state. Not on every poll of the page, which mostly changes nothing
+  const checksSignature = useMemo(() => {
+    const current = pageQ.data;
+    if (!current) return null;
+    return JSON.stringify([
+      current.page.status,
+      current.stages.map((s) => [s.stage, s.status, s.error]),
+      current.blocks.map((b) => [b.id, b.kind, b.x, b.y, b.w, b.h, b.include, b.source_text, b.translated_text, b.style, b.clean, b.area?.bound]),
+    ]);
+  }, [pageQ.data]);
+  // …once it has settled: a block being dragged or restyled previews its style many times a second
+  const [settledSignature, setSettledSignature] = useState<string | null>(null);
+  useEffect(() => {
+    if (settledSignature === null) {
+      setSettledSignature(checksSignature);
+      return;
+    }
+    const timer = setTimeout(() => setSettledSignature(checksSignature), 400);
+    return () => clearTimeout(timer);
+  }, [checksSignature]);
+  const checksQ = useQuery({
+    queryKey: ["studio-checks", id, settledSignature],
+    queryFn: () => getPageChecks(id),
+    enabled: settledSignature !== null,
+    placeholderData: keepPreviousData,
+  });
+  // A dismissal's answer is newer than any check request still out, which read the findings before it: those are
+  // cancelled first (awaited, since a cancelled fetch puts back what it found before), so they can't put them back
+  const setChecks = (checks: PageChecks) => {
+    const key = ["studio-checks", id, settledSignature];
+    void qc.cancelQueries({ queryKey: ["studio-checks", id] }).then(() => {
+      qc.setQueryData(key, checks);
+      // …and read again: the answer was worked out from the blocks as they were, and a save may have landed since
+      void qc.invalidateQueries({ queryKey: ["studio-checks", id] });
+    });
+  };
 
   // Text saves run on blur, which fires just before a button's click: actions wait for them so they see the new text
   const pendingSaves = useRef(new Set<Promise<unknown>>());
@@ -126,9 +174,13 @@ export function StudioPageEditor() {
   // editor is keyed by page, so a render-phase reset would notify the outgoing editor while this one renders.
   /** Which opening of the editor this component is, so its own leftovers can be told from the next visit's. */
   const opening = useRef<number | null>(null);
+  const location = useLocation();
   useLayoutEffect(() => {
     useEditorStore.getState().openPage(id);
     opening.current = useEditorStore.getState().session;
+    // Arriving from a check on another page: that check's block, selected
+    const arriving = (location.state as { block?: unknown } | null)?.block;
+    if (typeof arriving === "number") useEditorStore.getState().selectBlock(arriving);
   }, [id]);
   /**
    * Whether the editor is still showing this page. Work started here can finish after the user has moved on — a
@@ -157,12 +209,14 @@ export function StudioPageEditor() {
   const selectedAsked = useRef(false);
   useEffect(() => {
     if (selectedAsked.current || !pageQ.data || !Number.isInteger(askedBlock) || askedBlock < 1) return;
+    // A cached copy of the page may not have the block yet (a region drawn since): wait for the fetch that does
+    if (!pageQ.data.blocks.some((b) => b.id === askedBlock)) return;
     selectedAsked.current = true;
-    if (pageQ.data.blocks.some((b) => b.id === askedBlock)) selectBlock(askedBlock);
+    selectBlock(askedBlock);
   }, [pageQ.data, askedBlock]);
 
-  const [published, setPublished] = useState<{ revision: number; notified: number } | null>(null);
-  const onPublished = (result: { revision: number; notified: number }) => {
+  const [published, setPublished] = useState<{ revision: number; notified: number; open_checks?: number | null } | null>(null);
+  const onPublished = (result: { revision: number; notified: number; open_checks?: number | null }) => {
     setPublished(result);
     void qc.invalidateQueries({ queryKey: ["studio-page", id] });
     void qc.invalidateQueries({ queryKey: ["studio-history", id] });
@@ -176,6 +230,8 @@ export function StudioPageEditor() {
   const cleanTextM = useMutation({ mutationFn: () => runStage(id, "clean_text"), onSuccess: afterClean });
   const cleanSfxM = useMutation({ mutationFn: () => runStage(id, "clean_sfx"), onSuccess: afterClean });
   const publishM = useMutation({ mutationFn: () => publishPage(id), onSuccess: onPublished });
+  /** Set while a Publish asks for the latest checks (and maybe confirms) before it is sent: one at a time. */
+  const [askingToPublish, setAskingToPublish] = useState(false);
   // The whole pipeline again from the original; the page turns busy and the processing view follows the job
   const rerunM = useMutation({
     mutationFn: () => rerunPage(id),
@@ -227,6 +283,16 @@ export function StudioPageEditor() {
   const chooseImage = (next: PageImage) => {
     setCanvasImage(next);
     saveToolset(toolScope, { canvasImage: next });
+  };
+  /**
+   * Shows the cleaned page, for what is judged or painted against it (lettering, the retouch brushes). A page not cleaned
+   * yet keeps its background rather than pointing at an image that doesn't exist.
+   */
+  const showCleaned = (): void => {
+    if (canvasImage === "clean-text.png" || canvasImage === "clean-sfx.png") return;
+    const status = (name: string) => pageQ.data?.stages.find((s) => s.stage === name)?.status;
+    if (status("clean_sfx") === "fresh") chooseImage("clean-sfx.png");
+    else if (status("clean_text") !== undefined) chooseImage("clean-text.png");
   };
   const here = neighbours.findIndex((neighbour) => neighbour.id === id);
   const previousPage = here > 0 ? neighbours[here - 1] : undefined;
@@ -328,6 +394,43 @@ export function StudioPageEditor() {
     return () => clearTimeout(timer);
   }, [pageQ.data, id, qc]);
 
+  // The page the lettering is placed on was retouched or cleaned again in places: the text areas are found again on
+  // it, as the burn will, so the preview doesn't letter into areas found on the page before. Once the changes rest
+  const [retouches, setRetouches] = useState(0);
+  /** The page whose text areas are waiting on the pause after its last change, if one is. */
+  const placePending = useRef<string | null>(null);
+  useEffect(() => {
+    if (retouches === 0) return;
+    placePending.current = id;
+    const timer = setTimeout(() => {
+      placePending.current = null;
+      placeText(id).then(
+        (next) => {
+          if (!showingThisPage()) return;
+          setPlaceError(null);
+          qc.setQueryData(["studio-page", id], next);
+        },
+        (err: unknown) => {
+          if (showingThisPage()) setPlaceError(err instanceof Error ? err.message : String(err));
+        },
+      );
+    }, 700);
+    return () => clearTimeout(timer);
+  }, [retouches, id, qc]);
+
+  // Leaving the page (or the editor) before the pause is over still places it: its stored areas would otherwise stay
+  // the ones found before the change, and reopening the page doesn't look again while it has areas. Nothing of the
+  // editor is needed for it; the answer only refreshes that page's copy in the cache.
+  useEffect(() => () => {
+    const pending = placePending.current;
+    if (pending === null) return;
+    placePending.current = null;
+    placeText(pending).then(
+      (next) => qc.setQueryData(["studio-page", pending], next),
+      (err: unknown) => console.warn(`Placing the text of page ${pending} after a retouch failed:`, err),
+    );
+  }, [id, qc]);
+
   const detail = pageQ.data;
   if (pageQ.isLoading) return <Loader2 className="m-4 animate-spin text-gray-500" />;
   if (!detail) return <p className="m-4 text-sm text-red-400">{pageQ.error?.message ?? "Page not found"}</p>;
@@ -338,8 +441,19 @@ export function StudioPageEditor() {
   const busy = isBusy(page.status);
   const textBlocks = blocks.filter((b) => b.kind === "text");
   const sfxBlocks = blocks.filter((b) => b.kind !== "text");
-  // The self-check after cleaning: blocks whose lettering still shows, or that were read as empty
-  const toCheck = blocks.filter((block) => blockCheck(block) !== null);
+  const openChecks = checksQ.data?.open ?? 0;
+  // The pages the server compares this one's lines with: its chapter's when it has one, as for translation context
+  const checkScope: CheckScope | null = chapterId !== null ? { kind: "chapter", id: chapterId } : workspaceId !== null ? { kind: "workspace", id: workspaceId } : null;
+  /** A check's page, with its block selected: this page, or another read with it. */
+  const openCheck = (pageId: string, blockId: number | null) => {
+    if (pageId === id) {
+      if (blockId !== null) selectBlock(blockId);
+      return;
+    }
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && isTyping(focused)) focused.blur();
+    void navigate(`/studio/pages/${pageId}`, { state: { block: blockId } });
+  };
   const version = `${page.updated_at}-${page.revision}-${renderStage?.updated_at ?? ""}-${imagesNonce}`;
   const cleaning = cleanTextM.isPending || cleanSfxM.isPending;
   const actionError = cleanTextM.error ?? cleanSfxM.error ?? renderM.error ?? translateAllM.error ?? publishM.error ?? rerunM.error ?? deleteBlockM.error;
@@ -412,11 +526,24 @@ export function StudioPageEditor() {
       hint: "Replace the image in open extension tabs",
       onSelect: () => afterSaves("publish", () => {
         // A text edit it waited for may have made the render stale: publishing would push the old image
-        if (latestStageStatus("render") !== "stale") publishM.mutate();
+        if (latestStageStatus("render") === "stale") return;
+        // From here until the publish is sent, a second Publish would start another
+        setAskingToPublish(true);
+        void (async () => {
+          try {
+            // Asked now, after the saves: the list on screen may be from before them. Open checks are a warning, never
+            // a reason not to publish, and a failure to ask is no reason either
+            const latest = await getPageChecks(id).catch(() => null);
+            if (latest && latest.open > 0 && !(await confirm(publishWarning(latest.open, "this page")))) return;
+            publishM.mutate();
+          } finally {
+            setAskingToPublish(false);
+          }
+        })();
       }),
       unavailable: unavailableWhen(
         translating,
-        [publishM.isPending, "Already publishing"],
+        [publishM.isPending || askingToPublish, "Already publishing"],
         [queued.has("publish"), "Waiting for edits to save"],
         [!page.has_result, "No result image yet"],
         [renderStage?.status === "stale", "Re-render before publishing"],
@@ -567,6 +694,15 @@ export function StudioPageEditor() {
         ) : (
           <h1 className="max-w-[min(36rem,60vw)] truncate text-base font-semibold" title={page.name ?? undefined}>{page.name ?? `Page ${page.id.slice(-8)}`}</h1>
         )}
+        {(workspaceId !== null || chapterId !== null) && (
+          <Link
+            to={`${workspaceId !== null ? `/studio/w/${workspaceId}` : `/studio/chapters/${chapterId}`}/script${selectedBlock !== null ? `?line=${id}:${selectedBlock}` : ""}`}
+            title={`Every line of the ${workspaceId !== null ? "workspace" : "chapter"} in reading order, to read through and confirm`}
+            className="flex items-center gap-1 text-xs text-gray-400 hover:text-gray-50"
+          >
+            <ScrollText size={14} aria-hidden /> Script
+          </Link>
+        )}
         <StatusBadge status={pageStatus(page)} />
         {page.has_edits ? (
           <span
@@ -586,13 +722,14 @@ export function StudioPageEditor() {
               <StatusBadge status={s.status} label={s.stage} />
             </span>
           ))}
-          {toCheck.length > 0 && (
-            <span
-              className="flex items-center gap-1 rounded-full bg-amber-900/50 px-2 py-0.5 text-xs text-amber-300"
-              title={`After the clean: ${toCheck.map((b) => `#${b.id} ${blockCheck(b)!.label}`).join(", ")}`}
+          {openChecks > 0 && (
+            <button
+              onClick={() => setPanelCollapsed(false)}
+              className="flex items-center gap-1 rounded-full bg-amber-900/50 px-2 py-0.5 text-xs text-amber-300 hover:bg-amber-900/80"
+              title={`Checks before publishing: ${checksQ.data?.issues.filter((issue) => !issue.dismissed).map((issue) => `${issue.block_id !== null ? `#${issue.block_id}` : "page"} ${issue.message}`).join("; ")}`}
             >
-              <TriangleAlert size={12} /> {toCheck.length} to check
-            </span>
+              <TriangleAlert size={12} /> {openChecks} to check
+            </button>
           )}
         </div>
 
@@ -614,6 +751,7 @@ export function StudioPageEditor() {
           {published && !publishM.isPending && (
             <span className="text-xs text-emerald-400">
               Published rev {published.revision} · {published.notified} open tab{published.notified === 1 ? "" : "s"} updated
+              {published.open_checks ? ` · ${published.open_checks} check${published.open_checks === 1 ? "" : "s"} still open` : ""}
             </span>
           )}
           <ActionsMenu actions={menuActions} />
@@ -639,6 +777,7 @@ export function StudioPageEditor() {
             onDetail={setDetail}
             onReload={() => void qc.invalidateQueries({ queryKey: ["studio-page", id] })}
             onImagesChanged={() => { if (showingThisPage()) imagesChanged(); }}
+            onPageRetouched={() => { if (thisEditor()) setRetouches((n) => n + 1); }}
             lettering={letteringPlan.items}
             textPreviewAvailable={canvasImage === "clean-text.png" || canvasImage === "clean-sfx.png"}
             onStylePreview={setBlockStyle}
@@ -647,13 +786,10 @@ export function StudioPageEditor() {
             onToolsetChange={(patch) => saveToolset(toolScope, patch)}
             onTurnPage={turnPage}
             onModeChange={(mode) => {
-              // Lettering is judged against the cleaned page, where it will be burned; a page not cleaned yet keeps its
-              // background rather than pointing at an image that doesn't exist
-              if (mode === "lettering" && canvasImage !== "clean-text.png" && canvasImage !== "clean-sfx.png") {
-                if (stageStatus("clean_sfx") === "fresh") chooseImage("clean-sfx.png");
-                else if (stageStatus("clean_text") !== undefined) chooseImage("clean-text.png");
-              }
+              // Lettering is judged against the cleaned page, where it will be burned
+              if (mode === "lettering") showCleaned();
             }}
+            onWantsCleaned={showCleaned}
             renderLetteringPanel={(blockId) => {
               const block = blocks.find((b) => b.id === blockId);
               return block ? (
@@ -726,6 +862,16 @@ export function StudioPageEditor() {
             </span>
           </div>
           <PageReports pageId={page.id} onSelect={selectBlock} />
+          <ChecksPanel
+            pageId={page.id}
+            checks={checksQ.data}
+            loading={checksQ.isFetching}
+            error={checksQ.error}
+            selectedBlock={selectedBlock}
+            onSelectBlock={selectBlock}
+            onChanged={setChecks}
+          />
+          {checkScope && <GroupChecks scope={checkScope} currentPageId={page.id} onOpen={openCheck} />}
           {typesetterError && <p className="text-xs text-red-400">Lettering preview unavailable: {typesetterError}</p>}
           {placeError && <p className="text-xs text-amber-400">Couldn't place the lettering yet: {placeError}</p>}
           {textBlocks.map((block) => (
