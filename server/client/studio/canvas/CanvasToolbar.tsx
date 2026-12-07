@@ -1,15 +1,17 @@
 /**
- * The page canvas's toolbar: edit mode, region tools and the brush, the mask and lettering overlays, re-clean, undo /
- * redo / delete, the wheel mode and zoom, and the status line. Split out of PageCanvas.tsx; the canvas owns the state
- * and hands it down under the same names.
+ * The page canvas's toolbar: edit mode, region tools, the mask brush and the retouch brushes, the mask and lettering
+ * overlays, re-clean, undo / redo / delete, the wheel mode and zoom, and the status line. Split out of PageCanvas.tsx;
+ * the canvas owns the state and hands it down under the same names.
  */
 import type { ReactNode, RefObject } from "react";
 import {
   ALargeSmall,
   Brush,
   Circle as EllipseIcon,
+  Eraser,
   Eye,
   EyeOff,
+  History,
   ImageIcon,
   MousePointer2,
   Pentagon,
@@ -17,6 +19,7 @@ import {
   Shapes,
   Square,
   SquareDashed,
+  Stamp,
   Trash2,
   Type,
   Undo2,
@@ -24,7 +27,7 @@ import {
 } from "lucide-react";
 import { showsTextLayer, useCanvasStore } from "../../stores/canvas";
 import { boxesStatus, hiddenBoxesLabel } from "./layer-sync";
-import { HIDDEN_BOXES_HINT, KIND_HINTS, LETTERING_HINT, MAX_BRUSH, MIN_BRUSH, TOOL_HINTS, WHEEL_HINTS, type CanvasActions, type Tool } from "./config";
+import { HIDDEN_BOXES_HINT, KIND_HINTS, LETTERING_HINT, MAX_BRUSH, MIN_BRUSH, paints, RETOUCH_HINTS, TOOL_HINTS, WHEEL_HINTS, type CanvasActions, type Tool } from "./config";
 import { REGION_COLORS } from "./geometry";
 import type { CommandHistory } from "./history";
 import type { Area } from "./mask-layers";
@@ -55,8 +58,8 @@ export function CanvasToolbar({
   toolbarStart, disabled, textPreviewAvailable, reclean, recleanTargets, recleanTitle, enqueue, history, actionsRef, selectedId, hiddenBoxes, picked,
 }: CanvasToolbarProps) {
   // What the canvas is set to: the store, so the canvas doesn't have to hand it all down
-  const { tool, mode, kind, brushLayer, brushSize, showMask, showBoxes, wheelMode, zoom, paintedAreas, recleaning, busyCount, error, peekOriginal } = useCanvasStore();
-  const { setTool, setMode, setKind, setBrushLayer, setBrushSize, setShowMask, setShowText, setShowBoxes, setPeekOriginal } = useCanvasStore.getState();
+  const { tool, mode, kind, brushLayer, retouchBrush, brushSize, showMask, showBoxes, wheelMode, zoom, paintedAreas, recleaning, busyCount, error, peekOriginal } = useCanvasStore();
+  const { setTool, setMode, setKind, setBrushLayer, setRetouchBrush, setBrushSize, setShowMask, setShowText, setShowBoxes, setPeekOriginal } = useCanvasStore.getState();
   const showTextLayer = showsTextLayer(useCanvasStore.getState(), textPreviewAvailable);
 const toolButton = (value: Tool, icon: ReactNode, label: string, shortcut: string) => (
   <button
@@ -99,9 +102,30 @@ const toolButton = (value: Tool, icon: ReactNode, label: string, shortcut: strin
         {toolButton("ellipse", <EllipseIcon size={15} />, "Ellipse", "E")}
         {toolButton("polygon", <Pentagon size={15} />, "Polygon", "P")}
         {toolButton("brush", <Brush size={15} />, "Mask brush", "B")}
+        {toolButton("retouch", <Stamp size={15} />, "Retouch brushes: remove, clone, restore", "J, S, Y")}
       </div>
-      {tool === "brush" ? (
+      {paints(tool) ? (
         <div className="flex items-center gap-2 text-xs">
+          {tool === "retouch" ? (
+          <div className="flex items-center rounded-md border border-gray-700 overflow-hidden" role="group" aria-label="Retouch brush">
+            {([
+              { value: "remove", label: "Remove", icon: <Eraser size={13} />, key: "J", hint: "Clean a leftover again: only the painted spot" },
+              { value: "clone", label: "Clone", icon: <Stamp size={13} />, key: "S", hint: "Copy the page from another spot (Alt+click picks it) over this one" },
+              { value: "restore", label: "Restore", icon: <History size={13} />, key: "Y", hint: "Paint the original page back" },
+            ] as const).map(({ value, label, icon, key, hint }) => (
+              <button
+                key={value}
+                onClick={() => setRetouchBrush(value)}
+                aria-pressed={retouchBrush === value}
+                title={`${hint} (${key})`}
+                className={`flex items-center gap-1 px-2 py-1 ${retouchBrush === value ? "bg-gray-700 text-gray-50 shadow-[inset_0_-2px_0_#f472b6]" : "text-gray-400 hover:bg-gray-800"}`}
+              >
+                {icon}
+                {label}
+              </button>
+            ))}
+          </div>
+          ) : (
           <div className="flex items-center rounded-md border border-gray-700 overflow-hidden" role="group" aria-label="Brush paints">
             {([
               { value: "add", label: "Add", color: "#22c55e", hint: "Paint text the detector missed" },
@@ -119,6 +143,7 @@ const toolButton = (value: Tool, icon: ReactNode, label: string, shortcut: strin
               </button>
             ))}
           </div>
+          )}
           <label className="flex items-center gap-1 text-gray-400" title="Brush size in page pixels ([ and ])">
             <input
               type="range"
@@ -258,7 +283,7 @@ const toolButton = (value: Tool, icon: ReactNode, label: string, shortcut: strin
         fitTitle="Fit page (F)"
       />
       <span className="ml-auto text-xs truncate max-w-full">
-        {error ? <span className="text-red-400">{error}</span> : busyCount > 0 ? <span className="text-gray-400">{recleaning ? "Re-cleaning…" : "Saving…"}</span> : <span className="text-gray-500">{!showBoxes && (mode === "lettering" || tool === "select") ? HIDDEN_BOXES_HINT : mode === "lettering" ? LETTERING_HINT : TOOL_HINTS[tool]} · {WHEEL_HINTS[wheelMode]}, Ctrl+wheel zooms, Space-drag pans, hold O for the original</span>}
+        {error ? <span className="text-red-400">{error}</span> : busyCount > 0 ? <span className="text-gray-400">{recleaning ? "Re-cleaning…" : "Saving…"}</span> : <span className="text-gray-500">{!showBoxes && (mode === "lettering" || tool === "select") ? HIDDEN_BOXES_HINT : mode === "lettering" ? LETTERING_HINT : tool === "retouch" ? RETOUCH_HINTS[retouchBrush] : TOOL_HINTS[tool]} · {WHEEL_HINTS[wheelMode]}, Ctrl+wheel zooms, Space-drag pans, hold O for the original</span>}
       </span>
     </div>
   );

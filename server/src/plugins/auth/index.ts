@@ -220,6 +220,75 @@ function writeSessionCookie(cookie: Record<string, { set: (options: Record<strin
   });
 }
 
+/**
+ * The ways to read an `Authorization: Basic` header's user name and password, most likely first; empty when it isn't
+ * one. The header doesn't say its encoding: OkHttp, which Mihon uses, sends ISO-8859-1 by default and most other
+ * clients send UTF-8. Bytes that are valid UTF-8 are read that way first, and as ISO-8859-1 second when that reads
+ * differently — a Latin-1 "Ã©" is the bytes C3 A9, which UTF-8 reads as "é".
+ */
+export function basicCredentials(header: string | undefined): { username: string; password: string }[] {
+  const match = /^Basic\s+([A-Za-z0-9+/=]+)\s*$/i.exec(header ?? "");
+  if (!match?.[1]) return [];
+  const bytes = Buffer.from(match[1], "base64");
+  const readings: string[] = [];
+  try {
+    readings.push(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    // Not UTF-8: only Latin-1 is left
+  }
+  const latin1 = bytes.toString("latin1");
+  if (!readings.includes(latin1)) readings.push(latin1);
+  return readings.flatMap((text) => {
+    const colon = text.indexOf(":");
+    return colon > 0 ? [{ username: text.slice(0, colon), password: text.slice(colon + 1) }] : [];
+  });
+}
+
+/**
+ * Signs in from an `Authorization: Basic` header, for a client that knows no other way: Mihon's Komga extension
+ * (plugins/komga). Like Komga, a good password starts a session and sets its cookie, so the client sends the cookie
+ * from then on and only its first request pays for the password hash.
+ *
+ * The same limits as `/auth/api/login` apply, counted in the same windows, once per request however many readings of
+ * the header are tried. An account with a second factor is refused: the password alone would get past it here,
+ * which the sign-in screen never allows. Such an account can use an API key instead. Neither the password nor the
+ * header is ever logged.
+ */
+export async function signInWithBasic(
+  header: string | undefined,
+  request: Request,
+  server: Server,
+  cookie: Record<string, { set: (options: Record<string, unknown>) => void; remove: () => void }>,
+): Promise<Principal | null> {
+  const readings = basicCredentials(header);
+  const first = readings[0];
+  if (!first) return null;
+  const address = clientAddress(request, server);
+  const accountKey = `${address}|${normaliseUsername(first.username)}`;
+  if (!loginsPerAddress.take(address) || !loginsPerAccount.take(accountKey)) {
+    log.warn({ address, username: first.username }, "Basic sign-in attempts limited");
+    return null;
+  }
+  let user: User | null = null;
+  for (const reading of readings) {
+    user = await authenticate(reading.username, reading.password);
+    if (user) break;
+  }
+  if (!user) {
+    log.warn({ username: first.username }, "Failed Basic sign-in");
+    return null;
+  }
+  loginsPerAccount.reset(accountKey);
+  if ((await secondFactors(user)).length > 0) {
+    log.warn({ userId: user.id }, "Basic sign-in refused: the account has a second factor");
+    return null;
+  }
+  const { token, expiresAt } = await startSession(user.id, request.headers.get("user-agent"));
+  writeSessionCookie(cookie, request, token, expiresAt);
+  await UserStore.touch(user.id);
+  return { user, via: "session" };
+}
+
 export const authPlugin = new Elysia({ prefix: "/auth/api" })
   // Marks requests arriving from a configured proxy, before any handler reads a forwarded header
   .onRequest(({ request, server }) => {

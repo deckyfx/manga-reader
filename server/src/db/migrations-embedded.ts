@@ -27,6 +27,12 @@ import m0022 from "./migrations/0022_exotic_power_pack.sql" with { type: "text" 
 import m0023 from "./migrations/0023_cool_toxin.sql" with { type: "text" };
 import m0024 from "./migrations/0024_mean_proemial_gods.sql" with { type: "text" };
 import m0025 from "./migrations/0025_same_agent_zero.sql" with { type: "text" };
+import m0026 from "./migrations/0026_lying_malcolm_colcord.sql" with { type: "text" };
+import m0027 from "./migrations/0027_minor_gladiator.sql" with { type: "text" };
+import m0028 from "./migrations/0028_bumpy_richard_fisk.sql" with { type: "text" };
+import m0029 from "./migrations/0029_dapper_gabe_jones.sql" with { type: "text" };
+import m0030 from "./migrations/0030_safe_naoko.sql" with { type: "text" };
+import m0031 from "./migrations/0031_wise_hairball.sql" with { type: "text" };
 
 const files: Record<string, string> = {
   "0000_tidy_namor.sql": m0000,
@@ -55,6 +61,12 @@ const files: Record<string, string> = {
   "0023_cool_toxin.sql": m0023,
   "0024_mean_proemial_gods.sql": m0024,
   "0025_same_agent_zero.sql": m0025,
+  "0026_lying_malcolm_colcord.sql": m0026,
+  "0027_minor_gladiator.sql": m0027,
+  "0028_bumpy_richard_fisk.sql": m0028,
+  "0029_dapper_gabe_jones.sql": m0029,
+  "0030_safe_naoko.sql": m0030,
+  "0031_wise_hairball.sql": m0031,
 };
 
 /** Embedded migration SQL keyed by filename, plus the raw journal JSON. */

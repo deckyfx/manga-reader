@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { MaskLayerName } from "../api";
+import type { MaskLayerName, RetouchBrush } from "../api";
 import {
   DEFAULT_BRUSH,
   drawsRegions,
@@ -25,6 +25,8 @@ interface CanvasState {
   /** The kind a newly drawn region gets. */
   kind: RegionKind;
   brushLayer: MaskLayerName;
+  /** What the retouch tool paints: a spot cleaned again, pixels cloned from elsewhere, or the original back. */
+  retouchBrush: RetouchBrush;
   brushSize: number;
   showMask: boolean;
   showText: boolean;
@@ -51,6 +53,7 @@ interface CanvasState {
   setMode: (mode: EditMode | ((current: EditMode) => EditMode)) => void;
   setKind: (kind: RegionKind) => void;
   setBrushLayer: (layer: MaskLayerName | ((current: MaskLayerName) => MaskLayerName)) => void;
+  setRetouchBrush: (brush: RetouchBrush) => void;
   setBrushSize: (size: number | ((current: number) => number)) => void;
   setShowMask: (shown: boolean | ((current: boolean) => boolean)) => void;
   setShowText: (shown: boolean | ((current: boolean) => boolean)) => void;
@@ -102,6 +105,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   mode: "regions",
   kind: "text",
   brushLayer: "add",
+  retouchBrush: "remove",
   brushSize: DEFAULT_BRUSH,
   showMask: false,
   showText: true,
@@ -122,6 +126,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   setMode: (mode) => set({ mode: apply(mode, get().mode) }),
   setKind: (kind) => set({ kind }),
   setBrushLayer: (layer) => set({ brushLayer: apply(layer, get().brushLayer) }),
+  setRetouchBrush: (retouchBrush) => set({ retouchBrush }),
   setBrushSize: (size) => set({ brushSize: Math.min(MAX_BRUSH, Math.max(MIN_BRUSH, Math.round(apply(size, get().brushSize)))) }),
   setShowMask: (shown) => set({ showMask: apply(shown, get().showMask) }),
   setShowText: (shown) => set({ showText: apply(shown, get().showText) }),
@@ -148,6 +153,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     mode: toolset.mode ?? "regions",
     kind: toolset.kind ?? "text",
     brushLayer: toolset.brushLayer ?? "add",
+    retouchBrush: toolset.retouchBrush ?? "remove",
     brushSize: toolset.brushSize ?? DEFAULT_BRUSH,
     showMask: toolset.showMask ?? false,
     showText: toolset.showText ?? true,

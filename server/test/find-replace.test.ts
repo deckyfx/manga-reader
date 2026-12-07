@@ -163,6 +163,32 @@ describe("find and replace over a workspace", () => {
     expect(await stale(pages[0]!)).toEqual(["translate", "render"]);
   });
 
+  test("a replaced text takes back the line's confirmation and is a new revision of it, as editing it would be", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { id, pages } = await workspace(cookie);
+    const pageId = pages[0]!;
+    const read = async () => (await call<{ blocks: (Block & { confirmed: boolean; text_rev: number })[] }>("GET", `/studio/api/pages/${pageId}`, undefined, { cookie })).body.blocks;
+    // Both lines confirmed, as the script would
+    for (const block of await read()) {
+      expect((await call("PATCH", `/studio/api/pages/${pageId}/blocks/${block.id}`, { confirmed: true, rev: block.text_rev }, { cookie })).status).toBe(200);
+    }
+    const [line, other] = await read();
+    expect([line!.confirmed, other!.confirmed]).toEqual([true, true]);
+
+    const preview = await call<Preview>("POST", "/studio/api/find-replace/preview", { workspace_id: id, ...search, fields: ["translation"] }, { cookie });
+    const change = preview.body.matches.find((m) => m.page_id === pageId)!;
+    expect((await call("POST", "/studio/api/find-replace/apply", { workspace_id: id, ...search, changes: [change] }, { cookie })).status).toBe(200);
+
+    const [replaced, untouched] = await read();
+    // The confirmation approved the old text; the new one is nobody's approved text yet, and a script holding the old
+    // revision is refused rather than writing over it
+    expect(replaced).toMatchObject({ translated_text: "Kenta runs. page 1", confirmed: false });
+    expect(replaced!.text_rev).toBeGreaterThan(line!.text_rev);
+    expect((await call("PATCH", `/studio/api/pages/${pageId}/blocks/${line!.id}`, { confirmed: true, rev: line!.text_rev }, { cookie })).status).toBe(409);
+    // The line it didn't change keeps its confirmation and its revision
+    expect(untouched).toMatchObject({ confirmed: true, text_rev: other!.text_rev });
+  });
+
   test("a text changed after the preview is left alone and reported", async () => {
     const { cookie } = await signedIn("contributor");
     const { id, pages } = await workspace(cookie);

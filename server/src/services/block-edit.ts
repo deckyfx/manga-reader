@@ -20,6 +20,8 @@ export interface BlockEdit {
    */
   source_edited?: boolean;
   translation_edited?: boolean;
+  /** Confirms the line (with any text sent along) or takes that back, as the chapter's script does. */
+  confirmed?: boolean;
 }
 
 /** Two lettering styles are the same whatever order their keys were written in (null = automatic). */
@@ -62,8 +64,12 @@ export function planBlockEdit(block: PageBlock, edit: BlockEdit): { fields: Bloc
   if (edit.include !== undefined && edit.include !== block.include) {
     for (const s of block.kind === "sfx" ? (["clean_sfx", "render"] as const) : (["clean_text", "clean_sfx", "render"] as const)) stale.add(s);
   }
+  // A confirmation vouches for the text it comes with: sent with an edit, it confirms the new text; an edit without
+  // one takes back whatever was confirmed before, whichever screen (or find and replace) it was made on
+  const textChanged = newSource !== undefined || newTranslation !== undefined;
+  const confirmed = edit.confirmed ?? (textChanged && block.confirmed ? false : undefined);
   return {
-    fields: { sourceText: edit.source_text, translatedText: edit.translated_text, include: edit.include, includeEdited, style, sourceEdited, translationEdited },
+    fields: { sourceText: edit.source_text, translatedText: edit.translated_text, include: edit.include, includeEdited, style, sourceEdited, translationEdited, confirmed },
     stale: [...stale],
   };
 }

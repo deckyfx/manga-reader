@@ -1,6 +1,7 @@
-import { createContext, useCallback, useContext, useMemo, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, getMe, logout as logoutRequest, type Account, type SecondFactor, type UserRole } from "../api";
+import { scriptEdits } from "../studio/script/edit-store";
 
 interface AuthState {
   /** The signed-in account, or null for a guest (who may still read). */
@@ -55,8 +56,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // the observer above (still mounted) is handed the guest answer instead of keeping the old account.
     qc.getMutationCache().clear();
     qc.removeQueries({ predicate: (query) => query.queryKey[0] !== "me" });
+    // So are the script's unsaved edits: nothing typed as one account is shown to, or retried as, another
+    scriptEdits.reset();
     await qc.resetQueries({ queryKey: ["me"], exact: true });
   }, [qc]);
+
+  // The script's unsaved edits belong to the account that typed them: a session ending, or another account signing in
+  // without a sign-out here, forgets them (and whatever of theirs is still on its way)
+  const signedOutNow = meQ.error instanceof ApiError && meQ.error.status === 401;
+  const accountId = meQ.isLoading ? undefined : signedOutNow ? null : (meQ.data?.user?.id ?? null);
+  const lastAccount = useRef<number | null | undefined>(undefined);
+  useEffect(() => {
+    if (accountId === undefined) return;
+    if (lastAccount.current !== undefined && lastAccount.current !== accountId) scriptEdits.reset();
+    lastAccount.current = accountId;
+  }, [accountId]);
 
   const value = useMemo<AuthState>(() => {
     // A 401 means signed out now, whatever an earlier answer still cached says

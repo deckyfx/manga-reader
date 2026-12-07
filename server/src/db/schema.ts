@@ -1,6 +1,7 @@
 import { sqliteTable, text, integer, real, index, uniqueIndex, type AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
 import type { SfxLevel } from "../shared/sfx-level";
+import type { CharacterPronoun } from "../shared/series-brief";
 
 // ── OCR / Translate logs (mirrors C# OcrLog / TranslateLog) ────────────────
 
@@ -107,6 +108,52 @@ export const seriesTags = sqliteTable("series_tags", {
   tagIdx: index("series_tags_tag_idx").on(table.tag),
 }));
 
+/**
+ * What a translator should know about a series, written by the people translating it: free notes, then a character
+ * sheet and a glossary (the next two tables). The language model is given all of it with every page of the series
+ * (services/llm-translate.ts); the other engines have nowhere to put it.
+ *
+ * Its own table rather than columns on `series`, so nothing that reads a series for the reader can hand it out.
+ */
+export const seriesNotes = sqliteTable("series_notes", {
+  seriesId: integer("series_id").primaryKey().references(() => series.id, { onDelete: "cascade" }),
+  notes: text("notes").notNull().default(""),
+  updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+});
+
+/** One character of a series, as the translator should render them. Kept in the order they were written. */
+export const seriesCharacters = sqliteTable("series_characters", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  seriesId: integer("series_id").notNull().references(() => series.id, { onDelete: "cascade" }),
+  sortOrder: integer("sort_order").notNull().default(0),
+  /** The name as the page writes it (美香, ミカ). */
+  jaName: text("ja_name").notNull(),
+  enName: text("en_name").notNull(),
+  /** he | she | they | it; null when nobody said. */
+  pronoun: text("pronoun").$type<CharacterPronoun>(),
+  /** How they talk: "rough, clipped", "polite keigo", "old-fashioned". */
+  speech: text("speech"),
+  /** The word they call themselves: 俺, 私, 僕, わし… */
+  firstPerson: text("first_person"),
+  /** What they call others: "お兄ちゃん for Kuro", "-san to everyone". */
+  callsOthers: text("calls_others"),
+  note: text("note"),
+}, (table) => ({
+  seriesCharacterIdx: index("series_characters_series_idx").on(table.seriesId, table.sortOrder),
+}));
+
+/** A term of a series and the English it is always given. */
+export const seriesTerms = sqliteTable("series_terms", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  seriesId: integer("series_id").notNull().references(() => series.id, { onDelete: "cascade" }),
+  sortOrder: integer("sort_order").notNull().default(0),
+  ja: text("ja").notNull(),
+  en: text("en").notNull(),
+  note: text("note"),
+}, (table) => ({
+  seriesTermIdx: index("series_terms_series_idx").on(table.seriesId, table.sortOrder),
+}));
+
 /** A volume groups chapters of a series; chapters may also sit directly under the series. */
 export const volumes = sqliteTable("volumes", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -165,6 +212,78 @@ export const reviews = sqliteTable("reviews", {
   reviewOnceIdx: uniqueIndex("reviews_target_user_idx").on(table.target, table.targetId, table.userId),
   // Listing a thing's reviews, newest first, and averaging them
   reviewTargetIdx: index("reviews_target_idx").on(table.target, table.targetId, table.id),
+}));
+
+/**
+ * Where each account is in each chapter: one row per account per chapter. `page` is where the latest reading got
+ * to, not the furthest any reading got — reading a chapter again moves it back — and `finished` says the chapter has
+ * been read to its end at least once, which reading it again doesn't undo (marking it unread does, by removing the row).
+ *
+ * Both foreign keys cascade: a deleted chapter (or its series) takes everybody's place in it along, and a deleted
+ * account takes all of its own.
+ */
+export const readingProgress = sqliteTable("reading_progress", {
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  chapterId: integer("chapter_id").notNull().references(() => chapters.id, { onDelete: "cascade" }),
+  /** 1-based page of the latest reading. */
+  page: integer("page").notNull(),
+  finished: integer("finished", { mode: "boolean" }).notNull().default(false),
+  /** When the latest reading was saved: what "latest wins" and the continue-reading order go by. */
+  updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+}, (table) => ({
+  progressOnceIdx: uniqueIndex("reading_progress_user_chapter_idx").on(table.userId, table.chapterId),
+  // An account's chapters, most recent first, for continue reading
+  progressRecentIdx: index("reading_progress_user_updated_idx").on(table.userId, table.updatedAt),
+  // Deleting a chapter finds its rows without a scan
+  progressChapterIdx: index("reading_progress_chapter_idx").on(table.chapterId),
+}));
+
+/**
+ * How far each browser tab's saves to a chapter have got, per account. A tab numbers its saves in the order it made
+ * them, so a save that arrives after a later one from the same tab — a request slower than the next, or a keepalive
+ * save sent as the tab closes — is recognised as older and its page isn't applied. Kept apart from the progress row,
+ * so a save from another tab in between doesn't wipe what this tab had got to.
+ *
+ * Tabs are per page load and only matter while their requests can still be in flight, so rows not touched for a day
+ * are removed (see `ProgressStore.save`).
+ */
+export const readingTabOrder = sqliteTable("reading_tab_order", {
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  chapterId: integer("chapter_id").notNull().references(() => chapters.id, { onDelete: "cascade" }),
+  tab: text("tab").notNull(),
+  /** The highest number applied from this tab. */
+  seq: integer("seq").notNull(),
+  /**
+   * `seq` as it stood when the chapter was last marked unread by hand: this tab's saves numbered up to here were made
+   * before that, so the mark outranks them — an older one arriving late doesn't mark the chapter read again.
+   */
+  unreadFloor: integer("unread_floor"),
+  updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+}, (table) => ({
+  tabOrderIdx: uniqueIndex("reading_tab_order_user_chapter_tab_idx").on(table.userId, table.chapterId, table.tab),
+  // Pruning an account's old tabs
+  tabOrderAgeIdx: index("reading_tab_order_user_updated_idx").on(table.userId, table.updatedAt),
+  tabOrderChapterIdx: index("reading_tab_order_chapter_idx").on(table.chapterId),
+}));
+
+/**
+ * When each account read what: one row per sitting with a chapter. Saves close together extend the newest row; a
+ * save after a long enough gap starts a new one (see `ProgressStore`), so reading a chapter twice is two entries.
+ */
+export const readingHistory = sqliteTable("reading_history", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  chapterId: integer("chapter_id").notNull().references(() => chapters.id, { onDelete: "cascade" }),
+  /** The page this sitting was last at. */
+  page: integer("page").notNull(),
+  /** This sitting reached the chapter's last page. */
+  finished: integer("finished", { mode: "boolean" }).notNull().default(false),
+  startedAt: text("started_at").notNull().default(sql`(datetime('now'))`),
+  /** The last save of this sitting. */
+  readAt: text("read_at").notNull().default(sql`(datetime('now'))`),
+}, (table) => ({
+  historyRecentIdx: index("reading_history_user_read_idx").on(table.userId, table.readAt),
+  historyChapterIdx: index("reading_history_chapter_idx").on(table.chapterId),
 }));
 
 // ── Studio page-translation pipeline ────────────────────────────────────────
@@ -231,6 +350,11 @@ export const pages = sqliteTable("pages", {
   /** queued | running | done | error */
   status: text("status").notNull().default("queued"),
   errorMessage: text("error_message"),
+  /**
+   * Which failure this is, while the page is in error: new each time it fails anew, kept while it stays failed. A
+   * dismissal of the failure names it, so one sent late from an earlier failure doesn't hide this one.
+   */
+  runFinding: text("run_finding"),
   /** Whether sound effects were cleaned, as it was asked before there were levels. Only read, where `sfxLevel` is null. */
   cleanSfx: integer("clean_sfx", { mode: "boolean" }).notNull().default(false),
   /** How its sound effects were cleaned (shared/sfx-level.ts); null when no run has decided that yet. */
@@ -243,6 +367,8 @@ export const pages = sqliteTable("pages", {
    * first. Pages worked on before this was recorded read false — see services/hand-edits.ts, which looks further.
    */
   handEdited: integer("hand_edited", { mode: "boolean" }).notNull().default(false),
+  /** The last block text revision handed out on this page (see `page_blocks.text_rev`); only ever goes up. */
+  textSeq: integer("text_seq").notNull().default(0),
   /** Bumped on every publish so open extension tabs reload the result. */
   revision: integer("revision").notNull().default(0),
   /**
@@ -266,6 +392,13 @@ export const pages = sqliteTable("pages", {
    * image hash, so the same image sent again starts a new page. With the original kept, "Redo job" runs it again.
    */
   rawDeleted: integer("raw_deleted", { mode: "boolean" }).notNull().default(false),
+  /**
+   * What a finalized page said, kept when its blocks go: a JSON array of `{ place, ja, en }`, one per block it was
+   * taken to say something with, in reading order (services/translation-context.ts, `TranscriptLine`). The pages after
+   * it read it as they would its blocks, for the translator's context. Null for a working page, and for one finalized
+   * before this was kept.
+   */
+  transcriptJson: text("transcript_json"),
   /**
    * The Studio workspace this page is being worked on in; null = loose. Deleting a workspace never deletes its pages:
    * they fall back to loose. Within a workspace, `sortOrder` is the order the pages were imported in.
@@ -323,6 +456,11 @@ export const pageStages = sqliteTable("page_stages", {
   /** Output image inside the page folder, if the stage produces one. */
   file: text("file"),
   errorMessage: text("error_message"),
+  /**
+   * Which time the stage went stale or failed: new each time it does from another state (or with another error), kept
+   * while it stays so, null while fresh. A dismissal names it, so one sent late from an earlier time doesn't hide this.
+   */
+  finding: text("finding"),
   updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
 }, (table) => ({
   pageStageIdx: uniqueIndex("page_stages_page_stage_idx").on(table.pageId, table.stage),
@@ -372,9 +510,41 @@ export const pageBlocks = sqliteTable("page_blocks", {
    * translation that is still waiting to be burned (see `awaitsTranslation` in services/page-pipeline.ts).
    */
   translationEdited: integer("translation_edited", { mode: "boolean" }),
+  /**
+   * A person read this line in the chapter's script and said its translation is right. It vouches for the text as it
+   * is: any change to the source text or the translation, by a person or a run, takes it back.
+   */
+  confirmed: integer("confirmed", { mode: "boolean" }).notNull().default(false),
+  /**
+   * The revision of this block's texts: a new one, from the page's `text_seq`, whenever the source text or the
+   * translation changes by any path — an edit, a run, a block recreated by detection. A writer names the revision it
+   * read, and is refused when the block has moved on, so nobody overwrites text they never saw. Taken from the page's
+   * counter rather than counted per block, so a block made again under an old number never repeats an old revision.
+   */
+  textRev: integer("text_rev").notNull().default(0),
   updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
 }, (table) => ({
-  pageBlockIdx: uniqueIndex("page_blocks_page_idx_idx").on(table.pageId, table.idx),
+  pageBlockIdx:uniqueIndex("page_blocks_page_idx_idx").on(table.pageId, table.idx),
+}));
+
+/**
+ * Checks before publishing that somebody looked at and let stand (see services/page-checks.ts). A dismissal holds for
+ * what was seen: `fingerprint` is the check's own, made from the block's content and what the check found, so once
+ * either changes the check shows again. One row per check on a block (`blockIdx` 0 for the page itself); dismissing it
+ * again replaces the row. Kept with the page: deleting it deletes these.
+ */
+export const pageCheckDismissals = sqliteTable("page_check_dismissals", {
+  pageId: text("page_id").notNull().references(() => pages.id, { onDelete: "cascade" }),
+  /** The block it is about, 0 for the page. */
+  blockIdx: integer("block_idx").notNull(),
+  /** Which check, with what it is about where a page has several (`stage:render`). */
+  checkKey: text("check_key").notNull(),
+  fingerprint: text("fingerprint").notNull(),
+  /** Who let it stand; null once the account is gone. */
+  dismissedBy: integer("dismissed_by").references((): AnySQLiteColumn => users.id, { onDelete: "set null" }),
+  createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+}, (table) => ({
+  checkDismissalIdx: uniqueIndex("page_check_dismissals_idx").on(table.pageId, table.blockIdx, table.checkKey),
 }));
 
 // ── Type exports ─────────────────────────────────────────────────────────────
@@ -534,6 +704,8 @@ export type TranslateLog = typeof translateLogs.$inferSelect;
 export type NewTranslateLog = typeof translateLogs.$inferInsert;
 
 export type Series = typeof series.$inferSelect;
+export type SeriesCharacter = typeof seriesCharacters.$inferSelect;
+export type SeriesTerm = typeof seriesTerms.$inferSelect;
 export type NewSeries = typeof series.$inferInsert;
 export type Review = typeof reviews.$inferSelect;
 export type NewReview = typeof reviews.$inferInsert;
@@ -577,3 +749,6 @@ export type NewWorkspace = typeof workspaces.$inferInsert;
 
 export type RegionScan = typeof regionScans.$inferSelect;
 export type NewRegionScan = typeof regionScans.$inferInsert;
+
+export type ReadingProgress = typeof readingProgress.$inferSelect;
+export type ReadingHistoryEntry = typeof readingHistory.$inferSelect;
