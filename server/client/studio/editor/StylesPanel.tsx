@@ -3,7 +3,7 @@
  * and deleted, and applied to the selected block. A new look shows on this page at once and marks the render stale on
  * every page that uses the style, which are burned again only when somebody does it.
  */
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowUp, ChevronDown, ChevronRight, Loader2, Palette, Pencil, Trash2 } from "lucide-react";
 import { addPresetStyles, createStyle, deleteStyle, updateStyle, type NamedStyle, type StudioPageDetail, type StyleLook } from "../../api";
@@ -127,6 +127,12 @@ function StyleRow({ pageId, workspaceId, style, index, onMoveUp, canApply, onApp
   const { installedFonts } = useLettering();
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(style.name);
+  /** The name field holds an edit of somebody's here, not yet saved: a refreshed name mustn't replace it. */
+  const renaming = useRef(false);
+  // Renamed elsewhere (another editor, another tab): the field follows, unless it is being edited here
+  useEffect(() => {
+    if (!renaming.current) setName(style.name);
+  }, [style.name]);
   const qc = useQueryClient();
   const confirm = useConfirm();
   /** The look scheduled for saving: later edits build on it, not on a refresh that may come back before it lands. */
@@ -155,6 +161,9 @@ function StyleRow({ pageId, workspaceId, style, index, onMoveUp, canApply, onApp
     mutationFn: (newName: string) => updateStyle(workspaceId, style.id, { name: newName }),
     onSuccess: () => void refreshPages(qc),
     onError: () => setName(style.name),
+    onSettled: () => {
+      renaming.current = false;
+    },
   });
   const deleteM = useMutation({ mutationFn: () => deleteStyle(workspaceId, style.id), onSuccess: () => void refreshPages(qc) });
   const remove = async () => {
@@ -203,10 +212,16 @@ function StyleRow({ pageId, workspaceId, style, index, onMoveUp, canApply, onApp
               value={name}
               maxLength={60}
               disabled={disabled}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                renaming.current = true;
+                setName(e.target.value);
+              }}
               onBlur={() => {
                 if (name.trim() && name.trim() !== style.name) renameM.mutate(name.trim());
-                else setName(style.name);
+                else {
+                  renaming.current = false;
+                  setName(style.name);
+                }
               }}
               className="min-w-0 flex-1 bg-gray-900 border border-gray-700 rounded px-1 py-0.5 text-gray-200"
             />

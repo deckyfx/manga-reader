@@ -87,13 +87,13 @@ export const stylesPlugin = new Elysia({ prefix: "/workspaces" })
       if (!updated) return status(404, { error: "style not found" });
       // A page burning right now read the old look, and its render would mark it fresh when done: once it lets go of
       // the page, it is marked again
-      for (const pageId of updated.pages) {
+      for (const [pageId, idxs] of updated.pages) {
         if (!hasPendingLock(pageId)) continue;
-        void withPageLock(pageId, () => TextStyleStore.markUsersStale(params.styleId, pageId))
+        void withPageLock(pageId, () => TextStyleStore.markBlocksStale(pageId, idxs))
           .catch((err: unknown) => log.warn({ err, pageId, styleId: params.styleId }, "Couldn't mark a page stale after its style changed"));
       }
       const [style] = await present([updated.style]);
-      return { style, pages_marked: updated.pages.length };
+      return { style, pages_marked: updated.pages.size };
     },
     {
       params: StyleParams,

@@ -2,7 +2,7 @@
  * What the page editor hands the canvas, and what it can ask of it. Split out of PageCanvas.tsx.
  */
 import type { ReactNode, Ref } from "react";
-import type { LetteringPaths, StudioBlock, StudioPageDetail, TextStyle } from "../../api";
+import type { LetteringPaths, NamedStyle, StudioBlock, StudioPageDetail, TextStyle } from "../../api";
 import type { LetteringItem } from "../text/typesetter";
 import type { Toolset } from "../toolset";
 import type { EditMode } from "./config";
@@ -21,6 +21,9 @@ export interface PageCanvasProps {
   imageUrl: string;
   page: PageSize;
   blocks: StudioBlock[];
+  /** The named styles the page's blocks may be in, and the page's workspace (null: loose), for restoring a region. */
+  styles?: NamedStyle[];
+  workspaceId?: number | null;
   disabled: boolean;
   selectedId: number | null;
   onSelect: (id: number | null) => void;

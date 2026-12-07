@@ -198,24 +198,38 @@ export function isDarkBackground(rgb: Buffer, width: number, height: number, box
 
 let sharedTypesetter: Promise<Typesetter> | null = null;
 
-/** Installed fonts that couldn't be read, so each is reported once rather than on every burn. */
-const unreadable = new Set<string>();
+/**
+ * Installed fonts that couldn't be read, with the file as it was then ("missing", or its size and time). Such a font is
+ * tried again — and reported again if it still fails — only once its file has changed: installed after a style named
+ * it, or replaced by one that reads. Until then each burn letters it in the default without a word.
+ */
+const unreadable = new Map<string, string>();
+
+/** The installed font's file as it is now, to tell whether a failed one has changed since. */
+async function fileState(name: InstalledFont): Promise<string> {
+  const info = await stat(join(fontsDir(), name)).catch(() => null);
+  return info?.isFile() ? `${info.size}:${info.mtimeMs}` : "missing";
+}
 
 /**
  * Process-wide typesetter (every bundled font parsed), loaded on first use, with these installed fonts added. A font
- * that is missing or isn't one is logged and letters as the default, as it does in the Studio.
+ * that is missing or isn't one is logged and letters as the default, as it does in the Studio. One loaded stays as it
+ * was read until a restart, even if its file is replaced.
  */
 export async function getTypesetter(installed: readonly InstalledFont[] = []): Promise<Typesetter> {
   sharedTypesetter ??= loadFonts((name) => Bun.file(FONT_FILES[name]).arrayBuffer()).then((buffers) => Typesetter.fromBuffers(buffers));
   const typesetter = await sharedTypesetter;
   for (const name of installed) {
-    if (typesetter.hasFont(name) || unreadable.has(name)) continue;
+    if (typesetter.hasFont(name)) continue;
+    const state = await fileState(name);
+    if (unreadable.get(name) === state) continue;
     try {
       const file = await installedFontFile(name);
       if (!file) throw new Error("no such file in the fonts folder");
       typesetter.addFont(name, await file.arrayBuffer());
+      unreadable.delete(name);
     } catch (err) {
-      unreadable.add(name);
+      unreadable.set(name, state);
       log.warn({ font: name, err: err instanceof Error ? err.message : String(err) }, "An installed font couldn't be read; lettering in the default instead");
     }
   }

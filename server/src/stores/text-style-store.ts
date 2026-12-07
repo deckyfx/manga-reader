@@ -142,7 +142,7 @@ export class TextStyleStore {
    * it, and those blocks as needing a render, in the same transaction; the pages are returned. Undefined when the
    * style doesn't exist.
    */
-  static async update(id: number, fields: { name?: string; look?: StyleLook; sortOrder?: number }): Promise<{ style: NamedStyle; pages: string[] } | undefined> {
+  static async update(id: number, fields: { name?: string; look?: StyleLook; sortOrder?: number }): Promise<{ style: NamedStyle; pages: Map<string, number[]> } | undefined> {
     return db.transaction((tx) => {
       const current = tx.select().from(textStyles).where(eq(textStyles.id, id)).get();
       if (!current) return undefined;
@@ -157,20 +157,25 @@ export class TextStyleStore {
         .where(eq(textStyles.id, id))
         .returning()
         .get();
-      if (!lookChanged) return { style: toNamed(row), pages: [] };
-      const pages = tx.selectDistinct({ pageId: pageBlocks.pageId }).from(pageBlocks).where(eq(pageBlocks.styleId, id)).all().map((r) => r.pageId);
-      tx.update(pageBlocks).set({ needsRender: true }).where(eq(pageBlocks.styleId, id)).run();
-      for (const pageId of pages) markStaleIn(tx, pageId, ["render"]);
+      const pages = new Map<string, number[]>();
+      if (!lookChanged) return { style: toNamed(row), pages };
+      const blocks = tx.update(pageBlocks).set({ needsRender: true }).where(eq(pageBlocks.styleId, id)).returning({ pageId: pageBlocks.pageId, idx: pageBlocks.idx }).all();
+      for (const { pageId, idx } of blocks) pages.set(pageId, [...(pages.get(pageId) ?? []), idx]);
+      for (const pageId of pages.keys()) markStaleIn(tx, pageId, ["render"]);
       return { style: toNamed(row), pages };
     });
   }
 
-  /** Marks the page's blocks in this style as needing a render, and its render stale — again, after a run let go of it. */
-  static async markUsersStale(styleId: number, pageId: string): Promise<void> {
+  /**
+   * Marks these blocks — the page's blocks in a style whose look changed — as needing a render, and the page's render
+   * stale: again, after a run that read the old look let go of the page. By block rather than by style, since the style
+   * may have been deleted meanwhile and its blocks given its new look.
+   */
+  static async markBlocksStale(pageId: string, idxs: readonly number[]): Promise<void> {
     db.transaction((tx) => {
       const rows = tx.update(pageBlocks)
         .set({ needsRender: true })
-        .where(and(eq(pageBlocks.pageId, pageId), eq(pageBlocks.styleId, styleId)))
+        .where(and(eq(pageBlocks.pageId, pageId), inArray(pageBlocks.idx, [...idxs])))
         .returning({ idx: pageBlocks.idx })
         .all();
       if (rows.length > 0) markStaleIn(tx, pageId, ["render"]);

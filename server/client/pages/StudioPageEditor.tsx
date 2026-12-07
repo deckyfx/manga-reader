@@ -102,7 +102,9 @@ export function StudioPageEditor() {
     return JSON.stringify([
       current.page.status,
       current.stages.map((s) => [s.stage, s.status, s.error]),
-      current.blocks.map((b) => [b.id, b.kind, b.x, b.y, b.w, b.h, b.include, b.source_text, b.translated_text, b.style, b.clean, b.area?.bound]),
+      current.blocks.map((b) => [b.id, b.kind, b.x, b.y, b.w, b.h, b.include, b.source_text, b.translated_text, b.style, b.style_id, b.clean, b.area?.bound]),
+      // A block's lettering is its named style's look under its own: a style's new look is found again too
+      current.styles.map((style) => [style.id, style.style]),
     ]);
   }, [pageQ.data]);
   // …once it has settled: a block being dragged or restyled previews its style many times a second
@@ -356,25 +358,40 @@ export function StudioPageEditor() {
 
   /**
    * Letters a block in a named style (null: none). The style's look replaces the look the block had; where its text
-   * sits stays. Shown at once, and saved right away: it is one choice, not typing.
+   * sits stays. Shown at once, but saved only after every save already scheduled or under way — a look override typed
+   * just before, above all — so an older save can't put the old overrides back over the style. Choices made while
+   * waiting are saved in the order they were made, and the last one stands.
    */
+  const styleChoices = useRef(Promise.resolve());
   const applyStyle = useCallback((blockId: number, styleId: number | null) => {
-    const block = qc.getQueryData<StudioPageDetail>(["studio-page", id])?.blocks.find((b) => b.id === blockId);
-    if (!block) return;
-    const style = placementOf(block.style as TextStyle | null);
-    // Already in it, with nothing over it
-    if (block.style_id === styleId && JSON.stringify(style) === JSON.stringify(block.style)) return;
+    const shown = qc.getQueryData<StudioPageDetail>(["studio-page", id])?.blocks.find((b) => b.id === blockId);
+    if (!shown) return;
+    const preview = placementOf(shown.style as TextStyle | null);
     qc.setQueryData<StudioPageDetail>(["studio-page", id], (current) =>
-      current && { ...current, blocks: current.blocks.map((b) => (b.id === blockId ? { ...b, style_id: styleId, style } : b)) });
-    const save = updateBlock(id, blockId, { style_id: styleId, style }).then(
-      (next) => {
-        if (useEditorStore.getState().pageId === id) qc.setQueryData(["studio-page", id], next);
+      current && { ...current, blocks: current.blocks.map((b) => (b.id === blockId ? { ...b, style_id: styleId, style: preview } : b)) });
+    // Edits still waiting for their pause are sent now rather than after it
+    for (const flush of flushers.current) flush();
+    const earlier = [...pendingSaves.current];
+    const save = styleChoices.current.then(() => Promise.allSettled(earlier)).then(async () => {
+      // Placement as the server has it once those saves are in: a move saved meanwhile is kept
+      const block = (await getPage(id)).blocks.find((b) => b.id === blockId);
+      if (!block) return;
+      const style = placementOf(block.style as TextStyle | null);
+      if (block.style_id === styleId && JSON.stringify(style) === JSON.stringify(block.style)) return;
+      const next = await updateBlock(id, blockId, { style_id: styleId, style });
+      if (useEditorStore.getState().pageId === id) qc.setQueryData(["studio-page", id], next);
+    }).then(
+      () => {
+        // The checks' key may not change (the same overrides under another style): they are asked again
+        void qc.invalidateQueries({ queryKey: ["studio-checks", id] });
+        void qc.invalidateQueries({ queryKey: ["studio-group-checks"] });
       },
       (err: unknown) => {
         void qc.invalidateQueries({ queryKey: ["studio-page", id] });
         throw err;
       },
     );
+    styleChoices.current = save.catch(() => {});
     trackSave(save);
   }, [qc, id, trackSave]);
 
@@ -394,12 +411,15 @@ export function StudioPageEditor() {
     workspaceId,
     installedFonts: (fontsQ.data?.installed ?? []).map((font) => font.file as LetteringContextValue["installedFonts"][number]),
     applyStyle,
-  }), [pageStyles, workspaceId, fontsQ.data, applyStyle]);
+    registerFlush,
+  }), [pageStyles, workspaceId, fontsQ.data, applyStyle, registerFlush]);
 
   // The keys 1–9 letter the selected block in the workspace's first nine styles
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isTyping(e.target) || e.ctrlKey || e.metaKey || e.altKey || e.key < "1" || e.key > "9" || e.key.length !== 1) return;
+      // Not behind a dialog: the keys belong to it while it is open
+      if (document.querySelector("[aria-modal='true']")) return;
       const selected = useEditorStore.getState().selectedBlock;
       const style = lettering.styles.filter((s) => s.workspace_id === workspaceId)[Number(e.key) - 1];
       if (selected === null || !style || isBusy(pageQ.data?.page.status) || pageQ.data?.page.finalized) return;
@@ -822,6 +842,8 @@ export function StudioPageEditor() {
             imageUrl={pageFileUrl(page.id, canvasImage, version)}
             page={{ width: page.width, height: page.height }}
             blocks={blocks}
+            styles={detail.styles}
+            workspaceId={workspaceId}
             disabled={busy}
             selectedId={selectedBlock}
             onSelect={selectBlock}

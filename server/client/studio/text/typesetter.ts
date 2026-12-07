@@ -47,7 +47,7 @@ export function useTypesetter(): { typesetter: Typesetter | null; error: string 
   return state;
 }
 
-/** Installed fonts asked for already in this tab, loaded or failed: each is fetched once. */
+/** Installed fonts asked for in this tab, loaded or loading: each is fetched once. One that failed is asked for again. */
 const requested = new Map<InstalledFont, Promise<boolean>>();
 
 /** Fetches and adds the installed fonts the typesetter hasn't got; true when any was added. A font that fails is skipped. */
@@ -61,9 +61,11 @@ async function addInstalledFonts(typesetter: Typesetter, fonts: readonly Install
           typesetter.addFont(font, buffer);
           return true;
         })
-        // The preview letters it in the default, as the burn does with a font it can't read
+        // The preview letters it in the default, as the burn does with a font it can't read. Forgotten, so the next
+        // page opened asks again: the fault may have been the connection, or the font not installed yet
         .catch((err: unknown) => {
           console.warn(`font ${font}:`, err);
+          requested.delete(font);
           return false;
         });
       requested.set(font, load);

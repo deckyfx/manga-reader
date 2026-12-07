@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { Canvas, Circle, Ellipse, FabricImage, Line, Point, Polyline, Rect, util, type FabricObject } from "fabric";
 import {
+  ApiError,
   createBlock,
   deleteBlock,
   putCleanedPatch,
@@ -58,6 +59,7 @@ import { CanvasToolbar } from "./CanvasToolbar";
 import { LetteringPanelFrame } from "./LetteringPanelFrame";
 import { hiddenBoxCount, recleanPlan, syncLettering, syncRegions, type Entry } from "./layer-sync";
 import type { PageCanvasHandle, PageCanvasProps } from "./props";
+import { restoredLettering, type DeletedLettering } from "./restore-lettering";
 import { useCanvasShortcuts } from "./useCanvasShortcuts";
 
 export type { EditMode, Tool } from "./config";
@@ -76,7 +78,7 @@ interface PolygonDraft {
  * redraws from the returned blocks.
  */
 export function PageCanvas({
-  pageId, imageUrl, page, blocks, disabled, selectedId, onSelect, onDetail, onReload, toolbarStart, onImagesChanged,
+  pageId, imageUrl, page, blocks, styles = [], workspaceId = null, disabled, selectedId, onSelect, onDetail, onReload, toolbarStart, onImagesChanged,
   lettering, textPreviewAvailable, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, renderLetteringPanel, initialToolset, onToolsetChange, ref,
 }: PageCanvasProps) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -145,11 +147,11 @@ export function PageCanvas({
   // those handlers read with getState()
   const showTextLayer = showsTextLayer(useCanvasStore.getState(), textPreviewAvailable);
   const live = useRef({
-    pageId, page, blocks, disabled, selectedId, lettering, textPreviewAvailable,
+    pageId, page, blocks, styles, workspaceId, disabled, selectedId, lettering, textPreviewAvailable,
     onSelect, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, onToolsetChange,
   });
   live.current = {
-    pageId, page, blocks, disabled, selectedId, lettering, textPreviewAvailable,
+    pageId, page, blocks, styles, workspaceId, disabled, selectedId, lettering, textPreviewAvailable,
     onSelect, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, onToolsetChange,
   };
 
@@ -240,11 +242,15 @@ export function PageCanvas({
         translated_text: block.translated_text,
         source_edited: block.source_edited,
         translation_edited: block.translation_edited,
-        // Its lettering style (font, colours, rotation, offset, text box) comes back too, including a canvas change
-        // that hasn't reached `blocks` yet, and the named style under it
-        style: currentStyle(id),
-        style_id: block.style_id,
       },
+      // Its lettering style (font, colours, rotation, offset, text box) comes back too, including a canvas change that
+      // hasn't reached `blocks` yet, and the named style under it with that style's look now, in case it can't be
+      // named again
+      lettering: {
+        style: currentStyle(id),
+        styleId: block.style_id,
+        look: block.style_id === null ? undefined : live.current.styles.find((s) => s.id === block.style_id)?.style,
+      } satisfies DeletedLettering,
     };
     // The deletion belongs to this page: queued work must not delete or recreate a block on a page opened meanwhile
     const pageId = live.current.pageId;
@@ -259,7 +265,16 @@ export function PageCanvas({
       },
       undo: async () => {
         // One request brings back geometry, include flag, text and style together, so a failure can't leave a blank region
-        const detail = await createBlock(pageId, snapshot.kind, snapshot.geometry, snapshot.content);
+        const { styleId } = snapshot.lettering;
+        const assignable = styleId !== null && live.current.pageId === pageId
+          && live.current.styles.some((s) => s.id === styleId && s.workspace_id === live.current.workspaceId);
+        const restore = (named: boolean) =>
+          createBlock(pageId, snapshot.kind, snapshot.geometry, { ...snapshot.content, ...restoredLettering(snapshot.lettering, named) });
+        // A style deleted since this page last heard of it is refused: the look is kept instead
+        const detail = await restore(assignable).catch((err: unknown) => {
+          if (assignable && err instanceof ApiError && err.status === 422) return restore(false);
+          throw err;
+        });
         const restored = newestId(detail);
         history.alias(history.resolve(current), restored);
         current = restored;

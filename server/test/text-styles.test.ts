@@ -17,6 +17,8 @@ import { pageDir, PageStore } from "@/stores/page-store";
 import { SESSION_COOKIE } from "@/services/auth";
 import type { StudioPageDetail } from "../client/api";
 import { buildLettering } from "../client/studio/text/typesetter";
+import { restoredLettering } from "../client/studio/canvas/restore-lettering";
+import { holdsHandEdits } from "@/services/hand-edits";
 import { app, call, png, signedIn } from "./harness";
 
 interface Style {
@@ -258,6 +260,19 @@ describe("a block in a style", () => {
     expect(await renderStatus(pageId)).toBe("stale");
   });
 
+  test("is a person's choice even when it draws the block the same, so starting over warns about it", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { workspaceId, pageId } = await workspacePage(cookie);
+    const plain = await newStyle(workspaceId, cookie, "Dialogue", {});
+    await PageStore.update(pageId, { handEdited: false });
+    await call("PATCH", `/studio/api/pages/${pageId}/blocks/1`, { style_id: plain.body.id }, { cookie });
+    expect(await renderStatus(pageId)).toBe("fresh");
+    expect((await PageStore.findById(pageId))?.handEdited).toBe(true);
+    // A page from before this was recorded shows it by the style alone
+    await PageStore.update(pageId, { handEdited: false });
+    expect(await holdsHandEdits((await PageStore.findById(pageId))!)).toBe(true);
+  });
+
   test("can only be in its own workspace's styles", async () => {
     const { cookie } = await signedIn("contributor");
     const here = await workspacePage(cookie);
@@ -278,6 +293,13 @@ describe("a block in a style", () => {
       kind: "sfx", x: 30, y: 150, w: 100, h: 60, translated_text: "HM", style_id: style.body.id, style: { fill: "#00ff00" },
     }, { cookie });
     expect(made.body.blocks.at(-1)).toMatchObject({ style_id: style.body.id, style: { fill: "#00ff00" } });
+  });
+
+  test("comes back from undoing its deletion in its style, or with that style's look when it can't be named again", () => {
+    const deleted = { style: { fill: "#00ff00", rotation: 5 }, styleId: 7, look: { font: "italic" as const, fill: "#ff0000" } };
+    expect(restoredLettering(deleted, true)).toEqual({ style: { fill: "#00ff00", rotation: 5 }, style_id: 7 });
+    expect(restoredLettering(deleted, false)).toEqual({ style: { font: "italic", fill: "#00ff00", rotation: 5 }, style_id: null });
+    expect(restoredLettering({ style: null, styleId: null, look: undefined }, false)).toEqual({ style: null, style_id: null });
   });
 
   test("shows which of its fields override the style, and those can be cleared", () => {
@@ -347,6 +369,52 @@ describe("deleting a style in use", () => {
     expect((await detail(pageId, cookie)).blocks[0]).toMatchObject({ style_id: null, style: { font: "italic" } });
   });
 
+  test("a run that read the style before it was changed and deleted keeps the look it had when it went", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { workspaceId, pageId } = await workspacePage(cookie);
+    const style = await newStyle(workspaceId, cookie, "Calm", { font: "regular" });
+    await call("PATCH", `/studio/api/pages/${pageId}/blocks/1`, { style_id: style.body.id }, { cookie });
+    // The run reads the page while the style is still regular…
+    const job = await PageStore.readJob(pageId);
+    await call("PATCH", `/studio/api/workspaces/${workspaceId}/styles/${style.body.id}`, { style: { font: "italic" } }, { cookie });
+    await call("DELETE", `/studio/api/workspaces/${workspaceId}/styles/${style.body.id}`, undefined, { cookie });
+    // …and writes it back after: the italic the deletion gave the block stays
+    PageStore.writeJob(pageId, job!);
+    expect((await detail(pageId, cookie)).blocks[0]).toMatchObject({ style_id: null, style: { font: "italic" } });
+  });
+
+  test("a burn under way while its style is changed and deleted leaves the page stale, in the new look", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { workspaceId, pageId } = await workspacePage(cookie);
+    const style = await newStyle(workspaceId, cookie, "Calm", { font: "regular" });
+    await call("PATCH", `/studio/api/pages/${pageId}/blocks/1`, { style_id: style.body.id }, { cookie });
+    let finish = (): void => {};
+    let hasRead = (): void => {};
+    const read = new Promise<void>((resolve) => {
+      hasRead = resolve;
+    });
+    const burn = withPageLock(pageId, async () => {
+      // The burn reads the old look, and when done writes its blocks back as burned, with the render fresh
+      const job = await PageStore.readJob(pageId);
+      const finished = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      hasRead();
+      await finished;
+      for (const b of job!.blocks) b.needs_render = false;
+      PageStore.writeJob(pageId, job!);
+      await PageStore.setStage(pageId, "render", "fresh");
+    });
+    await read;
+    await call("PATCH", `/studio/api/workspaces/${workspaceId}/styles/${style.body.id}`, { style: { font: "italic" } }, { cookie });
+    await call("DELETE", `/studio/api/workspaces/${workspaceId}/styles/${style.body.id}`, undefined, { cookie });
+    finish();
+    await burn;
+    await withPageLock(pageId, async () => {});
+    expect(await renderStatus(pageId)).toBe("stale");
+    expect((await detail(pageId, cookie)).blocks[0]).toMatchObject({ style_id: null, style: { font: "italic" }, needs_render: true });
+  });
+
   test("closing the workspace keeps the look of the pages it leaves behind", async () => {
     const { cookie } = await signedIn("contributor");
     const { workspaceId, pageId } = await workspacePage(cookie);
@@ -385,12 +453,11 @@ describe("size against the page", () => {
 });
 
 describe("installed fonts", () => {
-  test("are listed, served and lettered in; a name outside the folder is refused", async () => {
+  test("are listed, served and lettered in; a name outside the folder is refused", () => withFontsDir(async (dir) => {
     const { cookie } = await signedIn("contributor");
-    await mkdir(env.FONTS_DIR, { recursive: true });
     // Anime Ace's italic under another name stands in for a font somebody installed
-    await copyFile(FONT_FILES.italic, join(env.FONTS_DIR, "Test Face.ttf"));
-    await Bun.write(join(env.FONTS_DIR, "notes.txt"), "not a font");
+    await copyFile(FONT_FILES.italic, join(dir, "Test Face.ttf"));
+    await Bun.write(join(dir, "notes.txt"), "not a font");
 
     const listed = await call<{ installed: { file: string; bytes: number }[] }>("GET", "/studio/api/fonts", undefined, { cookie });
     expect(listed.body.installed.map((f) => f.file)).toContain("Test Face.ttf");
@@ -418,8 +485,31 @@ describe("installed fonts", () => {
     expect(await draw("Gone.ttf", ["Gone.ttf"])).toBe(await draw(undefined));
     expect(await draw("Test Face.ttf", ["Test Face.ttf"])).toBe(await draw("italic"));
     expect(await draw("Test Face.ttf")).not.toBe(await draw(undefined));
-  });
+  }));
+
+  test("one a style named before it was installed is lettered in once it is", () => withFontsDir(async (dir) => {
+    const name = `Late ${crypto.randomUUID().slice(0, 8)}.ttf` as InstalledFont;
+    expect((await getTypesetter([name])).hasFont(name)).toBe(false);
+    // Asked again with nothing changed, it isn't read again
+    expect((await getTypesetter([name])).hasFont(name)).toBe(false);
+    await copyFile(FONT_FILES.regular, join(dir, name));
+    expect((await getTypesetter([name])).hasFont(name)).toBe(true);
+  }));
 });
+
+/** Runs `body` with FONTS_DIR pointed at a folder of its own under the test data folder, put back afterwards. */
+async function withFontsDir(body: (dir: string) => Promise<void>): Promise<void> {
+  const previous = Bun.env.FONTS_DIR;
+  const dir = join(env.DATA_DIR, `fonts-${crypto.randomUUID()}`);
+  await mkdir(dir, { recursive: true });
+  try {
+    Bun.env.FONTS_DIR = dir;
+    await body(dir);
+  } finally {
+    if (previous === undefined) delete Bun.env.FONTS_DIR;
+    else Bun.env.FONTS_DIR = previous;
+  }
+}
 
 describe("the doctor", () => {
   test("says which installed fonts load, and which letter as Anime Ace because they can't be read", async () => {

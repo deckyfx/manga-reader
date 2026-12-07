@@ -564,14 +564,17 @@ export class PageStore {
       const revs = job.blocks.map(revOf);
       tx.delete(pageBlocks).where(eq(pageBlocks.pageId, pageId)).run();
       if (job.blocks.length === 0) return;
-      // A style deleted while the job was out (a run holds it for a while) has given its look to its blocks: these get
-      // it the same way, from the look they were read with, instead of naming a style that is gone
+      // A style deleted while the job was out (a run holds it for a while) has given its look to its blocks, as it was
+      // when the style went. The block keeps what the deletion stored, which may be a look edited since the job read
+      // it; only a block the deletion didn't find takes the look it was read with
       const named = [...new Set(job.blocks.flatMap((b) => (b.style_id === undefined ? [] : [b.style_id])))];
       const present = new Set(named.length === 0 ? [] : tx.select({ id: textStyles.id }).from(textStyles).where(inArray(textStyles.id, named)).all().map((r) => r.id));
       const lettering = (b: PageBlock): { styleId: number | null; styleJson: string | null } => {
-        const kept = b.style_id === undefined || present.has(b.style_id);
-        const style = kept ? b.style ?? null : bakeStyle(b.named_style, b.style);
-        return { styleId: kept ? b.style_id ?? null : null, styleJson: style ? JSON.stringify(style) : null };
+        if (b.style_id === undefined || present.has(b.style_id)) return { styleId: b.style_id ?? null, styleJson: b.style ? JSON.stringify(b.style) : null };
+        const stored = before.get(b.id);
+        if (stored && stored.kind === b.kind) return { styleId: stored.styleId, styleJson: stored.styleJson };
+        const style = bakeStyle(b.named_style, b.style);
+        return { styleId: null, styleJson: style ? JSON.stringify(style) : null };
       };
       tx.insert(pageBlocks)
         .values(job.blocks.map((b, i) => ({
@@ -625,13 +628,15 @@ export class PageStore {
     const needsRender = staleStages.includes("render") ? true : undefined;
     return db.transaction((tx) => {
       const current = tx
-        .select({ includeEdited: pageBlocks.includeEdited, confirmed: pageBlocks.confirmed, sourceText: pageBlocks.sourceText, translatedText: pageBlocks.translatedText })
+        .select({ includeEdited: pageBlocks.includeEdited, confirmed: pageBlocks.confirmed, sourceText: pageBlocks.sourceText, translatedText: pageBlocks.translatedText, styleId: pageBlocks.styleId })
         .from(pageBlocks)
         .where(and(eq(pageBlocks.pageId, pageId), eq(pageBlocks.idx, idx)))
         .get();
       // A choice about cleaning newly made is a person's work, though it may change nothing yet; so is a line newly
-      // confirmed, which a start over would lose
-      const newChoice = (fields.includeEdited === true && !current?.includeEdited) || (fields.confirmed === true && current?.confirmed === false);
+      // confirmed, and a named style newly chosen (one that draws the block the same changes nothing to burn), which a
+      // start over would lose
+      const newChoice = (fields.includeEdited === true && !current?.includeEdited) || (fields.confirmed === true && current?.confirmed === false)
+        || (fields.styleId !== undefined && current !== undefined && fields.styleId !== current.styleId);
       // New text is a new revision of it, whoever wrote it
       const textChanged = current !== undefined
         && ((fields.sourceText !== undefined && textDiffers(fields.sourceText, current.sourceText))

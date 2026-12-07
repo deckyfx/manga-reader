@@ -229,7 +229,7 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
   /** Starts expanded (the floating lettering panel). */
   open?: boolean;
 }) {
-  const { styles, workspaceId, installedFonts, applyStyle } = useLettering();
+  const { styles, workspaceId, installedFonts, applyStyle, registerFlush } = useLettering();
   /**
    * The latest style scheduled for saving: later edits build on it (not on `block.style`, which a page refresh can
    * reset before the save lands), so quick successive changes can't drop each other. Cleared once that save is done.
@@ -246,6 +246,9 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
     // The preview showed the unsaved style: go back to what the server has
     () => void qc.invalidateQueries({ queryKey: ["studio-page", pageId] }),
   );
+
+  // A style chosen for the block sends this waiting look first, rather than waiting out its pause
+  useEffect(() => registerFlush(flush), [registerFlush, flush]);
 
   const change = (patch: Partial<TextStyle>) => {
     const next = compactStyle({ ...style, ...patch });
@@ -280,7 +283,7 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
             disabled={disabled || choices.length === 0}
             onChange={(e) => {
               // Whatever was being saved goes first, so this choice isn't undone by it
-              flush();
+              // The look being saved goes first, and the choice waits for it (see applyStyle)
               draft.current = null;
               applyStyle(block.id, e.target.value === "" ? null : Number(e.target.value));
             }}
