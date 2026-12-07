@@ -12,7 +12,7 @@
  * GET /read/api/chapters/:id       one chapter with its pages, in reading order
  * GET /read/api/series/:id/reviews what readers made of it, with the average
  * GET /read/api/chapters/:id/reviews  the same for one chapter
- * GET /read/api/pages/:id/image    a page image: the published result, else the original
+ * GET /read/api/pages/:id/image    a page image: the published result, else the original; `?w=` for a WebP that wide
  */
 import Elysia, { t } from "elysia";
 import { existsSync } from "node:fs";
@@ -27,6 +27,8 @@ import { ChapterStore, SeriesStore, SERIES_STATUSES, VolumeStore, type SeriesWit
 import { pageDir, PageStore } from "@/stores/page-store";
 import type { Chapter, Page, ReviewTarget, Series, Volume } from "@/db/schema";
 import { hasRole, type Principal } from "@/services/auth";
+import { readerImage } from "@/services/reader-images";
+import { isReaderSize, READER_SIZES } from "@/shared/reader-sizes";
 
 export const READING_DIRECTIONS = ["rtl", "ltr"] as const;
 
@@ -459,7 +461,7 @@ export const readPlugin = new Elysia({ prefix: "/read/api" })
 
   .get(
     "/pages/:id/image",
-    async ({ params, query, principal, status }) => {
+    async ({ params, query, principal, request, status }) => {
       const page = await PageStore.findById(params.id);
       if (!page) return status(404, { error: "page not found" });
       // A page of a hidden series is hidden with it. Without this the id — which the reader hands out freely — would
@@ -467,9 +469,36 @@ export const readPlugin = new Elysia({ prefix: "/read/api" })
       if (page.chapterId !== null && !(await visibleChapter(page.chapterId, principal, asLibrary(query)))) {
         return status(404, { error: "page not found" });
       }
+      // Sized images are for reading, so only pages of a chapter have them; the Studio's drafts are seen in the Studio
+      if (query.w !== undefined && page.chapterId === null) return status(404, { error: "page not found" });
       const file = pageImagePath(params.id);
       if (!file) return status(404, { error: "this page has no image yet" });
-      return new Response(Bun.file(file), { headers: { "content-type": "image/png", "cache-control": "no-cache" } });
+      if (query.w === undefined || !isReaderSize(query.w)) {
+        return new Response(Bun.file(file), { headers: { "content-type": "image/png", "cache-control": "no-cache" } });
+      }
+      const image = await readerImage(params.id, file, query.w);
+      // `private`: whether a page may be seen depends on who asks (adult series), so no shared cache may keep it.
+      // `no-cache` with an ETag: a browser keeps the image and asks each time whether it still holds, which costs a
+      // round trip and no bytes, and can't go wrong when the page is published again
+      const headers = { etag: image.etag, "cache-control": "private, no-cache" };
+      if (request.headers.get("if-none-match")?.split(",").some((tag) => tag.trim() === image.etag)) {
+        return new Response(null, { status: 304, headers });
+      }
+      return new Response(Bun.file(image.file), { headers: { ...headers, "content-type": image.type } });
     },
-    { params: t.Object({ id: PageIdParam }), query: LibraryQuery },
+    {
+      params: t.Object({ id: PageIdParam }),
+      query: t.Composite([
+        LibraryQuery,
+        t.Object({
+          /**
+           * A WebP this wide (never wider than the page), or the page's own width; absent, the PNG as it is stored, as
+           * it is too for a page past what WebP can hold (see `fitsWebp`, which the reader's srcset follows). A
+           * pattern rather than an enum: Elysia fills an absent enum with its first value, which would turn every plain
+           * request into a sized one.
+           */
+          w: t.Optional(t.String({ pattern: `^(${READER_SIZES.join("|")})$` })),
+        }),
+      ]),
+    },
   );
