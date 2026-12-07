@@ -68,13 +68,14 @@ export const checksPlugin = new Elysia()
       if (!knownCheck(body.key)) return status(422, { error: "no such check" });
       if (!(await PageStore.findById(params.id))) return status(404, { error: "page not found" });
       // As it was seen: if the block has changed since, this fingerprint no longer matches and the check stays
-      await CheckStore.dismiss(params.id, { blockIdx: body.block_id ?? 0, checkKey: body.key }, body.fingerprint, principal?.user.id ?? null);
+      const stood = await CheckStore.dismiss(params.id, { blockIdx: body.block_id ?? 0, checkKey: body.key }, body.fingerprint, principal?.user.id ?? null);
+      if (!stood) return status(409, { error: "the stage has changed since this was shown — look at it again" });
       return (await checkPage(params.id)) ?? status(404, { error: "page not found" });
     },
     {
       params: PageParams,
       body: t.Object({ ...Target, fingerprint: t.String({ minLength: 1, maxLength: 64 }) }),
-      response: { 200: PageChecksSchema, 404: ErrBody, 422: ErrBody },
+      response: { 200: PageChecksSchema, 404: ErrBody, 409: ErrBody, 422: ErrBody },
     },
   )
 

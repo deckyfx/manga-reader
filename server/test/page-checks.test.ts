@@ -338,12 +338,23 @@ describe("the routes", () => {
     await PageStore.markStale(pageId, ["render"]);
     expect((await checksOf(pageId, cookie)).body.issues.map((i) => [i.key, i.dismissed])).toEqual([["stage:render", false]]);
 
+    // Dismissed only after it ran fresh (the panel showed it before): refused, so the next stale isn't hidden by it
+    const shown = (await checksOf(pageId, cookie)).body.issues[0]!;
+    await PageStore.setStage(pageId, "render", "fresh");
+    const late = await call("PUT", `/studio/api/pages/${pageId}/checks/dismissals`, { key: shown.key, block_id: null, fingerprint: shown.fingerprint }, { cookie });
+    expect(late.status).toBe(409);
+    await PageStore.markStale(pageId, ["render"]);
+    expect((await checksOf(pageId, cookie)).body.issues.map((i) => [i.key, i.dismissed])).toEqual([["stage:render", false]]);
+
     // A failed run let stand is over once the page runs again
     await PageStore.update(pageId, { status: "error", errorMessage: "boom" });
     const failed = (await checksOf(pageId, cookie)).body.issues.find((i) => i.key === "stage:run")!;
     await call("PUT", `/studio/api/pages/${pageId}/checks/dismissals`, { key: failed.key, block_id: null, fingerprint: failed.fingerprint }, { cookie });
     expect((await checksOf(pageId, cookie)).body.issues.find((i) => i.key === "stage:run")!.dismissed).toBe(true);
     await PageStore.update(pageId, { status: "done" });
+    // …and can't be let stand once it is over
+    const over = await call("PUT", `/studio/api/pages/${pageId}/checks/dismissals`, { key: failed.key, block_id: null, fingerprint: failed.fingerprint }, { cookie });
+    expect(over.status).toBe(409);
     await PageStore.update(pageId, { status: "error", errorMessage: "boom" });
     expect((await checksOf(pageId, cookie)).body.issues.find((i) => i.key === "stage:run")!.dismissed).toBe(false);
   });

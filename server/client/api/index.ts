@@ -292,7 +292,9 @@ export const startWorkspaceRun = (id: number, body: { force?: boolean; sfx_level
 export const getWorkspaceRun = (id: number) => unwrap(api.studio.api.workspaces({ id }).run.get());
 
 /** Publishes every page of the workspace holding work readers can't see yet (a draft publishes over its origin). */
-export const publishWorkspace = (id: number) => unwrap(api.studio.api.workspaces({ id }).publish.post());
+/** Publishes the workspace's edited pages, or only these of them (the ones the person was told about). */
+export const publishWorkspace = (id: number, pageIds?: string[]) =>
+  unwrap(api.studio.api.workspaces({ id }).publish.post(pageIds ? { page_ids: pageIds } : {}));
 
 /** Works on a chapter in the Studio: a workspace of draft copies, made or extended. */
 export const sendChapterToStudio = (id: number) => unwrap(api.manage.api.chapters({ id })["to-studio"].post());

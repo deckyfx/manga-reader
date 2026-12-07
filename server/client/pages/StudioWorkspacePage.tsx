@@ -104,8 +104,8 @@ export function StudioWorkspacePage() {
   // The workspace goes in with the call: the page stays mounted when the route moves to another workspace, and a
   // publish asked for (and confirmed) on one must not land on the next
   const publishM = useMutation({
-    mutationFn: (workspaceId: number) => publishWorkspace(workspaceId),
-    onSuccess: (result, workspaceId) => {
+    mutationFn: ({ workspaceId, pageIds }: { workspaceId: number; pageIds: string[] }) => publishWorkspace(workspaceId, pageIds),
+    onSuccess: (result, { workspaceId }) => {
       void qc.invalidateQueries({ queryKey: ["workspace", workspaceId] });
       void qc.invalidateQueries({ queryKey: ["workspaces"] });
       void qc.invalidateQueries({ queryKey: ["workspace-run", workspaceId] });
@@ -156,7 +156,8 @@ export function StudioWorkspacePage() {
     const going = new Set(pages.filter((page) => page.has_edits).map((page) => page.id));
     const open = listed?.pages.filter((page) => going.has(page.page_id)).reduce((sum, page) => sum + page.open, 0) ?? 0;
     if (open > 0 && !(await confirm(publishWarning(open, `${going.size} page${going.size === 1 ? "" : "s"}`)))) return;
-    publishM.mutate(target);
+    // Exactly the pages counted: one edited since this was shown isn't published without its checks being told
+    publishM.mutate({ workspaceId: target, pageIds: [...going] });
   };
 
   /** Sends the chosen images as one batch, appended after the pages already here. */

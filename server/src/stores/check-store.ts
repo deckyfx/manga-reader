@@ -4,7 +4,7 @@
  */
 import { and, eq, inArray, like, sql } from "drizzle-orm";
 import { db } from "@/db/index";
-import { pageCheckDismissals } from "@/db/schema";
+import { pageCheckDismissals, pages, pageStages } from "@/db/schema";
 
 /** One check on one block (0 = the page itself). */
 export interface CheckTarget {
@@ -14,6 +14,15 @@ export interface CheckTarget {
 
 /** Where a dismissal is looked up: the block and the check, as one string. */
 export const dismissalKey = (target: CheckTarget): string => `${target.blockIdx}:${target.checkKey}`;
+
+const hash = (text: string): string => Bun.hash(text).toString(36);
+
+/** What a stage found stale or failed is, for dismissing it: the stage, its state and its error. */
+export const stageFingerprint = (stage: string, status: string, errorMessage: string | null): string =>
+  hash(`${stage}|${status}|${errorMessage ?? ""}`);
+
+/** What a failed run is, for dismissing it: its error. */
+export const runFingerprint = (errorMessage: string | null): string => hash(`run|${errorMessage ?? ""}`);
 
 export class CheckStore {
   /** The fingerprints dismissed on each of these pages, by {@link dismissalKey}. */
@@ -29,13 +38,29 @@ export class CheckStore {
     return byPage;
   }
 
-  /** Lets a check stand as it was seen (`fingerprint`), replacing an earlier dismissal of it. */
-  static async dismiss(pageId: string, target: CheckTarget, fingerprint: string, userId: number | null): Promise<void> {
+  /**
+   * Lets a check stand as it was seen (`fingerprint`), replacing an earlier dismissal of it. False when it is a stage's
+   * (or the run's) and that is no longer what the stage says: once it has run fresh, what it reported is over, and a
+   * dismissal stored now would hide the next time it goes stale. Read and written in one transaction, so the stage
+   * can't change in between, and its cleanup (`forgetStageChecks`, after the stage is written) can't come before it.
+   */
+  static async dismiss(pageId: string, target: CheckTarget, fingerprint: string, userId: number | null): Promise<boolean> {
     const values = { fingerprint, dismissedBy: userId, createdAt: sql`(datetime('now'))` };
-    await db
-      .insert(pageCheckDismissals)
-      .values({ pageId, ...target, ...values })
-      .onConflictDoUpdate({ target: [pageCheckDismissals.pageId, pageCheckDismissals.blockIdx, pageCheckDismissals.checkKey], set: values });
+    return db.transaction((tx) => {
+      const subject = target.blockIdx === 0 && target.checkKey.startsWith("stage:") ? target.checkKey.slice("stage:".length) : null;
+      if (subject === "run") {
+        const page = tx.select({ status: pages.status, errorMessage: pages.errorMessage }).from(pages).where(eq(pages.id, pageId)).get();
+        if (page?.status !== "error" || runFingerprint(page.errorMessage) !== fingerprint) return false;
+      } else if (subject !== null) {
+        const stage = tx.select().from(pageStages).where(and(eq(pageStages.pageId, pageId), eq(pageStages.stage, subject))).get();
+        if (!stage || stage.status === "fresh" || stageFingerprint(stage.stage, stage.status, stage.errorMessage) !== fingerprint) return false;
+      }
+      tx.insert(pageCheckDismissals)
+        .values({ pageId, ...target, ...values })
+        .onConflictDoUpdate({ target: [pageCheckDismissals.pageId, pageCheckDismissals.blockIdx, pageCheckDismissals.checkKey], set: values })
+        .run();
+      return true;
+    });
   }
 
   /**

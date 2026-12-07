@@ -404,7 +404,9 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
 
   .post(
     "/:id/publish",
-    async ({ params, status }) => {
+    async ({ params, body, status }) => {
+      // The pages the person was warned about, when they were named: one edited since isn't published unseen
+      const asked = body?.page_ids ? new Set(body.page_ids) : null;
       // The whole run holds the workspace's lock, in the order filing takes them too (workspace, then page, then the
       // origin a draft publishes over), so closing the workspace can't detach pages halfway through publishing them
       const result = await withWorkspaceLock(params.id, async () => {
@@ -416,7 +418,7 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
         // A run works outside this lock once it has started, and replaces results as it goes: publishing now would
         // hand readers a page the run is about to redo
         if (batchRun(runKey(params.id))?.running) return "running" as const;
-        const pages = await WorkspaceStore.pages(params.id);
+        const pages = (await WorkspaceStore.pages(params.id)).filter((page) => !asked || asked.has(page.id));
         let published = 0;
         const skipped: { pageId: string; reason: string }[] = [];
         for (const page of pages) {
@@ -447,6 +449,10 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
     },
     {
       params: WorkspaceParams,
+      body: t.Optional(t.Object({
+        /** Only these of the workspace's pages, if given (those still with something new); otherwise every one. */
+        page_ids: t.Optional(t.Array(t.String({ minLength: 1, maxLength: 64 }), { maxItems: 2000 })),
+      })),
       response: {
         200: t.Composite([WorkspaceDetail, t.Object({
           published: t.Integer(),

@@ -33,7 +33,7 @@ import {
   type CheckKind,
 } from "@/shared/page-checks";
 import { MIN_FONT_SIZE, typesetPage, type Typesetter } from "@/shared/typeset";
-import { CheckStore, dismissalKey } from "@/stores/check-store";
+import { CheckStore, dismissalKey, runFingerprint, stageFingerprint } from "@/stores/check-store";
 import { PageStore, type StageName } from "@/stores/page-store";
 import { WorkspaceStore } from "@/stores/workspace-store";
 
@@ -161,7 +161,7 @@ function stageIssues(input: CheckInput): Found[] {
   const issues: Found[] = [];
   if (input.page.status === "error") {
     const message = `The last run failed${input.page.errorMessage ? `: ${input.page.errorMessage}` : ""}`;
-    issues.push({ check: "stage", subject: "run", block_id: null, message, fingerprint: hash(`run|${input.page.errorMessage ?? ""}`) });
+    issues.push({ check: "stage", subject: "run", block_id: null, message, fingerprint: runFingerprint(input.page.errorMessage) });
   }
   for (const stage of input.stages) {
     if (stage.status !== "stale" && stage.status !== "error") continue;
@@ -169,7 +169,7 @@ function stageIssues(input: CheckInput): Found[] {
     const message = stage.status === "error"
       ? `${label} failed${stage.errorMessage ? `: ${stage.errorMessage}` : ""}`
       : `${label} is out of date: something changed since it ran`;
-    issues.push({ check: "stage", subject: stage.stage, block_id: null, message, fingerprint: hash(`${stage.stage}|${stage.status}|${stage.errorMessage ?? ""}`) });
+    issues.push({ check: "stage", subject: stage.stage, block_id: null, message, fingerprint: stageFingerprint(stage.stage, stage.status, stage.errorMessage) });
   }
   return issues;
 }

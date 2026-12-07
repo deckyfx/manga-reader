@@ -82,7 +82,12 @@ export function ChecksPanel({ pageId, checks, loading, error, selectedBlock, onS
     // The list across pages counts this page's too
     void qc.invalidateQueries({ queryKey: ["studio-group-checks"] });
   };
-  const dismissM = useMutation({ mutationFn: (issue: CheckIssue) => dismissCheck(pageId, issue), onSuccess: changed });
+  const dismissM = useMutation({
+    mutationFn: (issue: CheckIssue) => dismissCheck(pageId, issue),
+    onSuccess: changed,
+    // Refused when the stage it was about has moved on: show the checks as they are now
+    onError: () => void qc.invalidateQueries({ queryKey: ["studio-checks", pageId] }),
+  });
   const restoreM = useMutation({ mutationFn: (issue: CheckIssue) => restoreCheck(pageId, issue), onSuccess: changed });
   const issues = checks?.issues ?? [];
   const open = issues.filter((issue) => !issue.dismissed);

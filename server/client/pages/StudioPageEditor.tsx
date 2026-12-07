@@ -120,7 +120,11 @@ export function StudioPageEditor() {
   // cancelled first (awaited, since a cancelled fetch puts back what it found before), so they can't put them back
   const setChecks = (checks: PageChecks) => {
     const key = ["studio-checks", id, settledSignature];
-    void qc.cancelQueries({ queryKey: ["studio-checks", id] }).then(() => qc.setQueryData(key, checks));
+    void qc.cancelQueries({ queryKey: ["studio-checks", id] }).then(() => {
+      qc.setQueryData(key, checks);
+      // …and read again: the answer was worked out from the blocks as they were, and a save may have landed since
+      void qc.invalidateQueries({ queryKey: ["studio-checks", id] });
+    });
   };
 
   // Text saves run on blur, which fires just before a button's click: actions wait for them so they see the new text

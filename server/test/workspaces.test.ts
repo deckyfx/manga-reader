@@ -355,6 +355,24 @@ describe("sending a chapter to the Studio", () => {
     expect(after.body.pages[0]).toMatchObject({ published: true, has_edits: false });
   });
 
+  test("publishing the pages named publishes only those: one edited since the warning waits", async () => {
+    const { chapterId } = await chapterWithPages(2);
+    const sent = await call("POST", `/manage/api/chapters/${chapterId}/to-studio`, undefined, { cookie });
+    const id = sent.body.workspace_id;
+    const detail = await call("GET", `/studio/api/workspaces/${id}`, undefined, { cookie });
+    const [first, second]: string[] = detail.body.pages.map((p: { id: string }) => p.id);
+    for (const draftId of [first!, second!]) {
+      await mkdir(pageDir(draftId), { recursive: true });
+      await Bun.write(join(pageDir(draftId), "result.png"), await png("#445566"));
+      await PageStore.noteResultChanged(draftId);
+    }
+    const published = await call("POST", `/studio/api/workspaces/${id}/publish`, { page_ids: [first] }, { cookie });
+    expect(published.status).toBe(200);
+    expect(published.body).toMatchObject({ published: 1, skipped: [] });
+    const pages: { id: string; has_edits: boolean }[] = published.body.pages;
+    expect(pages.map((p) => [p.id, p.has_edits])).toEqual([[first, false], [second, true]]);
+  });
+
   test("publish all reports what it published", async () => {
     const { chapterId } = await chapterWithPages(1);
     const sent = await call("POST", `/manage/api/chapters/${chapterId}/to-studio`, undefined, { cookie });
