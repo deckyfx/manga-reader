@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { ReaderBubble, ReadPage } from "../api";
-import { boxStyle, bubbleAt, pageRects, viewToContent } from "./bubbles";
+import { boxStyle, bubbleAt, contentOrigin, pageRects, viewToContent } from "./bubbles";
 import {
-  canScroll, centredOffset, clampZoom, contentSize, fitPages, hasSize, loadsEagerly, pageAtScroll, pageTop, scrollForZoom,
+  canScroll, clampZoom, contentSize, fitPages, hasSize, loadsEagerly, pageAtScroll, pageTop, scrollForZoom,
   standInShape, TAP_ZOOM,
   type FitMode, type Point, type Size,
 } from "./layout";
@@ -186,7 +186,17 @@ export function ReaderView(props: ReaderViewProps) {
    * where the strip couldn't be scrolled far enough to bring that page to the reading line (near its end).
    */
   const placedAt = useRef<number | null>(null);
-  const contentTop = centredOffset(view.height, content.height * zoom);
+  /** The strip's end of the chapter, centred with the pages in one column, so it moves where they start. */
+  const endRef = useRef<HTMLDivElement>(null);
+  /**
+   * Where the pages start in the scrolling content at a zoom: centred with the strip's end while they are smaller than
+   * the view, 0 once they aren't. Read from the end as it is laid out now, so a placement, a scroll and a tap all use
+   * the same one, even before the end has been measured anywhere else.
+   */
+  const originAt = (zoomNow: number): Point => {
+    const end = strip && endRef.current ? { width: endRef.current.offsetWidth, height: endRef.current.offsetHeight } : undefined;
+    return contentOrigin(view, { width: content.width * zoomNow, height: content.height * zoomNow }, end);
+  };
   // Where the chosen page starts depends on every page above it: one whose size isn't known yet (measured once its
   // image loads, fetched at once for this; one that fails takes a stand-in shape) leaves the placement waiting, and it
   // is made when the last of them is measured
@@ -198,7 +208,7 @@ export function ReaderView(props: ReaderViewProps) {
     reported.current = pageIndex;
     placedIn.current = pages;
     // The page's top at the reading line's own place, so reading the position back gives this page
-    scroller.scrollTo({ top: pageTop(heights, pageIndex) + contentTop });
+    scroller.scrollTo({ top: pageTop(heights, pageIndex) + originAt(zoom).y });
     placedAt.current = scroller.scrollTop;
     // Only a change of page, chapter or the strip's own layout moves it; a zoom keeps its own focus
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -216,7 +226,7 @@ export function ReaderView(props: ReaderViewProps) {
       if (!scroller) return;
       if (placedAt.current !== null && Math.abs(scroller.scrollTop - placedAt.current) < 1) return;
       placedAt.current = null;
-      const at = pageAtScroll(heights, { top: scroller.scrollTop, view: scroller.clientHeight, content: scroller.scrollHeight }, contentTop);
+      const at = pageAtScroll(heights, { top: scroller.scrollTop, view: scroller.clientHeight, content: scroller.scrollHeight }, originAt(zoomRef.current).y);
       if (at !== reported.current) {
         reported.current = at;
         props.onScrolledTo(at);
@@ -238,7 +248,7 @@ export function ReaderView(props: ReaderViewProps) {
     const scroller = scrollerRef.current;
     if (!bubbles || !scroller) return null;
     const zoomNow = zoomRef.current;
-    const point = viewToContent(at, { x: scroller.scrollLeft, y: scroller.scrollTop }, view, { width: content.width * zoomNow, height: content.height * zoomNow });
+    const point = viewToContent(at, { x: scroller.scrollLeft, y: scroller.scrollTop }, originAt(zoomNow));
     const shownPages = shown.map((i) => pages[i]!);
     const hit = bubbleAt(
       point,
@@ -384,7 +394,7 @@ export function ReaderView(props: ReaderViewProps) {
               </div>
             );
           })}
-          {strip && props.stripEnd}
+          {strip && <div ref={endRef}>{props.stripEnd}</div>}
         </div>
       </div>
     </div>

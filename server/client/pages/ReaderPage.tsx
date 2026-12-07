@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft, BookOpen, ChevronLeft, ChevronRight, Columns2, GalleryVertical, GraduationCap, Languages, Loader2, Maximize,
   MessageSquare, Minimize, MoveHorizontal, MoveVertical, RectangleVertical, Scan, Search,
@@ -46,8 +46,14 @@ export function ReaderPage() {
     () => (study && bubblesQ.data ? new Map(bubblesQ.data.pages.map((entry) => [entry.page_id, entry.bubbles])) : null),
     [study, bubblesQ.data],
   );
-  /** The bubble whose popover is open, and where it was tapped. */
-  const [opened, setOpened] = useState<{ pageId: string; bubble: ReaderBubble; at: Point; above: boolean } | null>(null);
+  /** The publish each page's bubbles are of, which a report names so that it is about the text the reader saw. */
+  const revisions = useMemo(
+    () => new Map((bubblesQ.data?.pages ?? []).map((entry) => [entry.page_id, entry.revision])),
+    [bubblesQ.data],
+  );
+  const queryClient = useQueryClient();
+  /** The bubble whose popover is open, the publish it is of, and where it was tapped. */
+  const [opened, setOpened] = useState<{ pageId: string; revision: number; bubble: ReaderBubble; at: Point; above: boolean } | null>(null);
   const viewBoxRef = useRef<HTMLDivElement>(null);
   const [immersive, setImmersive] = useState(false);
   const frameRef = useRef<HTMLDivElement>(null);
@@ -123,6 +129,11 @@ export function ReaderPage() {
   // scroll it instead, a screen at a time; + and − zoom, 0 puts the zoom back
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // Escape closes the open card wherever focus is, its note box and close button included
+      if (e.key === "Escape" && opened) {
+        setOpened(null);
+        return;
+      }
       // Keys aimed at a control belong to that control: Space on a focused button would otherwise press it and
       // turn the page at once
       const target = e.target;
@@ -150,7 +161,6 @@ export function ReaderPage() {
       else if (e.key === "f") void toggleImmersive();
       else if (e.key === "s") setStudy(!useReadingStore.getState().study);
       else if (e.key === "o") setOriginals(!useReadingStore.getState().originals);
-      else if (e.key === "Escape" && opened) setOpened(null);
       else if (e.key === "Escape" && document.fullscreenElement) void document.exitFullscreen();
     };
     window.addEventListener("keydown", onKeyDown);
@@ -301,7 +311,7 @@ export function ReaderPage() {
           selected={opened ? { pageId: opened.pageId, place: opened.bubble.place } : null}
           onBubble={(tapped, bubble, at) => {
             const above = at.y > (viewBoxRef.current?.clientHeight ?? 0) / 2;
-            setOpened({ pageId: tapped.id, bubble, at, above });
+            setOpened({ pageId: tapped.id, revision: revisions.get(tapped.id) ?? 0, bubble, at, above });
           }}
           stripEnd={
             <div className="flex flex-col items-center gap-2 py-10 text-sm text-gray-500">
@@ -319,10 +329,16 @@ export function ReaderPage() {
           <BubblePopover
             key={`${opened.pageId}:${opened.bubble.place}`}
             pageId={opened.pageId}
+            revision={opened.revision}
             bubble={opened.bubble}
             at={opened.at}
             above={opened.above}
             onClose={() => setOpened(null)}
+            onStale={() => {
+              // Published again since: the card goes, and the page's lines are fetched as they are now
+              setOpened(null);
+              void queryClient.invalidateQueries({ queryKey: ["chapter-bubbles", chapterId] });
+            }}
           />
         )}
 

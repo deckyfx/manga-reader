@@ -27,8 +27,9 @@ export interface Rect {
 
 /**
  * Where each page shown sits inside the content, zoomed, in the order of `sizes` (reading order). In a row a right-to-
- * left book puts the first page on the right; in a column every page is centred across the widest. A page whose size
- * isn't known yet (null) takes no room, as the layout counts it, and no tap can land on it.
+ * left book puts the first page on the right, and pages of different heights (the original fit) are centred on the
+ * tallest; in a column every page is centred across the widest. A page whose size isn't known yet (null) takes no
+ * room, as the layout counts it, and no tap can land on it.
  */
 export function pageRects(sizes: readonly (Size | null)[], flow: Flow, zoom: number, rtl: boolean): Rect[] {
   const zoomed = sizes.map((size) => ({ width: (size?.width ?? 0) * zoom, height: (size?.height ?? 0) * zoom }));
@@ -42,23 +43,38 @@ export function pageRects(sizes: readonly (Size | null)[], flow: Flow, zoom: num
     });
   }
   const total = zoomed.reduce((sum, size) => sum + size.width, 0);
+  const tallest = Math.max(0, ...zoomed.map((size) => size.height));
   let before = 0;
   return zoomed.map((size) => {
     const x = rtl ? total - before - size.width : before;
     before += size.width;
-    return { x, y: 0, ...size };
+    return { x, y: (tallest - size.height) / 2, ...size };
   });
 }
 
+const NOTHING: Size = { width: 0, height: 0 };
+
 /**
- * A point on the view (from its corner) as a point in the content, given how far the view is scrolled and the
- * content's zoomed size; content smaller than the view sits in its middle.
+ * Where the pages' own box starts in the scrolling content: the corner {@link pageRects} counts from.
+ *
+ * The pages are centred in the view while they are smaller than it, together with whatever follows them in the same
+ * column — the long strip's end of the chapter, `end` — and from 0 once they are not. In that column every item is
+ * centred across the widest, so pages narrower than the end move in by half the difference.
+ *
+ * @param content the pages' size, zoomed
+ * @param end     what follows the pages in the strip; nothing in a row
  */
-export function viewToContent(at: Point, scroll: Point, view: Size, content: Size): Point {
+export function contentOrigin(view: Size, content: Size, end: Size = NOTHING): Point {
+  const width = Math.max(content.width, end.width);
   return {
-    x: scroll.x + at.x - centredOffset(view.width, content.width),
-    y: scroll.y + at.y - centredOffset(view.height, content.height),
+    x: centredOffset(view.width, width) + (width - content.width) / 2,
+    y: centredOffset(view.height, content.height + end.height),
   };
+}
+
+/** A point on the view (from its corner) as a point in the content, given how far the view is scrolled and where the pages start. */
+export function viewToContent(at: Point, scroll: Point, origin: Point): Point {
+  return { x: scroll.x + at.x - origin.x, y: scroll.y + at.y - origin.y };
 }
 
 /** How far outside a box, in CSS pixels, a tap still counts as on it: a finger is not a pointer. */

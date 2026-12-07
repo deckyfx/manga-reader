@@ -6,6 +6,8 @@ import { toast } from "../components/Toast";
 import { when } from "../lib/format";
 
 type Status = "open" | "resolved" | "all";
+/** Reports on one page of the list. */
+const PAGE_SIZE = 100;
 const STATUSES: { value: Status; label: string }[] = [
   { value: "open", label: "Open" },
   { value: "resolved", label: "Resolved" },
@@ -19,9 +21,23 @@ const STATUSES: { value: Status; label: string }[] = [
 export function StudioReportsPage() {
   const [params, setParams] = useSearchParams();
   const status = STATUSES.find((entry) => entry.value === params.get("status"))?.value ?? "open";
+  const requestedPage = Number(params.get("page"));
+  const page = Number.isInteger(requestedPage) && requestedPage > 1 ? requestedPage : 1;
   const navigate = useNavigate();
-  const reportsQ = useQuery({ queryKey: ["reports", status], queryFn: () => listReports({ status }) });
+  const reportsQ = useQuery({
+    queryKey: ["reports", status, page],
+    queryFn: () => listReports({ status, offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE }),
+  });
   const reports = reportsQ.data?.reports ?? [];
+  const total = reportsQ.data?.total ?? 0;
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  /** Another page of the list, keeping the status shown. */
+  const goToPage = (target: number) => {
+    const next = new URLSearchParams(params);
+    if (target > 1) next.set("page", String(target));
+    else next.delete("page");
+    setParams(next);
+  };
 
   // Grouped by chapter (a page taken out of its chapter has none), in the order the server gives
   const groups: { key: string; title: string; reports: LineReport[] }[] = [];
@@ -52,7 +68,16 @@ export function StudioReportsPage() {
             </button>
           ))}
         </div>
-        <span className="text-xs text-gray-500">{reports.length} shown · {reportsQ.data?.open ?? 0} open</span>
+        <span className="text-xs text-gray-500">
+          {total > 0 ? `${(page - 1) * PAGE_SIZE + 1}–${(page - 1) * PAGE_SIZE + reports.length} of ${total}` : "none"} · {reportsQ.data?.open ?? 0} open
+        </span>
+        {pages > 1 && (
+          <div className="ml-auto flex items-center gap-1 text-xs">
+            <button onClick={() => goToPage(page - 1)} disabled={page <= 1} className="rounded-md px-2 py-1 text-gray-300 hover:bg-gray-800 disabled:opacity-40">← Previous</button>
+            <span className="text-gray-500 tabular-nums">{page} / {pages}</span>
+            <button onClick={() => goToPage(page + 1)} disabled={page >= pages} className="rounded-md px-2 py-1 text-gray-300 hover:bg-gray-800 disabled:opacity-40">Next →</button>
+          </div>
+        )}
       </div>
 
       <div className="flex-1 overflow-y-auto px-4 py-3">

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, useLocation } from "react-router";
 import { useMutation } from "@tanstack/react-query";
 import { Flag, Loader2, X } from "lucide-react";
-import { reportLine, type ReaderBubble } from "../api";
+import { ApiError, reportLine, type ReaderBubble } from "../api";
 import { useAuth } from "../auth/AuthProvider";
 import { toast } from "../components/Toast";
 import type { Point } from "./layout";
@@ -12,31 +12,39 @@ const NOTE_MAX = 500;
 
 interface BubblePopoverProps {
   pageId: string;
+  /** The publish the bubble is of: a report is about that text, and refused once the page has been published again. */
+  revision: number;
   bubble: ReaderBubble;
   /** Where the bubble was tapped, on the view. */
   at: Point;
   /** The tap was in the lower half of the view: open above it rather than below, so the card stays on screen. */
   above: boolean;
   onClose: () => void;
+  /** The page was published again since its bubbles were fetched: they are out of date. */
+  onStale: () => void;
 }
 
 /**
  * A tapped bubble in study mode: its Japanese as real text — selectable, and readable by a dictionary extension such
  * as Yomitan — with the English beside it, and a way for a signed-in reader to say the line is wrong.
  */
-export function BubblePopover({ pageId, bubble, at, above, onClose }: BubblePopoverProps) {
+export function BubblePopover({ pageId, revision, bubble, at, above, onClose, onStale }: BubblePopoverProps) {
   const { account } = useAuth();
   const location = useLocation();
   const [reporting, setReporting] = useState(false);
   const [note, setNote] = useState("");
   const reportM = useMutation({
-    mutationFn: () => reportLine({ page_id: pageId, place: bubble.place, note: note.trim() || null }),
+    mutationFn: () => reportLine({ page_id: pageId, place: bubble.place, revision, note: note.trim() || null }),
     onSuccess: () => {
       toast.success("Thanks — the line is with whoever translates this series");
       setReporting(false);
       setNote("");
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => {
+      toast.error(error.message);
+      // The text on screen is not what the page says any more: show what it does, and let them look again
+      if (error instanceof ApiError && error.status === 409 && /published again/.test(error.message)) onStale();
+    },
   });
 
   return (

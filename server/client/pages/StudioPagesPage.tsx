@@ -377,14 +377,19 @@ export function StudioPagesPage() {
   );
 }
 
-/** Readers' open reports on lines, as a count that leads to the list; nothing while there are none. */
+/** The way to readers' reports on lines, with how many are open; always there, so resolved ones can be found too. */
 function ReportsLink() {
-  const reportsQ = useQuery({ queryKey: ["reports", "open"], queryFn: () => listReports(), refetchInterval: 60_000 });
+  // Only the count is wanted here: one report is the smallest page the list gives
+  const reportsQ = useQuery({ queryKey: ["reports", "open-count"], queryFn: () => listReports({ limit: 1 }), refetchInterval: 60_000 });
   const open = reportsQ.data?.open ?? 0;
-  if (open === 0) return null;
   return (
-    <Link to="/studio/reports" className="flex items-center gap-1 rounded-full border border-amber-700/60 px-2 py-0.5 text-xs text-amber-300 hover:bg-amber-900/30" title="Lines readers say are wrong">
-      <Flag size={12} /> {open} reported line{open === 1 ? "" : "s"}
+    <Link
+      to="/studio/reports"
+      className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs ${open > 0 ? "border-amber-700/60 text-amber-300 hover:bg-amber-900/30" : "border-gray-800 text-gray-400 hover:text-gray-50"}`}
+      title="Lines readers say are wrong"
+    >
+      <Flag size={12} /> Reported lines
+      {open > 0 && <span className="rounded-full bg-amber-600/30 px-1.5 tabular-nums">{open}</span>}
     </Link>
   );
 }

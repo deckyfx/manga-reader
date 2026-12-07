@@ -4,7 +4,7 @@
  * page is drawn from when the reader asks for the originals.
  */
 import { describe, expect, test } from "bun:test";
-import { bubbleAt, boxStyle, pageRects, viewToContent, type BubbleBox } from "../client/reader/bubbles";
+import { bubbleAt, boxStyle, contentOrigin, pageRects, viewToContent, type BubbleBox } from "../client/reader/bubbles";
 import { fitPages, contentSize, type Flow, type Size } from "../client/reader/layout";
 import { drawsOriginal, pageSources } from "../client/reader/page-image";
 
@@ -16,11 +16,15 @@ const box = (place: number, x: number, y: number, w = 100, h = 200): BubbleBox =
  * What the view does with a tap: the pages laid out by the reader's own fit, zoomed and scrolled, then the bubble
  * under the point. `at` is relative to the view's corner.
  */
-function tap(at: { x: number; y: number }, pages: ReturnType<typeof page>[], options: { view: Size; flow: Flow; zoom?: number; rtl?: boolean; scroll?: { x: number; y: number }; fit?: "height" | "width" }) {
-  const { view, flow, zoom = 1, rtl = false, scroll = { x: 0, y: 0 }, fit = "height" } = options;
+function tap(
+  at: { x: number; y: number },
+  pages: ReturnType<typeof page>[],
+  options: { view: Size; flow: Flow; zoom?: number; rtl?: boolean; scroll?: { x: number; y: number }; fit?: "height" | "width" | "original"; end?: Size },
+) {
+  const { view, flow, zoom = 1, rtl = false, scroll = { x: 0, y: 0 }, fit = "height", end } = options;
   const sizes = fitPages(pages, fit, view, flow);
   const content = contentSize(sizes, flow);
-  const point = viewToContent(at, scroll, view, { width: content.width * zoom, height: content.height * zoom });
+  const point = viewToContent(at, scroll, contentOrigin(view, { width: content.width * zoom, height: content.height * zoom }, end));
   return bubbleAt(point, pageRects(sizes, flow, zoom, rtl), pages);
 }
 
@@ -79,6 +83,17 @@ describe("a tap on a spread", () => {
     expect(tap({ x: 700, y: 300 }, [first, second], { view, flow: "row" })).toMatchObject({ page: 1 });
   });
 
+  test("finds a shorter page's bubbles where it is drawn, centred on the taller one beside it", () => {
+    // The original fit keeps each page's own pixels: 800 × 1200 beside 800 × 1600 in a 2000 × 2000 view. The row is
+    // 1600 × 1600 from (200, 200); the shorter page is drawn 200 px lower, from y 400
+    const short = page([box(1, 0, 0, 100, 100)], { width: 800, height: 1200 });
+    const tall = page([], { width: 800, height: 1600 });
+    const big = { width: 2000, height: 2000 };
+    expect(tap({ x: 250, y: 450 }, [short, tall], { view: big, flow: "row", fit: "original" })).toMatchObject({ page: 0, bubble: { place: 1 } });
+    // Where it would be if the row started every page at the top: no bubble there
+    expect(tap({ x: 250, y: 250 }, [short, tall], { view: big, flow: "row", fit: "original" })).toBeNull();
+  });
+
   test("maps the point into the page it lands on, not the spread", () => {
     const left = page([box(1, 0, 0, 100, 100)]);
     const right = page([box(7, 900, 0, 100, 100)]);
@@ -98,6 +113,19 @@ describe("a tap in the long strip", () => {
     expect(tap({ x: 250, y: 100 }, pages, { view, flow: "column", fit: "width" })).toMatchObject({ page: 0, bubble: { place: 1 } });
     expect(tap({ x: 250, y: 100 }, pages, { view, flow: "column", fit: "width", scroll: { x: 0, y: 700 } })).toMatchObject({ page: 1, bubble: { place: 2 } });
     expect(tap({ x: 250, y: 100 }, pages, { view, flow: "column", fit: "width", scroll: { x: 0, y: 1500 } })).toMatchObject({ page: 2, bubble: { place: 3 } });
+  });
+
+  test("counts the end of the chapter when the strip is centred in the view", () => {
+    // One page 500 × 750 (fit width) and a 100 px end in a 500 × 1000 view: the two together are 850 tall, centred
+    // from y 75. Leaving the end out would put the page at 125
+    const pages = [page([box(1, 0, 0, 1000, 60)])];
+    const end = { width: 200, height: 100 };
+    expect(tap({ x: 250, y: 90 }, pages, { view: { width: 500, height: 1000 }, flow: "column", fit: "width", end })).toMatchObject({ bubble: { place: 1 } });
+    expect(tap({ x: 250, y: 90 }, pages, { view: { width: 500, height: 1000 }, flow: "column", fit: "width" })).toBeNull();
+    // Taller than the view with the end, though the pages alone fit: they start at the top
+    expect(contentOrigin({ width: 500, height: 800 }, { width: 500, height: 750 }, end)).toEqual({ x: 0, y: 0 });
+    // An end wider than the pages widens the column, and the pages are centred in it
+    expect(contentOrigin({ width: 1000, height: 800 }, { width: 300, height: 2000 }, { width: 500, height: 100 })).toEqual({ x: 350, y: 0 });
   });
 
   test("centres a page narrower than the widest, as the strip draws it", () => {

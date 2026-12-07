@@ -1,8 +1,9 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Loader2, MessagesSquare, Search, X } from "lucide-react";
 import { getSeries, searchDialogue, type DialogueSearch } from "../api";
+import { useAuth } from "../auth/AuthProvider";
 
 /** How long typing has to pause before the search runs. */
 const TYPING_PAUSE_MS = 300;
@@ -35,22 +36,40 @@ export function DialogueSearchPage() {
   const seriesParam = Number(params.get("series"));
   const seriesId = Number.isInteger(seriesParam) && seriesParam > 0 ? seriesParam : undefined;
   const [typed, setTyped] = useState(q);
+  /** The query this page last put in the address, to tell its own writes from Back, Forward and links. */
+  const written = useRef(q);
 
-  // The address follows the box once typing pauses, so Back and a shared link find the same search
+  // The address changed under the box (Back, Forward, a link to another search): the box shows what it now says.
+  // Its own writes are told apart, so text typed since one was sent isn't overwritten by it
+  useEffect(() => {
+    if (q === written.current) return;
+    written.current = q;
+    setTyped(q);
+  }, [q]);
+
+  // The address follows the box once typing pauses, so Back and a shared link find the same search. A change of
+  // address clears a write still waiting, which was for the address as it was
   useEffect(() => {
     if (typed === q) return;
     const timer = setTimeout(() => {
+      const value = typed.trim() ? typed : "";
+      if (value === q) return;
       const next = new URLSearchParams(params);
-      if (typed.trim()) next.set("q", typed);
+      if (value) next.set("q", value);
       else next.delete("q");
+      written.current = value;
       setParams(next, { replace: true });
     }, TYPING_PAUSE_MS);
     return () => clearTimeout(timer);
   }, [typed, q, params, setParams]);
 
   const seriesQ = useQuery({ queryKey: ["series", seriesId], queryFn: () => getSeries(seriesId!), enabled: seriesId !== undefined });
+  // Whether adult series count is part of the question: results fetched before the reader turned them off must not
+  // answer it after
+  const { account } = useAuth();
+  const adult = account?.show_adult === true;
   const searchQ = useQuery({
-    queryKey: ["dialogue-search", q.trim(), seriesId],
+    queryKey: ["dialogue-search", q.trim(), seriesId, adult],
     queryFn: () => searchDialogue(q.trim(), seriesId),
     enabled: q.trim() !== "",
   });
