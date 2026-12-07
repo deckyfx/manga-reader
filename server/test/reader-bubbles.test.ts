@@ -262,6 +262,19 @@ describe("this line is wrong", () => {
     expect((await report(reader.cookie, { page_id: pageId, place: 1, revision: 2 })).status).toBe(200);
   });
 
+  test("about a line the next publish removed is told the page changed, not that the line is missing", async () => {
+    const { pageIds } = await chapterOf();
+    const pageId = pageIds[0]!;
+    await translateAndPublish(pageId, [block(1, 10, 10, "残る", "Stays"), block(2, 10, 200, "消える", "Goes")]);
+    await translateAndPublish(pageId, [block(1, 10, 10, "残る", "Stays")]);
+    const reader = await signedIn("reader");
+    const stale = await report(reader.cookie, { page_id: pageId, place: 2, revision: 1 });
+    expect(stale.status).toBe(409);
+    expect(stale.body.error).toContain("published again");
+    // At the revision shown, a place that isn't there is simply not there
+    expect((await report(reader.cookie, { page_id: pageId, place: 2, revision: 2 })).status).toBe(404);
+  });
+
   test("isn't opened again while its reader has a newer report on the line open", async () => {
     const { pageIds } = await chapterOf();
     const pageId = pageIds[0]!;
@@ -533,6 +546,32 @@ describe("publishing from Manage", () => {
     expect(refused.status).toBe(409);
     expect(refused.body.error).toContain("re-render");
     expect((await bubblesOf(chapterId)).body.pages[0]).toMatchObject({ revision: 1, bubbles: [{ ja: "公開" }] });
+  });
+
+  test("refuses a page being translated at once, rather than waiting for the run and publishing what it made", async () => {
+    const { pageIds } = await chapterOf();
+    const pageId = pageIds[0]!;
+    await translateAndPublish(pageId, [block(1, 10, 10, "一", "One")]);
+    await Bun.write(join(pageDir(pageId), "result.png"), await png("#101010", 300, 400));
+    await PageStore.noteResultChanged(pageId);
+    // A run holds the page's lock for as long as it translates
+    const { withPageLock } = await import("@/queue/page-queue");
+    let release!: () => void;
+    const held = withPageLock(pageId, () => new Promise<void>((resolve) => { release = resolve; }));
+    await PageStore.update(pageId, { status: "running" });
+    const answer = await Promise.race([
+      call<{ error: string }>("POST", `/manage/api/pages/${pageId}/publish`, undefined, { cookie: owner.cookie }),
+      Bun.sleep(1500).then(() => "still waiting" as const),
+    ]);
+    // The run ends with a result that is fit to publish: a request that waited for it would now publish it
+    await PageStore.update(pageId, { status: "done" });
+    release();
+    await held;
+    expect(answer).not.toBe("still waiting");
+    if (answer === "still waiting") return;
+    expect(answer.status).toBe(409);
+    expect(answer.body.error).toContain("still being translated");
+    expect((await PageStore.findById(pageId))?.revision).toBe(1);
   });
 
   test("publishes a chapter's fit pages and leaves out, with why, the ones that aren't", async () => {

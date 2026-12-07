@@ -890,6 +890,9 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
     async ({ params, status }) => {
       const page = await PageStore.findById(params.id);
       if (!page) return status(404, { error: "page not found" });
+      // Refused at once rather than after waiting out the run's lock, when a run would hand it a result nobody asked
+      // to publish; `publishWhenFit` asks again under the lock, for a run started since
+      if (page.status === "queued" || page.status === "running") return status(409, { error: "page is still being translated" });
       const outcome = await publishWhenFit(params.id);
       if (!outcome.ok) return status(outcome.code, { error: outcome.error });
       const updated = await PageStore.findById(params.id);

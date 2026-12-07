@@ -38,13 +38,16 @@ export const lineReportPlugin = new Elysia({ prefix: "/manage/api" })
       if (!page || page.chapterId === null || !(await visibleChapter(page.chapterId, principal))) {
         return status(404, { error: "page not found" });
       }
-      const bubble = await PageBubbleStore.currentAt(page.id, body.place);
-      if (!bubble) return status(404, { error: "that line isn't on the page any more — reload it" });
-      // The report is about what the reader saw. Published again since, place N may be another line, or the same one
-      // already put right: the reader is told and gets the page's lines again rather than reporting the new text
-      if (bubble.revision !== body.revision) {
+      // The report is about what the reader saw. Published again since, place N may be another line, the same one
+      // already put right, or gone: the reader is told and gets the page's lines again rather than reporting the new
+      // text. Asked first, so a line the new publish removed is told the same way
+      // Never published: it has no lines to report, whatever the reader asks
+      if (page.revision === 0) return status(404, { error: "that line isn't on the page" });
+      if (page.revision !== body.revision) {
         return status(409, { error: "this page was published again since you opened it — look at the line again" });
       }
+      const bubble = await PageBubbleStore.currentAt(page.id, body.place);
+      if (!bubble || bubble.revision !== body.revision) return status(404, { error: "that line isn't on the page" });
 
       const userId = principal.user.id;
       if (await LineReportStore.openBy(userId, page.id, bubble.blockIdx)) {
