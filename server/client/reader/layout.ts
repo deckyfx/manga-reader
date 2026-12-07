@@ -28,6 +28,31 @@ export const clampZoom = (zoom: number): number => Math.min(MAX_ZOOM, Math.max(M
 /** Whether a page's size is known. A page is stored at 0 × 0 until its size has been read. */
 export const hasSize = (page: PageShape): boolean => page.width > 0 && page.height > 0;
 
+/** The shape given to a page whose image failed and no page of the chapter has a size: an ordinary portrait page. */
+export const STAND_IN_SHAPE: Size = { width: 1000, height: 1414 };
+
+/**
+ * The shape to lay out a page whose image failed to load, so the pages below it can still be placed: that of the
+ * nearest page with a size (pages of a chapter are mostly alike), else an ordinary portrait page.
+ */
+export function standInShape(shapes: readonly PageShape[], index: number): Size {
+  for (let distance = 1; distance < shapes.length; distance++) {
+    for (const at of [index - distance, index + distance]) {
+      const shape = shapes[at];
+      if (shape && hasSize(shape)) return { width: shape.width, height: shape.height };
+    }
+  }
+  return STAND_IN_SHAPE;
+}
+
+/**
+ * Whether the strip fetches a page now rather than as it comes near: the page being read and the next few, and every
+ * page above the chosen one whose size isn't known — where the chosen page starts waits on those, and a lazy image
+ * far from the view would never be fetched. Outside the strip, what is shown is fetched.
+ */
+export const loadsEagerly = (index: number, pageIndex: number, strip: boolean, sized: boolean): boolean =>
+  !strip || (index >= pageIndex - 1 && index <= pageIndex + 3) || (!sized && index < pageIndex);
+
 /**
  * Each page's size on screen, before zooming; null for a page whose size isn't known, which is drawn at the image's
  * own size once it has loaded rather than in a box made up for it.

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { ReadPage } from "../api";
 import {
-  canScroll, centredOffset, clampZoom, contentSize, fitPages, hasSize, pageAtScroll, pageTop, scrollForZoom, TAP_ZOOM,
+  canScroll, centredOffset, clampZoom, contentSize, fitPages, hasSize, loadsEagerly, pageAtScroll, pageTop, scrollForZoom,
+  standInShape, TAP_ZOOM,
   type FitMode, type Point, type Size,
 } from "./layout";
 import { pageSources, sizesFor } from "./page-image";
@@ -175,7 +176,8 @@ export function ReaderView(props: ReaderViewProps) {
   const placedAt = useRef<number | null>(null);
   const contentTop = centredOffset(view.height, content.height * zoom);
   // Where the chosen page starts depends on every page above it: one whose size isn't known yet (measured once its
-  // image loads) leaves the placement waiting, and it is made when the last of them is measured
+  // image loads, fetched at once for this; one that fails takes a stand-in shape) leaves the placement waiting, and it
+  // is made when the last of them is measured
   const placeable = strip && sizes.length > pageIndex && sizes.slice(0, pageIndex + 1).every((size) => size !== null && size !== undefined);
   useLayoutEffect(() => {
     const scroller = scrollerRef.current;
@@ -293,8 +295,7 @@ export function ReaderView(props: ReaderViewProps) {
             const page = pages[index]!;
             const size = sizes[k];
             if (size === undefined) return null;
-            // The strip fetches the page being read and the next few now, the rest as they come near
-            const eager = !strip || (index >= pageIndex - 1 && index <= pageIndex + 3);
+            const eager = loadsEagerly(index, pageIndex, strip, size !== null);
             if (size === null) {
               // No size stored for this page yet: drawn as the image is, and measured once it has loaded so the
               // layout can size it properly. No srcset either (see pageSources), so what loads is the image itself
@@ -310,6 +311,9 @@ export function ReaderView(props: ReaderViewProps) {
                     const { naturalWidth: width, naturalHeight: height } = e.currentTarget;
                     if (width > 0 && height > 0) setMeasured((known) => ({ ...known, [page.id]: { width, height } }));
                   }}
+                  // One that fails has no size to give: it takes a page's usual shape, so the pages below it can
+                  // still be placed rather than waiting on it for good
+                  onError={() => setMeasured((known) => ({ ...known, [page.id]: standInShape(pages.map(shapeOf), index) }))}
                 />
               );
             }

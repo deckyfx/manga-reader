@@ -4,7 +4,9 @@
  */
 import { describe, expect, test } from "bun:test";
 import { pageSources } from "../client/reader/page-image";
-import { canScroll, contentSize, fitPages, pageAtScroll, pageTop, READING_LINE, scrollForZoom } from "../client/reader/layout";
+import {
+  canScroll, contentSize, fitPages, loadsEagerly, pageAtScroll, pageTop, READING_LINE, scrollForZoom, STAND_IN_SHAPE, standInShape,
+} from "../client/reader/layout";
 import { completesDoubleTap, strokeKind } from "../client/reader/gestures";
 import { DEFAULT_LAYOUT, parseLayout } from "../client/reader/prefs";
 import { pagesToPreload, pairPages, spreadOf, stepFrom } from "../client/reader/spreads";
@@ -298,5 +300,24 @@ describe("telling gestures apart", () => {
     expect(strokeKind(9, 0, 120, false)).toBe("tap");
     expect(strokeKind(12, 0, 120, false)).toBeNull();
     expect(strokeKind(0, 0, 500, false)).toBeNull();
+  });
+});
+
+describe("strip placement", () => {
+  test("every unsized page above the chosen one is fetched now, so the placement waiting on it can be made", () => {
+    // Page 9 chosen: pages 1–7 have no size and lie far outside the reading window
+    expect(loadsEagerly(2, 9, true, false)).toBe(true);
+    expect(loadsEagerly(2, 9, true, true)).toBe(false);
+    // Below the window, an unsized page waits until it comes near like any other
+    expect(loadsEagerly(20, 9, true, false)).toBe(false);
+    expect(loadsEagerly(10, 9, true, true)).toBe(true);
+    expect(loadsEagerly(20, 9, false, true)).toBe(true);
+  });
+
+  test("a page whose image failed takes the shape of the nearest page with a size, else a portrait page", () => {
+    const none = { width: 0, height: 0 };
+    expect(standInShape([tall, none, none, wide], 1)).toEqual(tall);
+    expect(standInShape([none, none, wide], 1)).toEqual(wide);
+    expect(standInShape([none, none], 0)).toEqual(STAND_IN_SHAPE);
   });
 });
