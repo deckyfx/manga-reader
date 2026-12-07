@@ -345,6 +345,16 @@ describe("the routes", () => {
     expect(late.status).toBe(409);
     await PageStore.markStale(pageId, ["render"]);
     expect((await checksOf(pageId, cookie)).body.issues.map((i) => [i.key, i.dismissed])).toEqual([["stage:render", false]]);
+    // …nor when it arrives after the stage is stale again: that is another finding than the one shown
+    const again = await call("PUT", `/studio/api/pages/${pageId}/checks/dismissals`, { key: shown.key, block_id: null, fingerprint: shown.fingerprint }, { cookie });
+    expect(again.status).toBe(409);
+    expect((await checksOf(pageId, cookie)).body.issues.map((i) => [i.key, i.dismissed])).toEqual([["stage:render", false]]);
+    // A stage failing twice the same way, though, is the same finding for as long as it stays failed
+    await PageStore.setStage(pageId, "clean_sfx", "error", "out of memory");
+    const failing = (await checksOf(pageId, cookie)).body.issues.find((i) => i.key === "stage:clean_sfx")!;
+    await PageStore.setStage(pageId, "clean_sfx", "error", "out of memory");
+    expect((await call("PUT", `/studio/api/pages/${pageId}/checks/dismissals`, { key: failing.key, block_id: null, fingerprint: failing.fingerprint }, { cookie })).status).toBe(200);
+    await PageStore.setStage(pageId, "clean_sfx", "fresh");
 
     // A failed run let stand is over once the page runs again
     await PageStore.update(pageId, { status: "error", errorMessage: "boom" });
@@ -352,10 +362,13 @@ describe("the routes", () => {
     await call("PUT", `/studio/api/pages/${pageId}/checks/dismissals`, { key: failed.key, block_id: null, fingerprint: failed.fingerprint }, { cookie });
     expect((await checksOf(pageId, cookie)).body.issues.find((i) => i.key === "stage:run")!.dismissed).toBe(true);
     await PageStore.update(pageId, { status: "done" });
-    // …and can't be let stand once it is over
+    // …and can't be let stand once it is over, nor once the page has failed again the same way: another failure
     const over = await call("PUT", `/studio/api/pages/${pageId}/checks/dismissals`, { key: failed.key, block_id: null, fingerprint: failed.fingerprint }, { cookie });
     expect(over.status).toBe(409);
     await PageStore.update(pageId, { status: "error", errorMessage: "boom" });
+    expect((await checksOf(pageId, cookie)).body.issues.find((i) => i.key === "stage:run")!.dismissed).toBe(false);
+    const lateAgain = await call("PUT", `/studio/api/pages/${pageId}/checks/dismissals`, { key: failed.key, block_id: null, fingerprint: failed.fingerprint }, { cookie });
+    expect(lateAgain.status).toBe(409);
     expect((await checksOf(pageId, cookie)).body.issues.find((i) => i.key === "stage:run")!.dismissed).toBe(false);
   });
 

@@ -451,7 +451,7 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
       params: WorkspaceParams,
       body: t.Optional(t.Object({
         /** Only these of the workspace's pages, if given (those still with something new); otherwise every one. */
-        page_ids: t.Optional(t.Array(t.String({ minLength: 1, maxLength: 64 }), { maxItems: 2000 })),
+        page_ids: t.Optional(t.Array(t.String({ minLength: 1, maxLength: 64 }))),
       })),
       response: {
         200: t.Composite([WorkspaceDetail, t.Object({

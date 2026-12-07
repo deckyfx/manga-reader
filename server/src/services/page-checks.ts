@@ -127,9 +127,9 @@ export function chapterLines(pages: readonly { id: string; blocks: readonly Page
 
 /** What a page is checked from. */
 export interface CheckInput {
-  page: Pick<Page, "id" | "width" | "height" | "status" | "errorMessage">;
+  page: Pick<Page, "id" | "width" | "height" | "status" | "errorMessage"> & { runFinding?: string | null };
   blocks: readonly PageBlock[];
-  stages: readonly Pick<PageStageRow, "stage" | "status" | "errorMessage">[];
+  stages: readonly (Pick<PageStageRow, "stage" | "status" | "errorMessage"> & { finding?: string | null })[];
   /** The chapter's lines, this page's among them; without it, lines are only compared within the page. */
   lines?: ChapterLines;
 }
@@ -161,7 +161,7 @@ function stageIssues(input: CheckInput): Found[] {
   const issues: Found[] = [];
   if (input.page.status === "error") {
     const message = `The last run failed${input.page.errorMessage ? `: ${input.page.errorMessage}` : ""}`;
-    issues.push({ check: "stage", subject: "run", block_id: null, message, fingerprint: runFingerprint(input.page.errorMessage) });
+    issues.push({ check: "stage", subject: "run", block_id: null, message, fingerprint: runFingerprint(input.page.errorMessage, input.page.runFinding ?? null) });
   }
   for (const stage of input.stages) {
     if (stage.status !== "stale" && stage.status !== "error") continue;
@@ -169,7 +169,7 @@ function stageIssues(input: CheckInput): Found[] {
     const message = stage.status === "error"
       ? `${label} failed${stage.errorMessage ? `: ${stage.errorMessage}` : ""}`
       : `${label} is out of date: something changed since it ran`;
-    issues.push({ check: "stage", subject: stage.stage, block_id: null, message, fingerprint: stageFingerprint(stage.stage, stage.status, stage.errorMessage) });
+    issues.push({ check: "stage", subject: stage.stage, block_id: null, message, fingerprint: stageFingerprint(stage.stage, stage.status, stage.errorMessage, stage.finding ?? null) });
   }
   return issues;
 }

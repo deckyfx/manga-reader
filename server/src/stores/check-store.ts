@@ -17,12 +17,13 @@ export const dismissalKey = (target: CheckTarget): string => `${target.blockIdx}
 
 const hash = (text: string): string => Bun.hash(text).toString(36);
 
-/** What a stage found stale or failed is, for dismissing it: the stage, its state and its error. */
-export const stageFingerprint = (stage: string, status: string, errorMessage: string | null): string =>
-  hash(`${stage}|${status}|${errorMessage ?? ""}`);
+/** What a stage found stale or failed is, for dismissing it: the stage, its state, its error, and which time it is. */
+export const stageFingerprint = (stage: string, status: string, errorMessage: string | null, finding: string | null): string =>
+  hash(`${stage}|${status}|${errorMessage ?? ""}|${finding ?? ""}`);
 
-/** What a failed run is, for dismissing it: its error. */
-export const runFingerprint = (errorMessage: string | null): string => hash(`run|${errorMessage ?? ""}`);
+/** What a failed run is, for dismissing it: its error, and which failure it is. */
+export const runFingerprint = (errorMessage: string | null, finding: string | null): string =>
+  hash(`run|${errorMessage ?? ""}|${finding ?? ""}`);
 
 export class CheckStore {
   /** The fingerprints dismissed on each of these pages, by {@link dismissalKey}. */
@@ -49,11 +50,11 @@ export class CheckStore {
     return db.transaction((tx) => {
       const subject = target.blockIdx === 0 && target.checkKey.startsWith("stage:") ? target.checkKey.slice("stage:".length) : null;
       if (subject === "run") {
-        const page = tx.select({ status: pages.status, errorMessage: pages.errorMessage }).from(pages).where(eq(pages.id, pageId)).get();
-        if (page?.status !== "error" || runFingerprint(page.errorMessage) !== fingerprint) return false;
+        const page = tx.select({ status: pages.status, errorMessage: pages.errorMessage, runFinding: pages.runFinding }).from(pages).where(eq(pages.id, pageId)).get();
+        if (page?.status !== "error" || runFingerprint(page.errorMessage, page.runFinding) !== fingerprint) return false;
       } else if (subject !== null) {
         const stage = tx.select().from(pageStages).where(and(eq(pageStages.pageId, pageId), eq(pageStages.stage, subject))).get();
-        if (!stage || stage.status === "fresh" || stageFingerprint(stage.stage, stage.status, stage.errorMessage) !== fingerprint) return false;
+        if (!stage || stage.status === "fresh" || stageFingerprint(stage.stage, stage.status, stage.errorMessage, stage.finding) !== fingerprint) return false;
       }
       tx.insert(pageCheckDismissals)
         .values({ pageId, ...target, ...values })
