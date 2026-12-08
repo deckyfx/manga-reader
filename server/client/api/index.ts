@@ -3,6 +3,7 @@ import type { FontName, InstalledFont, TextStyle } from "../../src/shared/typese
 import type { StyleLook } from "../../src/shared/text-styles";
 import type { App } from "../../src/app";
 import type { SfxLevel } from "../../src/shared/sfx-level";
+import type { NoteCategory } from "../../src/shared/dictionary-notes";
 import { newSession } from "../lib/session-epoch";
 
 /** Type-safe API client via Eden Treaty; request and response shapes come from the server's route schemas. */
@@ -53,6 +54,9 @@ export const patchEngine = (engine: string) => unwrap(api.api.settings.engine.pa
 
 /** How sound effects are cleaned where neither the run nor the page says. Admin only. */
 export const patchSfxLevel = (level: SfxLevel) => unwrap(api.api.settings["sfx-level"].patch({ sfx_level: level }));
+/** Turns dictionary notes for translation on or off, or changes which kinds of sense they are for. Admin only. */
+export const patchDictionaryNotes = (change: { enabled?: boolean; categories?: NoteCategory[] }) =>
+  unwrap(api.api.settings["dictionary-notes"].patch(change));
 /** Has the server fetch its language model; how that goes is in {@link getSettings}. */
 export const downloadLlm = () => unwrap(api.api.settings.llm.download.post());
 

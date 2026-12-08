@@ -39,7 +39,8 @@ export interface SeriesNotes {
  * given room for an answer of 128 + 40 × (32 + 5 × 20) = 5,408 tokens, and its question and the page's settled lines
  * take about 2,000 more: some 7,400 for the page. The story of earlier pages takes up to 6,000 (STORY_TOKENS), and
  * gives way when it doesn't fit; the brief doesn't. 3,000 + 7,400 + 6,000 = 16,400 — so a sheet at the limit still
- * leaves an ordinary page its whole story, and a page twice as wordy still fits with half of it.
+ * leaves an ordinary page its whole story, and a page twice as wordy still fits with half of it. The dictionary's notes
+ * on a page take up to 600 more (NOTES_TOKENS in services/llm-translate.ts), and give way after the story does.
  */
 export const SERIES_BRIEF_TOKENS = 3_000;
 

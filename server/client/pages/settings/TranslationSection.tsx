@@ -1,9 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Loader2 } from "lucide-react";
-import { getSettings, patchEngine, patchSfxLevel } from "../../api";
+import { getSettings, patchDictionaryNotes, patchEngine, patchSfxLevel } from "../../api";
 import { useAuth } from "../../auth/AuthProvider";
 import { fieldClass } from "../../lib/styles";
 import { SFX_LEVEL_LABELS, SFX_LEVELS, type SfxLevel } from "../../../src/shared/sfx-level";
+import { NOTE_CATEGORIES, NOTE_CATEGORY_LABELS } from "../../../src/shared/dictionary-notes";
+import { Toggle } from "../../components/Toggle";
 import { LlmRow } from "./LlmRow";
 import { ReadyIcon } from "./ReadyIcon";
 
@@ -11,6 +13,8 @@ import { ReadyIcon } from "./ReadyIcon";
  * Which engine translates, and which one cleans text off the page. Chosen here rather than by whoever asks for a
  * translation: one server, one answer, and every client gets the same one.
  */
+type Settings = Awaited<ReturnType<typeof getSettings>>;
+
 export function TranslationSection() {
   const qc = useQueryClient();
   // The engine is the whole server's, and it is remembered: an admin chooses it. Everyone else can see what it is.
@@ -26,6 +30,15 @@ export function TranslationSection() {
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["settings"] });
   const translationM = useMutation({ mutationFn: patchEngine, onSuccess: invalidate });
   const sfxM = useMutation({ mutationFn: patchSfxLevel, onSuccess: invalidate });
+  // Each toggle sends the whole list it sees, so the next one must see this one's: the answer goes into the settings at
+  // once, and the controls stay disabled (the mutation pending) until they have been read again
+  const notesM = useMutation({
+    mutationFn: patchDictionaryNotes,
+    onSuccess: (notes) => {
+      qc.setQueryData<Settings>(["settings"], (old) => old && { ...old, dictionary_notes: notes });
+      return qc.invalidateQueries({ queryKey: ["settings"] });
+    },
+  });
 
   if (settingsQ.isLoading) {
     return (
@@ -55,7 +68,9 @@ export function TranslationSection() {
     { value: "local", label: localLabel, ready: localReady },
     { value: "llm", label: settings.llm.ready ? "language model" : "language model — not downloaded yet, see below", ready: settings.llm.ready },
   ];
-  const saving = translationM.isPending || sfxM.isPending || !mayChange;
+  const saving = translationM.isPending || sfxM.isPending || notesM.isPending || !mayChange;
+  const notes = settings.dictionary_notes;
+  const error = translationM.error ?? sfxM.error ?? notesM.error;
 
   return (
     <div className="flex max-w-2xl flex-col gap-2 text-sm">
@@ -111,10 +126,42 @@ export function TranslationSection() {
           {SFX_LEVELS.map((level) => <option key={level} value={level}>{SFX_LEVEL_LABELS[level].label}</option>)}
         </select>
       </div>
+      <div className="flex flex-col gap-2 rounded-lg bg-gray-800 px-3 py-2">
+        <div className="flex items-center justify-between gap-3">
+          <span className="flex flex-col text-gray-400">
+            Dictionary notes
+            <span className="text-xs text-gray-500">
+              {notes.available
+                ? "The language model is told what the dictionary says about a page's slang, crude and Internet words (not DeepL, which reads them worse)"
+                : "The dictionary isn't loaded, so pages go without notes"}
+            </span>
+          </span>
+          <Toggle checked={notes.enabled} onChange={(enabled) => notesM.mutate({ enabled })} disabled={saving}>
+            <span className="sr-only">Dictionary notes</span>
+          </Toggle>
+        </div>
+        {notes.enabled && (
+          <div className="flex flex-wrap gap-x-4 gap-y-1">
+            {NOTE_CATEGORIES.map((category) => (
+              <Toggle
+                key={category}
+                size="sm"
+                checked={notes.categories.includes(category)}
+                onChange={(on) =>
+                  notesM.mutate({ categories: on ? [...notes.categories, category] : notes.categories.filter((c) => c !== category) })
+                }
+                disabled={saving}
+                title={NOTE_CATEGORY_LABELS[category].hint}
+                className="text-xs text-gray-400"
+              >
+                {NOTE_CATEGORY_LABELS[category].label}
+              </Toggle>
+            ))}
+          </div>
+        )}
+      </div>
       {!mayChange && <p className="text-xs text-gray-500">Only an admin can change which engine this server uses.</p>}
-      {(translationM.error ?? sfxM.error) && (
-        <p className="text-sm text-red-400">{(translationM.error ?? sfxM.error)?.message}</p>
-      )}
+      {error && <p className="text-sm text-red-400">{error.message}</p>}
     </div>
   );
 }

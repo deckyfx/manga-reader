@@ -151,7 +151,7 @@ const log = childLogger("pipeline");
 export interface PipelineEngines {
   ocr(image: Buffer): Promise<string>;
   /** Translates several texts at once, answering in the same order; `context` is for engines that can use it. */
-  translate(texts: string[], context: TranslationContext): Promise<{ texts: string[]; engine: string }>;
+  translate(texts: string[], context: TranslationContext): Promise<{ texts: string[]; engine: string; notes?: number }>;
   /** How many texts the engine takes in one request: a page is sent in pieces of this size. */
   batchSize(): number;
 }
@@ -446,6 +446,8 @@ export class PagePipeline {
     const targets = job.blocks.filter((b) => (blockIds ? translatable(b) && blockIds.includes(b.id) : translatesWithPage(b)));
     this.report({ stage: "translating", message: `Translating ${targets.length} text blocks…`, fraction: 0 });
     let engine: string | null = null;
+    // How many dictionary notes went along, for the log: a translation that reads oddly may be one a note led astray
+    let notes = 0;
     // The whole page whatever is being translated: one bubble done again needs its neighbours as much as the first time
     const contextOf = pageContext(job.blocks, {
       previous: (await this.repository.previousLines?.()) ?? [],
@@ -477,9 +479,11 @@ export class PagePipeline {
         b.translation_edited = false;
       }
       engine = out.engine;
+      notes += out.notes ?? 0;
     }
     await this.writeJob(job);
-    this.report({ stage: "translating", message: `Translated ${targets.length} text blocks${engine ? ` (${engine})` : ""}`, fraction: 1 });
+    const told = notes > 0 ? `, ${notes} dictionary note${notes === 1 ? "" : "s"}` : "";
+    this.report({ stage: "translating", message: `Translated ${targets.length} text blocks${engine ? ` (${engine}${told})` : ""}`, fraction: 1 });
     return engine;
   }
 
