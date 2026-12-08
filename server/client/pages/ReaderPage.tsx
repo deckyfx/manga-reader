@@ -62,7 +62,13 @@ export function ReaderPage() {
     let ofBubbles = false;
     for (const page of chapterQ.data.pages) {
       const revision = bubbleRevision.get(page.id);
-      if (revision === undefined || revision === page.revision) continue;
+      // The bubbles name every page of the chapter, an unpublished one with none, so a page they leave out was filed
+      // after they were fetched
+      if (revision === undefined) {
+        ofBubbles = true;
+        continue;
+      }
+      if (revision === page.revision) continue;
       if (revision > page.revision) chapter = true;
       else ofBubbles = true;
     }
@@ -133,6 +139,13 @@ export function ReaderPage() {
   useEffect(() => {
     setOpened(null);
   }, [chapterId, pageNumber, study]);
+  // …and to the publish it was opened on: once that page is gone or published again, the card's text and the report it
+  // would send are of an image no longer on screen
+  useEffect(() => {
+    if (!opened || !chapterQ.data) return;
+    const shown = chapterQ.data.pages.find((entry) => entry.id === opened.pageId);
+    if (shown?.revision !== opened.revision) setOpened(null);
+  }, [opened, chapterQ.data]);
 
   // Where this chapter was left: the account's place when signed in, this browser's otherwise. Two pages side by side
   // show the last one with the one before it, so the spread that holds it counts as the end of the chapter
