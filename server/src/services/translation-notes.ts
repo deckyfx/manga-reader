@@ -1,10 +1,11 @@
 /**
  * What the dictionary says about the words of a page that a translator is likely to take the wrong way.
  *
- * DeepL translated 「でも昨日の筆おろし動画最高やったな〜」 as "yesterday's 'penis-cutting' video": it read 筆 and おろし apart,
- * and knew neither the word nor its third sense, a man losing his virginity. Jitendex knows both. So before a page goes to
- * an engine that can be told something, its lines are looked up, and every word with a slang, vulgar or hidden sexual
+ * A language model translated 「でも昨日の筆おろし動画最高やったな〜」 as "yesterday's 'penis-cutting' video": it read 筆 and
+ * おろし apart, and knew neither the word nor its third sense, a man losing his virginity. Jitendex knows both. So before a
+ * page goes to the language model, its lines are looked up, and every word with a slang, vulgar or hidden sexual
  * sense goes along as a note: the marked senses first, the plain ones after as "also", since the page may well mean those.
+ * With the note, the same model wrote "virginity-loss video". DeepL is not told: it did worse with them (services/translator.ts).
  *
  * Words are found as the dictionary has them, not as the tokenizer cuts them: kuromoji splits 筆おろし into 筆 | おろし, so
  * runs of up to {@link MAX_RUN} tokens are tried, longest first, each also with its last token in its dictionary form
@@ -22,8 +23,8 @@ import { NOTE_CATEGORIES, type NoteCategory } from "@/shared/dictionary-notes";
  * The most notes a request carries.
  *
  * Measured over the 136 pages this server had translated (1,233 lines, much of it adult): 115 pages got no note, 18 one
- * and 3 two. Six is room for an unusually crude page while staying a few hundred characters, a small part of DeepL's
- * context and of a language model's page; a page with more than that is one where notes have stopped telling the
+ * and 3 two. Six is room for an unusually crude page while staying a few hundred characters, a small part of a
+ * language model's page; a page with more than that is one where notes have stopped telling the
  * translator anything it can't see for itself.
  */
 export const MAX_NOTES = 6;
@@ -212,20 +213,4 @@ export function noteLine(note: DictionaryNote): string {
   const marked = byLabels(note).map(([labels, glosses]) => `${labels.join(", ")} — ${glosses.join(" / ")}`);
   const plain = note.plain.length > 0 ? [`Also — ${note.plain.join(" / ")}`] : [];
   return `${named(note)}: ${[...marked, ...plain].join(". ")}`;
-}
-
-/** "a", "a or b", "a, b or c". */
-const either = (items: readonly string[], word = "or"): string =>
-  items.length <= 1 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} ${word} ${items[items.length - 1]}`;
-
-const quoted = (glosses: readonly string[]): string => either(glosses.map((gloss) => `"${gloss}"`));
-
-/**
- * A note as a plain English sentence, for DeepL's context, which is read as text rather than followed:
- * `筆おろし (ふでおろし) can be sexual for "man losing his virginity (esp. to an older woman)", and can also mean "using a new brush for the first time" or "doing something for the first time".`
- */
-export function noteSentence(note: DictionaryNote): string {
-  const marked = byLabels(note).map(([labels, glosses]) => `${either(labels, "and")} for ${quoted(glosses)}`);
-  const plain = note.plain.length > 0 ? `, and can also mean ${quoted(note.plain)}` : "";
-  return `${named(note)} can be ${either(marked, "or")}${plain}.`;
 }

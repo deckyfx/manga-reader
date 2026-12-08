@@ -18,7 +18,7 @@ export const runtimeSettings: {
   inpaintEngine: (typeof INPAINT_ENGINES)[number];
   /** How a page's sound effects are cleaned when neither the request nor the page says. */
   sfxLevel: SfxLevel;
-  /** Whether a page goes to DeepL or the language model with notes from the dictionary (services/translation-notes.ts). */
+  /** Whether a page goes to the language model with notes from the dictionary (services/translation-notes.ts). */
   dictionaryNotes: boolean;
   /** Which kinds of sense a note is made for. */
   noteCategories: NoteCategory[];

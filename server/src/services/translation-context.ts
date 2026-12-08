@@ -69,7 +69,7 @@ export interface TranslationContext {
   story?: TranslatedStory;
   /**
    * What the dictionary says about the slang, vulgar and sexual words of the texts being translated. Put in by the
-   * translator for the engines that are told it (services/translator.ts), not by the page.
+   * translator for the language model, the one engine told it (services/translator.ts), not by the page.
    */
   dictionary?: DictionaryNote[];
 }

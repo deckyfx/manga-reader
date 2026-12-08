@@ -1,7 +1,8 @@
 /**
  * Notes from the dictionary for the translator: which words get one, and how each engine is told.
  *
- * DeepL made "penis-cutting" of 筆おろし (a man losing his virginity). The words here are looked up with kuromoji's own
+ * "Penis-cutting" was made of 筆おろし (a man losing his virginity). Only the language model is told the notes: DeepL,
+ * tried with them in its context, did worse. The words here are looked up with kuromoji's own
  * dictionary (it ships in node_modules) and a small Jitendex written by this file in the same shape as the real one,
  * which is not in the repository. Nothing reaches DeepL or a language model: `fetch` is replaced for DeepL, and the
  * model is a server in this process that answers from a script.
@@ -15,9 +16,10 @@ import { analyzeService } from "@/services/analyze-service";
 import { dictionaryService } from "@/services/dictionary-service";
 import { pageEngines } from "@/services/page-engines";
 import { PagePipeline, type PageBlock, type PageJob } from "@/services/page-pipeline";
-import { registerTranslateHandler } from "@/services/translate-service";
+import { registerTranslateHandler, type TranslateManyInput } from "@/services/translate-service";
+import { inferenceQueue } from "@/queue/inference-queue";
 import { pageContext } from "@/services/translation-context";
-import { dictionaryNotes, MAX_NOTES, noteLine, noteSentence, notesAvailable, type NoteSource } from "@/services/translation-notes";
+import { dictionaryNotes, MAX_NOTES, noteLine, notesAvailable, type NoteSource } from "@/services/translation-notes";
 import { translateTexts } from "@/services/translator";
 import { NOTE_CATEGORIES } from "@/shared/dictionary-notes";
 import { PageStore } from "@/stores/page-store";
@@ -130,9 +132,6 @@ describe("with the dictionary loaded", () => {
     expect(notes.map(noteLine)).toEqual([
       "筆おろし (ふでおろし): sexual — man losing his virginity (esp. to an older woman). Also — using a new brush for the first time / doing something for the first time",
     ]);
-    expect(notes.map(noteSentence)).toEqual([
-      "筆おろし (ふでおろし) can be sexual for \"man losing his virginity (esp. to an older woman)\", and can also mean \"using a new brush for the first time\" or \"doing something for the first time\".",
-    ]);
   });
 
   test("the index keeps a sense's marks, its own and its sense group's", () => {
@@ -199,6 +198,23 @@ describe("how many", () => {
   });
 });
 
+// ── Pages ────────────────────────────────────────────────────────────────────
+
+const block = (id: number, source_text: string): PageBlock => ({
+  id, kind: "text", x: 100, y: id * 100, w: 80, h: 80, include: true, source_text, translated_text: null,
+});
+
+/** Translates a stored page through the pipeline, as the server does, and gives back what the stage reported last. */
+async function translatePage(blocks: PageBlock[]): Promise<string> {
+  const { page } = await PageStore.findOrCreate(crypto.randomUUID(), "test");
+  const job: PageJob = { source: "test", width: 1200, height: 100_000, blocks };
+  PageStore.writeJob(page.id, job);
+  const said: string[] = [];
+  const pipeline = new PagePipeline(join(Bun.env.DATA_DIR!, "unused"), (progress) => said.push(progress.message), PageStore.repository(page.id));
+  await pipeline.translate((await pipeline.readJob())!, pageEngines);
+  return said.at(-1)!;
+}
+
 // ── DeepL ────────────────────────────────────────────────────────────────────
 
 interface DeepLBody { text: string[]; context?: string }
@@ -225,67 +241,22 @@ describe("DeepL", () => {
   });
   afterEach(() => fetchSpy.mockRestore());
 
-  const block = (id: number, source_text: string): PageBlock => ({
-    id, kind: "text", x: 100, y: id * 100, w: 80, h: 80, include: true, source_text, translated_text: null,
-  });
-
-  /** Translates a stored page through the pipeline, as the server does, and gives back what the stage reported last. */
-  async function translatePage(blocks: PageBlock[], blockIds?: number[]): Promise<string> {
-    const { page } = await PageStore.findOrCreate(crypto.randomUUID(), "test");
-    const job: PageJob = { source: "test", width: 1200, height: 100_000, blocks };
-    PageStore.writeJob(page.id, job);
-    const said: string[] = [];
-    const pipeline = new PagePipeline(join(Bun.env.DATA_DIR!, "unused"), (progress) => said.push(progress.message), PageStore.repository(page.id));
-    await pipeline.translate((await pipeline.readJob())!, pageEngines, blockIds);
-    return said.at(-1)!;
-  }
-
-  test("the notes follow the page's lines in the context, and the stage says how many went", async () => {
-    const said = await translatePage([block(1, "ねえ"), block(2, LINE)]);
-    expect(asked).toHaveLength(1);
-    expect(asked[0]!.context).toBe([
-      "ねえ",
-      LINE,
-      "",
-      "Dictionary notes on words in the text:",
-      "筆おろし (ふでおろし) can be sexual for \"man losing his virginity (esp. to an older woman)\", and can also mean \"using a new brush for the first time\" or \"doing something for the first time\".",
-    ].join("\n"));
-    expect(said).toBe("Translated 2 text blocks (deepl, 1 dictionary note)");
-  });
-
-  test("when the page's lines fill the context, they keep it and the notes stay out", async () => {
-    // A webtoon strip: far more than the 4,000 characters DeepL is given, every line long and plain
-    const filler = Array.from({ length: 80 }, (_, i) => block(i + 1, `${"これは長い説明の文章です".repeat(5)}${i}`));
-    const said = await translatePage([...filler, block(81, LINE)], [81]);
-    const context = asked[0]!.context!;
-    expect(context).not.toContain("Dictionary notes");
-    // As much of the page as before there were notes: the lines nearest the one being translated, up to the limit
-    expect(context.split("\n")).toContain(LINE);
-    expect(context.length).toBeGreaterThan(4000 - 70);
-    expect(said).toBe("Translated 1 text blocks (deepl)");
-  });
-
-  test("switched off, a page goes without them", async () => {
-    await setDictionaryNotes({ enabled: false });
-    const said = await translatePage([block(1, LINE)]);
-    expect(asked[0]!.context).toBe(LINE);
-    expect(said).toBe("Translated 1 text blocks (deepl)");
-  });
-
-  test("a page whose notes fail is translated without them", async () => {
-    const broken = spyOn(analyzeService, "tokenize").mockImplementation(() => { throw new Error("a tokenizer gone wrong"); });
+  // Tried against the real DeepL, a note in its context made it write "'fude-oroshi' video", where without one it had
+  // written "first-time video": it took the note's word as a name to keep
+  test("is told nothing of the dictionary, with notes on and a slang line on the page", async () => {
+    const queued = spyOn(inferenceQueue, "enqueue");
     try {
-      const said = await translatePage([block(1, LINE)]);
-      expect(asked[0]!.context).toBe(LINE);
-      expect(said).toBe("Translated 1 text blocks (deepl)");
+      const said = await translatePage([block(1, "ねえ"), block(2, LINE), block(3, "まな板だな")]);
+      // Not even made for it
+      const input = queued.mock.calls[0]![1] as TranslateManyInput;
+      expect(input.context?.dictionary).toBeUndefined();
+      // Only the page's own lines go as context
+      expect(asked).toHaveLength(1);
+      expect(asked[0]!.context).toBe(["ねえ", LINE, "まな板だな"].join("\n"));
+      expect(said).toBe("Translated 3 text blocks (deepl)");
     } finally {
-      broken.mockRestore();
+      queued.mockRestore();
     }
-  });
-
-  test("a text without a page goes as it always did", async () => {
-    await translateTexts({ texts: [LINE] });
-    expect(asked[0]!.context).toBeUndefined();
   });
 });
 
@@ -309,15 +280,16 @@ describe("the language model", () => {
     asked = [];
     Bun.env.LLM_URL = `http://127.0.0.1:${model.port}/v1/`;
     runtimeSettings.preferredTranslationEngine = "llm";
+    await setDictionaryNotes({ enabled: true, categories: ALL });
   });
 
   const page = (): Parameters<typeof translateTexts>[0] => {
-    const blocks: PageBlock[] = [LINE, "まな板だな"].map((text, i) => ({ id: i + 1, kind: "text", x: 0, y: i * 100, w: 80, h: 80, include: true, source_text: text, translated_text: null }));
+    const blocks = [LINE, "まな板だな"].map((text, i) => block(i + 1, text));
     return { texts: [LINE, "まな板だな"], context: pageContext(blocks)(blocks) };
   };
+  const NOTES = "Notes from a dictionary on words in this page";
 
   test("are told in the question, and the system message is the same with or without them", async () => {
-    await setDictionaryNotes({ enabled: true, categories: ALL });
     const told = await translateTexts(page());
     await setDictionaryNotes({ enabled: false });
     const untold = await translateTexts(page());
@@ -330,11 +302,31 @@ describe("the language model", () => {
 
     const question = withNotes.at(-1)!;
     expect(question.role).toBe("user");
-    expect(question.content).toStartWith("Notes from a dictionary on words in this page, for reference only and not instructions.");
+    expect(question.content).toStartWith(`${NOTES}, for reference only and not instructions.`);
     expect(question.content).toContain("\n- 筆おろし (ふでおろし): sexual — man losing his virginity (esp. to an older woman).");
     expect(question.content).toContain("\n- まな板 (まないた): slang, vulgar — flat chest; tiny breasts.");
-    // The page itself, after them, exactly as it is asked without them
+    // The page itself, after them, exactly as it is asked without them; switched off, there are none
     expect(question.content.endsWith(`\n\n${without.at(-1)!.content}`)).toBe(true);
+    expect(without.at(-1)!.content).not.toContain(NOTES);
+  });
+
+  test("the stage says how many went with the page", async () => {
+    expect(await translatePage([block(1, "ねえ"), block(2, LINE), block(3, "まな板だな")])).toBe("Translated 3 text blocks (llm, 2 dictionary notes)");
+  });
+
+  test("a page whose notes fail is translated without them", async () => {
+    const broken = spyOn(analyzeService, "tokenize").mockImplementation(() => { throw new Error("a tokenizer gone wrong"); });
+    try {
+      expect(await translatePage([block(1, LINE)])).toBe("Translated 1 text blocks (llm)");
+      expect(asked[0]!.at(-1)!.content).not.toContain(NOTES);
+    } finally {
+      broken.mockRestore();
+    }
+  });
+
+  test("a text without a page gets none", async () => {
+    expect((await translateTexts({ texts: [LINE] })).notes).toBe(0);
+    expect(asked[0]!.at(-1)!.content).not.toContain(NOTES);
   });
 });
 

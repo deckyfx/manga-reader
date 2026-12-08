@@ -28,17 +28,21 @@ export async function translateTexts(input: TranslateManyInput): Promise<Transla
 }
 
 /**
- * The input with the dictionary's notes on its texts, when it goes to an engine that is told them.
+ * The input with the dictionary's notes on its texts, when it goes to the language model, the one engine told them.
+ *
+ * Tried on 「でも昨日の筆おろし動画最高やったな〜」 against the real engines: the language model went from "'penis-cutting'
+ * video" to "virginity-loss video" with the note, while DeepL, which had managed "first-time video" without one, wrote
+ * "'fude-oroshi' video" with it in its context — it took the note as a name to keep, not a meaning. So DeepL gets none;
+ * its fixed renderings are for a glossary. Sugoi and the built-in model have nowhere to put a note.
  *
  * Only a page's texts, the ones that come with a context. A text without a page is a selection in the browser or a
- * region of the screen: it may not be Japanese at all (DeepL is left to tell), and the person who asked for it has the
- * same dictionary a click away, sense by sense, in the extension's Explain. Sugoi and the built-in model have nowhere to
- * put a note. And a note is never worth a failed page: whatever goes wrong making them, the page goes without.
+ * region of the screen: it may not be Japanese at all, and the person who asked for it has the same dictionary a click
+ * away, sense by sense, in the extension's Explain. And a note is never worth a failed page: whatever goes wrong making
+ * them, the page goes without.
  */
 function withNotes(input: TranslateManyInput): TranslateManyInput {
   if (!input.context || !runtimeSettings.dictionaryNotes) return input;
-  const engine = resolveTranslationEngine(input.engine);
-  if (engine !== "deepl" && engine !== "llm") return input;
+  if (resolveTranslationEngine(input.engine) !== "llm") return input;
   try {
     const dictionary = dictionaryNotes(input.texts, runtimeSettings.noteCategories);
     if (dictionary.length > 0) log.debug({ words: dictionary.map((note) => note.word) }, "Dictionary notes go with the texts");

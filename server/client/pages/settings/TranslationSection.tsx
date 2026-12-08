@@ -121,7 +121,7 @@ export function TranslationSection() {
             Dictionary notes
             <span className="text-xs text-gray-500">
               {notes.available
-                ? "DeepL and the language model are told what the dictionary says about a page's slang and crude words"
+                ? "The language model is told what the dictionary says about a page's slang and crude words (not DeepL, which reads them worse)"
                 : "The dictionary isn't loaded, so pages go without notes"}
             </span>
           </span>

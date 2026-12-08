@@ -27,7 +27,7 @@ const LlmSchema = t.Object({
 });
 
 const DictionaryNotesSchema = t.Object({
-  /** Whether a page goes to DeepL or the language model with notes on its slang, vulgar and sexual words. */
+  /** Whether a page goes to the language model with notes on its slang, vulgar and sexual words. DeepL never gets them. */
   enabled: t.Boolean(),
   /** Which kinds of sense count. */
   categories: t.Array(t.UnionEnum(NOTE_CATEGORIES)),
