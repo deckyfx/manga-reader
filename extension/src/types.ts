@@ -2,7 +2,11 @@
 
 export type OcrEngine         = "tesseract" | "server";
 export type DictMode          = "local" | "jisho";
-export type TesseractQuality  = "4.0.0" | "4.0.0_best";
+/**
+ * Which tessdata set the in-browser reader loads. "_fast" is LSTM-only, like the core the extension ships; the plain
+ * "4.0.0" set also carries the legacy engine's settings, and loading it printed a "Parameter not found" line for each.
+ */
+export type TesseractQuality  = "4.0.0_fast" | "4.0.0_best";
 
 export interface Settings {
   // Which OCR engine to use
@@ -33,7 +37,7 @@ export const DEFAULT_SETTINGS: Settings = {
   allowInsecureServer: false,
   dictMode: "jisho",
   tesseractLang: "jpn",
-  tesseractQuality: "4.0.0",
+  tesseractQuality: "4.0.0_fast",
 };
 
 // ── Token / dictionary types ──────────────────────────────────────────────────
