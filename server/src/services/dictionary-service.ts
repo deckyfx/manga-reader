@@ -17,12 +17,18 @@ const COMMON_TAG = "★";
 /**
  * What the index cache holds, by number: a cache of another number is built again, whatever the zip. Raise it whenever
  * what is indexed changes. 2: senses with a mark (slang, vulgar, a hidden sexual meaning) kept for translation notes, with
- * how the entry inflects.
+ * how the entry inflects. 3: colloquial, and the Internet field, are marks too.
  */
-const INDEX_VERSION = 2;
+const INDEX_VERSION = 3;
 
-/** JMdict's misc codes for the marks a translator is told about, as Jitendex writes them. */
-const MARK_CODES: Record<string, NoteCategory> = { sl: "slang", "net-sl": "net_slang", "m-sl": "manga_slang", vulg: "vulgar", X: "x_rated" };
+/**
+ * JMdict's codes for the marks a translator is told about, as Jitendex writes them: its misc tags (`misc-info`), and the
+ * one field (`field-info`) that is about how people talk now rather than a trade's terms — 生配信, "live stream". The two
+ * sets of codes don't overlap.
+ */
+const MARK_CODES: Record<string, NoteCategory> = {
+  sl: "slang", "net-sl": "net_slang", "m-sl": "manga_slang", vulg: "vulgar", X: "x_rated", col: "colloquial", internet: "internet",
+};
 
 /** Senses that tell of a time rather than the page's: an archaic sexual sense is no reading of a modern line. */
 const PAST_CODES = new Set(["arch", "obs", "hist"]);
@@ -132,13 +138,13 @@ function collectGlossaries(node: ContentNode, out: string[]): void {
   collectGlossaries(node.content, out);
 }
 
-/** The misc codes (`sl`, `arch`, …) inside a node, not looking into examples, nor into `skip` nodes when given. */
+/** The misc and field codes (`sl`, `arch`, `internet`, …) inside a node, not looking into examples, nor into `skip` nodes when given. */
 function miscCodes(node: ContentNode, skip: string | null, out: string[]): string[] {
   if (node == null || typeof node === "string") return out;
   if (Array.isArray(node)) { for (const child of node) miscCodes(child, skip, out); return out; }
   const kind = node.data?.content;
   if (kind === skip || kind === "extra-info") return out;
-  if (kind === "misc-info" && node.data?.code) out.push(node.data.code);
+  if ((kind === "misc-info" || kind === "field-info") && node.data?.code) out.push(node.data.code);
   miscCodes(node.content, skip, out);
   return out;
 }

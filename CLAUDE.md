@@ -93,10 +93,12 @@ questions, and this run uses the answers.
 **Translation** (`src/services/translate-service.ts`, `translation-engine.ts`): one resolver decides the engine (built-in ONNX, DeepL, a self-hosted Sugoi at `SUGOI_URL`, or a language model) for every route and the pipeline alike — clients say *whether* to translate, never *how*. A page's blocks go in one request (50 at a time for DeepL, 64 for Sugoi, 1 for the built-in model, which has no round trip to save); a wrong-length answer is an error, since position is all that ties a translation to its block. Every request also carries what the page says around its texts (`translation-context.ts`: the page's lines in reading order and the last few of the page before it, excluded blocks left out), even when one block is translated alone; DeepL gets it as `context`, with the source language and its better model, and the other engines ignore it. A single text (`/ocr`, `/translate`) has no page and is sent bare. Transient failures (429, 5xx, a container still loading) are retried with backoff (`src/lib/retry.ts`); a malformed answer is not.
 
 **Dictionary notes** (`src/services/translation-notes.ts`): before a page's texts go to the language model, its
-words are looked up in Jitendex, and those with a slang, vulgar or X-rated sense — or a sexual sense behind an innocent
-first one, which the dictionary doesn't mark (筆おろし) — go along as notes, the marked senses first. Words are found as
-runs of up to four tokens, since kuromoji cuts 筆おろし in two; a single token's entry must be the kind of word the
-tokenizer took it for, and a common word counts only when a marked sense is among its first two. They go in the page's
+words are looked up in Jitendex, and those with a slang, vulgar, X-rated or Internet-field sense (生配信) — or a sexual
+sense behind an innocent first one, which the dictionary doesn't mark (筆おろし) — go along as notes, the marked senses
+first; colloquial is a category too, off by default because it is mostly the grammar of speech. Words are found as runs
+of up to four tokens, since kuromoji cuts 筆おろし in two; a single token's entry must be the kind of word the tokenizer
+took it for, except a verb's 連用形 standing as a noun (推しの), a dependent token (てる) is no word by itself, and a
+common word counts only when a marked sense is among its first two. They go in the page's
 question, never the system message. DeepL gets none: tried against it, a note in `context` made it romanise the word
 ("'fude-oroshi' video") where it had translated it without one; its fixed renderings belong in a DeepL glossary.
 A text without a page gets none, and without the tokenizer or index a page goes without. Admins switch them and choose the categories in Settings (`/api/settings/dictionary-notes`); the index cache carries a

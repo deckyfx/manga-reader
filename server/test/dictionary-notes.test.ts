@@ -21,19 +21,20 @@ import { inferenceQueue } from "@/queue/inference-queue";
 import { pageContext } from "@/services/translation-context";
 import { dictionaryNotes, MAX_NOTES, noteLine, notesAvailable, type NoteSource } from "@/services/translation-notes";
 import { translateTexts } from "@/services/translator";
-import { NOTE_CATEGORIES } from "@/shared/dictionary-notes";
+import { DEFAULT_NOTE_CATEGORIES, NOTE_CATEGORIES } from "@/shared/dictionary-notes";
 import { PageStore } from "@/stores/page-store";
 import { loadRuntimeSettings, runtimeSettings, setDictionaryNotes } from "@/stores/settings-store";
 import { call, signedIn } from "./harness";
 
 // ── A small Jitendex ─────────────────────────────────────────────────────────
 
-/** A sense as Jitendex writes it: its own misc tags, then its glossary. */
-const sense = (glosses: string[], codes: string[] = []) => ({
+/** A sense as Jitendex writes it: its own misc tags and field tags, then its glossary. */
+const sense = (glosses: string[], codes: string[] = [], fields: string[] = []) => ({
   tag: "li",
   data: { content: "sense" },
   content: [
     ...codes.map((code) => ({ tag: "span", title: code, data: { class: "tag", code, content: "misc-info" }, content: code })),
+    ...fields.map((code) => ({ tag: "span", title: code, data: { class: "tag", code, content: "field-info" }, content: code })),
     { tag: "ul", data: { content: "glossary" }, content: glosses.map((gloss) => ({ tag: "li", content: gloss })) },
   ],
 });
@@ -79,6 +80,19 @@ const TERMS = [
   row("なる", "なる", [sense(["that is in"]), sense(["I see"], ["sl"])]),
   // Slang that a particle and a long vowel mark make up between them in 「またナンパがー！？」
   row("がー", "がー", [sense(["(but) what about (the) ..."], ["sl"])]),
+  // 推し is the noun of 推す, which the tokenizer reads as the verb's 連用形
+  row("推し", "おし", [sense(["being a fan of; being a supporter of"], ["col"]), sense(["one's favourite (member of an idol group, etc.)"], ["sl"])]),
+  row("推す", "おす", [sense(["to recommend"])], { common: true, rules: "v5" }),
+  row("推し活", "おしかつ", [sense(["(doing) various things to support one's favourite member"], ["sl"])]),
+  // 生配信 is in the Internet field, which is no misc tag; 生 and 配信 are words of their own
+  row("生配信", "なまはいしん", [sense(["live stream; live streaming"], [], ["internet"])]),
+  row("配信", "はいしん", [sense(["delivery; distribution"])], { common: true }),
+  // Entries spelt like a verb's 連用形 that goes on as a verb: やり|ました, 漏れ|てる
+  row("やり", "やり", [sense(["yay; hooray"], ["sl"])]),
+  row("漏れ", "もれ", [sense(["leak; leakage"]), sense(["I; me"], ["net-sl"])]),
+  // Colloquial, everyday and dependent words that say nothing a translator doesn't know
+  row("痛い", "いたい", [sense(["painful; sore"]), sense(["cringy; embarrassing"], ["col"])], { common: true, rules: "adj-i" }),
+  row("てる", "てる", [sense(["to be ...-ing"], ["col"])], { rules: "v1" }),
   row("セックス", "セックス", [sense(["sex; sexual intercourse"]), sense(["(one's) sex; gender"])], { common: true }),
 ];
 
@@ -160,6 +174,32 @@ describe("with the dictionary loaded", () => {
   test("no word begins with a particle", () => {
     expect(analyzeService.tokenize("またナンパがー！？").map((t) => t.surface)).toEqual(["また", "ナンパ", "が", "ー", "！", "？"]);
     expect(dictionaryNotes(["またナンパがー！？"], ALL)).toEqual([]);
+  });
+
+  test("a verb's 連用形 that stands as a noun is the noun: 推し", () => {
+    expect(analyzeService.tokenize("推しの生配信見た？")[0]).toMatchObject({ surface: "推し", pos: "動詞", conjugation_form: "連用形" });
+    expect(dictionaryNotes(["推しの生配信見た？"], ALL).map((note) => note.word)).toEqual(["推し", "生配信"]);
+    expect(dictionaryNotes(["推しが尊い", "推しは誰？", "推し！"], ALL).map((note) => note.word)).toEqual(["推し"]);
+    // Nothing after it is a noun's place too
+    expect(dictionaryNotes(["推し"], ALL).map((note) => note.word)).toEqual(["推し"]);
+    // Going on as a verb, it is still the verb
+    expect(dictionaryNotes(["今回はデジタルでやりました", "吐息漏れてる"], ALL)).toEqual([]);
+  });
+
+  test("推し活 and 生配信 are found across their tokens", () => {
+    expect(dictionaryNotes(["推し活が忙しい"], ALL).map(noteLine)).toEqual(["推し活 (おしかつ): slang — (doing) various things to support one's favourite member"]);
+    expect(dictionaryNotes(["推しの生配信見た？"], ["internet"]).map(noteLine)).toEqual(["生配信 (なまはいしん): Internet — live stream; live streaming"]);
+  });
+
+  test("colloquial is no news on an everyday word, nor on a token that leans on the one before", () => {
+    // 痛い is ★, its second sense colloquial; the てる of 見てる is a dependent token, and a verb as its entry is
+    expect(analyzeService.tokenize("テレビ見てる").at(-1)).toMatchObject({ surface: "てる", pos: "動詞", pos_detail: "非自立" });
+    expect(dictionaryNotes(["痛いな"], ALL)).toEqual([]);
+    expect(dictionaryNotes(["テレビ見てる"], ALL)).toEqual([]);
+    // 推し's colloquial sense counts once colloquial does, and the default leaves it out
+    expect(dictionaryNotes(["推しの"], ALL).map(noteLine)).toEqual(["推し (おし): colloquial — being a fan of; being a supporter of. slang — one's favourite (member of an idol group, etc.)"]);
+    expect(DEFAULT_NOTE_CATEGORIES).not.toContain("colloquial");
+    expect(dictionaryNotes(["推しの"], DEFAULT_NOTE_CATEGORIES).map(noteLine)).toEqual(["推し (おし): slang — one's favourite (member of an idol group, etc.)"]);
   });
 
   test("only the categories asked for count", () => {

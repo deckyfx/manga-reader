@@ -3,7 +3,7 @@ import { db } from "@/db/index";
 import { serverSettings } from "@/db/schema";
 import { env } from "@/env";
 import { isSfxLevel, type SfxLevel } from "@/shared/sfx-level";
-import { isNoteCategory, NOTE_CATEGORIES, type NoteCategory } from "@/shared/dictionary-notes";
+import { DEFAULT_NOTE_CATEGORIES, isNoteCategory, NOTE_CATEGORIES, type NoteCategory } from "@/shared/dictionary-notes";
 
 /** The engines a request may ask for, and the ones an admin may choose between. */
 export const TRANSLATION_ENGINES = ["auto", "local", "deepl", "sugoi", "llm"] as const;
@@ -27,7 +27,7 @@ export const runtimeSettings: {
   inpaintEngine: env.INPAINT_ENGINE,
   sfxLevel: env.SFX_LEVEL,
   dictionaryNotes: true,
-  noteCategories: [...NOTE_CATEGORIES],
+  noteCategories: [...DEFAULT_NOTE_CATEGORIES],
 };
 
 /** Where each choice is kept, so a restart doesn't quietly undo it. */

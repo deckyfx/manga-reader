@@ -46,6 +46,8 @@ const LABELS: Record<NoteCategory, string> = {
   vulgar: "vulgar",
   x_rated: "X-rated",
   sexual: "sexual",
+  colloquial: "colloquial",
+  internet: "Internet",
 };
 
 /**
@@ -91,7 +93,8 @@ const cut = (gloss: string): string => (gloss.length > MAX_GLOSS ? `${gloss.slic
 
 /** The note for an entry, with only the marks that count; null when it isn't worth one. */
 function noteOf(word: string, entry: MarkedEntry, categories: ReadonlySet<NoteCategory>): DictionaryNote | null {
-  const counted = entry.senses.map((sense) => sense.marks.filter((mark) => categories.has(mark)));
+  // Colloquial is how everyday words are said, so for a word in everyday use it is no news: みたい, そんな, 痛い, 僕
+  const counted = entry.senses.map((sense) => sense.marks.filter((mark) => categories.has(mark) && !(mark === "colloquial" && entry.common)));
   const first = counted.findIndex((marks) => marks.length > 0);
   if (first < 0 || (entry.common && first >= COMMON_REACH)) return null;
   const marked: DictionaryNote["marked"] = [];
@@ -108,6 +111,22 @@ function noteOf(word: string, entry: MarkedEntry, categories: ReadonlySet<NoteCa
 /** What a token is, as far as inflecting goes: kuromoji's 動詞 and 形容詞. */
 const inflectionOfToken = (token: TokenInfo): Inflection | null =>
   token.pos === "動詞" ? "verb" : token.pos === "形容詞" ? "adjective" : null;
+
+/**
+ * Whether a verb's 連用形 stands as a noun here, by what follows it. Japanese makes a noun of a verb that way (推す → 推し,
+ * "one's favourite"), and the tokenizer still calls it the verb; what tells is the next token. A noun is followed by a
+ * case or topic particle (推しの, 推しが, 推しは), a noun or a mark, or nothing. The verb goes on into an auxiliary or a
+ * verb (やり|ました, 漏れ|てる) or a conjunctive particle (見|ながら).
+ */
+function standsAsNoun(token: TokenInfo, next: TokenInfo | undefined): boolean {
+  if (token.pos !== "動詞" || token.conjugation_form !== "連用形") return false;
+  if (!next) return true;
+  if (next.pos === "助詞") return next.pos_detail !== "接続助詞";
+  return next.pos === "名詞" || next.pos === "記号";
+}
+
+/** kuromoji's word classes for a token that is part of the word before it: 非自立 (てる, ちゃう) and 接尾 (回, さん). */
+const DEPENDENT = new Set(["非自立", "接尾"]);
 
 /** Something the dictionary has in Japanese: a ｍ in "800ｍ" is the dictionary's "money" (slang) too. */
 const JAPANESE = /[ぁ-ゖァ-ヺ㐀-鿿]/;
@@ -127,12 +146,14 @@ interface Word {
  * One token is the word the tokenizer took it for, so its entry has to be that kind of word. Without that, the なっ of
  * なっちゃう is looked up as なる, whose entry by that spelling is the slang "I see" rather than 成る, and the 漏れ of 漏れてる
  * is the Internet slang "me": on the pages this server had translated, those two were most of what was noted at all.
+ * A verb's 連用形 that stands as a noun ({@link standsAsNoun}) is a noun as written.
  */
-function formsOf(run: readonly TokenInfo[]): Word[] {
+function formsOf(run: readonly TokenInfo[], next: TokenInfo | undefined): Word[] {
   const written = run.map((t) => t.surface).join("");
   const last = run[run.length - 1]!;
   const kind = inflectionOfToken(last);
-  const forms: Word[] = [{ form: written, inflects: run.length > 1 ? "any" : kind }];
+  const single = standsAsNoun(last, next) ? null : kind;
+  const forms: Word[] = [{ form: written, inflects: run.length > 1 ? "any" : single }];
   // Taken back to its dictionary form, it is that kind of word whatever came before it
   if (last.dictionary_form !== last.surface) forms.push({ form: run.slice(0, -1).map((t) => t.surface).join("") + last.dictionary_form, inflects: kind });
   return forms;
@@ -149,7 +170,10 @@ function wordsOf(text: string, source: NoteSource): Word[] {
       // A particle or a mark by itself is no word to explain, and no word begins with one: が|ー would be がー, the
       // slang "what about…", and り|ょ (from みりょ…, a line cut off) りょ, "roger"
       if (analyzeService.shouldSkip(run[0]!.pos)) break;
-      for (const word of formsOf(run)) {
+      // Nor is a token that only leans on the one before: the てる of 漏れ|てる is a colloquial "to be ...-ing", and the
+      // 回 of a run that isn't a word is a counter
+      if (length === 1 && DEPENDENT.has(run[0]!.pos_detail)) break;
+      for (const word of formsOf(run, tokens[i + length])) {
         if (!source.has(word.form)) continue;
         if (JAPANESE.test(word.form)) words.push(word);
         taken = length;
