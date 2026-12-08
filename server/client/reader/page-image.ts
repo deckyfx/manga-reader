@@ -22,14 +22,29 @@ export interface PageSources {
 /** The version the address carries, so a new publish is a new address. */
 const versionOf = (page: SizedPage): string => `${page.revision}-${page.updated_at}`;
 
+/** What deciding between the translation and the original needs to know about a page. */
+export interface ComparablePage {
+  /** Readers are served a translation of it, rather than the original anyway. */
+  has_result: boolean;
+  /** The original is still kept. */
+  has_original: boolean;
+}
+
 /**
- * `src` and `srcSet` for a page. A page whose size isn't known gets the stored PNG alone, as before: a width
- * descriptor that isn't the image's would make the browser pick the wrong one. So does a page no WebP can hold (a long
- * strip page); one that only some sizes can hold is offered those.
+ * Whether a page is drawn from its original: when the reader asked for originals and there is a translation to
+ * switch away from. A page that is only its original already is the same either way, and one whose original was
+ * deleted stays translated rather than going blank.
  */
-export function pageSources(page: SizedPage): PageSources {
+export const drawsOriginal = (page: ComparablePage, originals: boolean): boolean => originals && page.has_result && page.has_original;
+
+/**
+ * `src` and `srcSet` for a page, or for its original. A page whose size isn't known gets the stored PNG alone, as
+ * before: a width descriptor that isn't the image's would make the browser pick the wrong one. So does a page no WebP
+ * can hold (a long strip page); one that only some sizes can hold is offered those.
+ */
+export function pageSources(page: SizedPage, original = false): PageSources {
   const version = versionOf(page);
-  const base = readPageImageUrl(page.id, version);
+  const base = `${readPageImageUrl(page.id, version)}${original ? "&src=original" : ""}`;
   const offers = readerSizesFor(page.width, page.height);
   if (offers.length === 0) return { src: base };
   const srcSet = offers.map((offer) => `${base}&w=${offer.size} ${offer.width}w`).join(", ");

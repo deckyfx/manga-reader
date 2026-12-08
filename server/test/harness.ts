@@ -9,6 +9,7 @@ import { authGuard } from "@/plugins/auth/guard";
 import { authPlugin } from "@/plugins/auth/index";
 import { komgaPlugin } from "@/plugins/komga/index";
 import { managePlugin } from "@/plugins/manage/index";
+import { lineReportPlugin } from "@/plugins/manage/reports";
 import { readPlugin } from "@/plugins/read/index";
 import { progressPlugin } from "@/plugins/read/progress";
 import { studioPlugin } from "@/plugins/studio/index";
@@ -19,7 +20,7 @@ import { UserStore } from "@/stores/user-store";
 import { hashPassword, startSession } from "@/services/auth";
 import type { UserRole } from "@/db/schema";
 
-export const app = new Elysia().use(authGuard).use(authPlugin).use(readPlugin).use(progressPlugin).use(managePlugin).use(studioPlugin).use(routeSettings).use(routeTools).use(komgaPlugin);
+export const app = new Elysia().use(authGuard).use(authPlugin).use(readPlugin).use(progressPlugin).use(managePlugin).use(lineReportPlugin).use(studioPlugin).use(routeSettings).use(routeTools).use(komgaPlugin);
 
 export interface As {
   cookie?: string;

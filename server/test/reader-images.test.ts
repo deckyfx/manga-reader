@@ -149,7 +149,18 @@ describe("caching", () => {
     expect(after.status).toBe(200);
     expect(after.headers.get("etag")).not.toBe(oldTag);
     expect((await imageOf(after)).dominant).toMatchObject({ r: 8, g: 8, b: 248 });
-    expect(cacheFiles(pageId)).toEqual([`${after.headers.get("etag")!.slice(1, -1)}.webp`]);
+    // The unpublished page was its original, which readers can still ask for beside the translation, so that one stays
+    const tagFile = (tag: string) => `${tag.slice(1, -1)}.webp`;
+    expect(cacheFiles(pageId).sort()).toEqual([tagFile(after.headers.get("etag")!), tagFile(oldTag)].sort());
+
+    // A second publish replaces the first's sizes once they are old, and still not the original's
+    const first = join(pageDir(pageId), "reader", tagFile(after.headers.get("etag")!));
+    utimesSync(first, long, long);
+    await Bun.write(join(pageDir(pageId), "result.png"), await png("#00ff00", 800, 1100));
+    await PageStore.noteResultChanged(pageId);
+    await publishPage(pageId);
+    const again = await get(`/read/api/pages/${pageId}/image?w=720`);
+    expect(cacheFiles(pageId).sort()).toEqual([tagFile(again.headers.get("etag")!), tagFile(oldTag)].sort());
   });
 
   test("another version's size made a moment ago is kept: a request may be about to send it", async () => {

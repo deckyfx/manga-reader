@@ -1,8 +1,8 @@
 import { useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookOpen, CheckSquare, FolderInput, FolderPlus, Layers, Loader2, Plus, Search, Trash2, X, Link2 } from "lucide-react";
-import { createWorkspace, importWorkspacePageUrls, listPages, listWorkspaces, pageFileUrl, type PageScope, type StudioPageSummary } from "../api";
+import { BookOpen, CheckSquare, Flag, FolderInput, FolderPlus, Layers, Loader2, Plus, Search, Trash2, X, Link2 } from "lucide-react";
+import { createWorkspace, importWorkspacePageUrls, listPages, listReports, listWorkspaces, pageFileUrl, type PageScope, type StudioPageSummary } from "../api";
 import { ChapterPicker } from "../components/ChapterPicker";
 import { useReadingStore } from "../stores/reading";
 import { DiscardPageDialog } from "../components/DiscardPageDialog";
@@ -92,6 +92,7 @@ export function StudioPagesPage() {
           ))}
         </div>
         <span className="text-xs text-gray-500">{pages.length} page{pages.length === 1 ? "" : "s"}</span>
+        <ReportsLink />
 
         <label className="ml-auto flex items-center gap-2 rounded-lg border border-gray-700 bg-gray-900 px-2 py-1.5">
           <Search size={14} className="text-gray-500" />
@@ -373,5 +374,22 @@ export function StudioPagesPage() {
         />
       )}
     </div>
+  );
+}
+
+/** The way to readers' reports on lines, with how many are open; always there, so resolved ones can be found too. */
+function ReportsLink() {
+  // Only the count is wanted here: one report is the smallest page the list gives
+  const reportsQ = useQuery({ queryKey: ["reports", "open-count"], queryFn: () => listReports({ limit: 1 }), refetchInterval: 60_000 });
+  const open = reportsQ.data?.open ?? 0;
+  return (
+    <Link
+      to="/studio/reports"
+      className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs ${open > 0 ? "border-amber-700/60 text-amber-300 hover:bg-amber-900/30" : "border-gray-800 text-gray-400 hover:text-gray-50"}`}
+      title="Lines readers say are wrong"
+    >
+      <Flag size={12} /> Reported lines
+      {open > 0 && <span className="rounded-full bg-amber-600/30 px-1.5 tabular-nums">{open}</span>}
+    </Link>
   );
 }

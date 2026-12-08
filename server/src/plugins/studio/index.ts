@@ -74,6 +74,7 @@ import { cropRaw, insidePage, latestCleaned, pasteRaw, readRaw, RETOUCH_FILE, un
 import sharp from "@/lib/sharp";
 import { PageSummary, toSummary } from "@/plugins/studio/page-summary";
 import { workspacesPlugin } from "@/plugins/studio/workspaces";
+import { reportsPlugin } from "@/plugins/studio/reports";
 import { findReplacePlugin } from "@/plugins/studio/find-replace";
 import { checksPlugin } from "@/plugins/studio/checks";
 import { scriptPlugin } from "@/plugins/studio/script";
@@ -469,6 +470,7 @@ function editRefusal(
 
 export const studioPlugin = new Elysia({ prefix: "/studio/api" })
   .use(workspacesPlugin)
+  .use(reportsPlugin)
   .use(stylesPlugin)
   .use(findReplacePlugin)
   .use(checksPlugin)
@@ -1264,7 +1266,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       // The restored image no longer matches the blocks: a later re-render would replace it with the current text.
       // Rollback publishes on purpose despite the stale render (the one exception to the publish check).
       await PageStore.markStale(params.id, ["render"]);
-      return publishPage(params.id);
+      return publishPage(params.id, { bubblesOf: body.revision });
     }),
     {
       params: IdParams,

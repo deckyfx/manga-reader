@@ -9,6 +9,7 @@ import { authGuard } from "@/plugins/auth/guard";
 import { authPlugin } from "@/plugins/auth/index";
 import { komgaPlugin } from "@/plugins/komga/index";
 import { managePlugin } from "@/plugins/manage/index";
+import { lineReportPlugin } from "@/plugins/manage/reports";
 import { loggerPlugin } from "@/plugins/plugin-logger";
 import { plainParams } from "@/plugins/plugin-plain-params";
 import { readPlugin } from "@/plugins/read/index";
@@ -33,6 +34,7 @@ export const app = new Elysia({ serve: { routes: spaRoutes } })
   .use(readPlugin)
   .use(progressPlugin)
   .use(managePlugin)
+  .use(lineReportPlugin)
   .use(komgaPlugin)
   .use(routeRoot);
 
