@@ -43,7 +43,8 @@ Setting up a server: https://github.com/deckyfx/manga-reader
 
 **Graphics:**
 - Icon: `static/icons/128.png`
-- Screenshots (1280×800): `store/screenshots/`
+- Screenshots (1280×800), in this order: `store/screenshots/1-pick.png`, `2-translated.png`, `3-region.png`,
+  `4-options.png`. The page in them is an original made for this (Nano Banana art, lettered by hand), not a real manga.
 - Small promo tile (440×280): `art/store/promo-440x280.png`
 - Marquee (1400×560, optional): `art/store/marquee-1400x560.png`
 

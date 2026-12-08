@@ -13,6 +13,9 @@ The extension does nothing on a page until you use it there.
 - **Region scan:** when you select part of the screen, the extension takes a picture of the visible tab and keeps the
   part you selected.
 - **Translate image:** when you click an image on a page, the extension downloads that image.
+- **Explain:** when you ask for a line's words to be explained, the extension sends that line's text to your server.
+  The server looks the words up in its own dictionary, or at jisho.org when the options say so; the extension itself
+  never contacts jisho.org.
 - **Chapter import:** when you import the chapter you are looking at, the extension reads that page's address, title
   and the addresses of its images, and downloads those images. Sites that need you to be signed in get your browser's
   usual cookies for that site, as they would if you opened the images yourself.
