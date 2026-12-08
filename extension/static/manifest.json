@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Manga Reader",
-  "version": "1.4.35",
+  "version": "0.1.0",
   "description": "OCR screen regions using Tesseract.js or your self-hosted server.",
   "permissions": [
     "activeTab",
