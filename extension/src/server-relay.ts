@@ -120,6 +120,12 @@ export function serveStreams(): void {
             port.disconnect();
           },
         });
+      }).catch((err: unknown) => {
+        // Settings that can't be read are a stream that can't be opened: said so, rather than a port left waiting
+        if (closed) return;
+        send({ type: "end", reason: `the settings couldn't be read: ${err instanceof Error ? err.message : String(err)}` });
+        closed = true;
+        port.disconnect();
       });
     });
   });
