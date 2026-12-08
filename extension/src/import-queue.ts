@@ -191,7 +191,7 @@ async function fetchPage(url: string, minIntervalMs: number): Promise<File> {
   // Paced only when this request counts against the site's limit; a gallery's image servers pass 0
   if (minIntervalMs > 0) await takeSiteSlot(minIntervalMs);
 
-  // No spoofed headers: rawkuma's CDN serves without a Referer, and anything that needs one gets its own rule later
+  // No spoofed headers: the image servers seen so far serve without a Referer, and one that needs it gets its own rule
   let response: Response;
   try {
     response = await fetch(url, { redirect: "error", cache: "no-store" });
