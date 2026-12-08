@@ -1,153 +1,165 @@
-* {
-  box-sizing: border-box;
-  margin: 0;
-  padding: 0;
-}
+/* The toolbar popup: a header, the two ways to read a page, and chapter import (built by popup-import.ts). */
 
 body {
-  background: #1e1e2e;
-  color: #cdd6f4;
-  font-family: system-ui, -apple-system, sans-serif;
+  inline-size: 340px;
   font-size: 13px;
-  width: 320px;
 }
 
-.menu {
+svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+p { margin: 0; }
+
+/* ── Header ── */
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-block-end: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface), var(--brand) 6%);
+
+  & img { border-radius: 7px; }
+  & .name { font-weight: 700; font-size: 14px; letter-spacing: -0.01em; }
+}
+
+/* Which build is running, so a report about a problem can say so */
+.version {
+  margin-inline-start: auto;
+  font-size: 11px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── The two ways to read a page ── */
+
+.actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
   padding: 12px;
+}
+
+.action {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 12px;
+  font: inherit;
+  text-align: start;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s, translate 0.15s var(--ease), box-shadow 0.15s;
+
+  & svg {
+    inline-size: 26px;
+    block-size: 26px;
+    margin-block-end: 6px;
+    padding: 4px;
+    border-radius: 8px;
+    color: var(--brand);
+    background: var(--brand-soft);
+    box-sizing: content-box;
+  }
+
+  &:hover {
+    border-color: color-mix(in oklch, var(--brand) 45%, var(--line));
+    box-shadow: var(--shadow);
+    translate: 0 -1px;
+  }
+  &:active { translate: 0 0; }
+}
+
+.action-label { font-weight: 600; }
+.action-desc { font-size: 11.5px; color: var(--muted); line-height: 1.35; }
+
+/* ── Chapter import ── */
+
+.import-panel {
+  margin: 0 12px 12px;
+  padding: 12px;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.section-title {
+  margin: 0 0 8px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--faint);
+}
+
+#import-body {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-.title {
-  color: #6c7086;
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  padding: 0 2px 2px;
-}
-
-.menu-btn {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 10px 12px;
-  background: #313244;
-  border: 1px solid #45475a;
-  border-radius: 8px;
-  color: #cdd6f4;
-  cursor: pointer;
-  text-align: left;
-  transition: background 0.1s, border-color 0.1s;
-}
-
-.menu-btn:hover {
-  background: #45475a;
-  border-color: #585b70;
-}
-
-.menu-btn:active {
-  background: #585b70;
-}
-
-.icon {
-  font-size: 1.4em;
-  line-height: 1;
-  flex-shrink: 0;
-  width: 24px;
-  text-align: center;
-}
-
-.labels {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.label {
-  font-weight: 600;
-  font-size: 13px;
-  color: #cdd6f4;
-}
-
-.desc {
-  font-size: 11px;
-  color: #6c7086;
-}
-
-/* ── Chapter import ───────────────────────────────────────────────────────── */
-
-.import-panel {
-  border-top: 1px solid #313244;
-  padding-top: 10px;
-}
-
-.muted {
-  color: #6c7086;
-  padding: 2px;
-}
+.muted { color: var(--muted); }
 
 .error {
-  color: #f38ba8;
-  padding: 2px;
+  color: var(--bad);
   overflow-wrap: anywhere;
 }
 
-.import-found {
-  color: #cdd6f4;
-  padding: 0 2px 2px;
-}
+.import-found { color: var(--text); }
 
 .import-name {
-  color: #cdd6f4;
   font-weight: 600;
   overflow-wrap: anywhere;
-  padding: 0 2px;
 }
 
 .import-input {
-  width: 100%;
-  padding: 6px 8px;
-  background: #181825;
-  border: 1px solid #45475a;
-  border-radius: 6px;
-  color: #cdd6f4;
-  font: inherit;
-}
-
-.import-input:focus {
-  outline: none;
-  border-color: #89b4fa;
+  inline-size: 100%;
+  padding: 7px 10px;
+  font-size: 12.5px;
 }
 
 /* Kept short so a long chapter doesn't turn the popup into a scroll of its own */
 .import-list {
-  max-height: 148px;
+  max-block-size: 148px;
   overflow-y: auto;
-  border: 1px solid #313244;
-  border-radius: 6px;
   padding: 4px;
   display: flex;
   flex-direction: column;
   gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
 }
 
 .import-row {
   display: flex;
   align-items: center;
   gap: 6px;
+  padding: 2px 4px;
+  border-radius: 5px;
   cursor: pointer;
+
+  &:hover { background: var(--surface-2); }
 }
 
 .import-row-index {
-  color: #6c7086;
-  min-width: 18px;
-  text-align: right;
+  color: var(--faint);
+  min-inline-size: 18px;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
 }
 
 .import-row-url {
-  color: #a6adc8;
+  color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -156,46 +168,50 @@ body {
 .import-option {
   display: flex;
   align-items: center;
-  gap: 6px;
-  color: #a6adc8;
+  gap: 8px;
+  color: var(--muted);
   cursor: pointer;
-  padding: 0 2px;
 }
 
-.import-go {
+/* The panel's buttons and links (made by popup-import.ts) */
+.menu-btn {
+  display: flex;
+  align-items: center;
   justify-content: center;
-  background: #45475a;
+  gap: 8px;
+  inline-size: 100%;
+  padding: 9px 12px;
+  font: inherit;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  text-decoration: none;
+  transition: background-color 0.15s, border-color 0.15s;
+
+  &:hover:not([disabled]) { background: var(--surface-3); }
+  &[disabled] { opacity: 0.5; cursor: not-allowed; }
 }
 
-.import-go[disabled] {
-  opacity: 0.5;
-  cursor: default;
+.menu-btn.primary,
+.import-go {
+  background: var(--brand);
+  border-color: transparent;
+  color: var(--on-brand);
+
+  &:hover:not([disabled]) { background: color-mix(in oklch, var(--brand), var(--text) 12%); }
 }
 
 .link-btn {
-  background: none;
-  border: none;
-  color: #89b4fa;
-  cursor: pointer;
+  align-self: flex-start;
+  padding: 2px 0;
   font: inherit;
-  padding: 2px;
-  text-align: left;
-}
+  color: var(--brand);
+  background: none;
+  border: 0;
+  cursor: pointer;
 
-.link-btn:hover {
-  text-decoration: underline;
+  &:hover { text-decoration: underline; text-underline-offset: 3px; }
 }
-
-a.menu-btn {
-  text-decoration: none;
-  justify-content: center;
-}
-
-/* Which build is running, so a report about a problem can say so */
-.version {
-  color: #6c7086;
-  font-size: 10px;
-  text-align: right;
-  padding: 0 12px 8px;
-}
-

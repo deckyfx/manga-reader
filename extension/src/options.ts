@@ -7,8 +7,8 @@ import { errorMessage, serverApi } from "./api";
 
 const tesseractSection           = document.getElementById("tesseractSection")!;
 const serverSection              = document.getElementById("serverSection")!;
-const tabTesseract               = document.getElementById("tab-tesseract")!;
-const tabServer                  = document.getElementById("tab-server")!;
+const tabTesseract               = document.getElementById("tab-tesseract") as HTMLInputElement;
+const tabServer                  = document.getElementById("tab-server")    as HTMLInputElement;
 
 const tesseractLangInput         = document.getElementById("tesseractLang")           as HTMLSelectElement;
 const tesseractQualitySel        = document.getElementById("tesseractQuality")        as HTMLSelectElement;
@@ -48,15 +48,17 @@ function updateSaveBtn(): void {
 
 function setEngine(engine: OcrEngine): void {
   activeEngine = engine;
-  tabTesseract.classList.toggle("active", engine === "tesseract");
-  tabServer.classList.toggle("active",    engine === "server");
-  tesseractSection.style.display = engine === "tesseract" ? "block" : "none";
-  serverSection.style.display    = engine === "server"    ? "block" : "none";
+  // The two are radios: checking one here, as loading the settings does, shows it as the choice
+  tabTesseract.checked = engine === "tesseract";
+  tabServer.checked    = engine === "server";
+  // Emptied rather than set, so the section is laid out by its own rule (a grid), not as a block
+  tesseractSection.style.display = engine === "tesseract" ? "" : "none";
+  serverSection.style.display    = engine === "server"    ? "" : "none";
   updateSaveBtn();
 }
 
-tabTesseract.addEventListener("click", () => setEngine("tesseract"));
-tabServer.addEventListener("click",    () => setEngine("server"));
+tabTesseract.addEventListener("change", () => setEngine("tesseract"));
+tabServer.addEventListener("change",    () => setEngine("server"));
 
 // ── Tesseract: language / quality changes reset verification ──────────────────
 
