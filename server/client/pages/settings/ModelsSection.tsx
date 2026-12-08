@@ -23,14 +23,14 @@ const ENGINE_NAMES: Record<Settings["translation_engine_in_use"], string> = {
 };
 
 /**
- * Whether a model that is up is actually used, as the engines are set now. Only the two with an alternative can be
- * passed over: the translator (by another engine) and the cleaner (by flood fill alone).
+ * Whether a model that is up is actually used, as the engines are set now. Only the translator can be passed over, by
+ * another engine. The cleaner's setting isn't read when a page is cleaned (LaMa still redraws what isn't plain), so
+ * saying LaMa goes unused under "flood fill" would be saying the opposite of what happens.
  */
 function standby(key: ModelKey, settings: Settings): string | null {
   if (key === "translate" && settings.translation_engine_in_use !== "local") {
     return `Not used: ${ENGINE_NAMES[settings.translation_engine_in_use]} translates (see Translation)`;
   }
-  if (key === "inpaint" && settings.inpaint_engine === "flood_fill") return "Not used: cleaning is set to flood fill only";
   return null;
 }
 
