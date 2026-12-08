@@ -83,6 +83,19 @@ export function TranslationSection() {
         <ReadyIcon ready={settings.sugoi_configured} />
       </div>
       <LlmRow llm={settings.llm} mayChange={mayChange} />
+      {/* Nothing to choose: each text area is cleaned by whichever method fits it (services/inpaint-service.ts) */}
+      <div className="flex items-center justify-between gap-3 rounded-lg bg-gray-800 px-3 py-2">
+        <span className="flex flex-col text-gray-400">
+          <span>
+            Cleaning <span className="ml-1 rounded bg-gray-700 px-1.5 py-0.5 text-xs text-gray-300">automatic</span>
+          </span>
+          <span className="text-xs text-gray-500">
+            Each text area by what is behind it: filled flat on a plain background, the shading continued on a smooth
+            one, and redrawn by LaMa ({settings.inpaint.repo}) where it is art
+          </span>
+        </span>
+        <ReadyIcon ready={settings.inpaint.enabled ? settings.inpaint.ready : "disabled"} />
+      </div>
       <div className="flex items-center justify-between gap-3 rounded-lg bg-gray-800 px-3 py-2">
         <span className="flex flex-col text-gray-400">
           Sound effects to clean
