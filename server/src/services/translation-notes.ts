@@ -115,15 +115,21 @@ const inflectionOfToken = (token: TokenInfo): Inflection | null =>
 /**
  * Whether a verb's 連用形 stands as a noun here, by what follows it. Japanese makes a noun of a verb that way (推す → 推し,
  * "one's favourite"), and the tokenizer still calls it the verb; what tells is the next token. A noun is followed by a
- * case or topic particle (推しの, 推しが, 推しは), a noun or a mark, or nothing. The verb goes on into an auxiliary or a
- * verb (やり|ました, 漏れ|てる) or a conjunctive particle (見|ながら).
+ * case or topic particle (推しの, 推しが, 推しは), the copula (推しだ, 推しです, 推しだった, 推しなの), a noun or a mark, or
+ * nothing. The verb goes on into another auxiliary or a verb (やり|ました, 見|た, 漏れ|てる) or a conjunctive particle
+ * (見|ながら). The copula is told by its dictionary form: kuromoji takes the だ of 推しだ for the past tense's, but a verb's
+ * past is never だ after a 連用形 (遊んだ is 連用タ接続, and 見た is た).
  */
 function standsAsNoun(token: TokenInfo, next: TokenInfo | undefined): boolean {
   if (token.pos !== "動詞" || token.conjugation_form !== "連用形") return false;
   if (!next) return true;
   if (next.pos === "助詞") return next.pos_detail !== "接続助詞";
+  if (next.pos === "助動詞") return COPULA.has(next.dictionary_form);
   return next.pos === "名詞" || next.pos === "記号";
 }
+
+/** The copula, by dictionary form, whatever form it is in: だ (だっ, だろ, な) and です (でし). */
+const COPULA = new Set(["だ", "です"]);
 
 /** kuromoji's word classes for a token that is part of the word before it: 非自立 (てる, ちゃう) and 接尾 (回, さん). */
 const DEPENDENT = new Set(["非自立", "接尾"]);

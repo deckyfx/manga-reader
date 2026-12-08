@@ -21,6 +21,9 @@ import { inferenceQueue } from "@/queue/inference-queue";
 import { pageContext } from "@/services/translation-context";
 import { dictionaryNotes, MAX_NOTES, noteLine, notesAvailable, type NoteSource } from "@/services/translation-notes";
 import { translateTexts } from "@/services/translator";
+import { NOTES_TOKENS, translateWithLlm } from "@/services/llm-translate";
+import type { TranslatedStory } from "@/services/translation-context";
+import type { DictionaryNote } from "@/services/translation-notes";
 import { DEFAULT_NOTE_CATEGORIES, NOTE_CATEGORIES } from "@/shared/dictionary-notes";
 import { PageStore } from "@/stores/page-store";
 import { loadRuntimeSettings, runtimeSettings, setDictionaryNotes } from "@/stores/settings-store";
@@ -182,8 +185,10 @@ describe("with the dictionary loaded", () => {
     expect(dictionaryNotes(["推しが尊い", "推しは誰？", "推し！"], ALL).map((note) => note.word)).toEqual(["推し"]);
     // Nothing after it is a noun's place too
     expect(dictionaryNotes(["推し"], ALL).map((note) => note.word)).toEqual(["推し"]);
+    // Before the copula too, in whatever form it is
+    for (const line of ["推しだ", "推しです", "推しだった", "推しでした", "推しなの？"]) expect(dictionaryNotes([line], ALL).map((note) => note.word)).toEqual(["推し"]);
     // Going on as a verb, it is still the verb
-    expect(dictionaryNotes(["今回はデジタルでやりました", "吐息漏れてる"], ALL)).toEqual([]);
+    expect(dictionaryNotes(["今回はデジタルでやりました", "吐息漏れてる", "やりたい"], ALL)).toEqual([]);
   });
 
   test("推し活 and 生配信 are found across their tokens", () => {
@@ -306,11 +311,17 @@ describe("the language model", () => {
   beforeAll(loaded);
   interface Message { role: string; content: string }
   let asked: Message[][] = [];
+  /** How many of the next requests are answered as too long for the model's context. */
+  let tooLong = 0;
   const model = Bun.serve({
     port: 0,
     async fetch(request) {
       const body = (await request.json()) as { messages: Message[]; response_format: { json_schema: { schema: { required: string[] } } } };
       asked.push(body.messages);
+      if (tooLong > 0) {
+        tooLong--;
+        return Response.json({ error: { message: "the request exceeds the available context size" } }, { status: 400 });
+      }
       const keys = body.response_format.json_schema.schema.required;
       return Response.json({ choices: [{ message: { content: JSON.stringify(Object.fromEntries(keys.map((key) => [key, "translated"]))) } }] });
     },
@@ -318,6 +329,7 @@ describe("the language model", () => {
   afterAll(() => model.stop(true));
   beforeEach(async () => {
     asked = [];
+    tooLong = 0;
     Bun.env.LLM_URL = `http://127.0.0.1:${model.port}/v1/`;
     runtimeSettings.preferredTranslationEngine = "llm";
     await setDictionaryNotes({ enabled: true, categories: ALL });
@@ -348,6 +360,30 @@ describe("the language model", () => {
     // The page itself, after them, exactly as it is asked without them; switched off, there are none
     expect(question.content.endsWith(`\n\n${without.at(-1)!.content}`)).toBe(true);
     expect(without.at(-1)!.content).not.toContain(NOTES);
+  });
+
+  /** A note of `senses` slang senses, each as long as a note keeps one. */
+  const longNote = (word: string, senses: number): DictionaryNote => ({
+    word, reading: word, marked: [{ labels: ["slang"], gloss: Array(senses).fill("x".repeat(120)).join(" / ") }], plain: [],
+  });
+  const listed = (message: Message): string[] => message.content.split("\n").filter((line) => line.startsWith("- "));
+
+  test(`are held to ${NOTES_TOKENS} tokens, whole notes in their order`, async () => {
+    // About 250 tokens each: two fit with the line before them, the third would not
+    const notes = ["一", "二", "三", "四"].map((word) => longNote(word, 6));
+    await translateWithLlm({ texts: ["ねえ"], context: { dictionary: notes } });
+    expect(listed(asked[0]!.at(-1)!).map((line) => line.slice(2, 3))).toEqual(["一", "二"]);
+  });
+
+  test("a page too long with them goes without them, once the story has given way", async () => {
+    const story: TranslatedStory = {
+      places: [1], settled: [], notes: async () => null,
+      earlier: async () => [[{ place: 1, ja: "前のページ", en: "The page before" }]],
+    };
+    tooLong = 2;
+    expect(await translateWithLlm({ texts: [LINE], context: { story, dictionary: dictionaryNotes([LINE], ALL) } })).toEqual(["translated"]);
+    // The story goes first, the notes only when there is none left
+    expect(asked.map((messages) => [messages.length, messages.at(-1)!.content.startsWith(NOTES)])).toEqual([[4, true], [2, true], [2, false]]);
   });
 
   test("the stage says how many went with the page", async () => {

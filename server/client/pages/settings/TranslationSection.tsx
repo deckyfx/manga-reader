@@ -13,6 +13,8 @@ import { ReadyIcon } from "./ReadyIcon";
  * Which engine translates, and which one cleans text off the page. Chosen here rather than by whoever asks for a
  * translation: one server, one answer, and every client gets the same one.
  */
+type Settings = Awaited<ReturnType<typeof getSettings>>;
+
 export function TranslationSection() {
   const qc = useQueryClient();
   // The engine is the whole server's, and it is remembered: an admin chooses it. Everyone else can see what it is.
@@ -29,7 +31,15 @@ export function TranslationSection() {
   const translationM = useMutation({ mutationFn: patchEngine, onSuccess: invalidate });
   const inpaintM = useMutation({ mutationFn: patchInpaintEngine, onSuccess: invalidate });
   const sfxM = useMutation({ mutationFn: patchSfxLevel, onSuccess: invalidate });
-  const notesM = useMutation({ mutationFn: patchDictionaryNotes, onSuccess: invalidate });
+  // Each toggle sends the whole list it sees, so the next one must see this one's: the answer goes into the settings at
+  // once, and the controls stay disabled (the mutation pending) until they have been read again
+  const notesM = useMutation({
+    mutationFn: patchDictionaryNotes,
+    onSuccess: (notes) => {
+      qc.setQueryData<Settings>(["settings"], (old) => old && { ...old, dictionary_notes: notes });
+      return qc.invalidateQueries({ queryKey: ["settings"] });
+    },
+  });
 
   if (settingsQ.isLoading) {
     return (
