@@ -89,8 +89,9 @@ The dashboard's test instructions field, if it is offered:
 
 ```
 Region scan works without a server: open the extension's options, choose "This browser" (Tesseract) and Japanese,
-click "Check language", then "Save settings" (the scan uses the saved settings). Then, on any page with Japanese text,
-click the toolbar icon → Region scan and draw a box round the text.
+click "Check language", then "Save settings" (the scan uses the saved settings). Then open an ordinary web page with
+Japanese text, such as https://ja.wikipedia.org/wiki/漫画 (not the Chrome Web Store, a new tab or the PDF viewer:
+Chrome lets no extension into those), click the toolbar icon → Region scan and draw a box round the text.
 Translate image and chapter import need a Manga Reader server (https://github.com/deckyfx/manga-reader); it runs
 locally with `docker compose up`.
 ```
