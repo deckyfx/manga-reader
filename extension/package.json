@@ -1,6 +1,6 @@
 {
   "name": "manga-reader-chrome",
-  "version": "1.4.35",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
