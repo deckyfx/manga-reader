@@ -143,7 +143,7 @@ describe("the undo stack and the work around it", () => {
   test("what an undo sends back is the server's block, for the fields the save changes", () => {
     const block = {
       source_text: "元", source_edited: true, needs_ocr: false, translated_text: null, translation_edited: false,
-      include: false, include_edited: false, style: { font_size: 20 },
+      include: false, include_edited: false, style: { font_size: 20 }, style_id: null, named_style: null,
     };
     expect(undoPatch(block, { translated_text: "Mine" })).toEqual({ translated_text: "", translation_edited: false });
     expect(undoPatch(block, { source_text: "直" })).toEqual({ source_text: "元", source_edited: true, needs_ocr: false });
@@ -152,6 +152,10 @@ describe("the undo stack and the work around it", () => {
     // A source text never read goes back unread, and waiting to be read
     expect(undoPatch({ ...block, source_text: null, source_edited: false, needs_ocr: true }, { source_text: "typed" }))
       .toEqual({ source_text: null, source_edited: false, needs_ocr: true });
+    // A named style goes back as it was while the page may still name it; another workspace's goes back as its look
+    const styled = { ...block, style: { rotation: 5 }, style_id: 7, named_style: { font: "italic" as const } };
+    expect(undoPatch(styled, { style_id: 9, style: null })).toEqual({ style_id: 7, style: { rotation: 5 } });
+    expect(undoPatch(styled, { style_id: 9, style: null }, (id) => id !== 7)).toEqual({ style_id: null, style: { font: "italic", rotation: 5 } });
   });
 
   test("visits to a field are numbered over the editor's life, not the field's", () => {

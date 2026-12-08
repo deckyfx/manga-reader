@@ -198,6 +198,20 @@ earlier fact marks later pages; it never quietly translates them again.
    list is asked for only when it is unfolded.
 3. **S3, styles.** Dialogue, shout, whisper, thought, narration and SFX, kept per workspace and applied with a key;
    changing one changes every block that uses it. Needs more fonts than Anime Ace.
+   - Built 2026-12-06 (branch `feat/studio-styles`). `text_styles` (migration 0026) holds a workspace's styles; a
+     style is only a look — font, size or `scale` against the page's lettering, colours, outline, alignment, line
+     height, capitals. A block refers to one (`page_blocks.style_id`) and its own `style_json` applies on top, so
+     what it sets is an override, shown in the Studio and clearable one by one; offset, box and rotation stay the
+     block's. Resolved by `shared/text-styles.ts` in the burn and the preview alike; a block with no style letters as
+     before.
+   - Per workspace, as planned, rather than per series: the Studio works in workspaces, most of them imports not
+     filed into any series yet, and a page belongs to at most one. Copying a series' styles into a new workspace is a
+     follow-up.
+   - A new look marks `render` stale on every page using the style (again after a burn that held the page lets go);
+     nothing is burned by itself. Deleting a style, or closing its workspace, gives its look to the blocks first, so
+     no lettering changes.
+   - Fonts: any `.ttf` / `.otf` in `data/fonts` (`FONTS_DIR`) can be a style's font, served to the preview and loaded
+     by the burn; none is bundled. One that can't be read letters as Anime Ace, and `--doctor` names it.
 4. **S4, editing.** Find and replace over a chapter with a preview; undo that covers typed text and styles; several blocks
    selected at once; hold a key to see the original underneath.
 5. **S5, brushes.** Clone, pencil and restore-the-original, on a layer above the cleaned image so that cleaning again

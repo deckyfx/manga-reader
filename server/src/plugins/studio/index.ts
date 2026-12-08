@@ -12,9 +12,11 @@
  * GET   /studio/api/pages/:id/blocks/:idx        one block as stored (what an undo puts back is read through it)
  * POST  /studio/api/pages/:id/blocks/delete      remove several regions at once, answering with them as they were
  * POST  /studio/api/pages/:id/blocks/restore     put deleted regions back, under their own indices while those are free
- * PATCH /studio/api/pages/:id/blocks/:idx        edit source text / translation / include-in-cleaning / lettering style (marks later stages stale)
+ * PATCH /studio/api/pages/:id/blocks/:idx        edit source text / translation / include-in-cleaning / lettering style / named style (marks later stages stale)
  * POST  /studio/api/pages/:id/blocks/edit        the same edit on several blocks at once, all or none, answering with them as they were, confirm a line
+ * GET   /studio/api/fonts                        the installed fonts a style can use besides Anime Ace
  * GET   /studio/api/fonts/:name                  a lettering font (regular / bold / italic / symbols), for the Studio's live preview
+ * GET   /studio/api/fonts/installed/:file        an installed font, for the Studio's live preview
  * GET   /studio/api/fonts/symbols/OFL.txt        the licence the symbol font comes under
  * POST  /studio/api/pages/:id/place              find and store each block's text area (no burn), for the live preview
  * PUT   /studio/api/pages/:id/mask/:layer        save a painted mask layer (add / erase) as a PNG
@@ -30,8 +32,9 @@
  * GET   /studio/api/pages/:id/history/:revision  a snapshot image
  * POST  /studio/api/pages/:id/rollback           publish an earlier snapshot again
  *
- * Workspaces live in ./workspaces.ts, find and replace over a chapter in ./find-replace.ts, a chapter's script (every
- * line in reading order) in ./script.ts, and the checks before publishing in ./checks.ts.
+ * Workspaces live in ./workspaces.ts and their lettering styles in ./styles.ts, find and replace over a chapter in
+ * ./find-replace.ts, a chapter's script (every line in reading order) in ./script.ts, and the checks before publishing
+ * in ./checks.ts.
  *
  * Mutations of one page (edit, run, publish, rollback) run under a per-page lock so their steps never interleave.
  */
@@ -54,9 +57,13 @@ import { publishPage } from "@/services/page-publish";
 import { decodeBase64Image, MAX_IMAGE_BYTES, runStoredPage, submitPageJob } from "@/services/page-jobs";
 import { MASK_LAYER_FILES, PagePipeline, sfxChosen, type BlockShape, type PageBlock } from "@/services/page-pipeline";
 import { runPageStage, sfxLevelFor, type RunnableStage } from "@/services/page-stages";
-import { FONT_FILES } from "@/services/typeset-service";
+import { FONT_FILES, installedFontFile, listInstalledFonts } from "@/services/typeset-service";
 import { applyTuning, staleStagesFor, tuningError, type TuningKey } from "@/shared/page-tuning";
-import { FONT_NAMES, FONT_VARIANTS, TEXT_ALIGNS, type TextStyle } from "@/shared/typeset";
+import { bakeStyle, type StyleLook } from "@/shared/text-styles";
+import { FONT_NAMES, INSTALLED_FONT_PATTERN, type TextStyle } from "@/shared/typeset";
+import { LookSchema, NamedStyleSchema, StyleSchema, toNamedStyle } from "@/plugins/studio/style-schemas";
+import { stylesPlugin } from "@/plugins/studio/styles";
+import { TextStyleStore, type NamedStyle } from "@/stores/text-style-store";
 import { SYMBOL_FONT_LICENCE } from "@/lib/licences";
 import { imageSize, maskFromImage, maskToPng } from "@/lib/mask";
 import { pageDir, PageStore, type BlockFields, type StageName } from "@/stores/page-store";
@@ -144,31 +151,6 @@ const IdParams = t.Object({ id: IdParam });
 
 const BoxSchema = t.Object({ x: t.Number(), y: t.Number(), w: t.Number(), h: t.Number() });
 
-const HexColor = t.String({ pattern: "^#[0-9a-fA-F]{6}$" });
-
-/** Lettering overrides; see TextStyle in @/shared/typeset. */
-const StyleSchema = t.Object({
-  font: optionalEnum(FONT_VARIANTS),
-  font_size: t.Optional(t.Integer({ minimum: 6, maximum: 400 })),
-  fill: t.Optional(HexColor),
-  stroke: t.Optional(HexColor),
-  stroke_width: t.Optional(t.Number({ minimum: 0, maximum: 60 })),
-  align: optionalEnum(TEXT_ALIGNS),
-  line_height: t.Optional(t.Number({ minimum: 0.6, maximum: 3 })),
-  uppercase: t.Optional(t.Boolean()),
-  rotation: t.Optional(t.Number({ minimum: -180, maximum: 180 })),
-  box: t.Optional(t.Object({
-    x: t.Integer({ minimum: 0 }),
-    y: t.Integer({ minimum: 0 }),
-    w: t.Integer({ minimum: 4 }),
-    h: t.Integer({ minimum: 4 }),
-  })),
-  offset: t.Optional(t.Object({
-    x: t.Integer({ minimum: -20000, maximum: 20000 }),
-    y: t.Integer({ minimum: -20000, maximum: 20000 }),
-  })),
-}, { additionalProperties: false });
-
 const StoredAreaSchema = t.Object({ bound: BoxSchema, dark: t.Boolean(), mask: t.Array(t.Integer()) });
 
 const PointSchema = t.Object({ x: t.Number(), y: t.Number() });
@@ -237,8 +219,12 @@ const BlockSchema = t.Object({
   render: t.Nullable(t.Object({ font_size: t.Number(), lines: t.Array(t.String()), area: BoxSchema, fits: t.Boolean() })),
   /** Region outline; null for plain rectangles. */
   shape: t.Nullable(ShapeSchema),
-  /** Lettering overrides; null means automatic. */
+  /** Lettering overrides (over its named style, if it has one); null means automatic, or just the named style. */
   style: t.Nullable(StyleSchema),
+  /** The named style it is lettered in (one of the detail's `styles`); null for none. */
+  style_id: t.Nullable(t.Integer()),
+  /** That style's look as the block was read; null without one. What a deleted block's undo keeps if the style goes. */
+  named_style: t.Nullable(LookSchema),
   /** Where the last render placed the text (run-length mask), for the live preview; null before a render. */
   area: t.Nullable(StoredAreaSchema),
   /**
@@ -269,7 +255,17 @@ const TuningSchema = t.Object({
   detect_confidence: t.Optional(t.Number()),
 });
 
-const PageDetail = t.Object({ page: PageSummary, stages: t.Array(StageSchema), blocks: t.Array(BlockSchema), tuning: TuningSchema });
+const PageDetail = t.Object({
+  page: PageSummary,
+  stages: t.Array(StageSchema),
+  blocks: t.Array(BlockSchema),
+  tuning: TuningSchema,
+  /**
+   * The named styles this page can use — its workspace's — and any its blocks use from elsewhere (a page copied from
+   * another workspace keeps that one's). Empty for a loose page with none.
+   */
+  styles: t.Array(NamedStyleSchema),
+});
 
 /** What a re-clean changed on the cleaned page: the box, and its pixels before and after (PNG data URLs). */
 const CleanPatchSchema = t.Object({
@@ -333,6 +329,8 @@ function toBlock(block: PageBlock, page: { width: number; height: number }) {
     render: block.render ?? null,
     shape: block.shape ?? null,
     style: block.style ?? null,
+    style_id: block.style_id ?? null,
+    named_style: block.style_id === undefined ? null : block.named_style ?? null,
     area: block.area ?? null,
     clean: block.clean ?? null,
     include_edited: block.kind === "sfx" ? sfxChosen(block, page) : block.include_edited ?? false,
@@ -356,7 +354,41 @@ async function pageDetail(id: string) {
     stages: stages.map(toStage),
     blocks: job ? job.blocks.map((block) => toBlock(block, job)) : [],
     tuning: PageStore.tuningOf(page),
+    styles: await stylesFor(page.workspaceId, job?.blocks ?? []),
   };
+}
+
+/** The workspace's styles, then any of the blocks' from elsewhere, each with how much it letters. */
+async function stylesFor(workspaceId: number | null, blocks: readonly PageBlock[]) {
+  const own = workspaceId === null ? [] : await TextStyleStore.list(workspaceId);
+  const known = new Set(own.map((style) => style.id));
+  const elsewhere = await TextStyleStore.byIds([...new Set(blocks.flatMap((b) => (b.style_id === undefined || known.has(b.style_id) ? [] : [b.style_id])))]);
+  const styles: NamedStyle[] = [...own, ...elsewhere];
+  const usage = await TextStyleStore.usage(styles.map((style) => style.id));
+  return styles.map((style) => toNamedStyle(style, usage.get(style.id)));
+}
+
+/**
+ * The named style a block on this page may be given — the page's workspace's, or the one the block already has (kept by
+ * a page copied from elsewhere) — or why it may not.
+ */
+async function styleForBlock(page: Page, styleId: number, current?: number): Promise<{ error: string } | { style: NamedStyle }> {
+  const style = await TextStyleStore.findById(styleId);
+  if (!style) return { error: "there is no such style" };
+  if (style.id !== current && style.workspaceId !== page.workspaceId) {
+    return { error: page.workspaceId === null ? "this page isn't in a workspace, so it has no styles" : "that style belongs to another workspace" };
+  }
+  return { style };
+}
+
+/**
+ * The look of the named style an edit gives the block, for planning it (see `planBlockEdit`), or why the block may not
+ * have it. Nothing to look up when the edit names none, or takes it off.
+ */
+async function namedLookForEdit(page: Page, block: PageBlock, styleId: number | null | undefined): Promise<{ error: string } | { look?: StyleLook }> {
+  if (styleId === undefined || styleId === null) return {};
+  const found = await styleForBlock(page, styleId, block.style_id);
+  return "error" in found ? found : { look: found.style.look };
 }
 
 /** An edit of a block's text, cleaning choice or style, as PATCH .../blocks/:idx and the batch edit take it. */
@@ -371,8 +403,18 @@ const BlockEditBody = {
   include: t.Optional(t.Boolean()),
   /** Whether `include` is a person's choice; taken to be so when left out. An undo sends it. Only alongside `include`. */
   include_edited: t.Optional(t.Boolean()),
-  /** Lettering overrides, replacing the stored ones; null or {} resets to automatic. */
+  /** Lettering overrides, replacing the stored ones; null or {} resets to automatic (or to just the named style). */
   style: t.Optional(t.Nullable(StyleSchema)),
+  /**
+   * The workspace's named style to letter it in, under its own style; null for none. Its overrides are left as they
+   * are: send `style` with it to clear them.
+   */
+  style_id: t.Optional(t.Nullable(t.Integer({ minimum: 1 }))),
+  /**
+   * Drops the block's own look fields and keeps where its text sits (offset, box, rotation), as the block has them when
+   * the edit is made: what choosing a style does, without reading the block first. Not with `style`.
+   */
+  clear_look: t.Optional(t.Boolean()),
   /**
    * Whether a person wrote the text sent with this edit; taken to be so (when it isn't empty) when left out. An undo
    * sends it to give a machine's text back to the machine, and it is stored even when the text is the same. Only
@@ -401,12 +443,14 @@ function editRefusal(
   block: PageBlock | undefined,
   body: {
     source_text?: string | null; translated_text?: string; include?: boolean; include_edited?: boolean; style?: TextStyle | null;
-    source_edited?: boolean; translation_edited?: boolean; needs_ocr?: boolean; confirmed?: boolean; rev?: number;
+    style_id?: number | null; clear_look?: boolean; source_edited?: boolean; translation_edited?: boolean; needs_ocr?: boolean; confirmed?: boolean; rev?: number;
   },
 ): { code: 404 | 409 | 422; error: string } | null {
-  if (body.source_text === undefined && body.translated_text === undefined && body.include === undefined && body.style === undefined && body.confirmed === undefined) {
+  if (body.source_text === undefined && body.translated_text === undefined && body.include === undefined && body.style === undefined
+    && body.style_id === undefined && !body.clear_look && body.confirmed === undefined) {
     return { code: 422, error: "nothing to update" };
   }
+  if (body.clear_look && body.style !== undefined) return { code: 422, error: "a style is either sent or its look cleared, not both" };
   if ((body.source_edited !== undefined && body.source_text === undefined) || (body.translation_edited !== undefined && body.translated_text === undefined)) {
     return { code: 422, error: "who wrote a text can only be said along with that text" };
   }
@@ -425,6 +469,7 @@ function editRefusal(
 
 export const studioPlugin = new Elysia({ prefix: "/studio/api" })
   .use(workspacesPlugin)
+  .use(stylesPlugin)
   .use(findReplacePlugin)
   .use(checksPlugin)
   .use(scriptPlugin)
@@ -515,6 +560,31 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
   )
 
   .get(
+    "/fonts",
+    async () => ({ installed: await listInstalledFonts() }),
+    {
+      response: {
+        200: t.Object({
+          /** Fonts in the server's fonts folder, by file name: what a style's `font` names. */
+          installed: t.Array(t.Object({ file: t.String(), bytes: t.Integer() })),
+        }),
+      },
+    },
+  )
+
+  .get(
+    "/fonts/installed/:file",
+    async ({ params, status }) => {
+      const file = await installedFontFile(params.file);
+      if (!file) return status(404, { error: "no such font" });
+      return new Response(file, {
+        headers: { "content-type": params.file.toLowerCase().endsWith(".otf") ? "font/otf" : "font/ttf", "cache-control": "no-cache" },
+      });
+    },
+    { params: t.Object({ file: t.String({ pattern: INSTALLED_FONT_PATTERN }) }), response: { 404: ErrBody } },
+  )
+
+  .get(
     "/fonts/:name",
     ({ params }) => new Response(Bun.file(FONT_FILES[params.name]), {
       headers: {
@@ -551,8 +621,10 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       const refused = editRefusal(check.page, block, body);
       if (refused) return status(refused.code, { error: refused.error });
       if (!block) return status(404, { error: "block not found" });
+      const named = await namedLookForEdit(check.page, block, body.style_id);
+      if ("error" in named) return status(422, { error: named.error });
       // The edit and the stale marking commit together
-      const { fields, stale } = planBlockEdit(block, body);
+      const { fields, stale } = planBlockEdit(block, body, { namedLook: named.look });
       if (!(await PageStore.updateBlock(params.id, params.idx, fields, stale))) return status(404, { error: "block not found" });
       return (await pageDetail(params.id)) ?? status(404, { error: "page not found" });
     }),
@@ -582,7 +654,9 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
         const refused = editRefusal(check.page, block, edit);
         if (refused) return status(refused.code, { error: `#${idx}: ${refused.error}` });
         if (!block) return status(404, { error: `#${idx}: block not found` });
-        const { fields, stale } = planBlockEdit(block, edit);
+        const look = await namedLookForEdit(check.page, block, edit.style_id);
+        if ("error" in look) return status(422, { error: `#${idx}: ${look.error}` });
+        const { fields, stale } = planBlockEdit(block, edit, { namedLook: look.look });
         planned.push({ idx, fields, staleStages: stale });
         before.push(block);
       }
@@ -607,16 +681,20 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
     ({ params, body, status }) => withPageLock(params.id, async () => {
       const check = await editablePage(params.id);
       if ("code" in check) return status(check.code, { error: check.error });
-      const { kind, include, include_edited, source_text, translated_text, source_edited, translation_edited, style, ...geometry } = body;
+      const { kind, include, include_edited, source_text, translated_text, source_edited, translation_edited, style, style_id, ...geometry } = body;
       const invalid = geometryError(check.page, geometry);
       if (invalid) return status(422, { error: invalid });
+      if (style_id !== undefined && style_id !== null) {
+        const found = await styleForBlock(check.page, style_id);
+        if ("error" in found) return status(422, { error: found.error });
+      }
       if (style?.box && (style.box.x + style.box.w > check.page.width || style.box.y + style.box.h > check.page.height)) {
         return status(422, { error: "text box extends outside the page" });
       }
       // Text and lettering style are stored in the same insert, so restoring a deleted region (undo) is one atomic request
       await PageStore.insertBlock(
         params.id, kind, geometry, include ?? true,
-        { includeEdited: include_edited, sourceText: source_text, translatedText: translated_text, style, sourceEdited: source_edited, translationEdited: translation_edited },
+        { includeEdited: include_edited, sourceText: source_text, translatedText: translated_text, style, styleId: style_id, sourceEdited: source_edited, translationEdited: translation_edited },
         stagesAffectedBy(kind),
       );
       return (await pageDetail(params.id)) ?? status(404, { error: "page not found" });
@@ -635,6 +713,8 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
         source_edited: t.Optional(t.Boolean()),
         translation_edited: t.Optional(t.Boolean()),
         style: t.Optional(t.Nullable(StyleSchema)),
+        /** The named style it is lettered in (restored with the region); the page's workspace's. */
+        style_id: t.Optional(t.Nullable(t.Integer({ minimum: 1 }))),
         ...GeometryBody,
       }),
       response: { 200: PageDetail, 404: ErrBody, 409: ErrBody, 422: ErrBody },
@@ -729,6 +809,17 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
           return status(422, { error: `#${block.idx}: text box extends outside the page` });
         }
       }
+      // A block comes back in its named style while the page can still use it; one deleted since, or another
+      // workspace's (a copied page's), gives the block the look it had instead, as deleting it would have
+      const looks = new Map<number, NamedStyle>();
+      for (const style of await TextStyleStore.byIds(body.blocks.flatMap((block) => (block.style_id ? [block.style_id] : [])))) looks.set(style.id, style);
+      const lettering = (block: (typeof body.blocks)[number]): { style: TextStyle | null; styleId: number | null } => {
+        if (!block.style_id) return { style: block.style, styleId: null };
+        const style = looks.get(block.style_id);
+        if (style && style.workspaceId === check.page.workspaceId) return { style: block.style, styleId: style.id };
+        // The look it had when it was deleted; the style's own only for a client that didn't send it
+        return { style: bakeStyle(block.named_style ?? style?.look, block.style), styleId: null };
+      };
       const ids = await PageStore.restoreBlocks(
         params.id,
         body.blocks.map((block) => ({
@@ -740,7 +831,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
             includeEdited: block.include_edited,
             sourceText: block.source_text,
             translatedText: block.translated_text,
-            style: block.style,
+            ...lettering(block),
             sourceEdited: block.source_edited,
             translationEdited: block.translation_edited,
           },
@@ -764,6 +855,9 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
           source_edited: t.Boolean(),
           translation_edited: t.Boolean(),
           style: t.Nullable(StyleSchema),
+          /** Its named style, and that style's look when it was deleted: kept when the style can't be named again. */
+          style_id: t.Optional(t.Nullable(t.Integer({ minimum: 1 }))),
+          named_style: t.Optional(t.Nullable(LookSchema)),
           ...GeometryBody,
         }), { minItems: 1, maxItems: MAX_BLOCKS_AT_ONCE }),
       }),

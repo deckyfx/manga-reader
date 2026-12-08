@@ -5,6 +5,7 @@
 import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { db } from "@/db/index";
 import { pages, pageStages, workspaces, type NewWorkspace, type Page, type Workspace } from "@/db/schema";
+import { TextStyleStore } from "@/stores/text-style-store";
 
 /** What a workspace card shows besides the workspace itself. */
 export interface WorkspaceCounts {
@@ -76,10 +77,15 @@ export class WorkspaceStore {
     await db.update(workspaces).set({ updatedAt: sql`(datetime('now'))` }).where(eq(workspaces.id, id));
   }
 
-  /** Deletes the workspace only; its pages fall back to loose (the foreign key sets them null). */
+  /**
+   * Deletes the workspace only; its pages fall back to loose (the foreign key sets them null). Its lettering styles go
+   * with it, after giving their look to every block lettered in them, so no lettering changes.
+   */
   static async delete(id: number): Promise<boolean> {
-    const rows = await db.delete(workspaces).where(eq(workspaces.id, id)).returning({ id: workspaces.id });
-    return rows.length > 0;
+    return db.transaction((tx) => {
+      TextStyleStore.detachWorkspaceIn(tx, id);
+      return tx.delete(workspaces).where(eq(workspaces.id, id)).returning({ id: workspaces.id }).all().length > 0;
+    });
   }
 
   /** Its pages in workspace order; the id settles ties, as for chapters. */

@@ -8,11 +8,12 @@ import { env } from "@/env";
 import { childLogger } from "@/lib/logger";
 import { noteEditUnderLock, pagesBeingEdited } from "@/queue/page-queue";
 import { CheckStore } from "@/stores/check-store";
-import { pageBlocks, pages, pageStages, type NewPage, type Page, type PageBlockRow, type PageStageRow } from "@/db/schema";
+import { pageBlocks, pages, pageStages, textStyles, type NewPage, type Page, type PageBlockRow, type PageStageRow } from "@/db/schema";
 import type { BlockShape, JobRepository, PageBlock, PageJob } from "@/services/page-pipeline";
 import { pageLines, pageSpokenLines, transcriptLines, transcriptOf, transcriptSpokenLines, type TranscriptLine, type TranslatedLine } from "@/services/translation-context";
 import { SeriesNotesStore } from "@/stores/series-notes-store";
 import type { StoredArea, TextStyle } from "@/shared/typeset";
+import { bakeStyle, lookOf, type StyleLook } from "@/shared/text-styles";
 import type { PageTuning } from "@/shared/page-tuning";
 
 const log = childLogger("page-store");
@@ -52,8 +53,8 @@ export const pageDir = (id: string): string => join(PAGE_JOBS_DIR, id);
 
 type RenderInfo = NonNullable<PageBlock["render"]>;
 
-/** A stored block as the pipeline works with it. */
-const blockOfRow = (r: PageBlockRow): PageBlock => ({
+/** A stored block as the pipeline works with it; `looks` has the look of each named style it may be lettered in. */
+const blockOfRow = (r: PageBlockRow, looks: ReadonlyMap<number, StyleLook> = new Map()): PageBlock => ({
   id: r.idx,
   kind: r.kind === "sfx" ? "sfx" : "text",
   x: r.x,
@@ -67,6 +68,7 @@ const blockOfRow = (r: PageBlockRow): PageBlock => ({
   ...(r.renderJson ? { render: JSON.parse(r.renderJson) as RenderInfo } : {}),
   ...(r.shapeJson ? { shape: JSON.parse(r.shapeJson) as BlockShape } : {}),
   ...(r.styleJson ? { style: JSON.parse(r.styleJson) as TextStyle } : {}),
+  ...(r.styleId !== null ? { style_id: r.styleId, named_style: looks.get(r.styleId) ?? {} } : {}),
   ...(r.areaJson ? { area: JSON.parse(r.areaJson) as StoredArea } : {}),
   ...(r.cleanJson ? { clean: JSON.parse(r.cleanJson) as PageBlock["clean"] } : {}),
   ...(r.needsTranslate ? { needs_translate: true } : {}),
@@ -79,10 +81,10 @@ const blockOfRow = (r: PageBlockRow): PageBlock => ({
 });
 
 /** A write transaction (bun-sqlite transactions are synchronous). */
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /** Marks stages stale inside a transaction, so a block edit and its invalidation commit or roll back together. */
-function markStaleIn(tx: Tx, pageId: string, stages: readonly StageName[]): void {
+export function markStaleIn(tx: Tx, pageId: string, stages: readonly StageName[]): void {
   if (stages.length === 0) return;
   tx.update(pageStages)
     .set({ status: "stale", updatedAt: sql`(datetime('now'))` })
@@ -106,6 +108,8 @@ export interface NewBlockContent {
   sourceText?: string | null;
   translatedText?: string | null;
   style?: TextStyle | null;
+  /** The named style it is lettered in. */
+  styleId?: number | null;
   sourceEdited?: boolean;
   translationEdited?: boolean;
 }
@@ -144,6 +148,7 @@ function insertBlockIn(tx: Tx, pageId: string, idx: number, { kind, geometry, in
       sourceText: content.sourceText ?? null,
       translatedText: content.translatedText ?? null,
       styleJson: content.style && Object.keys(content.style).length > 0 ? JSON.stringify(content.style) : null,
+      styleId: content.styleId ?? null,
       // A new region changes the cleaning and the lettering; it needs translating if it came with text and no
       // translation of it
       needsRender: true,
@@ -176,6 +181,8 @@ export interface BlockFields {
   include?: boolean;
   includeEdited?: boolean;
   style?: TextStyle | null;
+  /** The named style it is lettered in; null for none. */
+  styleId?: number | null;
   sourceEdited?: boolean;
   translationEdited?: boolean;
   /** Confirms the line or takes that back. */
@@ -188,21 +195,23 @@ export interface BlockFields {
 
 /**
  * Writes one block's fields inside a transaction, with the "out of date" flags its stale stages call for. Whether the
- * block was there, and whether this made a new choice about cleaning it or newly confirmed it — a person's work, though
- * it may change nothing.
+ * block was there, and whether this made a new choice about cleaning it, newly confirmed it or chose its named style —
+ * a person's work, though it may change nothing.
  */
 function updateBlockIn(tx: Tx, pageId: string, idx: number, fields: BlockFields, staleStages: readonly StageName[]): { found: boolean; newChoice: boolean } {
   // The block is out of date for exactly the stages this edit makes stale; a flag already set stays set
   const needsTranslate = fields.needsTranslate ?? (fields.translationEdited ? false : staleStages.includes("translate") ? true : undefined);
   const needsRender = staleStages.includes("render") ? true : undefined;
   const current = tx
-    .select({ includeEdited: pageBlocks.includeEdited, confirmed: pageBlocks.confirmed, sourceText: pageBlocks.sourceText, translatedText: pageBlocks.translatedText })
+    .select({ includeEdited: pageBlocks.includeEdited, confirmed: pageBlocks.confirmed, sourceText: pageBlocks.sourceText, translatedText: pageBlocks.translatedText, styleId: pageBlocks.styleId })
     .from(pageBlocks)
     .where(and(eq(pageBlocks.pageId, pageId), eq(pageBlocks.idx, idx)))
     .get();
   // A choice about cleaning newly made is a person's work, though it may change nothing yet; so is a line newly
-  // confirmed, which a start over would lose
-  const newChoice = (fields.includeEdited === true && !current?.includeEdited) || (fields.confirmed === true && current?.confirmed === false);
+  // confirmed, and a named style newly chosen (one that draws the block the same changes nothing to burn), which a
+  // start over would lose
+  const newChoice = (fields.includeEdited === true && !current?.includeEdited) || (fields.confirmed === true && current?.confirmed === false)
+    || (fields.styleId !== undefined && current !== undefined && fields.styleId !== current.styleId);
   // New text is a new revision of it, whoever wrote it
   const textChanged = current !== undefined
     && ((fields.sourceText !== undefined && textDiffers(fields.sourceText, current.sourceText))
@@ -222,6 +231,7 @@ function updateBlockIn(tx: Tx, pageId: string, idx: number, fields: BlockFields,
       confirmed: fields.confirmed,
       textRev: textChanged ? nextTextRev(tx, pageId) : undefined,
       styleJson: fields.style === undefined ? undefined : fields.style === null ? null : JSON.stringify(fields.style),
+      styleId: fields.styleId,
       updatedAt: sql`(datetime('now'))`,
     })
     .where(and(eq(pageBlocks.pageId, pageId), eq(pageBlocks.idx, idx)))
@@ -336,7 +346,7 @@ export class PageStore {
         tx.insert(pageBlocks).values({ ...block, pageId: toId, textRev: nextTextRev(tx, toId) }).run();
       }
       const finalized = tx.select({ at: pages.finalizedAt }).from(pages).where(eq(pages.id, toId)).get()?.at != null;
-      if (finalized) tx.update(pages).set({ transcriptJson: JSON.stringify(transcriptOf(blocks.map(blockOfRow))) }).where(eq(pages.id, toId)).run();
+      if (finalized) tx.update(pages).set({ transcriptJson: JSON.stringify(transcriptOf(blocks.map((r) => blockOfRow(r)))) }).where(eq(pages.id, toId)).run();
     });
   }
 
@@ -539,7 +549,7 @@ export class PageStore {
   static markFinalized(id: string, rawDeleted: boolean): void {
     db.transaction((tx) => {
       const finalized = tx.select({ at: pages.finalizedAt }).from(pages).where(eq(pages.id, id)).get()?.at != null;
-      const transcript = finalized ? undefined : JSON.stringify(transcriptOf(tx.select().from(pageBlocks).where(eq(pageBlocks.pageId, id)).all().map(blockOfRow)));
+      const transcript = finalized ? undefined : JSON.stringify(transcriptOf(tx.select().from(pageBlocks).where(eq(pageBlocks.pageId, id)).all().map((r) => blockOfRow(r))));
       tx.update(pages)
         .set({ finalizedAt: sql`(datetime('now'))`, rawDeleted, handEdited: false, transcriptJson: transcript, updatedAt: sql`(datetime('now'))` })
         .where(eq(pages.id, id))
@@ -641,12 +651,19 @@ export class PageStore {
   static async readJob(pageId: string): Promise<PageJob | null> {
     const page = await PageStore.findById(pageId);
     if (!page || page.width === 0) return null;
-    const rows = await db.select().from(pageBlocks).where(eq(pageBlocks.pageId, pageId)).orderBy(pageBlocks.idx);
+    // The blocks and their styles' looks in one transaction: a style deleted between the two reads would leave a block
+    // naming it with no look to letter in
+    const { rows, looks } = db.transaction((tx) => {
+      const rows = tx.select().from(pageBlocks).where(eq(pageBlocks.pageId, pageId)).orderBy(pageBlocks.idx).all();
+      const ids = [...new Set(rows.flatMap((r) => (r.styleId === null ? [] : [r.styleId])))];
+      const styles = ids.length === 0 ? [] : tx.select({ id: textStyles.id, styleJson: textStyles.styleJson }).from(textStyles).where(inArray(textStyles.id, ids)).all();
+      return { rows, looks: new Map(styles.map((style) => [style.id, lookOf(JSON.parse(style.styleJson) as TextStyle)])) };
+    });
     return {
       source: page.source,
       width: page.width,
       height: page.height,
-      blocks: rows.map(blockOfRow),
+      blocks: rows.map((r) => blockOfRow(r, looks)),
     };
   }
 
@@ -671,8 +688,21 @@ export class PageStore {
       const revs = job.blocks.map(revOf);
       tx.delete(pageBlocks).where(eq(pageBlocks.pageId, pageId)).run();
       if (job.blocks.length === 0) return;
+      // A style deleted while the job was out (a run holds it for a while) has given its look to its blocks, as it was
+      // when the style went. The block keeps what the deletion stored, which may be a look edited since the job read
+      // it; only a block the deletion didn't find takes the look it was read with
+      const named = [...new Set(job.blocks.flatMap((b) => (b.style_id === undefined ? [] : [b.style_id])))];
+      const present = new Set(named.length === 0 ? [] : tx.select({ id: textStyles.id }).from(textStyles).where(inArray(textStyles.id, named)).all().map((r) => r.id));
+      const lettering = (b: PageBlock): { styleId: number | null; styleJson: string | null } => {
+        if (b.style_id === undefined || present.has(b.style_id)) return { styleId: b.style_id ?? null, styleJson: b.style ? JSON.stringify(b.style) : null };
+        const stored = before.get(b.id);
+        if (stored && stored.kind === b.kind) return { styleId: stored.styleId, styleJson: stored.styleJson };
+        const style = bakeStyle(b.named_style, b.style);
+        return { styleId: null, styleJson: style ? JSON.stringify(style) : null };
+      };
       tx.insert(pageBlocks)
         .values(job.blocks.map((b, i) => ({
+          ...lettering(b),
           pageId,
           idx: b.id,
           kind: b.kind,
@@ -686,7 +716,6 @@ export class PageStore {
           translatedText: b.translated_text,
           renderJson: b.render ? JSON.stringify(b.render) : null,
           shapeJson: shapeToJson(b.shape),
-          styleJson: b.style ? JSON.stringify(b.style) : null,
           areaJson: b.area ? JSON.stringify(b.area) : null,
           cleanJson: b.clean ? JSON.stringify(b.clean) : null,
           needsTranslate: b.needs_translate ?? false,

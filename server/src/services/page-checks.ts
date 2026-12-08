@@ -17,6 +17,7 @@ import type { Page, PageStageRow } from "@/db/schema";
 import type { PageBlock } from "@/services/page-pipeline";
 import { getTypesetter } from "@/services/typeset-service";
 import { planLettering } from "@/shared/lettering-plan";
+import { resolveStyle } from "@/shared/text-styles";
 import {
   checkGroup,
   CHECK_KINDS,
@@ -32,7 +33,7 @@ import {
   type CheckGroup,
   type CheckKind,
 } from "@/shared/page-checks";
-import { MIN_FONT_SIZE, typesetPage, type Typesetter } from "@/shared/typeset";
+import { installedFontsIn, MIN_FONT_SIZE, typesetPage, type InstalledFont, type Typesetter } from "@/shared/typeset";
 import { CheckStore, dismissalKey, runFingerprint, stageFingerprint } from "@/stores/check-store";
 import { PageStore, type StageName } from "@/stores/page-store";
 import { WorkspaceStore } from "@/stores/workspace-store";
@@ -325,6 +326,11 @@ async function blocksOf(pages: readonly Page[]): Promise<Map<string, PageBlock[]
   return new Map(jobs);
 }
 
+/** The installed fonts these pages' lettering is in, so the checks measure it in them as the burn does. */
+function fontsOf(pageBlocks: Iterable<readonly PageBlock[]>): InstalledFont[] {
+  return installedFontsIn([...pageBlocks].flat().map((block) => resolveStyle(block.named_style, block.style)));
+}
+
 /** One page's checks, its lines compared with the rest of the pages it is read with. Null when there is no such page. */
 export async function checkPage(pageId: string): Promise<PageChecks | null> {
   const page = await PageStore.findById(pageId);
@@ -332,7 +338,7 @@ export async function checkPage(pageId: string): Promise<PageChecks | null> {
   if (busy(page)) return { page_id: page.id, pending: true, issues: [], open: 0 };
   const group = await readWith(page);
   const blocks = await blocksOf(group.some((p) => p.id === page.id) ? group : [...group, page]);
-  const [stages, typesetter, dismissed] = await Promise.all([PageStore.listStages(page.id), getTypesetter(), CheckStore.dismissed([page.id])]);
+  const [stages, typesetter, dismissed] = await Promise.all([PageStore.listStages(page.id), getTypesetter(fontsOf([blocks.get(page.id) ?? []])), CheckStore.dismissed([page.id])]);
   const lines = chapterLines(group.map((p) => ({ id: p.id, blocks: blocks.get(p.id) ?? [] })));
   const issues = findIssues({ page, blocks: blocks.get(page.id) ?? [], stages, lines }, typesetter);
   return withDismissals(page.id, issues, dismissed.get(page.id));
@@ -347,7 +353,8 @@ export interface ListedPageChecks extends PageChecks {
 
 /** The checks of pages read together, in that order (a chapter's, a workspace's), and how many are open across them. */
 export async function checkPages(pages: readonly Page[]): Promise<{ pages: ListedPageChecks[]; open: number }> {
-  const [blocks, typesetter, dismissed] = await Promise.all([blocksOf(pages), getTypesetter(), CheckStore.dismissed(pages.map((p) => p.id))]);
+  const blocks = await blocksOf(pages);
+  const [typesetter, dismissed] = await Promise.all([getTypesetter(fontsOf(blocks.values())), CheckStore.dismissed(pages.map((p) => p.id))]);
   const listedLines = chapterLines(pages.map((p) => ({ id: p.id, blocks: blocks.get(p.id) ?? [] })));
   // A page filed into a chapter is compared with that chapter, as it is on its own (see readWith): a workspace's list
   // then says what the page's own does. Each chapter is read once

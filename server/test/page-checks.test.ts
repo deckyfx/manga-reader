@@ -118,6 +118,13 @@ describe("each check on a page", () => {
     expect(only("overflow", raised([block(1)]))).toEqual([]);
   });
 
+  test("a block is judged in its named style's look, under its own style, as the burn letters it", () => {
+    const shout = { style_id: 7, named_style: { font_size: 30 } };
+    expect(only("overflow", raised([block(1, { w: 100, h: 60, ...shout })]))).toEqual(["1:overflow"]);
+    // Its own size wins over the style's
+    expect(only("overflow", raised([block(1, { w: 100, h: 60, ...shout, style: { font_size: 10 } })]))).toEqual([]);
+  });
+
   test("text that only fits at the smallest size", () => {
     expect(raised([block(1, { w: 60, h: 34 })])).toEqual(["1:smallest_size"]);
     expect(raised([block(1, { w: 60, h: 38 })])).toEqual([]);

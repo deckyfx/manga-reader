@@ -1,6 +1,19 @@
 import { useEffect, useState } from "react";
-import { fontUrl, type LetteringPaths, type StudioPageDetail, type TextStyle } from "../../api";
-import { loadFonts, rectArea, Typesetter, typesetBlock, typesetPage, type Box, type TypesetEntry } from "../../../src/shared/typeset";
+import { fontUrl, installedFontUrl, type LetteringPaths, type StudioBlock, type StudioPageDetail, type TextStyle } from "../../api";
+import { resolveStyle, type StyleLook } from "../../../src/shared/text-styles";
+import {
+  areaFromStored,
+  installedFontsIn,
+  loadFonts,
+  rectArea,
+  shiftArea,
+  Typesetter,
+  typesetBlock,
+  typesetPage,
+  type Box,
+  type InstalledFont,
+  type TypesetEntry,
+} from "../../../src/shared/typeset";
 import { planLettering } from "../../../src/shared/lettering-plan";
 
 let shared: Promise<Typesetter> | null = null;
@@ -34,6 +47,65 @@ export function useTypesetter(): { typesetter: Typesetter | null; error: string 
   return state;
 }
 
+/** Installed fonts asked for in this tab, loaded or loading: each is fetched once. One that failed is asked for again. */
+const requested = new Map<InstalledFont, Promise<boolean>>();
+
+/** Fetches and adds the installed fonts the typesetter hasn't got; true when any was added. A font that fails is skipped. */
+export async function addInstalledFonts(typesetter: Typesetter, fonts: readonly InstalledFont[]): Promise<boolean> {
+  const added = await Promise.all(fonts.filter((font) => !typesetter.hasFont(font)).map((font) => {
+    let load = requested.get(font);
+    if (!load) {
+      load = fetch(installedFontUrl(font))
+        .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error(`HTTP ${res.status}`))))
+        .then((buffer) => {
+          typesetter.addFont(font, buffer);
+          return true;
+        })
+        // The preview letters it in the default, as the burn does with a font it can't read. Forgotten, so the next
+        // page opened asks again: the fault may have been the connection, or the font not installed yet
+        .catch((err: unknown) => {
+          console.warn(`font ${font}:`, err);
+          requested.delete(font);
+          return false;
+        });
+      requested.set(font, load);
+    }
+    return load;
+  }));
+  return added.some(Boolean);
+}
+
+/**
+ * Loads the installed fonts the page's lettering uses, and says how many times fonts arrived, so a preview built
+ * before one did is built again.
+ */
+export function useInstalledFonts(typesetter: Typesetter | null, detail: StudioPageDetail | undefined): number {
+  const [arrivals, setArrivals] = useState(0);
+  const fonts = detail ? installedFontsIn([...detail.styles.map((style) => style.style), ...detail.blocks.map((block) => block.style ?? {})]) : [];
+  const key = fonts.join("\n");
+  useEffect(() => {
+    if (!typesetter || fonts.length === 0) return;
+    let cancelled = false;
+    void addInstalledFonts(typesetter, fonts).then((added) => {
+      if (added && !cancelled) setArrivals((n) => n + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [typesetter, key]);
+  return arrivals;
+}
+
+/** The look of the named style a block is lettered in, from the page's styles; undefined for none. */
+export function namedLook(detail: Pick<StudioPageDetail, "styles">, block: Pick<StudioBlock, "style_id">): StyleLook | undefined {
+  return block.style_id === null ? undefined : detail.styles.find((style) => style.id === block.style_id)?.style;
+}
+
+/** What a block is lettered with: its named style's look with its own fields over it, as the burn resolves it. */
+export function blockLettering(detail: Pick<StudioPageDetail, "styles">, block: Pick<StudioBlock, "style_id" | "style">): TextStyle {
+  return resolveStyle(namedLook(detail, block), block.style as TextStyle | null);
+}
+
 /** One block's lettering as it floats on the canvas. */
 export interface LetteringItem {
   id: number;
@@ -65,7 +137,7 @@ export interface LetteringPlan {
  */
 export function buildLettering(detail: StudioPageDetail, typesetter: Typesetter): LetteringPlan {
   const page = { width: detail.page.width, height: detail.page.height };
-  const prepared = planLettering(detail.blocks);
+  const prepared = planLettering(detail.blocks, (block) => blockLettering(detail, block));
   const entries: TypesetEntry[] = prepared.map((p) => p.entry);
   const result = typesetPage(typesetter, entries, page);
   const items = prepared.map((p): LetteringItem => {
@@ -93,7 +165,7 @@ export function buildLettering(detail: StudioPageDetail, typesetter: Typesetter)
 export function relayoutBlock(typesetter: Typesetter, detail: StudioPageDetail, id: number, box: Box, plan: LetteringPlan): LetteringPaths | null {
   const block = detail.blocks.find((b) => b.id === id);
   if (!block?.translated_text?.trim()) return null;
-  const style = { ...((block.style ?? {}) as TextStyle), box };
+  const style = { ...blockLettering(detail, block), box };
   delete style.offset;
   const page = { width: detail.page.width, height: detail.page.height };
   const emphasis = plan.items.find((item) => item.id === id)?.emphasis ?? undefined;

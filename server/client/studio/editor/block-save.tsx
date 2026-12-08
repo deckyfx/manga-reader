@@ -4,7 +4,8 @@
  * or straight to the server when it isn't (the Compare view has no canvas, and nothing to undo with).
  */
 import { createContext, useContext } from "react";
-import { updateBlock, type BlockPatch, type StudioBlock, type StudioPageDetail } from "../../api";
+import { getBlock, updateBlock, type BlockPatch, type StudioBlock, type StudioPageDetail, type TextStyle } from "../../api";
+import { bakeStyle } from "../../../src/shared/text-styles";
 
 /** How an edit shows on the undo stack. */
 export interface EditStep {
@@ -15,19 +16,33 @@ export interface EditStep {
   mergeWithin?: number;
 }
 
+/** The block as the server has it, when an edit is worked out from it. */
+export type StoredBlock = Awaited<ReturnType<typeof getBlock>>;
+
+/**
+ * An edit: the fields to save, or how to work them out from the block as it is when the save's turn comes (choosing a
+ * named style keeps where the block's text sits, which an edit queued before it may have changed).
+ */
+export type BlockAfter = BlockPatch | ((block: StoredBlock) => BlockPatch);
+
 /**
  * Saves `after` on the block as a step Undo can take back. What Undo puts back is read from the server when the save's
  * turn comes, after every change queued before it (an undo still running included), not from the page as the caller
  * sees it. Resolves with the page as the server returns it.
  */
-export type SaveBlock = (blockId: number, after: BlockPatch, step: EditStep) => Promise<StudioPageDetail>;
+export type SaveBlock = (blockId: number, after: BlockAfter, step: EditStep) => Promise<StudioPageDetail>;
 
 export const BlockSaveContext = createContext<SaveBlock | null>(null);
 
 /** The way to save a block on this page: the canvas's, when the editor provides one. */
 export function useSaveBlock(pageId: string): SaveBlock {
   const save = useContext(BlockSaveContext);
-  return save ?? ((blockId, after) => updateBlock(pageId, blockId, after));
+  return save ?? ((blockId, after) => saveBlockNow(pageId, blockId, after));
+}
+
+/** Saves an edit straight to the server, with nothing to undo it by (no canvas open). */
+export async function saveBlockNow(pageId: string, blockId: number, after: BlockAfter): Promise<StudioPageDetail> {
+  return updateBlock(pageId, blockId, typeof after === "function" ? after(await getBlock(pageId, blockId)) : after);
 }
 
 /**
@@ -35,8 +50,9 @@ export function useSaveBlock(pageId: string): SaveBlock {
  * cleaning choice, the style.
  */
 export function undoPatch(
-  block: Pick<StudioBlock, "source_text" | "source_edited" | "needs_ocr" | "translated_text" | "translation_edited" | "include" | "include_edited" | "style">,
+  block: Pick<StudioBlock, "source_text" | "source_edited" | "needs_ocr" | "translated_text" | "translation_edited" | "include" | "include_edited" | "style" | "style_id" | "named_style">,
   after: BlockPatch,
+  canName: (styleId: number) => boolean = () => true,
 ): BlockPatch {
   const before: BlockPatch = {};
   // A source text never read goes back as null, still waiting to be read: not "", which says it was read as nothing
@@ -45,6 +61,14 @@ export function undoPatch(
   // And a sound effect a level chose goes back to being the level's
   if (after.include !== undefined) Object.assign(before, { include: block.include, include_edited: block.include_edited });
   if (after.style !== undefined) before.style = (block.style ?? null) as BlockPatch["style"];
+  if (after.style_id !== undefined) {
+    // A style the page may not name any more (another workspace's, kept by a copied page, which the server takes only
+    // while the block still has it) goes back as the look it gave: the same lettering, without the style
+    if (block.style_id !== null && !canName(block.style_id)) {
+      before.style_id = null;
+      before.style = bakeStyle(block.named_style, block.style as TextStyle | null) as BlockPatch["style"];
+    } else before.style_id = block.style_id;
+  }
   return before;
 }
 

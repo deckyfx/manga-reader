@@ -109,6 +109,8 @@ Studio's preview is), and stage and cleaning state — worked out on every reque
 changes. They never block a publish; the Studio warns with the count, and the page's publish answers with it.
 
 **Lettering** is shared code: `src/shared/typeset.ts` (browser-safe, opentype.js + hyphen) lays out and draws text for both the server burn and the Studio's live preview, so they match. Beside it, `lettering-face.ts` decides which glyphs draw a character (the crossbar I, accents, the symbol font) and `line-breaks.ts` scores where lines end. Text areas are stored unshifted on blocks; style offset / box are applied on top (see `.coderabbit.yaml`).
+A block may also be in a workspace's named style (`text_styles`, `shared/text-styles.ts`): the style's look first, the
+block's own style over it. Fonts beyond Anime Ace are whatever `.ttf` / `.otf` files are in `data/fonts` (`FONTS_DIR`).
 
 **Client** (`client/`): React 19 + TanStack Query + Tailwind v4, Fabric.js canvas for the Studio editor (`client/studio/canvas/`).
 

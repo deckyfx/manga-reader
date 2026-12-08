@@ -24,6 +24,7 @@ import {
 import {
   deleteBlock,
   getChapter,
+  editBlocks,
   getPage,
   getPageChecks,
   PAGE_IMAGES,
@@ -32,6 +33,7 @@ import {
   publishPage,
   rerunPage,
   runStage,
+  listFonts,
   updateBlock,
   type TextStyle,
   type PageImage,
@@ -50,7 +52,10 @@ import { isTyping } from "../studio/canvas/config";
 import { pageTurner } from "../studio/canvas/page-turner";
 import { PageCanvas, type PageCanvasHandle } from "../studio/canvas/PageCanvas";
 import { ResourceHud } from "../studio/ResourceHud";
-import { buildLettering, relayoutBlock, useTypesetter } from "../studio/text/typesetter";
+import { buildLettering, relayoutBlock, useInstalledFonts, useTypesetter } from "../studio/text/typesetter";
+import { placementOf } from "../../src/shared/text-styles";
+import { LetteringContext, type LetteringContextValue } from "../studio/editor/lettering-context";
+import { StylesPanel } from "../studio/editor/StylesPanel";
 import { readToolset, saveToolset, toolsetScope } from "../studio/toolset";
 import { useEditorPage, useEditorStore } from "../stores/editor";
 import { ProcessingView, StageCompare, FinalizedView } from "../studio/editor/views";
@@ -58,7 +63,7 @@ import { BlockEditor, SfxBlockRow } from "../studio/editor/BlockRows";
 import { LetteringPanel } from "../studio/editor/StyleEditor";
 import { HistoryPanel } from "../studio/editor/HistoryPanel";
 import { TuningPanel } from "../studio/editor/TuningPanel";
-import { BlockSaveContext, type SaveBlock } from "../studio/editor/block-save";
+import { BlockSaveContext, saveBlockNow, type SaveBlock } from "../studio/editor/block-save";
 import { FindReplaceDialog } from "../studio/editor/FindReplaceDialog";
 import { ChecksPanel, GroupChecks, publishWarning, type CheckScope } from "../studio/editor/ChecksPanel";
 
@@ -101,7 +106,9 @@ export function StudioPageEditor() {
     return JSON.stringify([
       current.page.status,
       current.stages.map((s) => [s.stage, s.status, s.error]),
-      current.blocks.map((b) => [b.id, b.kind, b.x, b.y, b.w, b.h, b.include, b.source_text, b.translated_text, b.style, b.clean, b.area?.bound]),
+      current.blocks.map((b) => [b.id, b.kind, b.x, b.y, b.w, b.h, b.include, b.source_text, b.translated_text, b.style, b.style_id, b.clean, b.area?.bound]),
+      // A block's lettering is its named style's look under its own: a style's new look is found again too
+      current.styles.map((style) => [style.id, style.style]),
     ]);
   }, [pageQ.data]);
   // …once it has settled: a block being dragged or restyled previews its style many times a second
@@ -215,7 +222,7 @@ export function StudioPageEditor() {
    * open; straight to the server in the Compare view, which has nothing to undo with.
    */
   const saveBlock: SaveBlock = useCallback((blockId, after, step) =>
-    canvasHandle.current ? canvasHandle.current.saveBlock(blockId, after, step) : updateBlock(id, blockId, after), [id]);
+    canvasHandle.current ? canvasHandle.current.saveBlock(blockId, after, step) : saveBlockNow(id, blockId, after), [id]);
   const [findOpen, setFindOpen] = useState(false);
 
   // Opened from the script on one of its lines (`?block=`): that block starts selected, once the page has it
@@ -378,13 +385,147 @@ export function StudioPageEditor() {
       current && { ...current, blocks: current.blocks.map((b) => (b.id === blockId ? { ...b, translated_text: text } : b)) });
   }, [qc, id]);
 
+  /**
+   * Letters a block in a named style (null: none). The style's look replaces the look the block had; where its text
+   * sits stays. Shown at once, but saved only after every save already scheduled or under way — a look override typed
+   * just before, above all — so an older save can't put the old overrides back over the style. Choices made while
+   * waiting are saved in the order they were made, and the last one stands.
+   */
+  const styleChoices = useRef(Promise.resolve());
+  /** Style choices still waiting to be saved, per block; the block's look controls are held while any is. */
+  const choicesWaiting = useRef(new Map<number, number>());
+  const [choosingStyle, setChoosingStyle] = useState<ReadonlySet<number>>(() => new Set());
+  const applyStyle = useCallback((blockId: number, styleId: number | null) => {
+    const shown = qc.getQueryData<StudioPageDetail>(["studio-page", id])?.blocks.find((b) => b.id === blockId);
+    if (!shown) return;
+    const waiting = choicesWaiting.current;
+    waiting.set(blockId, (waiting.get(blockId) ?? 0) + 1);
+    setChoosingStyle(new Set(waiting.keys()));
+    const preview = placementOf(shown.style as TextStyle | null);
+    qc.setQueryData<StudioPageDetail>(["studio-page", id], (current) =>
+      current && { ...current, blocks: current.blocks.map((b) => (b.id === blockId ? { ...b, style_id: styleId, style: preview } : b)) });
+    // Edits still waiting for their pause are sent now rather than after it
+    for (const flush of flushers.current) flush();
+    const earlier = [...pendingSaves.current];
+    const save = styleChoices.current.then(() => Promise.allSettled(earlier)).then(async () => {
+      // Through the canvas, onto its undo stack, after every change queued before it; where the block's text sits is
+      // read as the server has it in its turn, so a move saved meanwhile is kept
+      const next = await saveBlock(
+        blockId,
+        (block) => ({ style_id: styleId, style: placementOf(block.style as TextStyle | null) }),
+        { label: styleId === null ? "Take the region out of its style" : "Letter the region in a style" },
+      );
+      if (useEditorStore.getState().pageId === id) qc.setQueryData(["studio-page", id], next);
+    }).then(
+      () => {
+        // The checks' key may not change (the same overrides under another style): they are asked again
+        void qc.invalidateQueries({ queryKey: ["studio-checks", id] });
+        void qc.invalidateQueries({ queryKey: ["studio-group-checks"] });
+      },
+      (err: unknown) => {
+        void qc.invalidateQueries({ queryKey: ["studio-page", id] });
+        throw err;
+      },
+    );
+    styleChoices.current = save.catch(() => {});
+    trackSave(save);
+    void save.catch(() => {}).finally(() => {
+      const left = (waiting.get(blockId) ?? 1) - 1;
+      if (left > 0) waiting.set(blockId, left);
+      else waiting.delete(blockId);
+      setChoosingStyle(new Set(waiting.keys()));
+    });
+  }, [qc, id, trackSave, saveBlock]);
+
+  /**
+   * Letters several chosen blocks in a named style (null: none) as one undo step, after the look edits being saved and
+   * the style choices before it, as one block's choice waits (see applyStyle).
+   */
+  /** Why the last style chosen for several blocks wasn't saved; cleared by the next one that is. */
+  const [styleError, setStyleError] = useState<string | null>(null);
+  const applyStyleToMany = useCallback((ids: readonly number[], styleId: number | null) => {
+    for (const flush of flushers.current) flush();
+    const earlier = [...pendingSaves.current];
+    const chosen = [...ids];
+    const save = styleChoices.current.then(() => Promise.allSettled(earlier)).then(async () => {
+      // On the canvas, as one undo step; with none open (Compare), straight to the server for this page
+      const canvas = canvasHandle.current;
+      if (canvas) return canvas.applyStyleToBlocks(chosen, styleId);
+      // Where each block's text sits is kept by the server as it has it then, under the page's lock: a move still on
+      // its way from the canvas just closed isn't read back from before it landed
+      const result = await editBlocks(id, chosen.map((idx) => ({ idx, style_id: styleId, clear_look: true })));
+      if (useEditorStore.getState().pageId === id) setDetail(result.page);
+    });
+    styleChoices.current = save.catch(() => {});
+    // Burn lettering and the other page actions wait for it, and stop if it fails; the failure is shown
+    trackSave(save);
+    save.then(() => setStyleError(null), (err: unknown) => setStyleError(err instanceof Error ? err.message : String(err)));
+  }, [id, trackSave]);
+
+  /**
+   * Sends every edit waiting for its pause and waits for every save under way: rejects if one of those fails. Deleting a
+   * style waits on it, so the look it gives its blocks is the one they were last saved with.
+   */
+  const whenSaved = useCallback(async () => {
+    for (const flush of flushers.current) flush();
+    await Promise.all([...pendingSaves.current]);
+  }, []);
+  /** Styles being deleted: blocks in them can't change their look until it is done (see StylesPanel). */
+  const [heldStyles, setHeldStyles] = useState<ReadonlySet<number>>(() => new Set());
+  const holdStyle = useCallback((styleId: number) => {
+    setHeldStyles((held) => new Set(held).add(styleId));
+    return () => setHeldStyles((held) => {
+      const next = new Set(held);
+      next.delete(styleId);
+      return next;
+    });
+  }, []);
+
   // Lettering as the burn would draw it, from the same shared typesetter the server uses
   const { typesetter, error: typesetterError } = useTypesetter();
   const previewDetail = pageQ.data;
+  const fontArrivals = useInstalledFonts(typesetter, previewDetail);
   const letteringPlan = useMemo(
     () => (typesetter && previewDetail ? buildLettering(previewDetail, typesetter) : { items: [], pageFontSize: 0 }),
-    [typesetter, previewDetail],
+    // A font that arrived since letters differently with the same page
+    [typesetter, previewDetail, fontArrivals],
   );
+  const fontsQ = useQuery({ queryKey: ["studio-fonts"], queryFn: listFonts, staleTime: 60_000 });
+  const pageStyles = previewDetail?.styles;
+  const lettering = useMemo<LetteringContextValue>(() => ({
+    styles: pageStyles ?? [],
+    workspaceId,
+    installedFonts: (fontsQ.data?.installed ?? []).map((font) => font.file as LetteringContextValue["installedFonts"][number]),
+    applyStyle,
+    choosingStyle,
+    registerFlush,
+    whenSaved,
+    heldStyles,
+    holdStyle,
+  }), [pageStyles, workspaceId, fontsQ.data, applyStyle, choosingStyle, registerFlush, whenSaved, heldStyles, holdStyle]);
+
+  // The keys 1–9 letter the selected block in the workspace's first nine styles
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isTyping(e.target) || e.ctrlKey || e.metaKey || e.altKey || e.key < "1" || e.key > "9" || e.key.length !== 1) return;
+      // Not behind a dialog: the keys belong to it while it is open
+      if (document.querySelector("[aria-modal='true']")) return;
+      const { selectedBlock: selected, picked: chosen } = useEditorStore.getState();
+      const style = lettering.styles.filter((s) => s.workspace_id === workspaceId)[Number(e.key) - 1];
+      if (!style || isBusy(pageQ.data?.page.status) || pageQ.data?.page.finalized) return;
+      // Several chosen: all of them, as the strip's Style menu does
+      if (chosen.length > 1) {
+        e.preventDefault();
+        applyStyleToMany(chosen, style.id);
+        return;
+      }
+      if (selected === null) return;
+      e.preventDefault();
+      lettering.applyStyle(selected, style.id);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [lettering, workspaceId, pageQ.data, applyStyleToMany]);
   const relayout = useCallback(
     (blockId: number, box: { x: number; y: number; w: number; h: number }) =>
       typesetter && previewDetail ? relayoutBlock(typesetter, previewDetail, blockId, box, letteringPlan) : null,
@@ -648,6 +789,7 @@ export function StudioPageEditor() {
   const findScope = workspaceId !== null ? { workspace_id: workspaceId } : page.location ? { chapter_id: page.location.chapter_id } : null;
 
   return (
+    <LetteringContext.Provider value={lettering}>
     <BlockSaveContext.Provider value={saveBlock}>
     <div className="flex flex-col h-full">
       <div className="flex flex-wrap items-center gap-3 px-4 py-3 border-b border-gray-800">
@@ -788,6 +930,7 @@ export function StudioPageEditor() {
 
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {actionError && <span className="text-xs text-red-400">{actionError.message}</span>}
+          {styleError && <span className="text-xs text-red-400">Style not applied: {styleError}</span>}
           {published && !publishM.isPending && (
             <span className="text-xs text-emerald-400">
               Published rev {published.revision} · {published.notified} open tab{published.notified === 1 ? "" : "s"} updated
@@ -813,6 +956,9 @@ export function StudioPageEditor() {
             originalUrl={pageFileUrl(page.id, "original.png", version)}
             page={{ width: page.width, height: page.height }}
             blocks={blocks}
+            styles={detail.styles}
+            workspaceId={workspaceId}
+            onNamedStyle={applyStyleToMany}
             disabled={busy}
             selectedId={selectedBlock}
             onSelect={selectBlock}
@@ -929,6 +1075,7 @@ export function StudioPageEditor() {
               ))}
             </div>
           )}
+          <StylesPanel pageId={page.id} selectedBlock={selectedBlock} disabled={busy} trackSave={trackSave} />
           {/* Not while an action waits for saves: an edit made then would miss the wait already under way */}
           <TuningPanel pageId={page.id} tuning={detail.tuning} disabled={busy || queued.size > 0} onChanged={setDetail} trackSave={trackSave} registerFlush={registerFlush} />
           <HistoryPanel pageId={page.id} currentRevision={page.revision} disabled={busy} onRolledBack={onPublished} />
@@ -1007,5 +1154,6 @@ export function StudioPageEditor() {
       <ResourceHud />
     </div>
     </BlockSaveContext.Provider>
+    </LetteringContext.Provider>
   );
 }

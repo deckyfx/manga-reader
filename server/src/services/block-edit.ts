@@ -4,6 +4,7 @@
  * stages marked stale and the same "written by hand" flags set.
  */
 import type { PageBlock } from "@/services/page-pipeline";
+import { placementOf, resolveStyle, type StyleLook } from "@/shared/text-styles";
 import type { TextStyle } from "@/shared/typeset";
 import type { BlockFields, StageName } from "@/stores/page-store";
 
@@ -18,8 +19,15 @@ export interface BlockEdit {
    * chose goes back to being the level's. Only alongside `include`.
    */
   include_edited?: boolean;
-  /** Replaces the stored overrides; null or {} is the automatic layout. */
+  /** Replaces the stored overrides; null or {} is the automatic layout (or just the named style). */
   style?: TextStyle | null;
+  /**
+   * The workspace's named style to letter it in, under its own style; null for none. Its overrides are left as they
+   * are: send `style` with it to clear them. Checked by the caller (see `namedLook` below).
+   */
+  style_id?: number | null;
+  /** Drops the block's own look fields, keeping where its text sits, from the block as it is now. Not with `style`. */
+  clear_look?: boolean;
   /**
    * Who wrote the text sent with this edit, when the client knows better than "the person sending it": an undo puts a
    * machine's text back as the machine's. Only alongside that text; it applies even when the text is the same, since
@@ -52,7 +60,10 @@ export function planBlockEdit(
   edit: BlockEdit,
   {
     translationAnswersSource = true,
+    namedLook,
   }: {
+    /** The look of the named style `edit.style_id` names, when it names one: the caller has read and checked it. */
+    namedLook?: StyleLook;
     /**
      * Whether a translation sent with a new source text answers it, as one a person writes beside the text they
      * changed does. A find and replace's doesn't: it changed both by the same rule, and the new source text still
@@ -86,9 +97,13 @@ export function planBlockEdit(
     : edit.translated_text !== undefined && edit.translation_edited !== undefined ? edit.translation_edited
     : newSource !== undefined && block.translation_edited === undefined ? false : undefined;
   // An empty style is the automatic layout: stored as none
-  const style = edit.style === undefined ? undefined : edit.style && Object.keys(edit.style).length > 0 ? edit.style : null;
-  // Lettering changes only need the text burned again
-  if (style !== undefined && !sameStyle(style, block.style ?? null)) stale.add("render");
+  const sent = edit.clear_look ? placementOf(block.style) : edit.style;
+  const style = sent === undefined ? undefined : sent && Object.keys(sent).length > 0 ? sent : null;
+  // Lettering changes only need the text burned again: what the block is lettered with, its named style's look under its
+  // own fields, compared before and after
+  const named = edit.style_id === undefined ? block.named_style : edit.style_id === null ? undefined : namedLook;
+  const lettering = resolveStyle(named, style === undefined ? block.style : style);
+  if (!sameStyle(lettering, resolveStyle(block.named_style, block.style))) stale.add("render");
   // `include` is sent when a person decides, and nothing else sends it: keeping a block in is as much their choice as
   // taking it out, and a level then leaves it either way. Only a change outdates anything
   const includeEdited = edit.include !== undefined ? edit.include_edited ?? true : undefined;
@@ -101,7 +116,8 @@ export function planBlockEdit(
   const confirmed = edit.confirmed ?? (textChanged && block.confirmed ? false : undefined);
   return {
     fields: {
-      sourceText: edit.source_text, translatedText: edit.translated_text, include: edit.include, includeEdited, style, sourceEdited, translationEdited, confirmed,
+      sourceText: edit.source_text, translatedText: edit.translated_text, include: edit.include, includeEdited, style, styleId: edit.style_id,
+      sourceEdited, translationEdited, confirmed,
       needsOcr: edit.source_text !== undefined ? edit.needs_ocr : undefined,
       // The source changed, and nothing sent with it answers it
       needsTranslate: newSource !== undefined && !translationAnswersSource ? true : undefined,
