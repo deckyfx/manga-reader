@@ -5,7 +5,7 @@
  * own scripts finished, the user's session applied. The extractors themselves are shared with the server
  * (`shared/providers/`), so the same code the fixtures test is the code that runs here.
  */
-import { extractorById, extractorFor } from "../../server/src/shared/providers/registry";
+import { extractorById, extractorFor, pageViewOf } from "../../server/src/shared/providers/registry";
 import { seriesInfoFrom, type SeriesInfo } from "../../server/src/shared/providers/series-info";
 import { FetchStatusError, type ExtractContext, type Resolved } from "../../server/src/shared/providers/types";
 import type { ExtractProgressMsg } from "./types";
@@ -48,7 +48,8 @@ export type ChapterExtractResult =
       /** What the extractor did, shown when the find looks wrong. */
       logs: string[];
     }
-  | { ok: false; error: string };
+  /** `pageView`: this is one image of a gallery, and `gallery` (when known) is where the import should start. */
+  | { ok: false; error: string; pageView?: { site: string; gallery: string | null; importable: boolean } };
 
 /** Scroll steps before giving up on a reader that keeps building its list. */
 const MAX_SCROLL_STEPS = 40;
@@ -102,6 +103,9 @@ async function scrollThroughPage(log: (message: string) => void): Promise<void> 
 export async function extractChapterHere(rescan = false): Promise<ChapterExtractResult> {
   try {
     const url = new URL(location.href);
+    // One image of a gallery: the generic extractor would take its one image for a one-page chapter
+    const view = pageViewOf(url, document);
+    if (view) return { ok: false, error: `This is one page of a gallery on ${view.site}, not the gallery itself.`, pageView: view };
     const extractor = extractorFor(url);
     const logs: string[] = [];
     const log = (message: string): void => {

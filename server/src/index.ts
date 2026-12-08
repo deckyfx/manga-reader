@@ -53,6 +53,12 @@ async function migrateDb(): Promise<void> {
     }
   }
 
+  // Pages published before their bubbles were recorded: record them from the blocks, where those still say what the
+  // published image does. Once per server, for the same reason as above
+  const { backfillBubblesOnce } = await import("@/services/published-bubbles");
+  const bubblePages = await backfillBubblesOnce();
+  if (bubblePages) bootLog.info(`Recorded the bubbles of ${bubblePages} page(s) published before they were kept`);
+
   // Engine choices an admin made last time
   const { loadRuntimeSettings } = await import("@/stores/settings-store");
   await loadRuntimeSettings();

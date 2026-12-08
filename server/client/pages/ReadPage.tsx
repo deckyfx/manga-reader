@@ -1,6 +1,6 @@
 import { Link, useSearchParams } from "react-router";
 import { useQuery } from "@tanstack/react-query";
-import { BookOpen, Library, Loader2, Search, X } from "lucide-react";
+import { BookOpen, Library, Loader2, MessagesSquare, Search, X } from "lucide-react";
 import { listSeries, listSeriesTags, seriesCoverUrl, type SeriesQuery, type SeriesStatus } from "../api";
 import { ContinueReading } from "../components/ContinueReading";
 
@@ -108,6 +108,9 @@ export function ReadPage() {
           <option value="title">By title</option>
           <option value="recent">Recently updated</option>
         </select>
+        <Link to="/read/search" className="flex items-center gap-1.5 text-xs text-gray-400 hover:text-gray-100" title="Find a line in the chapters, in Japanese or English">
+          <MessagesSquare size={14} /> Search the dialogue
+        </Link>
       </div>
 
       {(tagsQ.data?.length ?? 0) > 0 && (

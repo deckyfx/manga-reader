@@ -1,0 +1,268 @@
+/* The options page: header, the choice of where text is read, the cards, the save bar and the toast. */
+
+body {
+  min-block-size: 100dvh;
+  background:
+    radial-gradient(60rem 30rem at 100% -10%, color-mix(in oklch, var(--brand) 10%, transparent), transparent 70%),
+    var(--bg);
+}
+
+.page {
+  max-inline-size: 920px;
+  margin-inline: auto;
+  padding: 40px 28px 120px;
+}
+
+svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ── Header ── */
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-block-end: 28px;
+
+  & img { border-radius: 11px; box-shadow: var(--shadow); }
+  & h1 { margin: 0; font-size: 22px; letter-spacing: -0.01em; }
+  & p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+}
+
+/* ── Where text is read: two radios drawn as one control ── */
+
+.segmented {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin: 0 0 20px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: calc(var(--radius) + 4px);
+  background: var(--surface-2);
+
+  & legend {
+    /* Read out by screen readers, already said by the options themselves on screen */
+    position: absolute;
+    clip-path: inset(50%);
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  & label {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: var(--radius);
+    border: 1px solid transparent;
+    color: var(--muted);
+    cursor: pointer;
+    transition: background-color 0.2s var(--ease), color 0.2s, border-color 0.2s, box-shadow 0.2s;
+
+    &:hover { color: var(--text); }
+
+    & > svg {
+      inline-size: 22px;
+      block-size: 22px;
+      flex: none;
+    }
+  }
+
+  /* The radio stays in place for the keyboard and screen readers; the whole label is what shows */
+  & input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* Chosen: a raised surface and a bar on the left, so it isn't told by colour alone */
+  & label:has(input:checked) {
+    background: var(--surface);
+    border-color: var(--line);
+    color: var(--text);
+    box-shadow: var(--shadow);
+
+    & > svg { color: var(--brand); }
+    &::before {
+      content: "";
+      position: absolute;
+      inset: 12px auto 12px 0;
+      border-inline-start: 3px solid var(--brand);
+      border-radius: 3px;
+    }
+  }
+
+  & label:has(input:focus-visible) {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+}
+
+.seg-text { display: flex; flex-direction: column; min-inline-size: 0; }
+.seg-title { font-weight: 600; font-size: 14px; }
+.seg-sub { font-size: 12px; color: var(--muted); }
+
+/* ── Cards ── */
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.card {
+  container-type: inline-size;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 20px;
+  box-shadow: 0 1px 0 oklch(0% 0 0 / 0.03);
+}
+
+.card-note { background: color-mix(in srgb, var(--surface), var(--brand) 4%); }
+
+.card-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 16px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+
+  & svg { inline-size: 18px; block-size: 18px; color: var(--brand); }
+}
+
+.badge {
+  margin-inline-start: auto;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.field { margin-block-end: 14px; }
+
+.field > label:not(.check) {
+  display: block;
+  margin-block-end: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+/* Side by side while the card has room, one above the other once it doesn't */
+.row {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0 12px;
+
+  @container (inline-size > 360px) {
+    grid-template-columns: 3fr 2fr;
+  }
+
+  & .field { margin-block-end: 0; }
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin-block-start: 16px;
+}
+
+.callout {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklch, var(--warn) 10%, transparent);
+  border: 1px solid color-mix(in oklch, var(--warn) 35%, transparent);
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+  font-size: 13px;
+  cursor: pointer;
+
+  & input { inline-size: 16px; block-size: 16px; margin: 0; }
+}
+
+hr {
+  border: 0;
+  border-block-start: 1px solid var(--line);
+  margin: 16px 0;
+}
+
+/* ── Save bar: always in reach, however long the page ── */
+
+.savebar {
+  position: fixed;
+  inset: auto 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 16px;
+  padding: 14px max(28px, calc((100vw - 920px) / 2 + 28px));
+  background: color-mix(in oklch, var(--bg) 82%, transparent);
+  backdrop-filter: blur(12px);
+  border-block-start: 1px solid var(--line);
+}
+
+.savebar-note { font-size: 12px; color: var(--faint); }
+
+/* ── Toast ── */
+
+#status {
+  display: none;
+  position: fixed;
+  inset: auto 0 84px;
+  margin-inline: auto;
+  inline-size: fit-content;
+  max-inline-size: calc(100vw - 32px);
+  padding: 10px 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: var(--shadow);
+  z-index: 10;
+  opacity: 1;
+  translate: 0 0;
+  transition: opacity 0.25s var(--ease), translate 0.25s var(--ease), display 0.25s allow-discrete;
+
+  @starting-style {
+    opacity: 0;
+    translate: 0 8px;
+  }
+
+  &.status-success {
+    background: color-mix(in oklch, var(--ok) 16%, var(--surface));
+    color: var(--ok);
+    border: 1px solid color-mix(in oklch, var(--ok) 40%, transparent);
+  }
+
+  &.status-error {
+    background: color-mix(in oklch, var(--bad) 16%, var(--surface));
+    color: var(--bad);
+    border: 1px solid color-mix(in oklch, var(--bad) 40%, transparent);
+  }
+}
+
+@media (max-width: 560px) {
+  .page { padding: 24px 16px 120px; }
+  .segmented { grid-template-columns: 1fr; }
+}

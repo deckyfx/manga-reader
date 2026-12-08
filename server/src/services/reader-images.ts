@@ -92,6 +92,9 @@ async function encode(pageId: string, source: string, size: ReaderSize, origin: 
   return image;
 }
 
+/** Variants of the original are named after it; every other source is a published snapshot, named by its revision. */
+const fromOriginal = (name: string): boolean => name.startsWith("original-");
+
 /**
  * Removes variants made from an earlier version of the page's image — a publish since, or a replaced original. Those
  * can't be asked for again: their tag no longer matches anything the page serves.
@@ -99,14 +102,19 @@ async function encode(pageId: string, source: string, size: ReaderSize, origin: 
  * Only once they are older than PRUNE_AFTER_MS: around a publish, two requests can each make a variant from a
  * different version, and each would otherwise remove the file the other is about to send. A young one waits for the
  * next variant made for this page.
+ *
+ * The original and the published page are served side by side (a reader switching between them), so each only
+ * replaces its own kind: making the original's variants must not throw away the translation's, or the two would
+ * take turns deleting each other.
  */
 async function pruneOtherVersions(pageId: string, origin: string): Promise<void> {
+  const original = fromOriginal(origin);
   try {
     const dir = cacheDir(pageId);
     const before = Date.now() - PRUNE_AFTER_MS;
     for (const name of await readdir(dir)) {
       // Leftover parts of an encode that is still running are another request's business
-      if (!name.endsWith(".webp") || name.startsWith(`${origin}-`)) continue;
+      if (!name.endsWith(".webp") || name.startsWith(`${origin}-`) || fromOriginal(name) !== original) continue;
       const made = await stat(join(dir, name)).catch(() => null);
       if (made && made.mtimeMs < before) await rm(join(dir, name), { force: true });
     }

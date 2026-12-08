@@ -232,6 +232,20 @@
       "when": 1796633084629,
       "tag": "0032_burly_pepper_potts",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "6",
+      "when": 1796695475737,
+      "tag": "0033_furry_giant_man",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1796695478384,
+      "tag": "0034_bubble_search",
+      "breakpoints": true
     }
   ]
 }

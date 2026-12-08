@@ -138,6 +138,10 @@ export function ManageChapterPage() {
     onSuccess: (detail, target) => {
       qc.setQueryData(["chapter", target, "library"], detail);
       void qc.invalidateQueries({ queryKey: ["studio-pages"] });
+      // Pages edited since their render stay as readers had them, until they are rendered again
+      if (detail.skipped.length > 0) {
+        toast.info(`${detail.skipped.length} page${detail.skipped.length === 1 ? " wasn't" : "s weren't"} published: ${detail.skipped[0]!.reason}`);
+      }
     },
   });
 

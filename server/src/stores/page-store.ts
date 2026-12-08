@@ -8,7 +8,8 @@ import { env } from "@/env";
 import { childLogger } from "@/lib/logger";
 import { noteEditUnderLock, pagesBeingEdited } from "@/queue/page-queue";
 import { CheckStore } from "@/stores/check-store";
-import { pageBlocks, pages, pageStages, textStyles, type NewPage, type Page, type PageBlockRow, type PageStageRow } from "@/db/schema";
+import { pageBlocks, pageBubbles, pages, pageStages, textStyles, type NewPage, type Page, type PageBlockRow, type PageStageRow } from "@/db/schema";
+import type { BubbleSnapshot } from "@/stores/bubble-store";
 import type { BlockShape, JobRepository, PageBlock, PageJob } from "@/services/page-pipeline";
 import { pageLines, pageSpokenLines, transcriptLines, transcriptOf, transcriptSpokenLines, type TranscriptLine, type TranslatedLine } from "@/services/translation-context";
 import { SeriesNotesStore } from "@/stores/series-notes-store";
@@ -524,19 +525,25 @@ export class PageStore {
     return rows.length > 0;
   }
 
-  /** Increments the publish revision and returns the new value. */
   /**
-   * Commits a publish: the next revision, and this result recorded as the published one — in one update, so a page
-   * can never be on a new revision with its result still counted as unpublished.
+   * Commits a publish: the next revision, this result recorded as the published one, and the bubbles readers get with
+   * it — in one transaction, so a page can never be on a new revision with its result still counted as unpublished,
+   * or with the text of the revision before.
    */
-  static async bumpRevision(id: string): Promise<number> {
-    const [row] = await db
-      .update(pages)
-      .set({ revision: sql`${pages.revision} + 1`, publishedSeq: sql`${pages.resultSeq}`, updatedAt: sql`(datetime('now'))` })
-      .where(eq(pages.id, id))
-      .returning({ revision: pages.revision });
-    if (!row) throw new Error("page not found");
-    return row.revision;
+  static bumpRevision(id: string, bubbles: readonly BubbleSnapshot[]): number {
+    return db.transaction((tx) => {
+      const row = tx
+        .update(pages)
+        .set({ revision: sql`${pages.revision} + 1`, publishedSeq: sql`${pages.resultSeq}`, updatedAt: sql`(datetime('now'))` })
+        .where(eq(pages.id, id))
+        .returning({ revision: pages.revision })
+        .get();
+      if (!row) throw new Error("page not found");
+      // Left over from a publish that never committed its revision; there is nothing else they could be
+      tx.delete(pageBubbles).where(and(eq(pageBubbles.pageId, id), eq(pageBubbles.revision, row.revision))).run();
+      for (const bubble of bubbles) tx.insert(pageBubbles).values({ ...bubble, pageId: id, revision: row.revision }).run();
+      return row.revision;
+    });
   }
 
   /**
@@ -556,6 +563,11 @@ export class PageStore {
         .run();
       tx.delete(pageBlocks).where(eq(pageBlocks.pageId, id)).run();
       tx.delete(pageStages).where(eq(pageStages.pageId, id)).run();
+      // The published bubbles stay — they are what readers study and search, and they can't be rebuilt now — but
+      // only the current publish's: the older ones went with the snapshots a rollback would have needed
+      tx.delete(pageBubbles)
+        .where(and(eq(pageBubbles.pageId, id), sql`${pageBubbles.revision} < (SELECT ${pages.revision} FROM ${pages} WHERE ${pages.id} = ${id})`))
+        .run();
     });
   }
 

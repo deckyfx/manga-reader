@@ -41,6 +41,7 @@ import {
   type PageChecks,
   getWorkspace,
 } from "../api";
+import { PageReportsList } from "./StudioReportsPage";
 import { ActionsMenu, type MenuAction } from "../components/ActionsMenu";
 import { ChapterPicker } from "../components/ChapterPicker";
 import { FinalizeDialog } from "../components/FinalizeDialog";
@@ -1052,6 +1053,7 @@ export function StudioPageEditor() {
               <span className="inline-block h-2 w-2 rounded-sm bg-orange-400 mr-1 align-middle" />Sound effect: Clean SFX, optional new lettering
             </span>
           </div>
+          <PageReportsList pageId={page.id} onSelect={selectBlock} />
           <ChecksPanel
             pageId={page.id}
             checks={checksQ.data}
@@ -1157,3 +1159,4 @@ export function StudioPageEditor() {
     </LetteringContext.Provider>
   );
 }
+
