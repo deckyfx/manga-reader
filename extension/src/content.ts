@@ -13,9 +13,9 @@ import type {
   FetchImageMsg,
 } from "./types";
 import { extractChapterHere, extractSeriesHere, resolvePageHere } from "./chapter-extract";
-import { loadServerAccess } from "./settings-store";
-import { errorMessage, serverApi, type PageJobEvent, type PageLiveEvent } from "./api";
-import { openEventStream, type StreamHandle } from "./sse";
+import type { PageJobEvent, PageLiveEvent } from "./api";
+import type { StreamHandle } from "./sse";
+import { openServerStream, resultImage, translatePage } from "./server-relay-client";
 
 // ── Guard ─────────────────────────────────────────────────────────────────────
 
@@ -385,8 +385,8 @@ function releaseDetachedResults(): void {
  * Shows a newly published revision in every image on the page that came from this job.
  *
  * The result route needs an API key, and an `<img src>` has no way to send one — pointing the image at the URL got a
- * 401 and the browser's broken-image icon. So the bytes are fetched here, with the key, and handed to the image as an
- * object URL.
+ * 401 and the browser's broken-image icon. So the extension's worker fetches the bytes with the key, and they are
+ * handed to the image here as an object URL.
  */
 async function replacePageImages(jobId: string, resultUrl: string): Promise<void> {
   if (!resultUrl) return;
@@ -394,43 +394,29 @@ async function replacePageImages(jobId: string, resultUrl: string): Promise<void
   const targets = Array.from(document.querySelectorAll<HTMLImageElement>("img")).filter((img) => img.dataset.socrJobId === jobId);
   if (targets.length === 0) return;
 
-  // This URL can arrive through a message relayed from the page itself — and the page is any website. So it is
-  // checked before anything else is done with it: a hostile page could otherwise post itself an "image-updated"
-  // pointing anywhere and collect the key, or claim revision 999 and have every real revision skipped as older.
-  const { serverUrl, apiKey } = await loadServerAccess();
-  let target: URL;
+  // Older than something already asked for: not worth downloading, it would only be discarded. The worker checks the
+  // address itself before the key goes anywhere (it can come from a message the page relayed, and the page is any
+  // website); here it is only read for its revision.
+  let revision: number;
   try {
-    target = new URL(resultUrl, `${serverUrl}/`);
+    revision = revisionOf(resultUrl);
   } catch {
     console.warn("[manga-reader] ignored a revision with an unreadable address");
     return;
   }
-  if (!serverUrl || target.origin !== new URL(serverUrl).origin) {
-    // Not an error to retry: it will never become the configured server
-    console.warn(`[manga-reader] ignored a revision from ${target.origin}: it isn't the configured server`);
-    return;
-  }
-  // …and only this page's result image: the key must not be spendable on any other route of that server
-  const params = [...target.searchParams.keys()];
-  const revOnly = params.length === 0 || (params.length === 1 && /^[1-9]\d{0,9}$/.test(target.searchParams.get("rev") ?? ""));
-  if (target.pathname !== `/api/translate-page/${encodeURIComponent(jobId)}/result` || !revOnly || target.hash) {
-    console.warn("[manga-reader] ignored a revision that isn't this page's result image");
-    return;
-  }
-
-  // Older than something already asked for: not worth downloading, it would only be discarded
-  const revision = revisionOf(target.toString());
   if (revision < (latestRevisionRequested.get(jobId) ?? 0)) return;
   latestRevisionRequested.set(jobId, revision);
 
-  const response = await fetch(target, {
-    headers: apiKey ? { "x-api-key": apiKey } : {},
-    // Never follow a redirect with the key attached, and never show a cached older revision
-    redirect: "error",
-    cache: "no-store",
-  });
-  if (!response.ok) throw new Error(`the new revision couldn't be loaded (${response.status})`);
-  const image = await response.blob();
+  const answer = await resultImage(jobId, resultUrl);
+  if (!answer.ok) {
+    // Not an error to retry when the address is refused: it will never become the configured server's
+    if (!answer.retry) {
+      console.warn(`[manga-reader] ignored a revision: ${answer.error}`);
+      return;
+    }
+    throw new Error(answer.error);
+  }
+  const image = blobOf(answer.dataUrl);
 
   // A newer revision was asked for while this one downloaded: it gets the images, this one is dropped
   if (latestRevisionRequested.get(jobId) !== revision) return;
@@ -758,21 +744,12 @@ async function uploadImageForTranslation(img: HTMLImageElement): Promise<void> {
       base64 = result.base64;
     }
 
-    const { serverUrl, apiKey, sfxLevel } = await loadServerAccess();
-    if (!serverUrl) throw new Error("No server URL configured. Open extension settings.");
-    if (!apiKey) {
-      throw new Error(
-        "No API key is being sent. Make one on the server's account page and paste it into extension settings — and if"
-        + " the server's address is plain http on your network, tick the box that allows sending it there.",
-      );
-    }
-
-    const { data, error } = await serverApi(serverUrl, apiKey).api["translate-page"].post({
-      image: base64,
-      ...(sfxLevel ? { sfx_level: sfxLevel } : {}),
-    });
-    if (error) throw new Error(errorMessage(error));
-    appendLogEntry(data.cached ? "Found a previous translation ✓" : "Uploaded ✓", "uploaded");
+    // Sent by the extension's worker rather than from here: see server-relay.ts
+    const submitted = await translatePage(base64);
+    if (!submitted.ok) throw new Error(submitted.error);
+    const { serverUrl } = submitted;
+    const data = { job_id: submitted.jobId };
+    appendLogEntry(submitted.cached ? "Found a previous translation ✓" : "Uploaded ✓", "uploaded");
 
     // Server-sent events replay the job's whole history, so nothing is missed between submit and connect — and a
     // reopened stream replays it again, which is why what has already been shown is counted and skipped
@@ -810,7 +787,7 @@ async function uploadImageForTranslation(img: HTMLImageElement): Promise<void> {
           img.srcset = "";
           img.dataset.socrJobId = data.job_id;
           img.dataset.socrRevision = String(revisionOf(update.result_url));
-          watchPageUpdates(serverUrl, data.job_id, apiKey);
+          watchPageUpdates(data.job_id);
           setImageTranslateProgress(1);
           appendLogEntry(`Image replaced ✓ (${(update.elapsed_ms / 1000).toFixed(1)} s)`, "done");
           appendStudioLink(`${serverUrl}/studio/pages/${data.job_id}`);
@@ -835,9 +812,8 @@ async function uploadImageForTranslation(img: HTMLImageElement): Promise<void> {
       if (!isCurrent()) return;
       const skip = { remaining: seen };
       let opened = false;
-      const stream: StreamHandle = openEventStream(
-        `${serverUrl}/api/translate-page/${data.job_id}/events`,
-        apiKey,
+      const stream: StreamHandle = openServerStream(
+        `/api/translate-page/${data.job_id}/events`,
         {
           onOpen: () => { opened = true; },
           onMessage: (payload) => onJobEvent(stream, payload, skip),
@@ -871,6 +847,16 @@ async function uploadImageForTranslation(img: HTMLImageElement): Promise<void> {
     // Only the translation still on screen reports; an older one failing late would hide the newer one's panel
     if (isCurrent()) hideImageTranslateLoading(false, e instanceof Error ? e.message : String(e));
   }
+}
+
+/** The bytes of a base64 data URL, decoded here rather than fetched, so the page's own content policy has no say. */
+function blobOf(dataUrl: string): Blob {
+  const comma = dataUrl.indexOf(",");
+  const type = dataUrl.slice(5, comma).replace(/;base64$/, "");
+  const binary = atob(dataUrl.slice(comma + 1));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type });
 }
 
 /** Publish revision in a result URL (`…/result?rev=N`); 0 when absent, i.e. the page was never published. */
@@ -935,17 +921,17 @@ const reopenDelay = (failures: number): number => Math.min(30_000, 1000 * 2 ** M
 /**
  * Swap in the new result whenever the page is published from the Studio.
  *
- * The stream is read with fetch so the API key can travel in a header (see sse.ts). Nothing reconnects on its own,
+ * The stream is read by the extension's worker, which holds the key (see server-relay.ts). Nothing reconnects on its own,
  * so every ending comes back here and is reopened within a failure budget for as long as the image is on the page.
  */
-function watchPageUpdates(serverUrl: string, jobId: string, apiKey: string, failures = 0): void {
+function watchPageUpdates(jobId: string, failures = 0): void {
   // A first start is refused while one is already running
   if (failures === 0 && watcherGenerations.has(jobId)) return;
   const generation = (watcherGenerations.get(jobId) ?? 0) + 1;
   watcherGenerations.set(jobId, generation);
 
   let opened = false;
-  const stream: StreamHandle = openEventStream(`${serverUrl}/api/translate-page/${jobId}/live`, apiKey, {
+  const stream: StreamHandle = openServerStream(`/api/translate-page/${jobId}/live`, {
     onOpen: () => { opened = true; },
 
     onMessage: (payload) => {
@@ -960,7 +946,8 @@ function watchPageUpdates(serverUrl: string, jobId: string, apiKey: string, fail
       // The server repeats the current revision on connect (catch-up), so only swap for a newer one
       const newest = Math.max(...Array.from(shown, (img) => Number(img.dataset.socrRevision ?? 0)));
       if (update.revision <= newest) return;
-      showRevision(jobId, `${serverUrl}${update.result_url}`);
+      // Relative to the server, which the worker resolves it against
+      showRevision(jobId, update.result_url);
     },
 
     // Nothing reconnects by itself now: a dropped stream, a refusal, or a server that went away all end here, and
@@ -970,7 +957,7 @@ function watchPageUpdates(serverUrl: string, jobId: string, apiKey: string, fail
       if (pageWatchers.get(jobId) !== stream) return;
       // Out of the map while it waits, so the reopen can take its place; the claim stays, so a stop still cancels it
       pageWatchers.delete(jobId);
-      reopenWatcher(serverUrl, jobId, apiKey, opened ? 1 : failures + 1);
+      reopenWatcher(jobId, opened ? 1 : failures + 1);
     },
   });
 
@@ -985,7 +972,7 @@ function watchPageUpdates(serverUrl: string, jobId: string, apiKey: string, fail
 }
 
 /** Tries a watcher again after its stream closed, within the same budget. */
-function reopenWatcher(serverUrl: string, jobId: string, apiKey: string, failures: number): void {
+function reopenWatcher(jobId: string, failures: number): void {
   if (failures > MAX_STREAM_FAILURES) {
     stopWatching(jobId);
     return;
@@ -998,7 +985,7 @@ function reopenWatcher(serverUrl: string, jobId: string, apiKey: string, failure
       stopWatching(jobId);
       return;
     }
-    watchPageUpdates(serverUrl, jobId, apiKey, failures);
+    watchPageUpdates(jobId, failures);
   }, reopenDelay(failures));
 }
 

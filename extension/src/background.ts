@@ -15,6 +15,10 @@ import { loadSettings, usableApiKey } from "./settings-store";
 import { errorMessage, serverApi } from "./api";
 import { clearImport, createSeriesFromPage, currentImport, resumeChapterImport, retryChapterImport, startChapterImport } from "./import-queue";
 import { ensureContentScript } from "./inject";
+import { fetchResultImage, serveStreams, submitPageTranslation } from "./server-relay";
+
+// Registered at once, as a woken worker only hears about ports and messages it was already listening for
+serveStreams();
 
 // ── Lifecycle ─────────────────────────────────────────────────────────────────
 
@@ -111,6 +115,17 @@ chrome.runtime.onMessage.addListener((
   sender,
   sendResponse: (response: unknown) => void,
 ) => {
+  // Translate image talks to the server through here: see server-relay.ts
+  if (msg.type === "translate-page") {
+    if (!sender.tab) return false;
+    submitPageTranslation(msg.image).then(sendResponse).catch((err: unknown) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+  if (msg.type === "result-image") {
+    if (!sender.tab) return false;
+    fetchResultImage(msg.jobId, msg.resultUrl).then(sendResponse).catch((err: unknown) => sendResponse({ ok: false, error: String(err), retry: true }));
+    return true;
+  }
   // The chapter-import messages all answer, so they keep the channel open the same way fetch-image does
   if (msg.type === "start-chapter-import") {
     startChapterImport(msg.request)

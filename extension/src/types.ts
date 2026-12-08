@@ -166,6 +166,23 @@ export interface ClearImportMsg        { type: "clear-import" }
 /** Carries on an import that stopped on an error (the server went away, the network dropped). */
 export interface RetryImportMsg        { type: "retry-import" }
 export interface FetchImageMsg        { type: "fetch-image"; url: string }
+/** Translate image's upload, made by the background worker (see server-relay.ts). */
+export interface TranslatePageMsg     { type: "translate-page"; image: string }
+/** One revision of a translated page's result, downloaded by the background worker. */
+export interface ResultImageMsg       { type: "result-image"; jobId: string; resultUrl: string }
+
+export type TranslatePageAnswer =
+  | { ok: true; jobId: string; cached: boolean; serverUrl: string }
+  | { ok: false; error: string };
+/** `retry` is whether trying again later could work: a refused address never will. */
+export type ResultImageAnswer = { ok: true; dataUrl: string } | { ok: false; error: string; retry: boolean };
+
+/** Over a stream port: the first message names the stream, pings keep the worker awake while it is read. */
+export type RelayStreamFromContent = { type: "open"; path: string } | { type: "ping" };
+export type RelayStreamToContent =
+  | { type: "open" }
+  | { type: "message"; data: string }
+  | { type: "end"; reason: string };
 
 export type FromContentMsg =
   | SelectionCompleteMsg
@@ -174,6 +191,8 @@ export type FromContentMsg =
   | ImageUpdatedRelayMsg
   | PopupModeMsg
   | FetchImageMsg
+  | TranslatePageMsg
+  | ResultImageMsg
   | StartChapterImportMsg
   | CreateSeriesMsg
   | ImportStatusMsg
