@@ -60,11 +60,17 @@ export function ReaderPage() {
     const bubbleRevision = new Map(bubblesQ.data.pages.map((entry) => [entry.page_id, entry.revision]));
     let chapter = false;
     let ofBubbles = false;
+    // Both name every page of the chapter (the bubbles an unpublished one with none), so a page only one of them names
+    // was filed or removed between the two fetches, and which came first can't be told: both are fetched again
+    const chapterIds = new Set(chapterQ.data.pages.map((page) => page.id));
+    if (bubblesQ.data.pages.some((entry) => !chapterIds.has(entry.page_id))) {
+      chapter = true;
+      ofBubbles = true;
+    }
     for (const page of chapterQ.data.pages) {
       const revision = bubbleRevision.get(page.id);
-      // The bubbles name every page of the chapter, an unpublished one with none, so a page they leave out was filed
-      // after they were fetched
       if (revision === undefined) {
+        chapter = true;
         ofBubbles = true;
         continue;
       }
