@@ -8,7 +8,7 @@ changes there, not here.
 **Name:** Manga Reader
 
 **Summary** (from the manifest, 132 characters at most):
-Read Japanese manga in English: select a panel or a page, and your Manga Reader server reads and translates it in place.
+Read Japanese manga in English: read a panel's text in your browser, and translate panels or whole pages with your own server.
 
 **Category:** Tools
 
@@ -31,8 +31,9 @@ WHAT IT DOES
 • Right-click any page or image for the same three.
 
 READING WITHOUT A SERVER
-Region scan can also read text in the browser itself (with Tesseract), with nothing leaving your computer. Translation
-needs the server.
+Region scan can also read text in the browser itself (with Tesseract): the picture and the text stay on your computer,
+and only Tesseract's language file is downloaded, from tessdata.projectnaptha.com. Translation needs the server, and
+once one is set, what Tesseract reads is sent to it to be translated.
 
 PRIVATE BY DESIGN
 Nothing goes to us. Pictures and pages go only to the server you set in the options, and the extension does nothing on
@@ -65,13 +66,19 @@ browser, through the user's own Manga Reader server.
 | `scripting` | The selection box, the "click an image" picker and the chapter reader are put into a page only when the user starts one of them there; nothing is injected on its own. |
 | `storage` | The user's settings (server address, API key, reader and translation choices) and an import in progress, so it survives the background worker sleeping. |
 | `contextMenus` | Region scan, Translate image and Import chapter on the right-click menu. |
-| Host permission `<all_urls>` | The server is at an address the user chooses, often on their own network. Translate image downloads the clicked image from whichever site hosts it, and chapter import reads the chapter page and its images on the site the user is reading, with that site's cookies. These are whatever sites the user reads, so they can't be listed in advance. |
+| Host permission `<all_urls>` | The server is at an address the user chooses, often on their own network. Translate image downloads the clicked image from whichever site hosts it, and chapter import reads the chapter on the site the user is reading (pages with that site's cookies, as the user
+would open them; images without). These are whatever sites the user reads, so they can't be listed in advance. |
 
 **Remote code:** No. Everything the extension runs is in its package; it downloads only data (images, and Tesseract's
 language files).
 
-**Data usage:** the extension handles **website content** (pictures of a selected region, page images, a chapter's
-address and title), sent only to the server the user configured. Tick that one; nothing else is collected.
+**Data usage:** tick two boxes.
+- **Website content:** pictures of a selected region, page images, a chapter's address and title, and the text read
+  from them, sent only to the server the user configured.
+- **Authentication information:** the API key for that server, which the user enters, kept in the browser's local
+  extension storage and sent only to that server, as the `x-api-key` header.
+
+Nothing else is collected.
 Certify all three: not sold to third parties; not used or transferred for purposes unrelated to the single purpose;
 not used for creditworthiness or lending.
 

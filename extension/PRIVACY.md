@@ -17,8 +17,9 @@ The extension does nothing on a page until you use it there.
   The server looks the words up in its own dictionary, or at jisho.org when the options say so; the extension itself
   never contacts jisho.org.
 - **Chapter import:** when you import the chapter you are looking at, the extension reads that page's address, title
-  and the addresses of its images, and downloads those images. Sites that need you to be signed in get your browser's
-  usual cookies for that site, as they would if you opened the images yourself.
+  and the addresses of its images, and downloads those images. Where a chapter's pages have to be opened one by one to
+  find their images, those pages are read with your browser's usual cookies for that site, as if you opened them
+  yourself; the images themselves are downloaded without them.
 
 ## Where it goes
 
@@ -26,8 +27,11 @@ The extension does nothing on a page until you use it there.
   extension's options, with the API key you enter there. That server is one you or somebody you trust runs; we
   do not run it and cannot see what goes to it. What it keeps is up to whoever runs it.
 - **Nowhere, for a region scan read in the browser.** With the in-browser reader (Tesseract) chosen, a region scan's
-  picture is read on your computer and never leaves it. If you asked for a translation, only the text it read is sent,
-  to your server.
+  picture is read on your computer and never leaves it. When a server is set, the text it read is sent to that server
+  to be translated; without one, the text stays on your computer too.
+- **Wherever your server translates.** Your server may hand the text it translates to a translation service, such as
+  DeepL, if whoever runs it chose one in its settings. That choice is the server's, and what such a service does with
+  the text is under its own terms; the extension itself sends to your server only.
 - **Language files.** The in-browser reader downloads the language file for the language you chose from
   `tessdata.projectnaptha.com` when it starts. That site sees an ordinary download request from your browser, and
   nothing about the pages you read.
@@ -37,9 +41,10 @@ The extension sends nothing anywhere else: no analytics, no crash reports, no tr
 ## What it keeps
 
 - **Settings**, in your browser's extension storage: the server address and API key stay on this computer; your other
-  choices (which reader to use, whether to translate, and similar) are kept in Chrome's synced storage, so Chrome
-  carries them to your other computers if you have Chrome sync turned on.
-- **An import in progress**, in the browser's session storage, until it finishes or the browser closes.
+  choices (which reader to use, which dictionary, and similar) are kept in Chrome's synced storage, so Chrome carries
+  them to your other computers if you have Chrome sync turned on.
+- **An import**, in the browser's session storage: the chapter's address, title and image addresses, until you clear
+  it in the popup (Done) or the browser session ends.
 
 Nothing else is kept. Removing the extension removes all of it.
 
