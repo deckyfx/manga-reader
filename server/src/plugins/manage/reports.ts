@@ -24,6 +24,7 @@ const sqliteTime = (ms: number): string => new Date(ms).toISOString().slice(0, 1
 
 export const ReportCreated = t.Object({ id: t.Integer() });
 
+const PUBLISHED_AGAIN = "this page was published again since you opened it — look at the line again";
 const ALREADY_REPORTED = "you've already reported this line, and nobody has dealt with it yet";
 
 export const lineReportPlugin = new Elysia({ prefix: "/manage/api" })
@@ -38,16 +39,19 @@ export const lineReportPlugin = new Elysia({ prefix: "/manage/api" })
       if (!page || page.chapterId === null || !(await visibleChapter(page.chapterId, principal))) {
         return status(404, { error: "page not found" });
       }
-      // The report is about what the reader saw. Published again since, place N may be another line, the same one
-      // already put right, or gone: the reader is told and gets the page's lines again rather than reporting the new
-      // text. Asked first, so a line the new publish removed is told the same way
       // Never published: it has no lines to report, whatever the reader asks
       if (page.revision === 0) return status(404, { error: "that line isn't on the page" });
-      if (page.revision !== body.revision) {
-        return status(409, { error: "this page was published again since you opened it — look at the line again" });
-      }
+      // The report is about what the reader saw. Published again since, place N may be another line, the same one
+      // already put right, or gone: the reader is told and gets the page's lines again rather than reporting the new
+      // text. Asked before the line is looked up, so a line the new publish removed is told the same way
+      if (page.revision !== body.revision) return status(409, { error: PUBLISHED_AGAIN });
       const bubble = await PageBubbleStore.currentAt(page.id, body.place);
-      if (!bubble || bubble.revision !== body.revision) return status(404, { error: "that line isn't on the page" });
+      if (!bubble || bubble.revision !== body.revision) {
+        // A publish can land between the two reads: what the lookup saw is then a newer page, not a missing line
+        const now = await PageStore.findById(page.id);
+        if (bubble || (now && now.revision !== body.revision)) return status(409, { error: PUBLISHED_AGAIN });
+        return status(404, { error: "that line isn't on the page" });
+      }
 
       const userId = principal.user.id;
       if (await LineReportStore.openBy(userId, page.id, bubble.blockIdx)) {

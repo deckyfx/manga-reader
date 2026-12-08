@@ -275,6 +275,36 @@ describe("this line is wrong", () => {
     expect((await report(reader.cookie, { page_id: pageId, place: 2, revision: 2 })).status).toBe(404);
   });
 
+  test("published again while the report is on its way is still told the page changed", async () => {
+    const { spyOn } = await import("bun:test");
+    const { PageBubbleStore } = await import("@/stores/bubble-store");
+    const { pageIds } = await chapterOf();
+    const pageId = pageIds[0]!;
+    await translateAndPublish(pageId, [block(1, 10, 10, "一", "One"), block(2, 10, 200, "二", "Two")]);
+    const reader = await signedIn("reader");
+    const lookup = spyOn(PageBubbleStore, "currentAt");
+    try {
+      // The publish lands after the route read the page, before it looks the line up: the lookup sees the new one
+      lookup.mockImplementationOnce(async (id, place) => {
+        lookup.mockRestore();
+        await translateAndPublish(pageId, [block(1, 10, 10, "一", "One"), block(2, 10, 200, "二", "Two, fixed")]);
+        return PageBubbleStore.currentAt(id, place);
+      });
+      expect((await report(reader.cookie, { page_id: pageId, place: 2, revision: 1 })).status).toBe(409);
+      // And when the new publish has no such line at all
+      const again = spyOn(PageBubbleStore, "currentAt");
+      again.mockImplementationOnce(async (id, place) => {
+        again.mockRestore();
+        await translateAndPublish(pageId, [block(1, 10, 10, "一", "One")]);
+        return PageBubbleStore.currentAt(id, place);
+      });
+      expect((await report(reader.cookie, { page_id: pageId, place: 2, revision: 2 })).status).toBe(409);
+    } finally {
+      lookup.mockRestore();
+    }
+    expect((await call<{ reports: unknown[] }>("GET", `/studio/api/reports?page_id=${pageId}`, undefined, { cookie: owner.cookie })).body.reports).toEqual([]);
+  });
+
   test("isn't opened again while its reader has a newer report on the line open", async () => {
     const { pageIds } = await chapterOf();
     const pageId = pageIds[0]!;
