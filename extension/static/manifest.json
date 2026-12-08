@@ -2,12 +2,11 @@
   "manifest_version": 3,
   "name": "Manga Reader",
   "version": "0.1.0",
-  "description": "OCR screen regions using Tesseract.js or your self-hosted server.",
+  "description": "Read Japanese manga in English: select a panel or a page, and your Manga Reader server reads and translates it in place.",
   "permissions": [
     "activeTab",
     "scripting",
     "storage",
-    "tabs",
     "contextMenus"
   ],
   "host_permissions": [
