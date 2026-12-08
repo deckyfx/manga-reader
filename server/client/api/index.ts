@@ -56,8 +56,6 @@ export const patchSfxLevel = (level: SfxLevel) => unwrap(api.api.settings["sfx-l
 /** Has the server fetch its language model; how that goes is in {@link getSettings}. */
 export const downloadLlm = () => unwrap(api.api.settings.llm.download.post());
 
-export const patchInpaintEngine = (engine: string) =>
-  unwrap(api.api.settings["inpaint-engine"].patch({ engine }));
 
 // ── Accounts ──────────────────────────────────────────────────────────────────
 

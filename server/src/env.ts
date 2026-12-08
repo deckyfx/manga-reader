@@ -233,11 +233,6 @@ class EnvConfig {
     const minutes = Number(Bun.env.LLM_IDLE_MINUTES);
     return Number.isFinite(minutes) && minutes > 0 ? minutes : 10;
   }
-
-  get INPAINT_ENGINE(): "auto" | "lama" | "flood_fill" {
-    const v = Bun.env.INPAINT_ENGINE ?? "auto";
-    return (["auto", "lama", "flood_fill"].includes(v) ? v : "auto") as "auto" | "lama" | "flood_fill";
-  }
 }
 
 export const env = EnvConfig.getInstance();

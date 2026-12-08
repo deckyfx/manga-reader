@@ -4,7 +4,7 @@ import { bootState } from "@/boot-state";
 import { ErrBody, ModelInfoSchema, requiredEnum } from "@/lib/schemas";
 import { llamaServer } from "@/services/llama-server";
 import { installLlm, llmStatus } from "@/services/llm-install";
-import { INPAINT_ENGINES, runtimeSettings, setRuntimeEngine, setSfxLevel, TRANSLATION_ENGINES } from "@/stores/settings-store";
+import { runtimeSettings, setRuntimeEngine, setSfxLevel, TRANSLATION_ENGINES } from "@/stores/settings-store";
 import { SFX_LEVELS } from "@/shared/sfx-level";
 
 const LlmSchema = t.Object({
@@ -35,7 +35,6 @@ const SettingsSchema = t.Object({
   sugoi_url: t.String(),
   /** The language model of the `llm` engine, which is only there once somebody asked for it. */
   llm: LlmSchema,
-  inpaint_engine: t.String(),
   /** How sound effects are cleaned when neither the request nor the page says. */
   sfx_level: t.UnionEnum(SFX_LEVELS),
   deepl_configured: t.Boolean(),
@@ -90,7 +89,6 @@ function currentSettings() {
       ready: bootState.textSegReady,
     },
     preferred_translation_engine: runtimeSettings.preferredTranslationEngine,
-    inpaint_engine: runtimeSettings.inpaintEngine,
     sfx_level: runtimeSettings.sfxLevel,
     deepl_configured: !!env.DEEPL_API_KEY,
     /** A self-hosted Sugoi server is configured (SUGOI_URL); its address, for the settings page to show. */
@@ -123,16 +121,6 @@ export const routeSettings = new Elysia({ prefix: "/api/settings" })
     },
     // Not t.UnionEnum, whose default would make an empty body set "off"
     { body: t.Object({ sfx_level: requiredEnum(SFX_LEVELS) }) },
-  )
-  .patch(
-    "/inpaint-engine",
-    async ({ body, status: error }) => {
-      if (!INPAINT_ENGINES.includes(body.engine as (typeof INPAINT_ENGINES)[number]))
-        return error(400, { error: `engine must be one of: ${INPAINT_ENGINES.join(", ")}` });
-      await setRuntimeEngine("inpaint", body.engine);
-      return { inpaint_engine: body.engine };
-    },
-    { body: t.Object({ engine: t.String() }) },
   )
   // Starts the download and answers at once: it takes minutes, and GET /api/settings says how it goes
   .post(

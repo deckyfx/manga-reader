@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Loader2 } from "lucide-react";
-import { getSettings, patchEngine, patchInpaintEngine, patchSfxLevel } from "../../api";
+import { getSettings, patchEngine, patchSfxLevel } from "../../api";
 import { useAuth } from "../../auth/AuthProvider";
 import { fieldClass } from "../../lib/styles";
 import { SFX_LEVEL_LABELS, SFX_LEVELS, type SfxLevel } from "../../../src/shared/sfx-level";
@@ -25,7 +25,6 @@ export function TranslationSection() {
   const settings = settingsQ.data;
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["settings"] });
   const translationM = useMutation({ mutationFn: patchEngine, onSuccess: invalidate });
-  const inpaintM = useMutation({ mutationFn: patchInpaintEngine, onSuccess: invalidate });
   const sfxM = useMutation({ mutationFn: patchSfxLevel, onSuccess: invalidate });
 
   if (settingsQ.isLoading) {
@@ -56,7 +55,7 @@ export function TranslationSection() {
     { value: "local", label: localLabel, ready: localReady },
     { value: "llm", label: settings.llm.ready ? "language model" : "language model — not downloaded yet, see below", ready: settings.llm.ready },
   ];
-  const saving = translationM.isPending || inpaintM.isPending || sfxM.isPending || !mayChange;
+  const saving = translationM.isPending || sfxM.isPending || !mayChange;
 
   return (
     <div className="flex max-w-2xl flex-col gap-2 text-sm">
@@ -85,17 +84,6 @@ export function TranslationSection() {
       </div>
       <LlmRow llm={settings.llm} mayChange={mayChange} />
       <div className="flex items-center justify-between gap-3 rounded-lg bg-gray-800 px-3 py-2">
-        <span className="text-gray-400">Inpaint engine</span>
-        <select
-          value={settings.inpaint_engine}
-          onChange={(e) => inpaintM.mutate(e.target.value)}
-          disabled={saving}
-          className={fieldClass}
-        >
-          {["auto", "lama", "flood_fill"].map((engine) => <option key={engine} value={engine}>{engine}</option>)}
-        </select>
-      </div>
-      <div className="flex items-center justify-between gap-3 rounded-lg bg-gray-800 px-3 py-2">
         <span className="flex flex-col text-gray-400">
           Sound effects to clean
           <span className="text-xs text-gray-500">{SFX_LEVEL_LABELS[settings.sfx_level].hint}</span>
@@ -111,8 +99,8 @@ export function TranslationSection() {
         </select>
       </div>
       {!mayChange && <p className="text-xs text-gray-500">Only an admin can change which engine this server uses.</p>}
-      {(translationM.error ?? inpaintM.error ?? sfxM.error) && (
-        <p className="text-sm text-red-400">{(translationM.error ?? inpaintM.error ?? sfxM.error)?.message}</p>
+      {(translationM.error ?? sfxM.error) && (
+        <p className="text-sm text-red-400">{(translationM.error ?? sfxM.error)?.message}</p>
       )}
     </div>
   );
