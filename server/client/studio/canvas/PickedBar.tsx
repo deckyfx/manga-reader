@@ -4,14 +4,20 @@
  */
 import { useState, type ReactNode } from "react";
 import { AlignCenter, AlignLeft, AlignRight, Eraser, Trash2, X } from "lucide-react";
-import type { FontVariant, TextAlign, TextStyle } from "../../api";
+import type { FontVariant, NamedStyle, TextAlign, TextStyle } from "../../api";
 import { PICK_COLOR } from "./config";
 
 interface PickedBarProps {
   count: number;
   disabled: boolean;
-  /** Sets these style settings on every chosen block; undefined puts one back to automatic. */
+  /**
+   * Sets these style settings on every chosen block; undefined puts one back to automatic, or to its named style's. A
+   * value the block would have anyway is stored as nothing (see lookOverride).
+   */
   onStyle: (patch: Partial<TextStyle>, label: string) => void;
+  /** The workspace's named styles, to letter every chosen block in one of them. */
+  styles: readonly Pick<NamedStyle, "id" | "name">[];
+  onNamedStyle: (styleId: number | null) => void;
   onInclude: (include: boolean) => void;
   onDelete: () => void;
   onClear: () => void;
@@ -19,7 +25,7 @@ interface PickedBarProps {
 
 const button = "flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-gray-800 disabled:opacity-40";
 
-export function PickedBar({ count, disabled, onStyle, onInclude, onDelete, onClear }: PickedBarProps) {
+export function PickedBar({ count, disabled, onStyle, styles, onNamedStyle, onInclude, onDelete, onClear }: PickedBarProps) {
   const [size, setSize] = useState("");
   const sizeValue = Number(size);
   const sizeValid = size !== "" && Number.isInteger(sizeValue) && sizeValue >= 6 && sizeValue <= 400;
@@ -30,6 +36,30 @@ export function PickedBar({ count, disabled, onStyle, onInclude, onDelete, onCle
       aria-label={`Change ${count} regions at once`}
     >
       <span className="font-medium" style={{ color: PICK_COLOR }}>{count} regions chosen</span>
+      {styles.length > 0 && (
+        <label className="flex items-center gap-1">
+          Style
+          <select
+            aria-label="Named style for all chosen regions"
+            disabled={disabled}
+            value=""
+            onChange={(e) => {
+              const value = e.target.value;
+              if (value === "") return;
+              onNamedStyle(value === "none" ? null : Number(value));
+              e.currentTarget.blur();
+            }}
+            title="Their look becomes the style's; where their text sits stays. The keys 1–9 do the same"
+            className="bg-gray-900 border border-gray-700 rounded px-1 py-0.5 text-gray-200"
+          >
+            <option value="">…</option>
+            <option value="none">None</option>
+            {styles.map((style, i) => (
+              <option key={style.id} value={style.id}>{i < 9 ? `${i + 1} · ` : ""}{style.name}</option>
+            ))}
+          </select>
+        </label>
+      )}
       <label className="flex items-center gap-1">
         Font
         <select
@@ -39,7 +69,7 @@ export function PickedBar({ count, disabled, onStyle, onInclude, onDelete, onCle
           onChange={(e) => {
             const value = e.target.value;
             if (value === "") return;
-            onStyle({ font: value === "bold" ? undefined : (value as FontVariant) }, `Set the font of ${count} regions`);
+            onStyle({ font: value as FontVariant }, `Set the font of ${count} regions`);
             e.currentTarget.blur();
           }}
           className="bg-gray-900 border border-gray-700 rounded px-1 py-0.5 text-gray-200"
@@ -83,7 +113,7 @@ export function PickedBar({ count, disabled, onStyle, onInclude, onDelete, onCle
             disabled={disabled}
             aria-label={`Align ${value}`}
             title={`Align ${value}`}
-            onClick={() => onStyle({ align: value === "center" ? undefined : value }, `Align ${count} regions ${value}`)}
+            onClick={() => onStyle({ align: value }, `Align ${count} regions ${value}`)}
             className="px-1.5 py-1 hover:bg-gray-800 disabled:opacity-40"
           >
             {icon}
@@ -92,7 +122,7 @@ export function PickedBar({ count, disabled, onStyle, onInclude, onDelete, onCle
       </span>
       <span className="flex items-center gap-0.5">
         Capitals
-        <button type="button" disabled={disabled} onClick={() => onStyle({ uppercase: undefined }, `Capitals in ${count} regions`)} className={button}>on</button>
+        <button type="button" disabled={disabled} onClick={() => onStyle({ uppercase: true }, `Capitals in ${count} regions`)} className={button}>on</button>
         <button type="button" disabled={disabled} onClick={() => onStyle({ uppercase: false }, `No capitals in ${count} regions`)} className={button}>off</button>
       </span>
       <button

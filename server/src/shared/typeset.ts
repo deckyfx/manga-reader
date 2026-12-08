@@ -4,7 +4,7 @@
  * sharp. Finding a block's text area needs the cleaned page and the bubble detector, so that stays on the server; the
  * area is stored with the block and reused here.
  */
-import { parse } from "opentype.js";
+import { parse, type Font } from "opentype.js";
 import { hyphenateSync } from "hyphen/en";
 import { LetteringFace, letterForms, pathData, type FaceTraits } from "./lettering-face";
 import { LineBreaker, type BlockStyle } from "./line-breaks";
@@ -21,6 +21,25 @@ export interface Box {
 export const FONT_VARIANTS = ["regular", "bold", "italic"] as const;
 export type FontVariant = (typeof FONT_VARIANTS)[number];
 
+/**
+ * A font somebody installed by putting its file in the server's fonts folder (`data/fonts`), named by that file. It
+ * is lettered as an ordinary font: no crossbar I of its own (see {@link FaceTraits}), and the symbols it lacks come from
+ * the same fallback as Anime Ace's.
+ */
+export type InstalledFont = `${string}.${"ttf" | "otf" | "TTF" | "OTF"}`;
+/** What a style's `font` names: an Anime Ace variant, or an installed font. */
+export type FontChoice = FontVariant | InstalledFont;
+/** An installed font's file name: no folders, no leading dot, a TrueType or OpenType extension. */
+export const INSTALLED_FONT_PATTERN = "^[A-Za-z0-9][A-Za-z0-9 _.()+-]{0,118}\\.(ttf|otf|TTF|OTF)$";
+const INSTALLED_FONT = new RegExp(INSTALLED_FONT_PATTERN);
+export const isInstalledFont = (font: string): font is InstalledFont => INSTALLED_FONT.test(font);
+const isVariant = (font: string): font is FontVariant => (FONT_VARIANTS as readonly string[]).includes(font);
+
+/** The installed fonts these styles letter in, each once. */
+export function installedFontsIn(styles: readonly TextStyle[]): InstalledFont[] {
+  return [...new Set(styles.flatMap((style) => (style.font !== undefined && isInstalledFont(style.font) ? [style.font] : [])))];
+}
+
 /** The font files lettering needs: the variants a block can have, and the symbols none of them has (♥ ♪ ★). */
 export const FONT_NAMES = [...FONT_VARIANTS, "symbols"] as const;
 export type FontName = (typeof FONT_NAMES)[number];
@@ -36,10 +55,15 @@ export async function loadFonts(load: (name: FontName) => Promise<ArrayBuffer>):
 
 /** Per-block overrides; every field is optional and falls back to the automatic layout. */
 export interface TextStyle {
-  /** Anime Ace variant (default: bold). */
-  font?: FontVariant;
+  /** Anime Ace variant (default: bold), or an installed font; one that isn't loaded letters as the default. */
+  font?: FontChoice;
   /** Fixed size in page pixels; absent means the largest size that fits, capped by the page size. */
   font_size?: number;
+  /**
+   * Size against the page's shared lettering size (1 = the same): a shout larger, a whisper smaller. Replaces the
+   * emphasis measured from the original lettering; ignored with a fixed `font_size`.
+   */
+  scale?: number;
   /** `#rrggbb`; absent means black on light backgrounds, white on dark ones. */
   fill?: string;
   stroke?: string;
@@ -290,20 +314,26 @@ export function sourceGlyphSize(box: Box, text: string): number | null {
 }
 
 /**
- * How much larger than the page's typical lettering each emphasised block was drawn originally, by block id. Only
- * blocks on the automatic size take part: a fixed size is somebody's decision and overrides this.
+ * How much larger than the page's typical lettering each emphasised block was drawn originally, by block id — or the
+ * `scale` its style sets, which wins over what the original suggests. Only blocks on the automatic size take part: a
+ * fixed size is somebody's decision and overrides this.
  */
 export function emphasisScales(entries: readonly TypesetEntry[]): Map<number, number> {
+  const scales = new Map<number, number>();
+  for (const { id, style } of entries) {
+    if (style.font_size === undefined && style.scale !== undefined && style.scale > 0) scales.set(id, style.scale);
+  }
   const measured = entries.flatMap((e) => {
     if (e.style.font_size !== undefined || !e.source) return [];
     const glyph = sourceGlyphSize(e.source.box, e.source.text);
     return glyph === null ? [] : [{ id: e.id, glyph, chars: [...e.source.text.replace(/\s/g, "")].length }];
   });
-  const scales = new Map<number, number>();
   if (measured.length < EMPHASIS_MIN_PEERS) return scales;
   const sorted = measured.map((m) => m.glyph).sort((a, b) => a - b);
   const typical = sorted[Math.floor((sorted.length - 1) / 2)];
   for (const m of measured) {
+    // Still a sample of the page's lettering above, but its size is decided
+    if (scales.has(m.id)) continue;
     const ratio = m.glyph / typical;
     if (ratio >= (m.chars < EMPHASIS_SHORT_CHARS ? EMPHASIS_RATIO_SHORT : EMPHASIS_RATIO)) scales.set(m.id, ratio);
   }
@@ -510,17 +540,33 @@ function lineX(align: TextAlign, l: number, r: number, width: number): number {
 const safeColor = (value: string | undefined, fallback: string): string => (value && HEX_COLOR.test(value) ? value : fallback);
 
 export class Typesetter {
-  constructor(private readonly faces: Record<FontVariant, LetteringFace>) {}
+  /** Installed fonts parsed so far, by file name (see {@link addFont}). */
+  private readonly installed = new Map<InstalledFont, LetteringFace>();
+
+  constructor(private readonly faces: Record<FontVariant, LetteringFace>, private readonly symbols: Font) {}
 
   /** Parses the three Anime Ace variants (regular, bold, italic) and the font that fills in their symbols. */
   static fromBuffers(buffers: Record<FontName, ArrayBuffer>): Typesetter {
     const symbols = parse(buffers.symbols);
     const face = (variant: FontVariant): LetteringFace => new LetteringFace(parse(buffers[variant]), FACE_TRAITS[variant], symbols);
-    return new Typesetter({ regular: face("regular"), bold: face("bold"), italic: face("italic") });
+    return new Typesetter({ regular: face("regular"), bold: face("bold"), italic: face("italic") }, symbols);
+  }
+
+  /** Parses an installed font so styles naming it letter in it. Throws when the bytes aren't a font opentype.js reads. */
+  addFont(name: InstalledFont, buffer: ArrayBuffer): void {
+    this.installed.set(name, new LetteringFace(parse(buffer), {}, this.symbols));
+  }
+
+  /** Whether this installed font has been added. */
+  hasFont(name: InstalledFont): boolean {
+    return this.installed.has(name);
   }
 
   private faceFor(style: TextStyle): LetteringFace {
-    return this.faces[style.font ?? DEFAULT_FONT] ?? this.faces[DEFAULT_FONT];
+    const font = style.font ?? DEFAULT_FONT;
+    if (isVariant(font)) return this.faces[font];
+    // An installed font that isn't loaded (still loading in the Studio, or its file is gone) letters as the default
+    return this.installed.get(font) ?? this.faces[DEFAULT_FONT];
   }
 
   /**

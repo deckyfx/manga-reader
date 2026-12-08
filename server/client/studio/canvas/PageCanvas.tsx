@@ -44,8 +44,9 @@ import { pageTurner } from "./page-turner";
 import { wheelIntent } from "./wheel";
 import type { Toolset } from "../toolset";
 import { canvasSession, ifCurrent, showsTextLayer, useCanvasStore } from "../../stores/canvas";
-import { undoPatch, type SaveBlock } from "../editor/block-save";
+import { undoPatch, type BlockAfter, type SaveBlock } from "../editor/block-save";
 import { blocksInArea, patchStyle } from "./pick";
+import { lookOverride, placementOf } from "../../../src/shared/text-styles";
 import { tooManyBlocks } from "../../../src/shared/block-batch";
 import { PickedBar } from "./PickedBar";
 
@@ -65,6 +66,9 @@ const restorable = (block: StudioBlock): RestoredBlock => ({
   source_edited: block.source_edited,
   translation_edited: block.translation_edited,
   style: block.style,
+  // Its named style comes back with it; the server keeps the look instead if that style can't be named again
+  style_id: block.style_id,
+  named_style: block.named_style,
 });
 
 /** What the canvas is set to right now, for handlers registered once (see the store). */
@@ -106,8 +110,8 @@ interface PolygonDraft {
  * redraws from the returned blocks.
  */
 export function PageCanvas({
-  pageId, imageUrl, originalUrl, page, blocks, disabled, selectedId, onSelect, picked: pickedIds, onPick, onPickArea, afterSaves, onDetail, onReload, toolbarStart, onImagesChanged,
-  lettering, textPreviewAvailable, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, renderLetteringPanel, initialToolset, onToolsetChange, ref,
+  pageId, imageUrl, originalUrl, page, blocks, styles = [], workspaceId = null, disabled, selectedId, onSelect, picked: pickedIds, onPick, onPickArea, afterSaves, onDetail, onReload, toolbarStart, onImagesChanged,
+  lettering, textPreviewAvailable, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, renderLetteringPanel, initialToolset, onToolsetChange, onNamedStyle, ref,
 }: PageCanvasProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   // Only blocks the page still has: one chosen may have been deleted, or the page reloaded, since
@@ -177,11 +181,11 @@ export function PageCanvas({
   // those handlers read with getState()
   const showTextLayer = showsTextLayer(useCanvasStore.getState(), textPreviewAvailable);
   const live = useRef({
-    pageId, page, blocks, disabled, selectedId, picked, lettering, textPreviewAvailable, afterSaves,
+    pageId, page, blocks, styles, workspaceId, disabled, selectedId, picked, lettering, textPreviewAvailable, afterSaves,
     onSelect, onPick, onPickArea, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, onToolsetChange,
   });
   live.current = {
-    pageId, page, blocks, disabled, selectedId, picked, lettering, textPreviewAvailable, afterSaves,
+    pageId, page, blocks, styles, workspaceId, disabled, selectedId, picked, lettering, textPreviewAvailable, afterSaves,
     onSelect, onPick, onPickArea, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, onToolsetChange,
   };
 
@@ -323,10 +327,19 @@ export function PageCanvas({
    * before it (two quick clicks each see the other's result), and what undo puts back is what the server answered
    * with: each block as it was just before, under the page's lock.
    */
-  const editBlocksAsOne = useCallback((ids: readonly number[], label: string, editFor: (block: StudioBlock) => BlockPatch, onSaved?: () => void) => {
+  const editBlocksAsOne = useCallback((ids: readonly number[], label: string, editFor: (block: StudioBlock) => BlockPatch, onSaved?: () => void): Promise<void> => {
     // One request or none: more than it takes is refused before anything is queued, with the history kept
     const tooMany = tooManyBlocks(ids.length);
-    if (tooMany) return setError(tooMany);
+    if (tooMany) {
+      setError(tooMany);
+      return Promise.reject(new Error(tooMany));
+    }
+    /** Settles when the step is first made, so a caller can wait for it (Burn lettering waits for a style choice). */
+    let made = { resolve: (): void => {}, reject: (_err: unknown): void => {} };
+    const done = new Promise<void>((resolve, reject) => {
+      made = { resolve, reject };
+    });
+    let first = true;
     const pageId = live.current.pageId;
     /** By the id each block was chosen under; worked out on the first run and sent again by a redo. */
     let after: (BlockPatch & { idx: number })[] | null = null;
@@ -340,6 +353,23 @@ export function PageCanvas({
     perform({
       label,
       redo: async () => {
+        const once = first;
+        first = false;
+        try {
+          await makeEdits();
+          if (once) made.resolve();
+        } catch (err) {
+          if (once) made.reject(err);
+          throw err;
+        }
+      },
+      undo: async () => {
+        if (before.length > 0) await send(before);
+      },
+    });
+    return done;
+
+    async function makeEdits(): Promise<void> {
         if (!after) {
           const page = await getPage(pageId);
           after = ids.flatMap((id) => {
@@ -352,14 +382,14 @@ export function PageCanvas({
         const result = await send(edits);
         before = edits.map((edit, i) => {
           const was = result.before[i];
-          return { idx: edit.idx, ...(was ? undoPatch(was, edit) : {}) };
+          return { idx: edit.idx, ...(was ? undoPatch(was, edit, canName) : {}) };
         });
-      },
-      undo: async () => {
-        if (before.length > 0) await send(before);
-      },
-    });
+    }
   }, [history, perform]);
+
+  /** Whether a block on this page may be put back in this named style: its workspace's (see undoPatch). */
+  const canName = (styleId: number): boolean =>
+    live.current.styles.some((s) => s.id === styleId && s.workspace_id === live.current.workspaceId);
 
   /**
    * Gives several blocks the same style settings, each keeping the rest of its own: shown at once from what the canvas
@@ -369,15 +399,34 @@ export function PageCanvas({
     // Nothing shown for a change that won't be made
     const tooMany = tooManyBlocks(ids.length);
     if (tooMany) return setError(tooMany);
-    const shown = new Map(ids.map((id) => [id, patchStyle(currentStyle(id), patch)]));
+    // A block in a named style is given what it sets over that style: "bold" on a block whose style is italic is an
+    // override, while on one with no style it is the automatic font, and stored as nothing
+    const namedLookOf = (id: number) => {
+      const styleId = live.current.blocks.find((b) => b.id === id)?.style_id ?? null;
+      return styleId === null ? undefined : live.current.styles.find((s) => s.id === styleId)?.style;
+    };
+    const shown = new Map(ids.map((id) => [id, patchStyle(currentStyle(id), lookOverride(patch, namedLookOf(id)))]));
     for (const [id, style] of shown) {
       styleBaselineRef.current.set(id, style);
       live.current.onStylePreview(id, style);
     }
-    editBlocksAsOne(ids, label, (block) => ({ style: patchStyle((block.style ?? null) as TextStyle | null, patch) }), () => {
+    editBlocksAsOne(ids, label, (block) => ({ style: patchStyle((block.style ?? null) as TextStyle | null, lookOverride(patch, block.named_style)) }), () => {
       // Saved: the server's styles are current again, unless a later change on the canvas is waiting
       for (const [id, style] of shown) if (styleBaselineRef.current.get(id) === style) styleBaselineRef.current.delete(id);
     });
+  }, [editBlocksAsOne]);
+
+  /**
+   * Letters several blocks in a named style (null: none) as one step: each keeps where its text sits, and loses the look
+   * it had, as one block does (see applyStyle in the page editor). Undo gives each its style and look back.
+   */
+  const applyStyleToBlocks = useCallback((ids: readonly number[], styleId: number | null): Promise<void> => {
+    const name = styleId === null ? null : live.current.styles.find((s) => s.id === styleId)?.name;
+    return editBlocksAsOne(
+      ids,
+      name ? `Letter ${ids.length} regions in ${name}` : `Take ${ids.length} regions out of their style`,
+      (block) => ({ style_id: styleId, style: placementOf((block.style ?? null) as TextStyle | null) }),
+    );
   }, [editBlocksAsOne]);
 
   /** Whether the clean passes remove several blocks, as one step; undo gives each its own choice back, and whose it was. */
@@ -391,7 +440,7 @@ export function PageCanvas({
    * read from the server when this save's turn comes, not taken from the caller: an undo queued before it may still be
    * changing that block, and a field entered meanwhile would hold the text from before the undo.
    */
-  const saveBlock: SaveBlock = useCallback((id: number, after: BlockPatch, step) => new Promise((resolve, reject) => {
+  const saveBlock: SaveBlock = useCallback((id: number, edit: BlockAfter, step) => new Promise((resolve, reject) => {
     const pageId = live.current.pageId;
     const apply = async (patch: BlockPatch): Promise<StudioPageDetail> => {
       const detail = await updateBlock(pageId, history.resolve(id), patch);
@@ -403,7 +452,10 @@ export function PageCanvas({
         // A save that continues the step before (the same visit to a field) is undone with that step, and needs no
         // "before" of its own; asked and pushed at one moment, so the answer can't change in between
         const at = history.time();
-        const before = history.joins(step, at) ? null : undoPatch(await getBlock(pageId, history.resolve(id)), after);
+        // An edit worked out from the block reads it now, in its turn
+        const stored = typeof edit === "function" || !history.joins(step, at) ? await getBlock(pageId, history.resolve(id)) : null;
+        const after = typeof edit === "function" ? edit(stored!) : edit;
+        const before = history.joins(step, at) || !stored ? null : undoPatch(stored, after, canName);
         const detail = await apply(after);
         history.push({
           label: step.label,
@@ -442,9 +494,10 @@ export function PageCanvas({
     },
     saveBlock,
     exclusive,
+    applyStyleToBlocks,
     clearHistory: () => history.clear(),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [deleteRegions, saveBlock, history]);
+  }), [deleteRegions, saveBlock, applyStyleToBlocks, history]);
 
   /**
    * Saves the painted layers a stroke changed, to the page and layers it was painted on (the user may have moved to
@@ -1481,6 +1534,8 @@ export function PageCanvas({
           count={picked.length}
           disabled={disabled}
           onStyle={(patch, label) => restyleBlocks(picked, patch, label)}
+          styles={styles.filter((s) => s.workspace_id === workspaceId)}
+          onNamedStyle={(styleId) => onNamedStyle?.(picked, styleId)}
           onInclude={(include) => includeBlocks(picked, include)}
           onDelete={() => deleteWhenSaved(picked)}
           onClear={() => onSelect(null)}

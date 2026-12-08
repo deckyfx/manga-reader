@@ -2,7 +2,7 @@
  * What the page editor hands the canvas, and what it can ask of it. Split out of PageCanvas.tsx.
  */
 import type { ReactNode, Ref } from "react";
-import type { LetteringPaths, StudioBlock, StudioPageDetail, TextStyle } from "../../api";
+import type { LetteringPaths, NamedStyle, StudioBlock, StudioPageDetail, TextStyle } from "../../api";
 import type { LetteringItem } from "../text/typesetter";
 import type { SaveBlock } from "../editor/block-save";
 import type { Toolset } from "../toolset";
@@ -19,6 +19,11 @@ export interface PageCanvasHandle {
   clearHistory: () => void;
   /** Runs `task` in the canvas's queue, after every change queued before it and before any queued after. */
   exclusive: <T>(task: () => Promise<T>) => Promise<T>;
+  /**
+   * Letters several blocks in a named style (null: none) as one undo step, keeping where each one's text sits. Settles
+   * once the change is saved, or has failed.
+   */
+  applyStyleToBlocks: (ids: readonly number[], styleId: number | null) => Promise<void>;
 }
 
 export interface PageCanvasProps {
@@ -30,6 +35,14 @@ export interface PageCanvasProps {
   originalUrl: string;
   page: PageSize;
   blocks: StudioBlock[];
+  /** The named styles the page's blocks may be in, and the page's workspace (null: loose), for restoring a region. */
+  styles?: NamedStyle[];
+  workspaceId?: number | null;
+  /**
+   * The chosen blocks are to be lettered in a named style (null: none), from the strip of several chosen: the editor
+   * waits for the look edits being saved first, then asks `applyStyleToBlocks`.
+   */
+  onNamedStyle?: (ids: readonly number[], styleId: number | null) => void;
   disabled: boolean;
   selectedId: number | null;
   onSelect: (id: number | null) => void;

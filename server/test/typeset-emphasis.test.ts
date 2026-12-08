@@ -155,8 +155,9 @@ describe("the Studio's preview", () => {
       page: { width: PAGE.width, height: PAGE.height },
       blocks: blocks.map(({ id, glyph, include }) => ({
         id, kind: "text", include, x: 0, y: 0, w: glyph, h: glyph * 5,
-        source_text: "あいうえお", translated_text: "Is that so", style: null, area: null,
+        source_text: "あいうえお", translated_text: "Is that so", style: null, style_id: null, area: null,
       })),
+      styles: [],
     } as unknown as StudioPageDetail;
   }
 

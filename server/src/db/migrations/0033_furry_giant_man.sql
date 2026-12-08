@@ -19,6 +19,7 @@ CREATE TABLE `line_reports` (
 --> statement-breakpoint
 CREATE INDEX `line_reports_page_status_idx` ON `line_reports` (`page_id`,`status`);--> statement-breakpoint
 CREATE INDEX `line_reports_user_created_idx` ON `line_reports` (`user_id`,`created_at`);--> statement-breakpoint
+CREATE UNIQUE INDEX `line_reports_open_once_idx` ON `line_reports` (`user_id`,`page_id`,`block_idx`) WHERE "line_reports"."status" = 'open';--> statement-breakpoint
 CREATE TABLE `page_bubbles` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`page_id` text NOT NULL,

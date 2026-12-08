@@ -88,12 +88,20 @@ async function natives(): Promise<Check[]> {
   return checks;
 }
 
-/** The lettering fonts, which travel inside the executable rather than beside it. */
-async function fonts(): Promise<Check[]> {
+/** The lettering fonts, which travel inside the executable rather than beside it, and any installed beside them. */
+export async function fonts(): Promise<Check[]> {
   try {
-    const { getTypesetter } = await import("@/services/typeset-service");
+    const { fontsDir, getTypesetter, listInstalledFonts } = await import("@/services/typeset-service");
     await getTypesetter();
-    return [{ area: "fonts", state: "ok", detail: "the three Anime Ace faces and their symbols load and parse" }];
+    const checks: Check[] = [{ area: "fonts", state: "ok", detail: "the three Anime Ace faces and their symbols load and parse" }];
+    // Fonts somebody put in the fonts folder for lettering styles: one that doesn't parse letters as Anime Ace instead
+    const installed = (await listInstalledFonts()).map((font) => font.file);
+    const typesetter = await getTypesetter(installed);
+    const unread = installed.filter((file) => !typesetter.hasFont(file));
+    if (installed.length === 0) checks.push({ area: "fonts", state: "ok", detail: `none installed — .ttf or .otf files in ${fontsDir()} can be chosen for styles` });
+    else if (unread.length > 0) checks.push({ area: "fonts", state: "warn", detail: `${unread.join(", ")} in ${fontsDir()} can't be read; lettering in them falls back to Anime Ace` });
+    else checks.push({ area: "fonts", state: "ok", detail: `${installed.length} installed in ${fontsDir()}: ${installed.join(", ")}` });
+    return checks;
   } catch (err) {
     return [{ area: "fonts", state: "bad", detail: err instanceof Error ? err.message : String(err) }];
   }
