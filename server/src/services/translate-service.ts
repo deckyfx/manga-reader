@@ -7,6 +7,7 @@ import { bootState } from "@/boot-state";
 import { resolveTranslationEngine, type TranslationEngine } from "@/services/translation-engine";
 import { ENGINE_CHANGED, LLM_BATCH } from "@/services/llm-translate";
 import { contextAround, type TranslationContext } from "@/services/translation-context";
+import { noteSentence } from "@/services/translation-notes";
 import { childLogger } from "@/lib/logger";
 import { retryAfterMs, Transient, withRetry } from "@/lib/retry";
 
@@ -41,6 +42,8 @@ export interface TranslateManyOutput {
   translations: string[];
   engine: TranslationEngine;
   processingTimeMs: number;
+  /** How many dictionary notes went with the texts (see services/translation-notes.ts); none for an engine that takes none. */
+  notes?: number;
 }
 
 /** How many texts DeepL takes in one request: the API's own limit. */
@@ -325,18 +328,26 @@ interface DeepLRequest {
 
 type DeepLOptions = Pick<TranslateManyInput, "sourceLang" | "context"> & { targetLang: string };
 
+/** What comes before the notes in DeepL's context: they are the dictionary's words, not the page's. */
+const DEEPL_NOTES_HEADING = "Dictionary notes on words in the text:";
+
 /**
- * What DeepL is asked.
+ * What DeepL is asked, and how many dictionary notes went with it.
  *
  * It translates every entry of `text` on its own, batch or no batch, and applies `context` to each of them — so what
  * the page says has to be repeated there for one bubble to know of the next. All of a page's blocks go as the page's
  * language, an English word among them included: it is still a word on a Japanese page, and a single word is exactly
  * what detection gets wrong.
  *
+ * The dictionary's notes go at the end of the context, as plain English sentences: DeepL reads context as text, and
+ * doesn't take orders from it. The page's lines come first within its limit and the notes take what room they leave,
+ * whole or not at all. An ordinary page leaves plenty; a webtoon strip long enough to fill it gets its neighbouring lines
+ * rather than the notes, because a bubble without its neighbours is worse off than one without a note on a word.
+ *
  * A text that came without a page — a selection in the browser, a region of the screen — is asked for as it always
  * was. Somebody is watching for the answer, so it keeps the default, faster model; and it may be in any language.
  */
-function deepLRequest(texts: string[], options: DeepLOptions): DeepLRequest {
+function deepLRequest(texts: string[], options: DeepLOptions): { request: DeepLRequest; notes: number } {
   const request: DeepLRequest = {
     text: texts,
     target_lang: options.targetLang.toUpperCase(),
@@ -345,11 +356,21 @@ function deepLRequest(texts: string[], options: DeepLOptions): DeepLRequest {
     // documentation makes no difference between free and paid keys, so there is nothing to fall back from
     ...(options.context ? { model_type: "quality_optimized" } : {}),
   };
-  if (!options.context) return request;
+  if (!options.context) return { request, notes: 0 };
   // The texts come first: context only takes the room they leave, so it can never be what makes a request too large
   const room = Math.floor((DEEPL_BODY_LIMIT - Buffer.byteLength(JSON.stringify(request))) / JSON_BYTES_PER_CHARACTER);
-  const context = contextAround(options.context, Math.min(DEEPL_CONTEXT_LIMIT, room));
-  return context ? { ...request, context } : request;
+  const limit = Math.min(DEEPL_CONTEXT_LIMIT, room);
+  const lines = contextAround(options.context, limit);
+  const notes: string[] = [];
+  let length = lines.length + 2 + DEEPL_NOTES_HEADING.length;
+  for (const note of options.context.dictionary ?? []) {
+    const sentence = noteSentence(note);
+    if (length + 1 + sentence.length > limit) break;
+    length += 1 + sentence.length;
+    notes.push(sentence);
+  }
+  const context = [lines, ...(notes.length > 0 ? [[DEEPL_NOTES_HEADING, ...notes].join("\n")] : [])].filter(Boolean).join("\n\n");
+  return { request: context ? { ...request, context } : request, notes: notes.length };
 }
 
 async function runDeepL(texts: string[], options: DeepLOptions, signal?: AbortSignal): Promise<TranslateManyOutput> {
@@ -361,10 +382,14 @@ async function runDeepL(texts: string[], options: DeepLOptions, signal?: AbortSi
   // Three attempts this long, and the waits between them, still end inside the queue's own two minutes
   const patienceMs = options.context ? 30_000 : 15_000;
   const translations: string[] = [];
+  let notes = 0;
   for (const [i, batch] of chunk(texts, DEEPL_BATCH).entries()) {
     // The positions are the texts' own, so they are cut where the texts are
     const context = options.context && { ...options.context, at: options.context.at.slice(i * DEEPL_BATCH, (i + 1) * DEEPL_BATCH) };
-    const body = JSON.stringify(deepLRequest(batch, { ...options, context }));
+    const asked = deepLRequest(batch, { ...options, context });
+    // Every batch is told the same notes, as it is told the same page
+    notes = Math.max(notes, asked.notes);
+    const body = JSON.stringify(asked.request);
     const got = await withRetry(async () => {
       let res: Response;
       try {
@@ -402,7 +427,7 @@ async function runDeepL(texts: string[], options: DeepLOptions, signal?: AbortSi
     }, { signal, onRetry: ({ attempt, waitMs, reason }) => log.warn({ attempt, waitMs }, `DeepL: ${reason} — trying again`) });
     translations.push(...got);
   }
-  return { translations, engine: "deepl", processingTimeMs: Date.now() - start };
+  return { translations, engine: "deepl", processingTimeMs: Date.now() - start, notes };
 }
 
 /**

@@ -4,8 +4,10 @@ import { bootState } from "@/boot-state";
 import { ErrBody, ModelInfoSchema, requiredEnum } from "@/lib/schemas";
 import { llamaServer } from "@/services/llama-server";
 import { installLlm, llmStatus } from "@/services/llm-install";
-import { INPAINT_ENGINES, runtimeSettings, setRuntimeEngine, setSfxLevel, TRANSLATION_ENGINES } from "@/stores/settings-store";
+import { INPAINT_ENGINES, runtimeSettings, setDictionaryNotes, setRuntimeEngine, setSfxLevel, TRANSLATION_ENGINES } from "@/stores/settings-store";
 import { SFX_LEVELS } from "@/shared/sfx-level";
+import { NOTE_CATEGORIES } from "@/shared/dictionary-notes";
+import { notesAvailable } from "@/services/translation-notes";
 
 const LlmSchema = t.Object({
   /** Whether pages can be translated with it. */
@@ -24,6 +26,17 @@ const LlmSchema = t.Object({
   error: t.Nullable(t.String()),
 });
 
+const DictionaryNotesSchema = t.Object({
+  /** Whether a page goes to DeepL or the language model with notes on its slang, vulgar and sexual words. */
+  enabled: t.Boolean(),
+  /** Which kinds of sense count. */
+  categories: t.Array(t.UnionEnum(NOTE_CATEGORIES)),
+  /** Whether the tokenizer and dictionary they are made with are loaded; without them a page goes without notes. */
+  available: t.Boolean(),
+});
+
+const dictionaryNotes = () => ({ enabled: runtimeSettings.dictionaryNotes, categories: runtimeSettings.noteCategories, available: notesAvailable() });
+
 const SettingsSchema = t.Object({
   ocr: ModelInfoSchema,
   translate: ModelInfoSchema,
@@ -38,6 +51,7 @@ const SettingsSchema = t.Object({
   inpaint_engine: t.String(),
   /** How sound effects are cleaned when neither the request nor the page says. */
   sfx_level: t.UnionEnum(SFX_LEVELS),
+  dictionary_notes: DictionaryNotesSchema,
   deepl_configured: t.Boolean(),
   /**
    * What this build can do, so a client can tell a missing feature from a broken one. The extension reads this
@@ -92,6 +106,7 @@ function currentSettings() {
     preferred_translation_engine: runtimeSettings.preferredTranslationEngine,
     inpaint_engine: runtimeSettings.inpaintEngine,
     sfx_level: runtimeSettings.sfxLevel,
+    dictionary_notes: dictionaryNotes(),
     deepl_configured: !!env.DEEPL_API_KEY,
     /** A self-hosted Sugoi server is configured (SUGOI_URL); its address, for the settings page to show. */
     sugoi_configured: !!env.SUGOI_URL,
@@ -123,6 +138,17 @@ export const routeSettings = new Elysia({ prefix: "/api/settings" })
     },
     // Not t.UnionEnum, whose default would make an empty body set "off"
     { body: t.Object({ sfx_level: requiredEnum(SFX_LEVELS) }) },
+  )
+  .patch(
+    "/dictionary-notes",
+    async ({ body }) => {
+      await setDictionaryNotes(body);
+      return dictionaryNotes();
+    },
+    {
+      body: t.Object({ enabled: t.Optional(t.Boolean()), categories: t.Optional(t.Array(requiredEnum(NOTE_CATEGORIES))) }),
+      response: { 200: DictionaryNotesSchema },
+    },
   )
   .patch(
     "/inpaint-engine",

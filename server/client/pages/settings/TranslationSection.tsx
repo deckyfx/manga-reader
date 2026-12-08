@@ -1,9 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Loader2 } from "lucide-react";
-import { getSettings, patchEngine, patchInpaintEngine, patchSfxLevel } from "../../api";
+import { getSettings, patchDictionaryNotes, patchEngine, patchInpaintEngine, patchSfxLevel } from "../../api";
 import { useAuth } from "../../auth/AuthProvider";
 import { fieldClass } from "../../lib/styles";
 import { SFX_LEVEL_LABELS, SFX_LEVELS, type SfxLevel } from "../../../src/shared/sfx-level";
+import { NOTE_CATEGORIES, NOTE_CATEGORY_LABELS } from "../../../src/shared/dictionary-notes";
+import { Toggle } from "../../components/Toggle";
 import { LlmRow } from "./LlmRow";
 import { ReadyIcon } from "./ReadyIcon";
 
@@ -27,6 +29,7 @@ export function TranslationSection() {
   const translationM = useMutation({ mutationFn: patchEngine, onSuccess: invalidate });
   const inpaintM = useMutation({ mutationFn: patchInpaintEngine, onSuccess: invalidate });
   const sfxM = useMutation({ mutationFn: patchSfxLevel, onSuccess: invalidate });
+  const notesM = useMutation({ mutationFn: patchDictionaryNotes, onSuccess: invalidate });
 
   if (settingsQ.isLoading) {
     return (
@@ -56,7 +59,9 @@ export function TranslationSection() {
     { value: "local", label: localLabel, ready: localReady },
     { value: "llm", label: settings.llm.ready ? "language model" : "language model — not downloaded yet, see below", ready: settings.llm.ready },
   ];
-  const saving = translationM.isPending || inpaintM.isPending || sfxM.isPending || !mayChange;
+  const saving = translationM.isPending || inpaintM.isPending || sfxM.isPending || notesM.isPending || !mayChange;
+  const notes = settings.dictionary_notes;
+  const error = translationM.error ?? inpaintM.error ?? sfxM.error ?? notesM.error;
 
   return (
     <div className="flex max-w-2xl flex-col gap-2 text-sm">
@@ -110,10 +115,42 @@ export function TranslationSection() {
           {SFX_LEVELS.map((level) => <option key={level} value={level}>{SFX_LEVEL_LABELS[level].label}</option>)}
         </select>
       </div>
+      <div className="flex flex-col gap-2 rounded-lg bg-gray-800 px-3 py-2">
+        <div className="flex items-center justify-between gap-3">
+          <span className="flex flex-col text-gray-400">
+            Dictionary notes
+            <span className="text-xs text-gray-500">
+              {notes.available
+                ? "DeepL and the language model are told what the dictionary says about a page's slang and crude words"
+                : "The dictionary isn't loaded, so pages go without notes"}
+            </span>
+          </span>
+          <Toggle checked={notes.enabled} onChange={(enabled) => notesM.mutate({ enabled })} disabled={saving}>
+            <span className="sr-only">Dictionary notes</span>
+          </Toggle>
+        </div>
+        {notes.enabled && (
+          <div className="flex flex-wrap gap-x-4 gap-y-1">
+            {NOTE_CATEGORIES.map((category) => (
+              <Toggle
+                key={category}
+                size="sm"
+                checked={notes.categories.includes(category)}
+                onChange={(on) =>
+                  notesM.mutate({ categories: on ? [...notes.categories, category] : notes.categories.filter((c) => c !== category) })
+                }
+                disabled={saving}
+                title={NOTE_CATEGORY_LABELS[category].hint}
+                className="text-xs text-gray-400"
+              >
+                {NOTE_CATEGORY_LABELS[category].label}
+              </Toggle>
+            ))}
+          </div>
+        )}
+      </div>
       {!mayChange && <p className="text-xs text-gray-500">Only an admin can change which engine this server uses.</p>}
-      {(translationM.error ?? inpaintM.error ?? sfxM.error) && (
-        <p className="text-sm text-red-400">{(translationM.error ?? inpaintM.error ?? sfxM.error)?.message}</p>
-      )}
+      {error && <p className="text-sm text-red-400">{error.message}</p>}
     </div>
   );
 }

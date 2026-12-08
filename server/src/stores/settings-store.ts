@@ -3,6 +3,7 @@ import { db } from "@/db/index";
 import { serverSettings } from "@/db/schema";
 import { env } from "@/env";
 import { isSfxLevel, type SfxLevel } from "@/shared/sfx-level";
+import { isNoteCategory, NOTE_CATEGORIES, type NoteCategory } from "@/shared/dictionary-notes";
 
 /** The engines a request may ask for, and the ones an admin may choose between. */
 export const TRANSLATION_ENGINES = ["auto", "local", "deepl", "sugoi", "llm"] as const;
@@ -17,15 +18,24 @@ export const runtimeSettings: {
   inpaintEngine: (typeof INPAINT_ENGINES)[number];
   /** How a page's sound effects are cleaned when neither the request nor the page says. */
   sfxLevel: SfxLevel;
+  /** Whether a page goes to DeepL or the language model with notes from the dictionary (services/translation-notes.ts). */
+  dictionaryNotes: boolean;
+  /** Which kinds of sense a note is made for. */
+  noteCategories: NoteCategory[];
 } = {
   preferredTranslationEngine: env.PREFERRED_TRANSLATION_ENGINE,
   inpaintEngine: env.INPAINT_ENGINE,
   sfxLevel: env.SFX_LEVEL,
+  dictionaryNotes: true,
+  noteCategories: [...NOTE_CATEGORIES],
 };
 
 /** Where each choice is kept, so a restart doesn't quietly undo it. */
 const ENGINE_KEYS = { translation: "translation_engine", inpaint: "inpaint_engine" } as const;
 const SFX_LEVEL_KEY = "sfx_level";
+const NOTES_KEY = "dictionary_notes";
+/** The categories, comma-separated; empty for none. */
+const NOTE_CATEGORIES_KEY = "dictionary_note_categories";
 
 /**
  * Takes back the engine choices an admin made, at boot. A stored value that is no longer one of the choices — an
@@ -41,6 +51,24 @@ export async function loadRuntimeSettings(): Promise<void> {
     runtimeSettings.inpaintEngine = inpaint as (typeof INPAINT_ENGINES)[number];
   const sfxLevel = stored.get(SFX_LEVEL_KEY);
   if (isSfxLevel(sfxLevel)) runtimeSettings.sfxLevel = sfxLevel;
+  const notes = stored.get(NOTES_KEY);
+  if (notes === "on" || notes === "off") runtimeSettings.dictionaryNotes = notes === "on";
+  const categories = stored.get(NOTE_CATEGORIES_KEY);
+  // A category an older or newer build knew and this one doesn't is dropped, not the whole choice
+  if (categories !== undefined) runtimeSettings.noteCategories = NOTE_CATEGORIES.filter((c) => categories.split(",").includes(c));
+}
+
+/** Turns dictionary notes on or off, or changes what they are for, and remembers it: written down first, as an engine is. */
+export async function setDictionaryNotes(change: { enabled?: boolean; categories?: readonly string[] }): Promise<void> {
+  const categories = change.categories && NOTE_CATEGORIES.filter((c) => change.categories!.includes(c));
+  const unknown = change.categories?.filter((c) => !isNoteCategory(c)) ?? [];
+  if (unknown.length > 0) throw new Error(`${unknown.join(", ")} is not one of: ${NOTE_CATEGORIES.join(", ")}`);
+  await ServerSettingStore.setMany({
+    ...(change.enabled !== undefined ? { [NOTES_KEY]: change.enabled ? "on" : "off" } : {}),
+    ...(categories ? { [NOTE_CATEGORIES_KEY]: categories.join(",") } : {}),
+  });
+  if (change.enabled !== undefined) runtimeSettings.dictionaryNotes = change.enabled;
+  if (categories) runtimeSettings.noteCategories = categories;
 }
 
 /** Changes how sound effects are cleaned by default, and remembers it: written down first, as an engine is. */
