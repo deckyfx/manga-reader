@@ -36,6 +36,24 @@ describe("choosing an engine", () => {
     expect(remembered).toBe("local");
   });
 
+  test("says which engine translates now, not only which is preferred", async () => {
+    const { cookie } = await signedIn("admin");
+    // The built-in model chosen: that is the one in use
+    await call("PATCH", "/api/settings/engine", { engine: "local" }, { cookie });
+    const local = await call<{ translation_engine_in_use: string }>("GET", "/api/settings", undefined, { cookie });
+    expect(local.body.translation_engine_in_use).toBe("local");
+    // The language model chosen: it is the answer whether or not it is installed, so the built-in one is not in use
+    await call("PATCH", "/api/settings/engine", { engine: "llm" }, { cookie });
+    const llm = await call<{ translation_engine_in_use: string }>("GET", "/api/settings", undefined, { cookie });
+    expect(llm.body.translation_engine_in_use).toBe("llm");
+    // `auto` is a preference, never an answer: it is worked out to one of the engines there are
+    await call("PATCH", "/api/settings/engine", { engine: "auto" }, { cookie });
+    const auto = await call<{ translation_engine_in_use: string }>("GET", "/api/settings", undefined, { cookie });
+    expect(auto.status).toBe(200);
+    expect(["local", "deepl", "sugoi"]).toContain(auto.body.translation_engine_in_use);
+    await call("PATCH", "/api/settings/engine", { engine: "local" }, { cookie });
+  });
+
   test("is an admin's to change, though anyone may read the settings", async () => {
     const { cookie } = await signedIn("contributor");
     const refused = await call("PATCH", "/api/settings/engine", { engine: "deepl" }, { cookie });

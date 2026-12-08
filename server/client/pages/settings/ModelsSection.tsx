@@ -3,7 +3,38 @@ import { AlertCircle, Loader2 } from "lucide-react";
 import { getSettings } from "../../api";
 import { ReadyIcon } from "./ReadyIcon";
 
-/** Which model each stage of the pipeline loads, and whether it is up. */
+type Settings = Awaited<ReturnType<typeof getSettings>>;
+type ModelKey = "text_seg" | "bubble" | "ocr" | "translate" | "inpaint";
+
+/** What each model is for, in the order a page goes through them. */
+const ROLES: Record<ModelKey, { title: string; does: string }> = {
+  text_seg: { title: "Text detector", does: "Finds the lettering on a page, stroke by stroke" },
+  bubble: { title: "Bubble detector", does: "Finds speech bubbles and text areas" },
+  ocr: { title: "Text reader (OCR)", does: "Reads the Japanese" },
+  translate: { title: "Built-in translator", does: "Translates on this machine, when it is the engine chosen" },
+  inpaint: { title: "Cleaner (LaMa)", does: "Redraws the art under lettering that isn't on a plain background" },
+};
+
+const ENGINE_NAMES: Record<Settings["translation_engine_in_use"], string> = {
+  local: "the built-in translator",
+  deepl: "DeepL",
+  sugoi: "Sugoi",
+  llm: "the language model",
+};
+
+/**
+ * Whether a model that is up is actually used, as the engines are set now. Only the two with an alternative can be
+ * passed over: the translator (by another engine) and the cleaner (by flood fill alone).
+ */
+function standby(key: ModelKey, settings: Settings): string | null {
+  if (key === "translate" && settings.translation_engine_in_use !== "local") {
+    return `Not used: ${ENGINE_NAMES[settings.translation_engine_in_use]} translates (see Translation)`;
+  }
+  if (key === "inpaint" && settings.inpaint_engine === "flood_fill") return "Not used: cleaning is set to flood fill only";
+  return null;
+}
+
+/** Which model each stage of the pipeline loads, whether it is up, and whether it is the one in use. */
 export function ModelsSection() {
   const settingsQ = useQuery({ queryKey: ["settings"], queryFn: getSettings });
   const settings = settingsQ.data;
@@ -25,15 +56,22 @@ export function ModelsSection() {
 
   return (
     <div className="grid max-w-4xl gap-2 text-sm sm:grid-cols-2">
-      {(["ocr", "translate", "inpaint", "bubble", "text_seg"] as const).map((key) => {
+      {(Object.keys(ROLES) as ModelKey[]).map((key) => {
         const model = settings[key];
+        const role = ROLES[key];
+        const idle = model.enabled && model.ready ? standby(key, settings) : null;
         return (
-          <div key={key} className="rounded-lg bg-gray-800 px-3 py-2">
-            <div className="flex items-center justify-between">
-              <span className="font-medium text-gray-200 capitalize">{key.replace("_", " ")}</span>
+          <div key={key} className={`rounded-lg bg-gray-800 px-3 py-2 ${idle ? "opacity-70" : ""}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium text-gray-200">
+                {role.title}
+                {key === "ocr" && <span className="ml-1.5 font-normal text-gray-400">· {settings.ocr_engine}</span>}
+              </span>
               <ReadyIcon ready={model.enabled ? model.ready : "disabled"} />
             </div>
-            <div className="mt-0.5 truncate font-mono text-xs text-gray-500">{model.repo}</div>
+            <div className="mt-0.5 text-xs text-gray-400">{role.does}</div>
+            <div className="mt-0.5 truncate font-mono text-xs text-gray-500" title={model.repo}>{model.repo}</div>
+            {idle && <div className="mt-1 text-xs text-amber-300/80">{idle}</div>}
           </div>
         );
       })}
