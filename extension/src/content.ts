@@ -404,13 +404,20 @@ async function replacePageImages(jobId: string, resultUrl: string): Promise<void
     console.warn("[manga-reader] ignored a revision with an unreadable address");
     return;
   }
-  if (revision < (latestRevisionRequested.get(jobId) ?? 0)) return;
+  const before = latestRevisionRequested.get(jobId);
+  if (revision < (before ?? 0)) return;
   latestRevisionRequested.set(jobId, revision);
 
   const answer = await resultImage(jobId, resultUrl);
   if (!answer.ok) {
     // Not an error to retry when the address is refused: it will never become the configured server's
     if (!answer.retry) {
+      // …and its number counts for nothing: a page could otherwise claim revision 9999999999 on an address the worker
+      // refuses and have every real revision after it skipped as older. Put back unless a newer request took over.
+      if (latestRevisionRequested.get(jobId) === revision) {
+        if (before === undefined) latestRevisionRequested.delete(jobId);
+        else latestRevisionRequested.set(jobId, before);
+      }
       console.warn(`[manga-reader] ignored a revision: ${answer.error}`);
       return;
     }
