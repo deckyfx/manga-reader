@@ -66,8 +66,7 @@ browser, through the user's own Manga Reader server.
 | `scripting` | The selection box, the "click an image" picker and the chapter reader are put into a page only when the user starts one of them there; nothing is injected on its own. |
 | `storage` | The user's settings (server address, API key, reader and translation choices) and an import in progress, so it survives the background worker sleeping. |
 | `contextMenus` | Region scan, Translate image and Import chapter on the right-click menu. |
-| Host permission `<all_urls>` | The server is at an address the user chooses, often on their own network. Translate image downloads the clicked image from whichever site hosts it, and chapter import reads the chapter on the site the user is reading (pages with that site's cookies, as the user
-would open them; images without). These are whatever sites the user reads, so they can't be listed in advance. |
+| Host permission `<all_urls>` | The server is at an address the user chooses, often on their own network. Translate image downloads the clicked image from whichever site hosts it, and chapter import reads the chapter on the site the user is reading (pages with that site's cookies, as the user would open them; images without). These are whatever sites the user reads, so they can't be listed in advance. |
 
 **Remote code:** No. Everything the extension runs is in its package; it downloads only data (images, and Tesseract's
 language files).
@@ -89,8 +88,9 @@ not used for creditworthiness or lending.
 The dashboard's test instructions field, if it is offered:
 
 ```
-Region scan works without a server: open the extension's options, choose the in-browser reader (Tesseract) and
-Japanese, then on any page with Japanese text click the toolbar icon → Region scan and draw a box round the text.
+Region scan works without a server: open the extension's options, choose "This browser" (Tesseract) and Japanese,
+click "Check language", then "Save settings" (the scan uses the saved settings). Then, on any page with Japanese text,
+click the toolbar icon → Region scan and draw a box round the text.
 Translate image and chapter import need a Manga Reader server (https://github.com/deckyfx/manga-reader); it runs
 locally with `docker compose up`.
 ```

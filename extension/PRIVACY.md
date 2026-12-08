@@ -36,15 +36,20 @@ The extension does nothing on a page until you use it there.
   `tessdata.projectnaptha.com` when it starts. That site sees an ordinary download request from your browser, and
   nothing about the pages you read.
 
-The extension sends nothing anywhere else: no analytics, no crash reports, no tracking.
+- **The sites the images are on.** An image you click, when the page doesn't let it be read directly, and a chapter's
+  images when you import it, are downloaded from the sites that host them. Those sites see an ordinary image request,
+  as they would if you opened the image yourself.
+
+Nothing goes anywhere else: no analytics, no crash reports, no tracking.
 
 ## What it keeps
 
 - **Settings**, in your browser's extension storage: the server address and API key stay on this computer; your other
   choices (which reader to use, which dictionary, and similar) are kept in Chrome's synced storage, so Chrome carries
   them to your other computers if you have Chrome sync turned on.
-- **An import**, in the browser's session storage: the chapter's address, title and image addresses, until you clear
-  it in the popup (Done) or the browser session ends.
+- **An import**, in the browser's session storage: the chapter's address and title, the addresses of its images (or,
+  for a gallery read one page at a time, of its pages), and the import's progress: when it started and finished, how
+  far it got, and any error. It stays until you clear it in the popup (Done) or the browser session ends.
 
 Nothing else is kept. Removing the extension removes all of it.
 
