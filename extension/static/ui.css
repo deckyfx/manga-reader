@@ -19,7 +19,8 @@
   --line: light-dark(oklch(89% 0.008 230), oklch(32% 0.016 250));
   --text: light-dark(oklch(24% 0.02 250), oklch(93% 0.01 240));
   --muted: light-dark(oklch(48% 0.02 250), oklch(70% 0.02 245));
-  --faint: light-dark(oklch(62% 0.015 250), oklch(56% 0.02 250));
+  /* At least 4.5:1 on every surface, in both schemes: small text (the 11px section titles) uses it */
+  --faint: light-dark(oklch(52% 0.016 250), oklch(68% 0.02 250));
   --brand: light-dark(var(--brand-light), var(--brand-dark));
   --on-brand: light-dark(oklch(99% 0 0), oklch(18% 0.02 240));
   --brand-soft: color-mix(in oklch, var(--brand) 14%, transparent);
