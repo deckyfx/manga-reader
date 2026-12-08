@@ -56,6 +56,19 @@ function message(text: string, tone: "muted" | "error" = "muted"): void {
   show(el("p", tone === "error" ? "error" : "muted", text));
 }
 
+/** One image of a gallery: says so, and takes this tab to the gallery when its address is known. */
+function showPageView(text: string, gallery: string | null, tabId: number): void {
+  if (!gallery) {
+    show(el("p", "muted", text), el("p", "muted", "Open the gallery's own page to import it."));
+    return;
+  }
+  const go = el("button", "menu-btn primary", "Open the gallery");
+  go.addEventListener("click", () => {
+    void chrome.tabs.update(tabId, { url: gallery }).then(() => window.close());
+  });
+  show(el("p", "muted", text), el("p", "muted", "Import it from the gallery's own page."), go);
+}
+
 const send = <T>(msg: unknown): Promise<T> => chrome.runtime.sendMessage(msg) as Promise<T>;
 
 /** The tab the user is looking at, when it is a page a content script can read. */
@@ -412,6 +425,10 @@ export async function start(rescan = false): Promise<void> {
       return;
     }
     if (!found.ok) {
+      if (found.pageView) {
+        showPageView(found.error, found.pageView.gallery, tab.id);
+        return;
+      }
       message(found.error, "error");
       return;
     }

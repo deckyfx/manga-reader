@@ -10,7 +10,7 @@ import { parseHTML } from "linkedom";
 import { genericExtractor } from "@/shared/providers/generic";
 import { createExhentaiExtractor } from "@/shared/providers/exhentai";
 import { rawkumaExtractor, seriesTitle } from "@/shared/providers/rawkuma";
-import { extractorById, extractorFor } from "@/shared/providers/registry";
+import { extractorById, extractorFor, pageViewOf } from "@/shared/providers/registry";
 import { FetchStatusError, type ChapterExtract, type ExtractContext } from "@/shared/providers/types";
 import { MAX_SERIES_TAGS, tagProblem } from "@/shared/tags";
 
@@ -365,5 +365,31 @@ describe("the exhentai extractor", () => {
       expect(result).toMatchObject({ ok: false });
       expect("stop" in result && result.stop).toBeFalsy();
     });
+  });
+});
+
+describe("one image of a gallery", () => {
+  const docWith = (html: string) =>
+    parseHTML(`<!doctype html><html><head></head><body>${html}</body></html>`).document as unknown as Document;
+
+  test("an exhentai image page is no chapter, and leads back to its own gallery", () => {
+    const page = new URL("https://exhentai.org/s/259df31c58/913786-2");
+    // Another gallery linked from the page (a comment, a "similar" list) is not where this page came from
+    const doc = docWith(`<a href="https://exhentai.org/g/111/aaaaaaaaaa/">other</a>
+      <div class="sb"><a href="https://exhentai.org/g/913786/501592c1c2/">back</a></div>`);
+    expect(pageViewOf(page, doc)).toEqual({ site: "ExHentai", gallery: "https://exhentai.org/g/913786/501592c1c2/" });
+    // Without the page to read, it is still one image, just without the way back
+    expect(pageViewOf(new URL("https://e-hentai.org/s/abc123/42-7"))).toEqual({ site: "ExHentai", gallery: null });
+  });
+
+  test("an nhentai reader page leads to its gallery by address", () => {
+    expect(pageViewOf(new URL("https://nhentai.net/g/123456/3/"))).toEqual({ site: "nhentai", gallery: "https://nhentai.net/g/123456/" });
+  });
+
+  test("a gallery itself, or any other page, is not one", () => {
+    expect(pageViewOf(new URL("https://exhentai.org/g/913786/501592c1c2/"))).toBeNull();
+    expect(pageViewOf(new URL("https://nhentai.net/g/123456/"))).toBeNull();
+    expect(pageViewOf(new URL("https://reader.test/s/abc123/42-7"))).toBeNull();
+    expect(pageViewOf(new URL("https://exhentai.org/?f_search=whatever"))).toBeNull();
   });
 });
