@@ -388,16 +388,10 @@
             <span class="card-title">Translation</span>
             <span class="card-badge">needs a server</span>
           </div>
-          <div class="field">
-            <label class="checkbox">
-              <input type="checkbox" id="translate" />
-              Translate what's read
-            </label>
-            <p class="hint">
-              Your server translates, with the engine chosen there (Settings → Translation). Set a server URL and key
-              in the Server tab; without one, Tesseract gives you the Japanese text and nothing else.
-            </p>
-          </div>
+          <p class="hint">
+            What Tesseract reads is translated by your server, with the engine chosen there, whenever a server URL and
+            key are set in the Server tab. Without one, you get the Japanese text and nothing else.
+          </p>
         </div>
 
       </div>
@@ -441,28 +435,10 @@
             <p class="hint" style="margin-top:6px">Connection must succeed before saving.</p>
           </div>
           <hr />
-          <div class="field">
-            <label class="checkbox">
-              <input type="checkbox" id="translateServer" />
-              Translate what's read
-            </label>
-            <p class="hint">
-              Which engine translates is the server's own setting (Settings → Translation), so every device that uses
-              this server gets the same answer.
-            </p>
-          </div>
-          <hr />
-          <div class="field">
-            <label for="pageSfxLevel">Sound effects when translating pages</label>
-            <select id="pageSfxLevel">
-              <option value="">As the server is set</option>
-              <option value="off">Leave them</option>
-              <option value="mild">Mild: only on a plain background</option>
-              <option value="moderate">Moderate: also over the art</option>
-              <option value="aggressive">Aggressive: everything found</option>
-            </select>
-            <p class="hint">Speech bubbles and captions are always cleared. Removing a sound effect over the art means redrawing what is under it, and the more is taken, the likelier something that isn't one goes too.</p>
-          </div>
+          <p class="hint">
+            What's read is translated, and pages are cleaned, the way the server is set: its engine and its sound-effect
+            level (Settings → Translation), so every device that uses it gets the same result.
+          </p>
         </div>
 
         <!-- Dictionary (Explain) -->

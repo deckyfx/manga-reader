@@ -16,15 +16,12 @@ const checkLangBtn               = document.getElementById("checkLangBtn")      
 const checkLangStatus            = document.getElementById("checkLangStatus")!;
 
 /** The same setting, offered in whichever tab is open. */
-const translateInput             = document.getElementById("translate")               as HTMLInputElement;
-const translateServerInput       = document.getElementById("translateServer")         as HTMLInputElement;
 
 const serverUrlInput             = document.getElementById("serverUrl")               as HTMLInputElement;
 const serverApiKeyInput          = document.getElementById("serverApiKey")            as HTMLInputElement;
 const allowInsecureInput         = document.getElementById("allowInsecureServer")     as HTMLInputElement;
 const insecureField              = document.getElementById("insecureField")           as HTMLElement;
 const dictModeSelect             = document.getElementById("dictMode")                as HTMLSelectElement;
-const pageSfxLevelSelect         = document.getElementById("pageSfxLevel")            as HTMLSelectElement;
 const testBtn                    = document.getElementById("testBtn")                 as HTMLButtonElement;
 const testBtnStatus              = document.getElementById("testBtnStatus")!;
 
@@ -209,8 +206,6 @@ async function testConnection(): Promise<void> {
 
 // ── One setting, two tabs ─────────────────────────────────────────────────────
 
-translateInput.addEventListener("change", () => { translateServerInput.checked = translateInput.checked; });
-translateServerInput.addEventListener("change", () => { translateInput.checked = translateServerInput.checked; });
 
 // ── Dict mode hints ───────────────────────────────────────────────────────────
 
@@ -234,15 +229,12 @@ loadSettings()
     tesseractLangInput.value    = s.tesseractLang;
     tesseractQualitySel.value   = s.tesseractQuality;
 
-    translateInput.checked      = s.translate;
-    translateServerInput.checked = s.translate;
 
     serverUrlInput.value        = s.serverUrl;
     serverApiKeyInput.value     = s.serverApiKey;
     allowInsecureInput.checked  = s.allowInsecureServer;
     updateInsecureVisibility();
     dictModeSelect.value        = s.dictMode;
-    pageSfxLevelSelect.value    = s.pageSfxLevel;
 
     const dHint = dictHints[s.dictMode];
     for (const [k, el] of Object.entries(dictHints)) {
@@ -283,10 +275,8 @@ async function saveSettings(): Promise<void> {
     serverApiKey:      serverApiKeyInput.value.trim(),
     allowInsecureServer: allowInsecureInput.checked,
     dictMode:          dictModeSelect.value as DictMode,
-    pageSfxLevel:      pageSfxLevelSelect.value as Settings["pageSfxLevel"],
     tesseractLang:     tesseractLangInput.value,
     tesseractQuality:  tesseractQualitySel.value as TesseractQuality,
-    translate:         activeEngine === "server" ? translateServerInput.checked : translateInput.checked,
   };
 
   await persistSettings(settings);
