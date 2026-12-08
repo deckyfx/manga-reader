@@ -57,7 +57,11 @@ function message(text: string, tone: "muted" | "error" = "muted"): void {
 }
 
 /** One image of a gallery: says so, and takes this tab to the gallery when its address is known. */
-function showPageView(text: string, gallery: string | null, tabId: number): void {
+function showPageView(text: string, gallery: string | null, importable: boolean, tabId: number): void {
+  if (!importable) {
+    show(el("p", "muted", text), el("p", "muted", "Importing from this site isn't supported yet."));
+    return;
+  }
   if (!gallery) {
     show(el("p", "muted", text), el("p", "muted", "Open the gallery's own page to import it."));
     return;
@@ -426,7 +430,7 @@ export async function start(rescan = false): Promise<void> {
     }
     if (!found.ok) {
       if (found.pageView) {
-        showPageView(found.error, found.pageView.gallery, tab.id);
+        showPageView(found.error, found.pageView.importable ? found.pageView.gallery : null, found.pageView.importable, tab.id);
         return;
       }
       message(found.error, "error");

@@ -49,7 +49,7 @@ export type ChapterExtractResult =
       logs: string[];
     }
   /** `pageView`: this is one image of a gallery, and `gallery` (when known) is where the import should start. */
-  | { ok: false; error: string; pageView?: { site: string; gallery: string | null } };
+  | { ok: false; error: string; pageView?: { site: string; gallery: string | null; importable: boolean } };
 
 /** Scroll steps before giving up on a reader that keeps building its list. */
 const MAX_SCROLL_STEPS = 40;

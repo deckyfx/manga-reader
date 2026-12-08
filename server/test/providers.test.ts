@@ -377,13 +377,14 @@ describe("one image of a gallery", () => {
     // Another gallery linked from the page (a comment, a "similar" list) is not where this page came from
     const doc = docWith(`<a href="https://exhentai.org/g/111/aaaaaaaaaa/">other</a>
       <div class="sb"><a href="https://exhentai.org/g/913786/501592c1c2/">back</a></div>`);
-    expect(pageViewOf(page, doc)).toEqual({ site: "ExHentai", gallery: "https://exhentai.org/g/913786/501592c1c2/" });
+    expect(pageViewOf(page, doc)).toEqual({ site: "ExHentai", gallery: "https://exhentai.org/g/913786/501592c1c2/", importable: true });
     // Without the page to read, it is still one image, just without the way back
-    expect(pageViewOf(new URL("https://e-hentai.org/s/abc123/42-7"))).toEqual({ site: "ExHentai", gallery: null });
+    expect(pageViewOf(new URL("https://e-hentai.org/s/abc123/42-7"))).toEqual({ site: "ExHentai", gallery: null, importable: true });
   });
 
-  test("an nhentai reader page leads to its gallery by address", () => {
-    expect(pageViewOf(new URL("https://nhentai.net/g/123456/3/"))).toEqual({ site: "nhentai", gallery: "https://nhentai.net/g/123456/" });
+  test("an nhentai reader page is no chapter either, and its gallery isn't offered while nothing can import it", () => {
+    // Only the generic extractor would read the gallery, and it sees thumbnails: offering it would promise an import
+    expect(pageViewOf(new URL("https://nhentai.net/g/123456/3/"))).toEqual({ site: "nhentai", gallery: "https://nhentai.net/g/123456/", importable: false });
   });
 
   test("a gallery itself, or any other page, is not one", () => {
