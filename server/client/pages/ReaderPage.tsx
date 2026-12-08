@@ -52,6 +52,28 @@ export function ReaderPage() {
       .filter((entry) => shownRevision.get(entry.page_id) === entry.revision)
       .map((entry) => [entry.page_id, entry.bubbles]));
   }, [study, bubblesQ.data, chapterQ.data]);
+  // Where the two disagree, the one that is behind is fetched again, so they come to agree: a page published since the
+  // chapter was loaded gets its new image, and bubbles fetched before a publish get the new ones. Nothing else would
+  // ask, and until they agree that page's bubbles stay hidden behind a "catching up" in the footer
+  const behind = useMemo(() => {
+    if (!study || !bubblesQ.data || !chapterQ.data) return null;
+    const bubbleRevision = new Map(bubblesQ.data.pages.map((entry) => [entry.page_id, entry.revision]));
+    let chapter = false;
+    let ofBubbles = false;
+    for (const page of chapterQ.data.pages) {
+      const revision = bubbleRevision.get(page.id);
+      if (revision === undefined || revision === page.revision) continue;
+      if (revision > page.revision) chapter = true;
+      else ofBubbles = true;
+    }
+    return chapter || ofBubbles ? { chapter, bubbles: ofBubbles } : null;
+  }, [study, bubblesQ.data, chapterQ.data]);
+  useEffect(() => {
+    if (behind?.chapter) void chapterQ.refetch();
+    if (behind?.bubbles) void bubblesQ.refetch();
+    // The queries' own objects change on every render; what they hold is what matters
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [behind]);
   /** The publish each page's bubbles are of, which a report names so that it is about the text the reader saw. */
   const revisions = useMemo(
     () => new Map((bubblesQ.data?.pages ?? []).map((entry) => [entry.page_id, entry.revision])),
@@ -389,7 +411,14 @@ export function ReaderPage() {
           className="w-16 bg-gray-900 border border-gray-700 rounded px-2 py-1 text-center text-gray-200 tabular-nums"
         />
         <span>{page.has_result && !(originals && page.has_original) ? "translated" : "original"}</span>
-        {study && <StudyStatus loading={bubblesQ.isLoading} failed={bubblesQ.isError} count={shown.reduce((sum, i) => sum + (bubbles?.get(pages[i]!.id)?.length ?? 0), 0)} />}
+        {study && (
+          <StudyStatus
+            loading={bubblesQ.isLoading}
+            failed={bubblesQ.isError}
+            catchingUp={behind !== null}
+            count={shown.reduce((sum, i) => sum + (bubbles?.get(pages[i]!.id)?.length ?? 0), 0)}
+          />
+        )}
         <button
           onClick={() => setShowReviews(!showReviews)}
           className={`flex items-center gap-1.5 rounded-md px-2 py-1 hover:bg-gray-800 ${showReviews ? "text-gray-200" : ""}`}
@@ -411,8 +440,10 @@ export function ReaderPage() {
 }
 
 /** What study mode has for the pages on screen: a hint when there is nothing to tap, so an empty page isn't a mystery. */
-function StudyStatus({ loading, failed, count }: { loading: boolean; failed: boolean; count: number }) {
+function StudyStatus({ loading, failed, catchingUp, count }: { loading: boolean; failed: boolean; catchingUp: boolean; count: number }) {
   if (loading) return <Loader2 size={12} className="animate-spin" aria-label="Loading the bubbles" />;
+  // A page was published again while this chapter was open: its image and its bubbles are being brought together
+  if (catchingUp && count === 0) return <span className="text-sky-300/80">catching up with a new publish…</span>;
   if (failed) return <span className="text-red-400">Couldn't load the bubbles</span>;
   return (
     <span className="text-sky-300/80" title="Bubbles are recorded when a page is published">

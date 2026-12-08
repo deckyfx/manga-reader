@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Check, Flag, Loader2, RotateCcw } from "lucide-react";
 import { listReports, setReportStatus, type LineReport } from "../api";
 import { toast } from "../components/Toast";
@@ -115,10 +115,21 @@ export function StudioReportsPage() {
 
 /** A page's open reports in the editor, a list page at a time, with the count of them all. */
 export function PageReportsList({ pageId, onSelect }: { pageId: string; onSelect: (blockId: number) => void }) {
-  const [shown, setShown] = useState(PAGE_SIZE);
-  const reportsQ = useQuery({ queryKey: ["reports", "page", pageId, shown], queryFn: () => listReports({ page_id: pageId, limit: shown }) });
-  const reports = reportsQ.data?.reports ?? [];
-  const total = reportsQ.data?.total ?? 0;
+  // A page of the list at a time, each asked for by where it starts, and added below the ones already here; a page
+  // that fails to come leaves those as they were
+  const reportsQ = useInfiniteQuery({
+    queryKey: ["reports", "page", pageId],
+    queryFn: ({ pageParam }) => listReports({ page_id: pageId, offset: pageParam, limit: PAGE_SIZE }),
+    initialPageParam: 0,
+    getNextPageParam: (last, all) => {
+      const loaded = all.reduce((sum, part) => sum + part.reports.length, 0);
+      return last.reports.length > 0 && loaded < last.total ? loaded : undefined;
+    },
+  });
+  const parts = reportsQ.data?.pages ?? [];
+  // One that moved between pages while they were fetched is shown once
+  const reports = [...new Map(parts.flatMap((part) => part.reports).map((report) => [report.id, report])).values()];
+  const total = parts[parts.length - 1]?.total ?? 0;
   if (total === 0) return null;
   return (
     <div className="rounded-lg border border-amber-800/60">
@@ -128,9 +139,14 @@ export function PageReportsList({ pageId, onSelect }: { pageId: string; onSelect
       <ul className="divide-y divide-gray-800/70 border-t border-amber-800/40">
         {reports.map((report) => <ReportRow key={report.id} report={report} onOpen={() => onSelect(report.block)} />)}
       </ul>
-      {reports.length < total && (
-        <button onClick={() => setShown((count) => count + PAGE_SIZE)} className="w-full border-t border-amber-800/40 px-3 py-1.5 text-left text-xs text-gray-400 hover:bg-gray-900">
-          Show more ({total - reports.length} not shown)
+      {reportsQ.isFetchNextPageError && <p className="border-t border-amber-800/40 px-3 py-1.5 text-xs text-red-400">{reportsQ.error?.message}</p>}
+      {reportsQ.hasNextPage && (
+        <button
+          onClick={() => void reportsQ.fetchNextPage()}
+          disabled={reportsQ.isFetchingNextPage}
+          className="w-full border-t border-amber-800/40 px-3 py-1.5 text-left text-xs text-gray-400 hover:bg-gray-900 disabled:opacity-50"
+        >
+          Show more ({Math.max(0, total - reports.length)} not shown)
         </button>
       )}
     </div>
