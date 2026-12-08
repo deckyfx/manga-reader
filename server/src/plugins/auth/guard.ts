@@ -78,6 +78,7 @@ const POLICY: { prefix: string; needs: UserRole | "public"; sessionOnly?: boolea
   { prefix: "/api/settings/llm", needs: "admin", sessionOnly: true },
   { prefix: "/api/settings/inpaint-engine", needs: "admin", sessionOnly: true },
   { prefix: "/api/settings/sfx-level", needs: "admin", sessionOnly: true },
+  { prefix: "/api/settings/dictionary-notes", needs: "admin", sessionOnly: true },
   { prefix: "/api/settings", needs: "contributor" },
   // What the machine is doing, for the Studio's own display: a person working on pages, in a browser. Not an API
   // key's business — it says nothing about the library, and everything about the machine it runs on.

@@ -49,6 +49,11 @@ class AnalyzeService {
     log.info("Tokenizer loaded.");
   }
 
+  /** Whether the tokenizer is loaded. */
+  get ready(): boolean {
+    return this.tokenizer !== null;
+  }
+
   shouldSkip(pos: string): boolean {
     return SKIP_POS.has(pos);
   }

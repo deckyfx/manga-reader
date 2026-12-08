@@ -41,6 +41,8 @@ export interface TranslateManyOutput {
   translations: string[];
   engine: TranslationEngine;
   processingTimeMs: number;
+  /** How many dictionary notes went with the texts (see services/translation-notes.ts); only the language model takes any. */
+  notes?: number;
 }
 
 /** How many texts DeepL takes in one request: the API's own limit. */

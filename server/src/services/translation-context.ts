@@ -14,6 +14,7 @@ import { readingOrder } from "@/lib/mask";
 import { readsAsNothing } from "@/services/block-filter";
 import type { PageBlock } from "@/services/page-pipeline";
 import type { SeriesNotes } from "@/stores/series-notes-store";
+import type { DictionaryNote } from "@/services/translation-notes";
 
 /** The language pages are written in: the server's text readers are both Japanese ones. */
 export const PAGE_LANGUAGE = "ja";
@@ -66,6 +67,11 @@ export interface TranslationContext {
    */
   at: number[];
   story?: TranslatedStory;
+  /**
+   * What the dictionary says about the slang, vulgar and sexual words of the texts being translated. Put in by the
+   * translator for the language model, the one engine told it (services/translator.ts), not by the page.
+   */
+  dictionary?: DictionaryNote[];
 }
 
 /**
