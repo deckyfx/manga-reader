@@ -365,10 +365,11 @@ const shownResults = new WeakMap<HTMLImageElement, string>();
 /** The same images, as a set that can be walked: to release the URLs of images that have left the page. */
 const imagesWithResults = new Set<HTMLImageElement>();
 /**
- * The newest revision asked for, per job. Publishes can arrive faster than their images download; an older fetch
- * finishing last must not put the older picture back over the newer one.
+ * The newest revision shown, per job, of those the worker accepted. Publishes can arrive faster than their images
+ * download, so an older fetch finishing last must not put the older picture back over the newer one; and a revision is
+ * only counted once its address is accepted, so a refused one can't make the real ones look old.
  */
-const latestRevisionRequested = new Map<string, number>();
+const latestRevisionAccepted = new Map<string, number>();
 
 /** Releases the object URLs of images no longer in the document. A moved image is still connected, and keeps its. */
 function releaseDetachedResults(): void {
@@ -394,9 +395,8 @@ async function replacePageImages(jobId: string, resultUrl: string): Promise<void
   const targets = Array.from(document.querySelectorAll<HTMLImageElement>("img")).filter((img) => img.dataset.socrJobId === jobId);
   if (targets.length === 0) return;
 
-  // Older than something already asked for: not worth downloading, it would only be discarded. The worker checks the
-  // address itself before the key goes anywhere (it can come from a message the page relayed, and the page is any
-  // website); here it is only read for its revision.
+  // The worker checks the address itself before the key goes anywhere (it can come from a message the page relayed,
+  // and the page is any website); here it is only read for its revision.
   let revision: number;
   try {
     revision = revisionOf(resultUrl);
@@ -404,20 +404,14 @@ async function replacePageImages(jobId: string, resultUrl: string): Promise<void
     console.warn("[manga-reader] ignored a revision with an unreadable address");
     return;
   }
-  const before = latestRevisionRequested.get(jobId);
-  if (revision < (before ?? 0)) return;
-  latestRevisionRequested.set(jobId, revision);
+  // Only revisions the worker accepted count here: one it refuses (a page can post itself any number on any address)
+  // never moves the newest on, so it can't make the real ones after it look old
+  if (revision < (latestRevisionAccepted.get(jobId) ?? 0)) return;
 
   const answer = await resultImage(jobId, resultUrl);
   if (!answer.ok) {
     // Not an error to retry when the address is refused: it will never become the configured server's
     if (!answer.retry) {
-      // …and its number counts for nothing: a page could otherwise claim revision 9999999999 on an address the worker
-      // refuses and have every real revision after it skipped as older. Put back unless a newer request took over.
-      if (latestRevisionRequested.get(jobId) === revision) {
-        if (before === undefined) latestRevisionRequested.delete(jobId);
-        else latestRevisionRequested.set(jobId, before);
-      }
       console.warn(`[manga-reader] ignored a revision: ${answer.error}`);
       return;
     }
@@ -425,8 +419,9 @@ async function replacePageImages(jobId: string, resultUrl: string): Promise<void
   }
   const image = blobOf(answer.dataUrl);
 
-  // A newer revision was asked for while this one downloaded: it gets the images, this one is dropped
-  if (latestRevisionRequested.get(jobId) !== revision) return;
+  // A newer revision arrived while this one downloaded: it keeps the images, and this older one is dropped
+  if (revision < (latestRevisionAccepted.get(jobId) ?? 0)) return;
+  latestRevisionAccepted.set(jobId, revision);
 
   for (const img of targets) {
     if (!img.isConnected) continue;
