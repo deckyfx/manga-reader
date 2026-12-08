@@ -231,9 +231,10 @@ async function handleLocalDone(
 ): Promise<void> {
   const settings = await loadSettings();
 
-  // Translating is the server's job, engine and all; without one there is nothing to ask
+  // Translating is the server's job, engine and all: it is asked whenever there is one, and without one there is
+  // nobody to ask
   let translation: string | null = null;
-  if (text.trim() && settings.translate && settings.serverUrl) {
+  if (text.trim() && settings.serverUrl) {
     const { data, error } = await serverApi(settings.serverUrl, usableApiKey(settings))
       .translate.post({ text })
       .catch((e: unknown) => ({ data: null, error: e }));
@@ -261,7 +262,7 @@ async function runServerFlow(
   try {
     const { data, error } = await serverApi(settings.serverUrl, usableApiKey(settings)).ocr.post({
       image: `data:image/jpeg;base64,${imageB64}`,
-      translate: settings.translate,
+      translate: true,
     });
 
     if (error) {

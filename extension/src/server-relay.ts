@@ -26,14 +26,12 @@ const NO_KEY =
 
 /** Sends a page to be translated, as Translate image's first step. */
 export async function submitPageTranslation(image: string): Promise<TranslatePageAnswer> {
-  const { serverUrl, apiKey, sfxLevel } = await loadServerAccess();
+  const { serverUrl, apiKey } = await loadServerAccess();
   if (!serverUrl) return { ok: false, error: "No server URL configured. Open extension settings." };
   if (!apiKey) return { ok: false, error: NO_KEY };
   try {
-    const { data, error } = await serverApi(serverUrl, apiKey).api["translate-page"].post({
-      image,
-      ...(sfxLevel ? { sfx_level: sfxLevel } : {}),
-    });
+    // No sound-effect level: the server's own applies, like its engine
+    const { data, error } = await serverApi(serverUrl, apiKey).api["translate-page"].post({ image });
     if (error) return { ok: false, error: errorMessage(error) };
     return { ok: true, jobId: data.job_id, cached: data.cached, serverUrl };
   } catch (err) {

@@ -1,7 +1,5 @@
 // ── Engine / settings types ───────────────────────────────────────────────────
 
-import type { SfxLevel } from "../../server/src/shared/sfx-level";
-
 export type OcrEngine         = "tesseract" | "server";
 export type DictMode          = "local" | "jisho";
 export type TesseractQuality  = "4.0.0" | "4.0.0_best";
@@ -21,18 +19,11 @@ export interface Settings {
    */
   allowInsecureServer: boolean;
   dictMode: DictMode;
-  /** Which sound effects page translation removes; empty is whatever the server is set to. */
-  pageSfxLevel: SfxLevel | "";
 
   // Tesseract-mode settings
   tesseractLang: string;
   tesseractQuality: TesseractQuality;
 
-  /**
-   * Whether what's read gets translated. Which engine does it is the server's setting, not this one's: one server,
-   * one answer, and no API keys kept in a browser extension. Nothing is translated without a server configured.
-   */
-  translate: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -41,10 +32,8 @@ export const DEFAULT_SETTINGS: Settings = {
   serverApiKey: "",
   allowInsecureServer: false,
   dictMode: "jisho",
-  pageSfxLevel: "",
   tesseractLang: "jpn",
   tesseractQuality: "4.0.0",
-  translate: true,
 };
 
 // ── Token / dictionary types ──────────────────────────────────────────────────
