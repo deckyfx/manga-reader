@@ -9,7 +9,7 @@ import * as p from "@clack/prompts";
 import { existsSync } from "node:fs";
 import { chmod } from "node:fs/promises";
 import { join } from "node:path";
-import { DEFAULT_OCR_ENGINE } from "@/lib/model-pins";
+import { DEFAULT_OCR_ENGINE } from "@/shared/model-pins";
 
 /** What the questions produce: settings for the file, and for the process about to use them. */
 export type Settings = Record<string, string>;

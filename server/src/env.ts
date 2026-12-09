@@ -1,4 +1,4 @@
-import { DEFAULT_OCR_ENGINE, defaultRevision, engineOfRepo, OCR_ENGINES, type OcrEngineName, TEXT_SEG_RELEASE } from "@/lib/model-pins";
+import { DEFAULT_OCR_ENGINE, defaultRevision, engineOfRepo, OCR_ENGINES, type OcrEngineName, TEXT_SEG_RELEASE } from "@/shared/model-pins";
 import { DEFAULT_SFX_LEVEL, isSfxLevel, type SfxLevel } from "@/shared/sfx-level";
 
 /** Type-safe singleton for all environment configuration. */
@@ -135,7 +135,7 @@ class EnvConfig {
   get HF_ENDPOINT(): string { return (Bun.env.HF_ENDPOINT || "https://huggingface.co").replace(/\/+$/, ""); }
 
   // Each *_MODEL_REVISION is the commit, tag or branch its repo is downloaded at. The default repos are pinned to what
-  // the server was checked with (lib/model-pins.ts); a repo of your own follows `main` unless you name a revision.
+  // the server was checked with (shared/model-pins.ts); a repo of your own follows `main` unless you name a revision.
 
   /**
    * "hayai" (default; Japanese/Chinese/Korean/English), "baberu" (Japanese/Chinese/English) or "manga-ocr" (Japanese

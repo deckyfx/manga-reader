@@ -63,10 +63,10 @@ function coefficients(from: number, to: number, filter: PillowFilter): Coefficie
     let total = 0;
     for (let i = 0; i < count; i++) {
       row[i] = weight((i + start - centre + 0.5) / filterScale);
-      total += row[i];
+      total += row[i]!;
     }
     for (let i = 0; i < count; i++) {
-      const fixed = (row[i] / total) * (1 << PRECISION);
+      const fixed = (row[i]! / total) * (1 << PRECISION);
       weights[out * stride + i] = Math.trunc(fixed < 0 ? fixed - 0.5 : fixed + 0.5);
     }
     starts[out] = start;
@@ -84,9 +84,9 @@ function resample(
   for (let line = 0; line < lines; line++) {
     for (let out = 0; out < length; out++) {
       let sum = 1 << (PRECISION - 1);
-      let at = line * sourceLine + starts[out] * sourceStep;
+      let at = line * sourceLine + starts[out]! * sourceStep;
       const first = out * stride;
-      for (let k = first; k < first + counts[out]; k++, at += sourceStep) sum += source[at] * weights[k];
+      for (let k = first; k < first + counts[out]!; k++, at += sourceStep) sum += source[at]! * weights[k]!;
       const value = sum >> PRECISION;
       target[line * targetLine + out * targetStep] = value < 0 ? 0 : value > 255 ? 255 : value;
     }

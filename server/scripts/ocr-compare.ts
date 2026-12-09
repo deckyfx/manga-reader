@@ -11,7 +11,7 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { env } from "@/env";
-import { OCR_ENGINES, type OcrEngineName } from "@/lib/model-pins";
+import { OCR_ENGINES, type OcrEngineName } from "@/shared/model-pins";
 import { inferenceHandlers } from "@/queue/inference-queue";
 import { loadOcrEngine } from "@/services/ocr-engine";
 import type { OcrOutput } from "@/services/ocr-service";

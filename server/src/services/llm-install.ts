@@ -10,7 +10,7 @@ import { basename, join } from "node:path";
 import { bootState } from "@/boot-state";
 import { env } from "@/env";
 import { childLogger } from "@/lib/logger";
-import { LLAMA_CPP, LLM_MODEL, type LlamaArchive } from "@/lib/model-pins";
+import { LLAMA_CPP, LLM_MODEL, type LlamaArchive } from "@/shared/model-pins";
 import { archive, LLAMA_SERVER, llamaHome, missingBytes, modelHere, programHere } from "@/services/llm-files";
 import { fetchFile, formatBytes } from "@/services/model-downloader";
 import { installModel } from "@/services/model-installer";
