@@ -4,7 +4,8 @@
  * the Studio would take an idle server for a broken one. A model that fails to load is not ready, and the work that
  * found out says why.
  */
-import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as ort from "onnxruntime-node";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -100,16 +101,25 @@ describe("the built-in translator", () => {
     Bun.env.TRANSLATE_MODELS_DIR = translateDir;
     Bun.env.SUGOI_URL = sugoi.url.href;
     bootState.translateReady = false;
-    await loadTranslateModel();
-    expect((await health()).translate).toBe(true);
+    // Every session onnxruntime is asked to make from these files: none until the built-in model is chosen
+    const create = spyOn(ort.InferenceSession, "create");
+    const made = (): number => create.mock.calls.filter(([path]) => String(path).startsWith(translateDir)).length;
+    try {
+      await loadTranslateModel();
+      expect((await health()).translate).toBe(true);
 
-    const out = await inferenceHandlers.translate({ texts: ["お前"], engine: "sugoi" }, new AbortController().signal);
-    expect(out).toMatchObject({ translations: ["translated by Sugoi"], engine: "sugoi" });
-    expect(modelLoaded("translate")).toBe(false);
-    expect((await health()).translate).toBe(true);
+      const out = await inferenceHandlers.translate({ texts: ["お前"], engine: "sugoi" }, new AbortController().signal);
+      expect(out).toMatchObject({ translations: ["translated by Sugoi"], engine: "sugoi" });
+      expect(made()).toBe(0);
+      expect(modelLoaded("translate")).toBe(false);
+      expect((await health()).translate).toBe(true);
 
-    // Chosen, it is loaded — and these files fail to, which the request is told
-    await expect(inferenceHandlers.translate({ texts: ["お前"], engine: "local" }, new AbortController().signal)).rejects.toThrow(/protobuf|parsing|load model/i);
-    expect((await health()).translate).toBe(false);
+      // Chosen, it is loaded — and these files fail to, which the request is told
+      await expect(inferenceHandlers.translate({ texts: ["お前"], engine: "local" }, new AbortController().signal)).rejects.toThrow(/protobuf|parsing|load model/i);
+      expect(made()).toBeGreaterThan(0);
+      expect((await health()).translate).toBe(false);
+    } finally {
+      create.mockRestore();
+    }
   });
 });
