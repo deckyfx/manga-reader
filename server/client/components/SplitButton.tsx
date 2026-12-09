@@ -85,7 +85,7 @@ export function SplitButton({ children, actions, label, disabled = false }: { ch
         aria-controls={open ? menuId : undefined}
         aria-label={label}
         title={label}
-        className="flex items-center rounded-r-lg border-l border-indigo-400/40 bg-indigo-600 px-1.5 hover:bg-indigo-500 disabled:opacity-40"
+        className="flex items-center rounded-r-lg border-l border-indigo-400/40 bg-indigo-600 px-1.5 text-white hover:bg-indigo-500 disabled:opacity-40"
       >
         <ChevronDown size={14} className={`transition-transform ${open ? "rotate-180" : ""}`} />
       </button>

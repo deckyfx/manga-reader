@@ -231,7 +231,7 @@ export function ChapterPicker({
                   <button
                     type="submit"
                     disabled={!newSeries.title.trim() || seriesTagProblem !== null || busy}
-                    className="flex items-center gap-1.5 rounded-l-lg bg-indigo-600 px-3 py-1 text-sm font-medium hover:bg-indigo-500 disabled:opacity-40"
+                    className="flex items-center gap-1.5 rounded-l-lg bg-indigo-600 px-3 py-1 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
                   >
                     {(seriesM.isPending || oneshotM.isPending) && <Loader2 size={13} className="animate-spin" />} Create series
                   </button>
@@ -344,7 +344,7 @@ export function ChapterPicker({
                     <button
                       type="submit"
                       disabled={!newChapter.title.trim() || busy}
-                      className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1 text-sm font-medium hover:bg-indigo-500 disabled:opacity-40"
+                      className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
                     >
                       {(chapterM.isPending || fileM.isPending) && <Loader2 size={13} className="animate-spin" />} Create and file here
                     </button>

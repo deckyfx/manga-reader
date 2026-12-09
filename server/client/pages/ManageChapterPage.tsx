@@ -261,7 +261,7 @@ export function ManageChapterPage() {
             onClick={() => runM.mutate(false)}
             disabled={running || runM.isPending || pages.length === 0}
             title="Translate the pages that still need it, keeping edits made to them"
-            className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium transition-colors hover:bg-indigo-500 disabled:opacity-50"
+            className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-indigo-500 disabled:opacity-50"
           >
             {running || runM.isPending ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
             Translate chapter{pending ? ` (${pending})` : ""}

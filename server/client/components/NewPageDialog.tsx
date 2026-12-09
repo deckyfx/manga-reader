@@ -156,7 +156,7 @@ export function NewPageDialog({ onClose, onCreated }: { onClose: () => void; onC
           <button
             onClick={() => void submit()}
             disabled={!canSubmit}
-            className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 transition-colors"
+            className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 transition-colors"
           >
             {(submitting || running) && <Loader2 size={14} className="animate-spin" />}
             {running ? "Translating…" : "Translate"}
