@@ -10,6 +10,9 @@
  * their own streams with a failure budget, because a token could expire and EventSource would give up for good.
  */
 
+import { refusalFromResponse } from "./server-compat";
+import { serverFetch } from "./server-fetch";
+
 /** The `data` payload of one event, already joined if it arrived over several lines. */
 export type SseData = string;
 
@@ -88,7 +91,7 @@ export interface StreamHandlers {
 }
 
 /**
- * Opens an event stream and reads it until it ends or is closed.
+ * Opens one of the user's server's event streams and reads it until it ends or is closed.
  *
  * Returns straight away; everything after that arrives through the handlers.
  */
@@ -108,17 +111,15 @@ export function openEventStream(url: string, apiKey: string, handlers: StreamHan
       const headers: Record<string, string> = { Accept: "text/event-stream" };
       if (apiKey) headers["X-Api-Key"] = apiKey;
 
-      // A redirect is an error rather than something to follow: fetch keeps a custom header across one, even
-      // cross-origin, so following it would hand X-Api-Key to wherever it pointed. Every other call the extension
-      // makes refuses redirects for the same reason (see api.ts).
-      const response = await fetch(url, {
+      // Through the server's transport: it names this extension, and refuses redirects — fetch keeps a custom
+      // header across one, even cross-origin, so following it would hand X-Api-Key to wherever it pointed
+      const response = await serverFetch(url, {
         headers,
         signal: controller.signal,
         cache: "no-store",
-        redirect: "error",
       });
       if (!response.ok) {
-        end(`the server refused the stream (${response.status})`);
+        end((await refusalFromResponse(response)) ?? `the server refused the stream (${response.status})`);
         return;
       }
       if (!response.body) {

@@ -136,6 +136,13 @@ Whichever is chosen, the extension and the desktop app use it: they ask whether 
 2. In extension settings, choose the **Remote Server** tab, enter the server URL and paste the key.
 3. Click **Test Connection** — it reports whether the server is up *and* whether the key was accepted, naming the account it belongs to. Then save.
 
+The extension names itself in every request to the server (`X-Client: extension/0.2.1`). Test Connection, and the
+popup whenever it opens in server mode, read the server's `/health` and say so when the two don't match: a server
+older than the extension (update the server for everything it offers), a newer one (the extension may be missing
+things), or one that no longer serves this version. That last one answers every other request with 426, and the
+extension shows the server's reason and how to update wherever the request was made. Region scan in "This browser"
+mode never asks the server, so it keeps working either way.
+
 For a plain-`http` address that isn't on this machine (a LAN server, say), the extension withholds the key, and Test Connection refuses, until you tick **Send the key over plain http anyway**: anyone on that network could read the key.
 
 Without a key the server refuses OCR, translation and page jobs. The desktop app takes the same key in its settings,
