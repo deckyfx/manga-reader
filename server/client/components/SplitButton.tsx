@@ -11,6 +11,24 @@ export interface SplitAction {
   danger?: boolean;
 }
 
+/**
+ * Whether any of an element is still to be seen: its box cut down by every ancestor that clips what overflows it (a
+ * list that scrolls by itself), then by the window. A menu placed on the screen escapes that clipping, so it has to be
+ * told when what it belongs to has scrolled out of the list, though not out of the window.
+ */
+function shownOnScreen(element: HTMLElement): boolean {
+  const box = element.getBoundingClientRect();
+  let [top, right, bottom, left] = [box.top, box.right, box.bottom, box.left];
+  for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+    const { overflowX, overflowY } = getComputedStyle(parent);
+    if (overflowX === "visible" && overflowY === "visible") continue;
+    const clip = parent.getBoundingClientRect();
+    [top, right, bottom, left] = [Math.max(top, clip.top), Math.min(right, clip.right), Math.min(bottom, clip.bottom), Math.max(left, clip.left)];
+  }
+  [top, right, bottom, left] = [Math.max(top, 0), Math.min(right, window.innerWidth), Math.min(bottom, window.innerHeight), Math.max(left, 0)];
+  return bottom > top && right > left;
+}
+
 /** How wide a quiet button's menu is, so it can be placed to end at the caret. */
 const QUIET_MENU_WIDTH = 240;
 
@@ -87,8 +105,8 @@ export function SplitButton({ children, actions, label, disabled = false, quiet 
     // A menu placed on the screen follows its caret while the page scrolls — a scroll still settling as it is opened,
     // a trackpad's momentum, mustn't close it — and closes once the caret has left the screen
     const onScroll = () => {
-      const rect = triggerRef.current?.getBoundingClientRect();
-      if (!rect || rect.bottom < 0 || rect.top > window.innerHeight) setOpen(false);
+      const trigger = triggerRef.current;
+      if (!trigger || !shownOnScreen(trigger)) setOpen(false);
       else setAt(place());
     };
     if (quiet) window.addEventListener("scroll", onScroll, true);
