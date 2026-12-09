@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, Loader2 } from "lucide-react";
+import { AlertCircle, BookA, Loader2 } from "lucide-react";
+import { Link } from "react-router";
 import { getSettings, patchDictionaryNotes, patchEngine, patchSfxLevel } from "../../api";
 import { useAuth } from "../../auth/AuthProvider";
 import { fieldClass } from "../../lib/styles";
@@ -163,6 +164,9 @@ export function TranslationSection() {
             ))}
           </ul>
         )}
+        <Link to="/settings/glossary" className="flex items-center gap-1.5 self-start text-xs text-indigo-300 hover:text-indigo-200">
+          <BookA size={13} /> Your own terms: Glossary
+        </Link>
       </div>
       {!mayChange && <p className="text-xs text-gray-500">Only an admin can change which engine this server uses.</p>}
       {error && <p className="text-sm text-red-400">{error.message}</p>}

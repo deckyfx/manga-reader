@@ -4,6 +4,7 @@ import type { StyleLook } from "../../src/shared/text-styles";
 import type { App } from "../../src/app";
 import type { SfxLevel } from "../../src/shared/sfx-level";
 import type { NoteCategory } from "../../src/shared/dictionary-notes";
+import type { GlossaryFormat } from "../../src/shared/glossary";
 import { newSession } from "../lib/session-epoch";
 
 /** Type-safe API client via Eden Treaty; request and response shapes come from the server's route schemas. */
@@ -59,6 +60,22 @@ export const patchDictionaryNotes = (change: { enabled?: boolean; categories?: N
   unwrap(api.api.settings["dictionary-notes"].patch(change));
 /** Has the server fetch its language model; how that goes is in {@link getSettings}. */
 export const downloadLlm = () => unwrap(api.api.settings.llm.download.post());
+
+// ── The server's glossary: read by contributors, changed by admins ──────────
+
+export const listGlossary = (q?: string) => unwrap(api.api.settings.glossary.get({ query: q?.trim() ? { q: q.trim() } : {} }));
+export type GlossaryList = Awaited<ReturnType<typeof listGlossary>>;
+export type GlossaryItem = GlossaryList["entries"][number];
+export type GlossaryInput = { ja: string; en: string; note?: string | null };
+
+export const addGlossaryEntry = (entry: GlossaryInput) => unwrap(api.api.settings.glossary.post(entry));
+export const updateGlossaryEntry = (id: number, entry: GlossaryInput) => unwrap(api.api.settings.glossary({ id }).put(entry));
+export const deleteGlossaryEntry = (id: number) => unwrap(api.api.settings.glossary({ id }).delete());
+/** Adds a file's entries; a word already there is kept (`skip`) or given the file's English (`replace`). All or nothing. */
+export const importGlossary = (body: { format: GlossaryFormat; text: string; mode?: "skip" | "replace" }) =>
+  unwrap(api.api.settings.glossary.import.post(body));
+/** Where the whole glossary downloads from, as a file: a plain link, so the browser saves it. */
+export const glossaryExportUrl = (format: GlossaryFormat) => `/api/settings/glossary/export?format=${format}`;
 
 
 // ── Accounts ──────────────────────────────────────────────────────────────────

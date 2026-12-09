@@ -1,7 +1,8 @@
-import { Activity, Boxes, Languages } from "lucide-react";
+import { Activity, BookA, Boxes, Languages } from "lucide-react";
 import { SectionedPage, type PageSection } from "../components/SectionedPage";
 import { HealthSection } from "./settings/HealthSection";
 import { ModelsSection } from "./settings/ModelsSection";
+import { GlossarySection } from "./settings/GlossarySection";
 import { TranslationSection } from "./settings/TranslationSection";
 
 const SECTIONS: PageSection[] = [
@@ -26,6 +27,13 @@ const SECTIONS: PageSection[] = [
     icon: <Languages size={16} />,
     description: "Which engine translates, and which one cleans text off the page.",
     render: () => <TranslationSection />,
+  },
+  {
+    id: "glossary",
+    label: "Glossary",
+    icon: <BookA size={16} />,
+    description: "Words and the English they are always given, for every series. The language model is told the ones a page has.",
+    render: () => <GlossarySection />,
   },
 ];
 
