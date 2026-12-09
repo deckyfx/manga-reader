@@ -138,6 +138,29 @@ describe("files", () => {
     expect(parseGlossaryJson(JSON.stringify([{ name: "ダリヤ", message: "Dahlia", src: "x" }]))).toEqual({ entries: [{ ja: "ダリヤ", en: "Dahlia", note: null }] });
   });
 
+  test("the CSV never writes a cell a spreadsheet would run as a formula, and reads back to the same values", async () => {
+    const { cookie } = await signedIn("admin");
+    const risky = [
+      { ja: "式", en: "=HYPERLINK(\"http://x.test\",\"x\")", note: "+1" },
+      { ja: "さん", en: "-san", note: "@home" },
+      { ja: "引用", en: "'=already quoted", note: "''+twice" },
+      { ja: "普通", en: "'tis plain", note: "a-b=c" },
+    ];
+    for (const entry of risky) GlossaryStore.add(entry);
+    const file = (await exported("csv", cookie)).text;
+    const cells = csvRows(file).slice(1).flatMap((record) => record.cells);
+    // Nothing starts a formula; what isn't one is written as it is
+    expect(cells.filter((cell) => /^[=+\-@]/.test(cell))).toEqual([]);
+    expect(cells).toContain("'-san");
+    expect(cells).toContain("''=already quoted");
+    expect(cells).toContain("'tis plain");
+    expect(cells).toContain("a-b=c");
+
+    db.delete(glossaryTerms).run();
+    expect((await call("POST", `${PATH}/import`, { format: "csv", text: file }, { cookie })).status).toBe(200);
+    expect(GlossaryStore.list().map(({ ja, en, note }) => ({ ja, en, note }))).toEqual(risky.toSorted((a, b) => (a.ja < b.ja ? -1 : 1)));
+  });
+
   test("the CSV quotes what it has to, and is read with or without its header", () => {
     const csv = glossaryCsv([ENTRIES[0]!]);
     expect(csv).toBe('japanese,english,note\r\n結界,"Barrier, ""the sacred one""","said by priests, never by Kuro"\r\n');

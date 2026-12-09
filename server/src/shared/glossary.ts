@@ -55,8 +55,34 @@ export function glossaryEntry(input: { ja: string; en: string; note?: string | n
 
 const CSV_HEADER = ["japanese", "english", "note"];
 
-/** A field, quoted when it has to be (RFC 4180). */
-const csvField = (value: string): string => (/[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value);
+/**
+ * What a spreadsheet reads as a formula: a cell starting with `=`, `+`, `-` or `@` (or a tab or carriage return, which a
+ * kept value never starts with: spaces are tidied away). A glossary has such values — "-san", "+α" — and a file
+ * somebody imported could have `=HYPERLINK(…)`, so the export never writes one as it is.
+ */
+const NEEDS_GUARD = /^'*[=+\-@\t\r]/;
+/** A value the export guarded: an apostrophe before what is, behind any apostrophes, a formula's start. */
+const GUARDED = /^'+[=+\-@\t\r]/;
+
+/**
+ * A value as the CSV export writes it: one apostrophe in front when it would start a formula — the guard spreadsheets
+ * themselves use, shown as the plain text — and as it is otherwise. Values already starting with apostrophes before
+ * such a character get one more, so {@link unguarded} gives back exactly the value, whatever it was.
+ */
+export const guarded = (value: string): string => (NEEDS_GUARD.test(value) ? `'${value}` : value);
+
+/**
+ * A cell of an imported CSV as the value it stands for: one leading apostrophe taken off where the export would have
+ * put it (apostrophes, then a formula's start), and nothing done to anything else. A file written by hand that means an
+ * apostrophe before `=` writes two.
+ */
+export const unguarded = (cell: string): string => (GUARDED.test(cell) ? cell.slice(1) : cell);
+
+/** A field, guarded against formulas and quoted when it has to be (RFC 4180). */
+const csvField = (value: string): string => {
+  const safe = guarded(value);
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+};
 
 /** The entries as CSV with a header row: `japanese,english,note`, lines ending CRLF as spreadsheets write them. */
 export function glossaryCsv(entries: readonly GlossaryEntry[]): string {
@@ -175,7 +201,12 @@ export function parseGlossaryCsv(text: string): ParsedGlossary {
     return { errors: [err instanceof Error ? err.message : String(err)] };
   }
   const headed = records.length > 0 && /^(japanese|ja)$/i.test(records[0]!.cells[0]!.trim());
-  return collect(records.slice(headed ? 1 : 0).map(({ line, cells }) => ({ at: `line ${line}`, ja: cells[0] ?? "", en: cells[1] ?? "", note: cells[2] })));
+  return collect(records.slice(headed ? 1 : 0).map(({ line, cells }) => ({
+    at: `line ${line}`,
+    ja: unguarded(cells[0] ?? ""),
+    en: unguarded(cells[1] ?? ""),
+    note: cells[2] === undefined ? undefined : unguarded(cells[2]),
+  })));
 }
 
 // ── JSON (GalTransl, LinguaGacha) ────────────────────────────────────────────
