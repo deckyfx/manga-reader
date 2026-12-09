@@ -80,6 +80,14 @@ questions, and this run uses the answers.
 - `src/plugins/read/`: the `/read/api/*` reader skeleton.
 - `src/plugins/route-spa.ts`: the React SPA (`client/`) is served through Bun's `serve.routes` (`/home`, `/studio/*`, `/read/*`, `/settings`); `/` redirects to `/home`.
 
+**Deleting from the library** comes in two kinds. The plain delete under `/manage/api` returns a series' or chapter's
+pages to the Inbox, leaves a volume's chapters unsorted, and only unfiles a page. "Delete and purge"
+(`/manage/api/purge/:kind/:id`, `src/services/library-purge.ts`, admin in a browser) removes the pages for good, with what
+cascades from their rows, their chapters, volumes, series, covers and reviews, in one transaction. Then it removes their
+folders, parked first under the name the start-up sweep (`PageStore.sweepDeletedPageFolders`) knows. A page's folder
+is its own: copies (drafts, the same image in another chapter) are copied, never linked, so they are kept. A purge is
+refused while a page under it is queued or running, about to start over, or in a chapter or workspace run.
+
 **Database**: SQLite through Drizzle (`src/db/schema.ts`). Migrations live in `src/db/migrations/` and are embedded into `src/db/migrations-embedded.ts` so the single executable carries them. Stores in `src/stores/` (e.g. `PageStore`: pages, per-stage state, blocks with style / area JSON) are the source of truth; page folders under `data/jobs/<id>/` hold images only.
 
 **Page pipeline** (`src/services/page-pipeline.ts`): detect → OCR → translate → clean text (→ clean SFX) → render (burn). Each stage has a fresh / stale / error state; edits mark later stages stale. A run that isn't forced resumes: `src/services/page-stages.ts` runs only the stages that are due, on the blocks the page has, and only `detect` — a forced run, or a page with nothing to keep — replaces them. Text a person wrote (`source_edited` / `translation_edited` on the block) is left alone by a run over the whole page: only a run on that very block, or starting the page over, replaces it. Pages a forced batch run has yet to start over can't be edited (`awaitsStartOver` in `src/services/page-batch.ts`). Work is serialized through `src/queue/page-queue.ts` (`withPageLock` per page, `runExclusiveResult` for CPU/ONNX work — a label makes the queue log what the work cost).

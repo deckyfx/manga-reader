@@ -695,6 +695,14 @@ export const createSeries = (body: {
  */
 export const createOneshot = (body: { title: string; adult?: boolean; tags?: string[] }) => unwrap(api.manage.api.series.oneshot.post(body));
 
+// ── Delete and purge (admin) ─────────────────────────────────────────────────
+
+export type PurgeKind = "page" | "chapter" | "volume" | "series";
+/** What "Delete and purge" would remove, and why it can't now (`blocked`), for the confirmation. */
+export const purgePreview = (kind: PurgeKind, id: string | number) => unwrap(api.manage.api.purge({ kind })({ id: String(id) }).get());
+/** Removes it for good: every page under it with its files, then its chapters, volumes and series as far as it reaches. */
+export const purgeLibrary = (kind: PurgeKind, id: string | number) => unwrap(api.manage.api.purge({ kind })({ id: String(id) }).delete());
+
 export const updateSeries = (id: number, body: {
   title?: string;
   synopsis?: string | null;

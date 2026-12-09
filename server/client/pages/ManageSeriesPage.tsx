@@ -19,6 +19,7 @@ import {
 import { useConfirm } from "../components/ConfirmDialog";
 import { CoverGallery } from "../components/CoverGallery";
 import { SeriesForm } from "../components/SeriesForm";
+import { DeleteWithPurge } from "../components/DeleteWithPurge";
 
 const STATUS_LABEL: Record<string, string> = { ongoing: "Ongoing", completed: "Completed", hiatus: "Hiatus" };
 const inputClass = "rounded-lg border border-gray-700 bg-gray-950 px-2.5 py-1.5 text-sm text-gray-100 focus:border-indigo-500 focus:outline-none";
@@ -69,6 +70,12 @@ export function ManageSeriesPage() {
       void qc.invalidateQueries({ queryKey: ["inbox"] });
     },
   });
+  /** After a purge: what was purged is gone from every list, and from the Studio's. */
+  const afterPurge = () => {
+    void qc.invalidateQueries({ queryKey: ["series"] });
+    void qc.invalidateQueries({ queryKey: ["studio-pages"] });
+    void qc.invalidateQueries({ queryKey: ["workspaces"] });
+  };
   const removeSeriesM = useMutation({
     mutationFn: () => deleteSeries(seriesId),
     onSuccess: () => {
@@ -150,15 +157,25 @@ export function ManageSeriesPage() {
             <BookOpen size={14} />
             Read
           </Link>
-          <button
-            onClick={() => void removeSeries()}
-            disabled={removeSeriesM.isPending}
-            title="Delete this series"
-            aria-label="Delete this series"
-            className="rounded-lg p-2 text-gray-400 hover:bg-gray-800 hover:text-red-300 disabled:opacity-40"
+          <DeleteWithPurge
+            kind="series"
+            id={series.id}
+            name={series.title}
+            onPurged={() => {
+              afterPurge();
+              navigate("/manage");
+            }}
           >
-            <Trash2 size={15} />
-          </button>
+            <button
+              onClick={() => void removeSeries()}
+              disabled={removeSeriesM.isPending}
+              title="Delete this series"
+              aria-label="Delete this series"
+              className="rounded-lg p-2 text-gray-400 hover:bg-gray-800 hover:text-red-300 disabled:opacity-40"
+            >
+              <Trash2 size={15} />
+            </button>
+          </DeleteWithPurge>
         </div>
       </div>
 
@@ -214,6 +231,7 @@ export function ManageSeriesPage() {
                   onAddChapter={(title, number) => addChapterM.mutate({ volume_id: volume.id, title, number })}
                   onEditChapter={(chapter, fields) => editChapterM.mutate({ id: chapter.id, ...fields })}
                   onDeleteChapter={(chapter) => void removeChapter(chapter)}
+                  onPurged={afterPurge}
                 />
               ))}
 
@@ -227,6 +245,7 @@ export function ManageSeriesPage() {
                   volumeOptions={volumeOptions}
                   onEditChapter={(chapter, fields) => editChapterM.mutate({ id: chapter.id, ...fields })}
                   onDeleteChapter={(chapter) => void removeChapter(chapter)}
+                  onPurged={afterPurge}
                 />
               </section>
             </div>
@@ -258,10 +277,12 @@ interface VolumeSectionProps {
   onAddChapter: (title: string, number: string | null) => void;
   onEditChapter: (chapter: ChapterSummary, fields: { title?: string; number?: string | null; volume_id?: number | null }) => void;
   onDeleteChapter: (chapter: ChapterSummary) => void;
+  /** After "Delete and purge" removed something here. */
+  onPurged: () => void;
 }
 
 /** A volume with its chapters, renameable in place. */
-function VolumeSection({ volume, volumeOptions, onRename, onDelete, onAddChapter, onEditChapter, onDeleteChapter }: VolumeSectionProps) {
+function VolumeSection({ volume, volumeOptions, onRename, onDelete, onAddChapter, onEditChapter, onDeleteChapter, onPurged }: VolumeSectionProps) {
   const [renaming, setRenaming] = useState(false);
 
   return (
@@ -287,13 +308,15 @@ function VolumeSection({ volume, volumeOptions, onRename, onDelete, onAddChapter
             <button onClick={() => setRenaming(true)} aria-label={`Rename ${volume.title}`} title="Rename" className="rounded p-1 text-gray-500 hover:bg-gray-800 hover:text-gray-50">
               <SquarePen size={13} />
             </button>
-            <button onClick={onDelete} aria-label={`Delete ${volume.title}`} title="Delete volume" className="rounded p-1 text-gray-500 hover:bg-gray-800 hover:text-red-300">
-              <Trash2 size={13} />
-            </button>
+            <DeleteWithPurge kind="volume" id={volume.id} name={volume.title} onPurged={onPurged}>
+              <button onClick={onDelete} aria-label={`Delete ${volume.title}`} title="Delete volume" className="rounded p-1 text-gray-500 hover:bg-gray-800 hover:text-red-300">
+                <Trash2 size={13} />
+              </button>
+            </DeleteWithPurge>
           </>
         )}
       </div>
-      <ChapterRows chapters={volume.chapters} volumeOptions={volumeOptions} onEditChapter={onEditChapter} onDeleteChapter={onDeleteChapter} />
+      <ChapterRows chapters={volume.chapters} volumeOptions={volumeOptions} onEditChapter={onEditChapter} onDeleteChapter={onDeleteChapter} onPurged={onPurged} />
       <AddRow label="Add chapter" titlePlaceholder="Chapter title" onAdd={onAddChapter} />
     </section>
   );
@@ -304,9 +327,10 @@ interface ChapterRowsProps {
   volumeOptions: { id: number; title: string }[];
   onEditChapter: (chapter: ChapterSummary, fields: { title?: string; number?: string | null; volume_id?: number | null }) => void;
   onDeleteChapter: (chapter: ChapterSummary) => void;
+  onPurged: () => void;
 }
 
-function ChapterRows({ chapters, volumeOptions, onEditChapter, onDeleteChapter }: ChapterRowsProps) {
+function ChapterRows({ chapters, volumeOptions, onEditChapter, onDeleteChapter, onPurged }: ChapterRowsProps) {
   const [renaming, setRenaming] = useState<number | null>(null);
 
   if (chapters.length === 0) return <p className="text-xs text-gray-600">No chapters here yet.</p>;
@@ -354,9 +378,11 @@ function ChapterRows({ chapters, volumeOptions, onEditChapter, onDeleteChapter }
                   <BookOpen size={13} />
                 </Link>
               )}
-              <button onClick={() => onDeleteChapter(chapter)} aria-label={`Delete ${chapter.title}`} title="Delete chapter" className="rounded p-1 text-gray-500 hover:bg-gray-800 hover:text-red-300">
-                <Trash2 size={13} />
-              </button>
+              <DeleteWithPurge kind="chapter" id={chapter.id} name={chapter.title} onPurged={onPurged}>
+                <button onClick={() => onDeleteChapter(chapter)} aria-label={`Delete ${chapter.title}`} title="Delete chapter" className="rounded p-1 text-gray-500 hover:bg-gray-800 hover:text-red-300">
+                  <Trash2 size={13} />
+                </button>
+              </DeleteWithPurge>
             </>
           )}
         </li>

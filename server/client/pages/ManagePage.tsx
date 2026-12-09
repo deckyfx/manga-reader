@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookOpen, FolderCog, Inbox, Loader2, Plus, Search, SquarePen, Trash2, X } from "lucide-react";
 import { deleteSeries, listInbox, listSeries, seriesCoverUrl, type SeriesSummary } from "../api";
 import { useConfirm } from "../components/ConfirmDialog";
+import { DeleteWithPurge } from "../components/DeleteWithPurge";
 import { SeriesForm } from "../components/SeriesForm";
 
 const STATUS_LABEL: Record<string, string> = { ongoing: "Ongoing", completed: "Completed", hiatus: "Hiatus" };
@@ -138,15 +139,27 @@ export function ManagePage() {
                     >
                       <BookOpen size={14} />
                     </Link>
-                    <button
-                      onClick={() => void remove(entry)}
-                      disabled={deleteM.isPending}
-                      title="Delete this series"
-                      aria-label={`Delete ${entry.title}`}
-                      className="ml-auto rounded-md p-1 text-gray-400 hover:bg-gray-800 hover:text-red-300 disabled:opacity-40"
-                    >
-                      <Trash2 size={14} />
-                    </button>
+                    <div className="ml-auto">
+                      <DeleteWithPurge
+                        kind="series"
+                        id={entry.id}
+                        name={entry.title}
+                        onPurged={() => {
+                          void qc.invalidateQueries({ queryKey: ["series"] });
+                          void qc.invalidateQueries({ queryKey: ["studio-pages"] });
+                        }}
+                      >
+                        <button
+                          onClick={() => void remove(entry)}
+                          disabled={deleteM.isPending}
+                          title="Delete this series"
+                          aria-label={`Delete ${entry.title}`}
+                          className="rounded-md p-1 text-gray-400 hover:bg-gray-800 hover:text-red-300 disabled:opacity-40"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </DeleteWithPurge>
+                    </div>
                   </div>
                 </div>
               </div>
