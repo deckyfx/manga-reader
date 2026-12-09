@@ -42,25 +42,34 @@ export function SplitButton({ children, actions, label, disabled = false, quiet 
     if (refocus) triggerRef.current?.focus();
   };
 
+  /**
+   * Where a quiet menu goes: under the caret, ending at its right edge, or above it when the screen ends first. Before
+   * the menu is drawn its height is taken as nothing, so the first place is under the caret and the next is the real one.
+   */
+  const place = (): { top: number; left: number } | null => {
+    const trigger = triggerRef.current;
+    if (!trigger) return null;
+    const rect = trigger.getBoundingClientRect();
+    const height = menuRef.current?.getBoundingClientRect().height ?? 0;
+    const below = rect.bottom + 4;
+    return {
+      top: below + height <= window.innerHeight - 8 ? below : Math.max(8, rect.top - 4 - height),
+      left: Math.max(8, Math.min(rect.right, window.innerWidth - 8) - QUIET_MENU_WIDTH),
+    };
+  };
+
   /** Opens the menu, placed under the caret first when it is a quiet one. */
   const show = () => {
-    if (quiet && triggerRef.current) {
-      const rect = triggerRef.current.getBoundingClientRect();
-      setAt({ top: rect.bottom + 4, left: Math.max(8, Math.min(rect.right, window.innerWidth - 8) - QUIET_MENU_WIDTH) });
-    }
+    if (quiet) setAt(place());
     setOpen(true);
   };
 
-  // Placed under the caret, then — once it is drawn and its height known — above it instead when the screen ends first,
-  // before it is seen: a menu below the fold can't be scrolled to, since scrolling closes it
+  // Placed again once it is drawn and its height is known, before it is seen: above the caret when it wouldn't fit below
   useLayoutEffect(() => {
-    const menu = menuRef.current;
-    const trigger = triggerRef.current;
-    if (!open || !quiet || !at || !menu || !trigger) return;
-    const height = menu.getBoundingClientRect().height;
-    const below = at.top + height <= window.innerHeight - 8;
-    const above = Math.max(8, trigger.getBoundingClientRect().top - 4 - height);
-    if (!below && above !== at.top) setAt({ ...at, top: above });
+    if (!open || !quiet || !at) return;
+    const next = place();
+    if (next && (next.top !== at.top || next.left !== at.left)) setAt(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, quiet, at]);
 
   useEffect(() => {
@@ -75,8 +84,13 @@ export function SplitButton({ children, actions, label, disabled = false, quiet 
       if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
     };
     document.addEventListener("pointerdown", onPointerDown);
-    // A menu placed on the screen would stay behind while what it belongs to scrolls away
-    const onScroll = () => setOpen(false);
+    // A menu placed on the screen follows its caret while the page scrolls — a scroll still settling as it is opened,
+    // a trackpad's momentum, mustn't close it — and closes once the caret has left the screen
+    const onScroll = () => {
+      const rect = triggerRef.current?.getBoundingClientRect();
+      if (!rect || rect.bottom < 0 || rect.top > window.innerHeight) setOpen(false);
+      else setAt(place());
+    };
     if (quiet) window.addEventListener("scroll", onScroll, true);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
