@@ -103,6 +103,20 @@ question, never the system message. DeepL gets none: tried against it, a note in
 ("'fude-oroshi' video") where it had translated it without one; its fixed renderings belong in a DeepL glossary.
 A text without a page gets none, and without the tokenizer or index a page goes without. Admins switch them and choose the categories in Settings (`/api/settings/dictionary-notes`); the index cache carries a
 version (`INDEX_VERSION` in `dictionary-service.ts`), raised whenever what is indexed changes.
+What went with a page's latest language-model translation is kept on the page (`pages.translation_notes_json`,
+`shared/sent-notes.ts`): replaced by every translation of it, null after one by an engine that takes none or with
+nothing to tell. The Studio's page editor lists it ("Dictionary notes sent with this page"), read-only.
+
+**The server glossary** (`glossary_terms`, `src/stores/glossary-store.ts`, routes in `src/plugins/route-glossary.ts`
+under `/api/settings/glossary`, edited at `/settings/glossary`): one English rendering per Japanese word, for every
+series. Contributors read and export it; only an admin, in a browser, changes it — the guard's table has entries for
+changes only (`changes: true`) for that. Files are CSV (`japanese,english,note`) or GalTransl / LinguaGacha JSON
+(`[{"name", "message"}]`, `message` the English alone and the note in a `note` key of its own; `shared/glossary.ts`); an
+import is all or nothing, and a word already there is kept or replaced as asked. For the language model only: the
+entries whose Japanese a page's texts have (spaces ignored) go in that page's question, never the system message; a
+series' own glossary entry for the word wins (it is in the system message already), and a glossary entry wins over the
+dictionary's note on the same word. Entries and notes share `NOTES_TOKENS`, glossary first, and a page too long goes
+without both. DeepL gets none; syncing it to a DeepL glossary is still to do.
 
 **The language model** (engine `llm`): chosen on purpose or not at all — `auto` never picks it, a request can't start it, and while it isn't installed pages are refused with the reason rather than translated by something else. `llm-install.ts` fetches a pinned llama.cpp and model into `data/llama/` and `data/models/llm/`, only when an admin asks or at a start with the engine already set to it; `llama-server.ts` runs it as a child process (first use to idle timeout, gone with the server, and on `--hot`), and `LLM_URL` replaces both. `translator.ts` is the way in for every engine, because this one stays out of the inference queue: a page takes longer than the queue's limit allows. `llm-translate.ts` sends one page per request after the earlier pages as a conversation with their *final* English. Three things there are measured, so keep them: the answer's keys carry the Japanese (without it, lines slipped a bubble), old pages are dropped by halves (one at a time empties the model's cache on every page), and JSON is written in order by hand (a JavaScript object puts `"10"` before `"01"`). Before the conversation, at the end of the system message, come the series' notes, character sheet (a line per character) and glossary (`src/stores/series-notes-store.ts`, edited at `/manage/series/:id/notes`; written by `src/shared/series-brief.ts`, which also refuses a sheet over 3,000 tokens at save, so a page and its answer always fit beside it): the same on every page of a series, so llama.cpp's prompt cache keeps them, and nothing at all for a page with no series, which is asked exactly what it was before. They are people's words, so the rule before them calls them reference, not instructions. A page reaches its series through its chapter, or through the chapter its workspace works on.
 
@@ -112,7 +126,7 @@ version (`INDEX_VERSION` in `dictionary-service.ts`), raised whenever what is in
 
 **Model files** (`src/shared/model-pins.ts`, `src/services/model-installer.ts`, `model-record.ts`): every default model is pinned to a commit, and a start-up moves an existing install to a raised pin — downloaded beside, checked against the published hashes, swapped in as a set. To raise one, change `revision` and move the old commit to `supersedes`: that list is how the server knows files it may replace from files somebody put there. The `.models.json` in a model folder records what was verified, so nothing is hashed twice.
 
-**Resource measurement** (`src/lib/resource-probe.ts`, `src/services/resource-monitor.ts`): each stage is sampled while it runs and logged with what it used (processor, resident memory and what the stage added, GPU where sysfs can report it). `/api/resources/events` streams the same readings to the Studio's display, sampling only while somebody watches.
+**Resource measurement** (`src/lib/resource-probe.ts`, `src/services/resource-monitor.ts`): each stage is sampled while it runs and logged with what it used (processor, resident memory and what the stage added, GPU where sysfs can report it). `/api/resources/events` streams the same readings to the monitor (`client/studio/ResourceHud.tsx`), sampling only while somebody watches. The layout mounts the monitor on every page for an account that may read the stream (contributors and admins) and hasn't switched it off on its account page (`users.show_resource_monitor`, `PATCH /auth/api/me` `resource_monitor`); on the reader's pages it sits above the reader's bottom bar.
 
 **Checks before publishing** (`src/services/page-checks.ts`, routes in `src/plugins/studio/checks.ts`): what on a page is
 probably wrong — text, lettering (judged by the shared typesetter through `src/shared/lettering-plan.ts`, as the
