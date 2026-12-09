@@ -21,13 +21,12 @@
  */
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db/index";
-import { chapters, pages, reviews, series, volumes, type Page } from "@/db/schema";
+import { chapters, pages, reviews, series, seriesCovers, volumes, type Page } from "@/db/schema";
 import { childLogger } from "@/lib/logger";
 import { withPageLock } from "@/queue/page-queue";
 import { awaitsStartOver, batchRun } from "@/services/page-batch";
 import { deleteCover } from "@/services/library-covers";
 import { ownFolder, parkPageFolder, removeParkedFolder, restorePageFolder } from "@/services/page-discard";
-import { CoverStore } from "@/stores/cover-store";
 import type { Tx } from "@/stores/page-store";
 
 const log = childLogger("purge");
@@ -153,13 +152,43 @@ export function purgeScope(kind: PurgeKind, id: string): PurgeScope | null {
   };
 }
 
+/** How far an origin chain is followed: a draft of a draft of a page is two; nothing real goes near this. */
+const MAX_ORIGIN_DEPTH = 32;
+
 /**
- * Runs `task` holding every one of these pages' locks, taken in sorted order so two purges can't wait on each other.
- * One sorted list and an index, rather than a copy of what is left at every step.
+ * The order a purge takes its pages' locks in, the one every path that holds two page locks at once agrees with.
+ *
+ * Publishing a draft holds the draft's lock and then takes its origin's (services/draft-publish.ts), so a draft's lock
+ * always comes before its origin's. Here that is: deepest in an origin chain first — a draft before the page it was
+ * made from, a draft of a draft before both — and by id among pages as deep. Two pages as deep are never a draft and
+ * its origin, so nothing else takes them in the other order. Two purges agree with each other the same way.
+ */
+export function lockOrder(ids: readonly string[]): string[] {
+  const depth = new Map<string, number>();
+  const depthOf = (id: string): number => {
+    const known = depth.get(id);
+    if (known !== undefined) return known;
+    let steps = 0;
+    const seen = new Set<string>([id]);
+    for (let at: string | null = id; steps < MAX_ORIGIN_DEPTH; steps++) {
+      const origin: string | null = db.select({ origin: pages.originPageId }).from(pages).where(eq(pages.id, at)).get()?.origin ?? null;
+      if (origin === null || seen.has(origin)) break;
+      seen.add(origin);
+      at = origin;
+    }
+    depth.set(id, steps);
+    return steps;
+  };
+  return [...ids].sort((a, b) => depthOf(b) - depthOf(a) || (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/**
+ * Runs `task` holding every one of these pages' locks, taken in {@link lockOrder}: one ordered list walked by index,
+ * rather than a copy of what is left at every step.
  */
 function withPageLocks<T>(ids: readonly string[], task: () => Promise<T>): Promise<T> {
-  const sorted = [...ids].sort();
-  const from = (index: number): Promise<T> => (index === sorted.length ? task() : withPageLock(sorted[index]!, () => from(index + 1)));
+  const ordered = lockOrder(ids);
+  const from = (index: number): Promise<T> => (index === ordered.length ? task() : withPageLock(ordered[index]!, () => from(index + 1)));
   return from(0);
 }
 
@@ -190,7 +219,8 @@ export async function purge(kind: PurgeKind, id: string, fingerprint: string): P
     if (scope.blocked) return { ok: false, code: 409, error: scope.blocked };
     if (scope.pageIds.some((pageId) => !ownFolder(pageId))) return { ok: false, code: 409, error: "refusing to delete an unexpected path" };
 
-    const covers = kind === "series" && scope.seriesId !== null ? await CoverStore.paths(scope.seriesId) : [];
+    // Read in the transaction that deletes their rows: a cover added while the folders were set aside goes too
+    let covers: string[] = [];
     const parked: [string, string][] = [];
     try {
       for (const pageId of scope.pageIds) {
@@ -212,6 +242,7 @@ export async function purge(kind: PurgeKind, id: string, fingerprint: string): P
         }
         if (scope.volumeIds.length > 0) tx.delete(volumes).where(inArray(volumes.id, scope.volumeIds)).run();
         if (kind === "series" && scope.seriesId !== null) {
+          covers = tx.select({ path: seriesCovers.path }).from(seriesCovers).where(eq(seriesCovers.seriesId, scope.seriesId)).all().map((row) => row.path);
           tx.delete(reviews).where(and(eq(reviews.target, "series"), eq(reviews.targetId, scope.seriesId))).run();
           tx.delete(series).where(eq(series.id, scope.seriesId)).run();
         }

@@ -3,12 +3,22 @@
  * purge removes them and their files for good (services/library-purge.ts). Anybody else gets the plain button alone.
  */
 import type { ReactNode } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { purgeLibrary, purgePreview, type PurgeKind } from "../api";
 import { useAuth } from "../auth/AuthProvider";
 import { useConfirm } from "./ConfirmDialog";
 import { SplitButton } from "./SplitButton";
-import { useToast } from "./Toast";
+import { toast } from "./Toast";
+
+/** What a confirmed purge is of, fixed when it was confirmed. */
+interface PurgeTarget {
+  kind: PurgeKind;
+  id: string | number;
+  /** The preview's: the server purges this scope or nothing. */
+  scope: string;
+  name: string;
+  onPurged: () => void;
+}
 
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
@@ -26,12 +36,22 @@ export function DeleteWithPurge({ kind, id, name, disabled = false, onPurged, ch
 }) {
   const { can } = useAuth();
   const confirm = useConfirm();
-  const toast = useToast();
+  const qc = useQueryClient();
   // The target is the mutation's variables, captured when its preview was confirmed: never read from the props, which
-  // may by then be another series' (the page changed while the dialog was open, keeping this component)
+  // may by then be another series' (the page changed while the dialog was open, keeping this component). What follows
+  // a purge is here, with the mutation, rather than in `mutate`'s own callbacks: those are dropped once the component
+  // is gone — a search that hides the card while the purge runs — and these run whatever became of it. The toasts are
+  // the app-wide ones, for the same reason
   const purgeM = useMutation({
-    mutationFn: purgeLibrary,
-    onError: (err) => toast.error(`Couldn't purge it: ${err.message}`),
+    mutationFn: (target: PurgeTarget) => purgeLibrary(target),
+    onSuccess: (done, target) => {
+      toast.success(`Purged “${target.name}”: ${plural(done.pages, "page")} removed for good`);
+      if (done.folders_left > 0) toast.info(`${plural(done.folders_left, "folder")} couldn't be removed yet; the server removes them at its next start`);
+      // Whatever lists what went, wherever it is shown, then whatever the place it was purged from does
+      for (const key of [["series"], ["chapter"], ["inbox"], ["studio-pages"], ["workspaces"]]) void qc.invalidateQueries({ queryKey: key });
+      target.onPurged();
+    },
+    onError: (err, target) => toast.error(`Couldn't purge “${target.name}”: ${err.message}`),
   });
   if (!can("admin")) return <>{children}</>;
 
@@ -70,16 +90,7 @@ export function DeleteWithPurge({ kind, id, name, disabled = false, onPurged, ch
       danger: true,
     });
     if (!confirmed) return;
-    purgeM.mutate(
-      { ...target, scope: scope.scope },
-      {
-        onSuccess: (done) => {
-          toast.success(`Purged “${scope.name}”: ${plural(done.pages, "page")} removed for good`);
-          if (done.folders_left > 0) toast.info(`${plural(done.folders_left, "folder")} couldn't be removed yet; the server removes them at its next start`);
-          purged();
-        },
-      },
-    );
+    purgeM.mutate({ ...target, scope: scope.scope, name: scope.name, onPurged: purged });
   };
 
   return (

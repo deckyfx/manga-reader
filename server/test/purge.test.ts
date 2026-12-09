@@ -12,6 +12,8 @@ import { coverFilePath } from "@/services/library-covers";
 import * as pageBatch from "@/services/page-batch";
 import * as pageDiscard from "@/services/page-discard";
 import { withPageLock } from "@/queue/page-queue";
+import { publishDraft } from "@/services/draft-publish";
+import { lockOrder } from "@/services/library-purge";
 import { CoverStore } from "@/stores/cover-store";
 import { pageDir, PageStore } from "@/stores/page-store";
 import { call, png, signedIn } from "./harness";
@@ -312,6 +314,59 @@ describe("purging", () => {
     }
     expect((await purgeIt("page", page)).status).toBe(200);
     expect(db.select().from(chapters).where(eq(chapters.id, lib.chapterA)).all()).toHaveLength(1);
+  });
+
+  test("takes a draft's lock before its origin's, as publishing does, so a purge and a publish can't wait on each other", async () => {
+    const lib = await library();
+    const origin = lib.pagesA[0]!;
+    // A draft of a chapter page, filed into that same chapter: both are in the purge
+    expect((await call("POST", `/manage/api/chapters/${lib.chapterA}/to-studio`, undefined, { cookie: admin })).status).toBe(200);
+    const draft = db.select({ id: pages.id }).from(pages).where(eq(pages.originPageId, origin)).get()!.id;
+    expect((await call("PUT", `/manage/api/pages/${draft}`, { chapter_id: lib.chapterA }, { cookie: admin })).status).toBe(200);
+    // By id alone the origin would be locked first: it was made first
+    expect(origin < draft).toBe(true);
+    expect(lockOrder([origin, draft])).toEqual([draft, origin]);
+
+    const { scope } = (await call("GET", `/manage/api/purge/chapter/${lib.chapterA}`, undefined, { cookie: admin })).body;
+    const gate = deferred();
+    // The Studio's publish: the draft's lock, then publishDraft takes the origin's
+    const publishing = withPageLock(draft, async () => {
+      await gate.promise;
+      await publishDraft((await PageStore.findById(draft))!).catch(() => undefined);
+    });
+    const purging = call("DELETE", `/manage/api/purge/chapter/${lib.chapterA}?scope=${scope}`, undefined, { cookie: admin });
+    // The purge takes what locks it can, then the publish goes on
+    await Bun.sleep(50);
+    gate.release();
+    const outcome = await Promise.race([
+      Promise.all([publishing, purging]).then(([, purged]) => purged.status),
+      Bun.sleep(2000).then(() => "deadlocked"),
+    ]);
+    expect(outcome).not.toBe("deadlocked");
+  });
+
+  test("removes a cover added while the folders were being set aside", async () => {
+    const lib = await library();
+    const { scope } = (await call("GET", `/manage/api/purge/series/${lib.seriesId}`, undefined, { cookie: admin })).body;
+    const realPark = pageDiscard.parkPageFolder;
+    let added: string | null = null;
+    const park = spyOn(pageDiscard, "parkPageFolder").mockImplementation(async (id: string) => {
+      if (added === null) {
+        const form = new FormData();
+        form.append("cover", new File([await png("#33aa55", 60, 90)], "late.png", { type: "image/png" }));
+        expect((await call("POST", `/manage/api/series/${lib.seriesId}/covers`, form, { cookie: admin })).status).toBe(200);
+        added = (await CoverStore.paths(lib.seriesId)).find((path) => !lib.covers.includes(path)) ?? "";
+      }
+      return realPark(id);
+    });
+    try {
+      expect((await call("DELETE", `/manage/api/purge/series/${lib.seriesId}?scope=${scope}`, undefined, { cookie: admin })).status).toBe(200);
+    } finally {
+      park.mockRestore();
+    }
+    expect(added).toBeTruthy();
+    expect(existsSync(coverFilePath(added!))).toBe(false);
+    expect(lib.covers.some((cover) => existsSync(coverFilePath(cover)))).toBe(false);
   });
 
   test("is an admin's, in a browser", async () => {
