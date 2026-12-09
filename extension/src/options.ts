@@ -1,5 +1,5 @@
 import type { Settings, OcrEngine, DictMode, TesseractQuality } from "./types";
-import { DEFAULT_SETTINGS } from "./types";
+import { DEFAULT_SETTINGS, tessdataSet } from "./types";
 import { isPlainHttpOverNetwork, loadSettings, saveSettings as persistSettings } from "./settings-store";
 import { errorMessage, serverApi } from "./api";
 
@@ -79,7 +79,7 @@ checkLangBtn.addEventListener("click", () => { void checkLangData(); });
 async function checkLangData(): Promise<void> {
   const lang    = tesseractLangInput.value.trim() || "eng";
   const quality = tesseractQualitySel.value;
-  const url     = `https://tessdata.projectnaptha.com/${quality}/${lang}.traineddata.gz`;
+  const url     = `https://tessdata.projectnaptha.com/${tessdataSet(quality)}/${lang}.traineddata.gz`;
 
   checkLangBtn.disabled = true;
   checkLangBtn.textContent = "Checking…";

@@ -3,10 +3,19 @@
 export type OcrEngine         = "tesseract" | "server";
 export type DictMode          = "local" | "jisho";
 /**
- * Which tessdata set the in-browser reader loads. "_fast" is LSTM-only, like the core the extension ships; the plain
- * "4.0.0" set also carries the legacy engine's settings, and loading it printed a "Parameter not found" line for each.
+ * The model choice as stored. "4.0.0" (Standard) stays the stored value although it loads the fast set (see
+ * tessdataSet): settings sync between a person's browsers, and an older build there knows only these two values.
  */
-export type TesseractQuality  = "4.0.0_fast" | "4.0.0_best";
+export type TesseractQuality  = "4.0.0" | "4.0.0_best";
+
+/**
+ * The tessdata folder a choice loads. Standard loads "4.0.0_fast", which is LSTM-only like the core the extension
+ * ships: the plain "4.0.0" set also carries the legacy engine's settings, and loading it printed a "Parameter not
+ * found" line for each. Anything else stored (an empty value an older build saved) is Standard too.
+ */
+export function tessdataSet(quality: string): "4.0.0_fast" | "4.0.0_best" {
+  return quality === "4.0.0_best" ? "4.0.0_best" : "4.0.0_fast";
+}
 
 export interface Settings {
   // Which OCR engine to use
@@ -37,7 +46,7 @@ export const DEFAULT_SETTINGS: Settings = {
   allowInsecureServer: false,
   dictMode: "jisho",
   tesseractLang: "jpn",
-  tesseractQuality: "4.0.0_fast",
+  tesseractQuality: "4.0.0",
 };
 
 // ── Token / dictionary types ──────────────────────────────────────────────────

@@ -52,8 +52,8 @@ export async function loadSettings(): Promise<Settings> {
 
   const shared = Object.fromEntries(Object.entries(synced).filter(([key]) => !isLocal(key)));
   const settings = { ...DEFAULT_SETTINGS, ...shared, ...local } as Settings;
-  // Saved by older builds as "4.0.0": the fast set reads the same, and is the LSTM-only one (see TesseractQuality)
-  if ((settings.tesseractQuality as string) === "4.0.0") settings.tesseractQuality = "4.0.0_fast";
+  // Anything but the two choices (an empty value an older build saved) is Standard, so the options page shows one
+  if (settings.tesseractQuality !== "4.0.0_best") settings.tesseractQuality = "4.0.0";
   return settings;
 }
 

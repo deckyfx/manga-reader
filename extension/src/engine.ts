@@ -1,5 +1,6 @@
 import type { createWorker, PSM } from "tesseract.js";
 import type { ToEngineMsg, FromEngineMsg } from "./types";
+import { tessdataSet } from "./types";
 
 // Tesseract UMD global loaded via <script src="tesseract/tesseract.min.js"> in engine.html
 declare const Tesseract: { createWorker: typeof createWorker };
@@ -60,7 +61,7 @@ async function getWorker(lang: string, quality: string, requestId: string): Prom
     const base = chrome.runtime.getURL("");
     const workerPath = `${base}tesseract/worker.min.js`;
     const corePath   = `${base}tesseract/tesseract-core-simd-lstm.wasm.js`;
-    const langPath   = `https://tessdata.projectnaptha.com/${quality}`;
+    const langPath   = `https://tessdata.projectnaptha.com/${tessdataSet(quality)}`;
 
     const w = await Tesseract.createWorker(lang, 1, {
       workerPath,
