@@ -211,6 +211,13 @@ describe("purging", () => {
     expect(pageRows([...lib.pagesB, added!])).toHaveLength(2);
     expect(folders([...lib.pagesB, added!])).toEqual([true, true]);
 
+    // A page alone, moved to another chapter since: what was confirmed was "this page of that chapter"
+    const page = lib.pagesA[0]!;
+    const one = (await call("GET", `/manage/api/purge/page/${page}`, undefined, { cookie: admin })).body.scope;
+    expect((await call("PUT", `/manage/api/pages/${page}`, { chapter_id: lib.chapterB }, { cookie: admin })).status).toBe(200);
+    expect((await call("DELETE", `/manage/api/purge/page/${page}?scope=${one}`, undefined, { cookie: admin })).status).toBe(409);
+    expect(pageRows([page])).toHaveLength(1);
+
     // A confirmation of one series sent for another, as a page changed under the dialog would
     const other = await library();
     const a = (await call("GET", `/manage/api/purge/series/${lib.seriesId}`, undefined, { cookie: admin })).body.scope;
