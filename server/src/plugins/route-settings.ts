@@ -6,6 +6,7 @@ import { llamaServer } from "@/services/llama-server";
 import { installLlm, llmStatus } from "@/services/llm-install";
 import { runtimeSettings, setDictionaryNotes, setRuntimeEngine, setSfxLevel, TRANSLATION_ENGINES } from "@/stores/settings-store";
 import { SFX_LEVELS } from "@/shared/sfx-level";
+import { resolveTranslationEngine } from "@/services/translation-engine";
 import { NOTE_CATEGORIES } from "@/shared/dictionary-notes";
 import { notesAvailable } from "@/services/translation-notes";
 
@@ -44,6 +45,13 @@ const SettingsSchema = t.Object({
   bubble: ModelInfoSchema,
   text_seg: ModelInfoSchema,
   preferred_translation_engine: t.String(),
+  /**
+   * The engine that translates now: the preference worked out against what is configured (`auto` is never an answer).
+   * The settings page marks the model it uses, so a model that is only installed doesn't read as the one translating.
+   */
+  translation_engine_in_use: t.UnionEnum(["local", "deepl", "sugoi", "llm"]),
+  /** Which OCR engine the `ocr` model is for (OCR_ENGINE). */
+  ocr_engine: t.String(),
   sugoi_configured: t.Boolean(),
   sugoi_url: t.String(),
   /** The language model of the `llm` engine, which is only there once somebody asked for it. */
@@ -103,6 +111,8 @@ function currentSettings() {
       ready: bootState.textSegReady,
     },
     preferred_translation_engine: runtimeSettings.preferredTranslationEngine,
+    translation_engine_in_use: resolveTranslationEngine(),
+    ocr_engine: env.OCR_ENGINE,
     sfx_level: runtimeSettings.sfxLevel,
     dictionary_notes: dictionaryNotes(),
     deepl_configured: !!env.DEEPL_API_KEY,
