@@ -62,6 +62,8 @@ if (images.length === 0) {
 }
 
 process.env.OCR_DEBUG = "false";
+// Readers are kept once loaded: one let go for idleness in the middle would time its reload as a reading
+process.env.MODEL_IDLE_MINUTES = "0";
 const folder = (engine: OcrEngineName): string => `${env.DATA_DIR}/models/${OCR_ENGINES[engine].folder}`;
 const known = Object.keys(OCR_ENGINES) as OcrEngineName[];
 const named = Bun.env.ENGINES?.split(",");

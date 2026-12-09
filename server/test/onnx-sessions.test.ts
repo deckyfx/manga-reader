@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import * as ort from "onnxruntime-node";
 import { createSessions, releasedOnFailure } from "@/lib/onnx-options";
 import { HayaiOcr } from "@/services/hayai-ocr-service";
@@ -63,7 +63,7 @@ describe("what is built from sessions", () => {
     };
     for (const file of ["hayai_prefill_int4.onnx", "hayai_decode_int8.onnx", "pos_embedding.npy", "tokenizer.json"]) writeFileSync(join(dir, file), "x");
     await expect(HayaiOcr.load(dir)).rejects.toThrow();
-    expect(released.map((path) => path.split("/").at(-1)).sort()).toEqual(["hayai_decode_int8.onnx", "hayai_prefill_int4.onnx"]);
+    expect(released.map((path) => basename(path)).sort()).toEqual(["hayai_decode_int8.onnx", "hayai_prefill_int4.onnx"]);
   });
 });
 
