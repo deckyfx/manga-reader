@@ -12,7 +12,7 @@ const ROLES: Record<ModelKey, { title: string; does: string }> = {
   bubble: { title: "Bubble detector", does: "Finds speech bubbles and text areas" },
   ocr: { title: "Text reader (OCR)", does: "Reads the Japanese" },
   translate: { title: "Built-in translator", does: "Translates on this machine, when it is the engine chosen" },
-  inpaint: { title: "Cleaner (LaMa)", does: "Redraws the art under lettering that isn't on a plain background" },
+  inpaint: { title: "Cleaner (LaMa)", does: "Redraws the art under lettering that neither a flat fill nor a continued shading can clean" },
 };
 
 const ENGINE_NAMES: Record<Settings["translation_engine_in_use"], string> = {
