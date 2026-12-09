@@ -2,8 +2,9 @@ import * as ort from "onnxruntime-node";
 import { readFileSync, existsSync } from "fs";
 import { join } from "path";
 import { env } from "@/env";
+import { createSessions, releasedOnFailure } from "@/lib/onnx-options";
+import { holdModel, markPresent } from "@/services/model-memory";
 import { inferenceHandlers } from "@/queue/inference-queue";
-import { bootState } from "@/boot-state";
 import { resolveTranslationEngine, type TranslationEngine } from "@/services/translation-engine";
 import { ENGINE_CHANGED, LLM_BATCH } from "@/services/llm-translate";
 import { contextAround, type TranslationContext } from "@/services/translation-context";
@@ -72,40 +73,42 @@ interface Tokenizer {
   decode: (ids: number[]) => string;
 }
 
-let encoderSession: ort.InferenceSession | null = null;
-let decoderSession: ort.InferenceSession | null = null;
-let tokenizer: Tokenizer | null = null;
-let modelBosToken = 0;
-let modelEosToken = 0;
+/** The built-in model, in memory: its two graphs, its tokenizer and the tokens it starts and ends with. */
+interface LocalModel {
+  encoder: ort.InferenceSession;
+  decoder: ort.InferenceSession;
+  tokenizer: Tokenizer;
+  bos: number;
+  eos: number;
+}
 
-export async function loadTranslateModel(): Promise<void> {
+/** Where the built-in model's files are: flat (C# server downloads) or in Xenova's onnx/ folder. */
+function localModelFiles(dir: string): { encoderPath: string; decoderPath: string; tokenizerPath: string } {
+  return {
+    encoderPath: existsSync(join(dir, "onnx/encoder_model.onnx")) ? join(dir, "onnx/encoder_model.onnx") : join(dir, "encoder_model.onnx"),
+    decoderPath: existsSync(join(dir, "onnx/decoder_model.onnx")) ? join(dir, "onnx/decoder_model.onnx") : join(dir, "decoder_model.onnx"),
+    tokenizerPath: join(dir, "tokenizer.json"),
+  };
+}
+
+async function loadLocalModel(): Promise<LocalModel> {
   const dir = env.TRANSLATE_MODELS_DIR;
-  // Support both flat layout (C# server downloads) and Xenova onnx/ subdir layout.
-  const encoderPath = existsSync(join(dir, "onnx/encoder_model.onnx"))
-    ? join(dir, "onnx/encoder_model.onnx")
-    : join(dir, "encoder_model.onnx");
-  const decoderPath = existsSync(join(dir, "onnx/decoder_model.onnx"))
-    ? join(dir, "onnx/decoder_model.onnx")
-    : join(dir, "decoder_model.onnx");
-  const tokenizerPath = join(dir, "tokenizer.json");
+  const { encoderPath, decoderPath, tokenizerPath } = localModelFiles(dir);
 
   if (!existsSync(encoderPath) || !existsSync(decoderPath) || !existsSync(tokenizerPath)) {
     throw new Error(`Translate model files not found in ${dir}.`);
   }
 
-  encoderSession = await ort.InferenceSession.create(encoderPath, {
-    executionProviders: ["cpu"],
-    graphOptimizationLevel: "all",
-  });
-  decoderSession = await ort.InferenceSession.create(decoderPath, {
-    executionProviders: ["cpu"],
-    graphOptimizationLevel: "all",
-  });
+  const sessions = await createSessions([encoderPath, decoderPath]);
+  return releasedOnFailure(sessions, () => withTokenizer(dir, tokenizerPath, sessions[0]!, sessions[1]!));
+}
 
+/** The built-in model from its two sessions, with the tokenizer and the tokens it starts and ends with. */
+function withTokenizer(dir: string, tokenizerPath: string, encoder: ort.InferenceSession, decoder: ort.InferenceSession): LocalModel {
   // Load tokenizer.json — also extract BOS/EOS token IDs from added_tokens so
   // config.json is not required (MarianMT: EOS = </s> id, BOS = <pad> id).
   const tokenizerJson = JSON.parse(readFileSync(tokenizerPath, "utf8")) as Record<string, unknown>;
-  tokenizer = buildTokenizer(tokenizerJson);
+  const tokenizer = buildTokenizer(tokenizerJson);
 
   const addedTokens = (tokenizerJson["added_tokens"] as { id: number; content: string }[] | undefined) ?? [];
   const eosEntry = addedTokens.find((t) => t.content === "</s>");
@@ -114,24 +117,45 @@ export async function loadTranslateModel(): Promise<void> {
   // Fall back to config.json only when tokenizer.json doesn't carry the special token IDs.
   const configPath = join(dir, "config.json");
   if (eosEntry !== undefined && bosEntry !== undefined) {
-    modelEosToken = eosEntry.id;
-    modelBosToken = bosEntry.id;
+    return { encoder, decoder, tokenizer, eos: eosEntry.id, bos: bosEntry.id };
   } else if (existsSync(configPath)) {
     const cfg = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
     if (typeof cfg["decoder_start_token_id"] !== "number" || typeof cfg["eos_token_id"] !== "number") {
       throw new Error(`Translate model config.json is missing decoder_start_token_id or eos_token_id.`);
     }
-    modelBosToken = cfg["decoder_start_token_id"];
-    modelEosToken = cfg["eos_token_id"];
+    return { encoder, decoder, tokenizer, bos: cfg["decoder_start_token_id"], eos: cfg["eos_token_id"] };
   } else {
     throw new Error(
       `Cannot determine BOS/EOS token IDs: tokenizer.json has no <pad>/<s> in added_tokens and config.json not found in ${dir}.`
     );
   }
+}
 
+const localModel = holdModel("translate", {
+  name: "Built-in translator",
+  load: loadLocalModel,
+  unload: async (model) => {
+    await Promise.all([model.encoder.release(), model.decoder.release()]);
+  },
+});
+
+/** Whether the built-in model's files were found, so that it can be loaded when a text needs it. */
+let localPresent = false;
+
+/**
+ * Makes the built-in model ready to load when a text is first given to it, which a server translating with DeepL,
+ * Sugoi or the language model never does. Nothing is loaded here; missing files are said now.
+ */
+export async function loadTranslateModel(): Promise<void> {
+  const dir = env.TRANSLATE_MODELS_DIR;
+  const { encoderPath, decoderPath, tokenizerPath } = localModelFiles(dir);
+  if (!existsSync(encoderPath) || !existsSync(decoderPath) || !existsSync(tokenizerPath)) {
+    throw new Error(`Translate model files not found in ${dir}.`);
+  }
+  localPresent = true;
   registerTranslateHandler();
-  bootState.translateReady = true;
-  log.info(`Translate model loaded (BOS=${modelBosToken}, EOS=${modelEosToken})`);
+  markPresent("translate");
+  log.info("Built-in translator ready; it loads when a text is first given to it.");
 }
 
 /**
@@ -162,19 +186,21 @@ async function runTranslate(input: unknown, signal?: AbortSignal): Promise<Trans
   if (resolved === "sugoi") return one(await runSugoi(texts, signal));
   if (resolved === "deepl") return one(await runDeepL(texts, { sourceLang, targetLang, context }, signal));
 
-  if (!encoderSession || !decoderSession || !tokenizer) {
+  if (!localPresent) {
     throw new Error("No translator available: the built-in model isn't loaded, and no DeepL key or Sugoi server is set");
   }
   const localStart = Date.now();
-  const translations: string[] = [];
-  // One at a time: the session takes one sequence, and there is no round trip to save by grouping them
-  for (const each of texts) translations.push(await runLocal(each, signal));
+  const translations = await localModel.use(async (model) => {
+    const out: string[] = [];
+    // One at a time: the session takes one sequence, and there is no round trip to save by grouping them
+    for (const each of texts) out.push(await runLocal(model, each, signal));
+    return out;
+  });
   return one({ translations, engine: "local", processingTimeMs: Date.now() - localStart });
 }
 
 /** The built-in model, one text at a time. */
-async function runLocal(text: string, signal?: AbortSignal): Promise<string> {
-  if (!encoderSession || !decoderSession || !tokenizer) throw new Error("Translate model not loaded");
+async function runLocal({ encoder: encoderSession, decoder: decoderSession, tokenizer, bos, eos }: LocalModel, text: string, signal?: AbortSignal): Promise<string> {
 
   const MAX_INPUT_LEN = 512;
   // Pre-check raw text length before BPE: ≈ MAX_INPUT_LEN × 4 chars is a safe upper bound.
@@ -193,8 +219,8 @@ async function runLocal(text: string, signal?: AbortSignal): Promise<string> {
   const encoderHidden = encOut["last_hidden_state"];
 
   // Greedy decode — use model config tokens (e.g. Xenova/opus-mt-ja-en: BOS=60715, EOS=0).
-  const BOS = modelBosToken;
-  const EOS = modelEosToken;
+  const BOS = bos;
+  const EOS = eos;
   const MAX_LEN = 512;
   let genIds = [BOS];
 

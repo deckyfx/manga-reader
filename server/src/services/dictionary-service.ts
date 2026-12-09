@@ -274,6 +274,11 @@ class DictionaryService {
     return index;
   }
 
+  /** Lets the index go; {@link init} brings it back (from its cache, which it keeps up to date). */
+  unload(): void {
+    this.index = new Map();
+  }
+
   /** Whether a local index is loaded. */
   get ready(): boolean {
     return this.index.size > 0;

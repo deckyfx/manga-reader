@@ -16,8 +16,8 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { copyFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { blockOwnerMask, labelComponents, maskFromImage, maskToPng, selectBlockMask, type BlockKind, type Box } from "@/lib/mask";
-import { getTextSegmenter, textSegModelPath } from "@/services/text-seg-service";
-import { getBubbleDetector } from "@/services/bubble-service";
+import { textSegModelPath, withTextSegmenter } from "@/services/text-seg-service";
+import { detectBubbles } from "@/services/bubble-service";
 import { getInpainter, inpaintModelPath, planClean, type CleanMethod, type CleanTuning } from "@/services/inpaint-service";
 import type { PageTuning } from "@/shared/page-tuning";
 import { leftoverInk } from "@/services/clean-check";
@@ -334,10 +334,9 @@ export class PagePipeline {
 
     // A page's tuned confidence applies to whichever detector does the grouping; each keeps its own default otherwise
     const confidence = (await this.repository.tuning?.())?.detect_confidence;
-    const detector = await getBubbleDetector();
-    const textBoxes = detector ? (await detector.detect(page, confidence)).textBoxes : undefined;
+    const textBoxes = (await detectBubbles(page, confidence))?.textBoxes;
     const grouping = textBoxes?.length ? `grouped by ${textBoxes.length} bubble-detector text boxes` : "grouped by text-detector boxes";
-    const result = await (await getTextSegmenter()).segment(page, textBoxes, confidence);
+    const result = await withTextSegmenter((segmenter) => segmenter.segment(page, textBoxes, confidence));
 
     await Bun.write(this.path("mask.png"), await maskToPng(result.mask, result.width, result.height));
     const job: PageJob = {
@@ -750,8 +749,7 @@ export class PagePipeline {
     const { width, height } = info;
 
     // Bubbles are detected again on the cleaned page: without the original lettering the outlines are unambiguous
-    const detector = job.blocks.some((b) => b.kind === "text") ? await getBubbleDetector() : null;
-    const bubbles = detector ? (await detector.detect(page)).bubbles : [];
+    const bubbles = job.blocks.some((b) => b.kind === "text") ? (await detectBubbles(page))?.bubbles ?? [] : [];
 
     const areas = new Map<number, TextArea>();
     const detected: { block: PageBlock; area: TextArea }[] = [];

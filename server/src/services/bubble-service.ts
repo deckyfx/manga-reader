@@ -8,10 +8,11 @@ import * as ort from "onnxruntime-node";
 import sharp from "@/lib/sharp";
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
-import { bootState } from "@/boot-state";
 import { env } from "@/env";
 import { childLogger } from "@/lib/logger";
 import type { Box } from "@/lib/mask";
+import { SESSION_OPTIONS } from "@/lib/onnx-options";
+import { holdModel, markPresent } from "@/services/model-memory";
 
 const log = childLogger("bubble");
 
@@ -33,8 +34,13 @@ export class BubbleDetector {
   /** Creates an ONNX session for the model; throws when the file is missing or invalid. */
   static async load(modelPath: string): Promise<BubbleDetector> {
     if (!existsSync(modelPath)) throw new Error(`Bubble detector model not found at ${modelPath}`);
-    const session = await ort.InferenceSession.create(modelPath, { executionProviders: ["cpu"], graphOptimizationLevel: "all" });
+    const session = await ort.InferenceSession.create(modelPath, SESSION_OPTIONS);
     return new BubbleDetector(session);
+  }
+
+  /** Gives the session's memory back; the detector can't be used after. */
+  release(): Promise<void> {
+    return this.session.release();
   }
 
   /** Bubbles and text groups on the page, in page pixel coordinates. */
@@ -81,33 +87,33 @@ export function bubbleModelPath(): string {
   return join(env.BUBBLE_MODELS_DIR, basename(env.BUBBLE_MODEL_FILES[0]));
 }
 
-let sharedDetector: Promise<BubbleDetector | null> | null = null;
+const detector = holdModel("bubble", {
+  name: "Bubble detector",
+  load: () => BubbleDetector.load(bubbleModelPath()),
+  unload: (loaded) => loaded.release(),
+});
 
-/** Process-wide detector, loaded on first use; null when the model file is missing or fails to load. */
-export function getBubbleDetector(): Promise<BubbleDetector | null> {
-  sharedDetector ??= existsSync(bubbleModelPath())
-    ? BubbleDetector.load(bubbleModelPath())
-        .then((detector) => {
-          bootState.bubbleReady = true;
-          return detector;
-        })
-        .catch((err: unknown) => {
-          // The detector is optional: fall back to text-detector grouping, and retry loading on the next page
-          sharedDetector = null;
-          bootState.bubbleReady = false;
-          log.warn({ err }, "Bubble detector unavailable — falling back to text-detector grouping");
-          return null;
-        })
-    : Promise.resolve(null);
-  return sharedDetector;
+/**
+ * Bubbles and text groups on the page, by the process-wide detector, loaded first when it isn't in memory. Null when
+ * the model isn't there or won't load: the detector is optional, and blocks are grouped by the text detector alone
+ * then. The next page tries loading it again. A detector that loaded and then failed on the page is an error.
+ */
+export async function detectBubbles(image: Buffer, minScore?: number): Promise<BubbleDetection | null> {
+  if (!existsSync(bubbleModelPath())) return null;
+  try {
+    return await detector.use((loaded) => loaded.detect(image, minScore));
+  } catch (err) {
+    if (detector.state !== "failed") throw err;
+    log.warn({ err }, "Bubble detector unavailable — falling back to text-detector grouping");
+    return null;
+  }
 }
 
 /**
- * Loads the detector at boot, as the other models are loaded. It would otherwise arrive with the first page, and
- * until then /health and the settings page would report the detector as not ready while it was merely untouched.
+ * Makes the detector ready to load on first use. Nothing is loaded here, but a missing file is said now: /health and
+ * the settings page report the detector ready from here on, and it is ready only if its file is there.
  */
 export async function loadBubbleModel(): Promise<void> {
   if (!existsSync(bubbleModelPath())) throw new Error(`Bubble detector model not found at ${bubbleModelPath()}`);
-  if ((await getBubbleDetector()) === null) throw new Error(`Bubble detector could not be loaded from ${bubbleModelPath()}`);
-  log.info("Bubble detector loaded");
+  markPresent("bubble");
 }
