@@ -39,7 +39,8 @@ function standby(key: ModelKey, settings: Settings): string | null {
  * memory now: models load on first use and are let go when idle, so a ready one often isn't.
  */
 export function ModelsSection() {
-  const settingsQ = useQuery({ queryKey: ["settings"], queryFn: getSettings });
+  // Models load and are let go as the server works, so what is in memory is asked again while this is on screen
+  const settingsQ = useQuery({ queryKey: ["settings"], queryFn: getSettings, refetchInterval: 15_000 });
   const settings = settingsQ.data;
 
   if (settingsQ.isLoading) {

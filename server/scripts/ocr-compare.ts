@@ -89,12 +89,19 @@ const contestants: Contestant[] = [];
 for (const name of engines) {
   // Loaded the way the server loads it, one after another: each takes the queue's handler, which is kept here
   process.env.OCR_ENGINE = name;
-  const started = performance.now();
   await loadOcrEngine(folder(name));
-  console.log(`${name.padEnd(9)} loaded in ${Math.round(performance.now() - started)}ms`);
   const handler = inferenceHandlers.ocr;
   const signal = new AbortController().signal;
   contestants.push({ name, read: async (image) => ((await handler({ imageBuffer: image }, signal)) as OcrOutput).text, ms: [], cer: [] });
+}
+// A reader is loaded by its first crop, not by loadOcrEngine, and readying the next engine lets the one before go: so
+// each is warmed here, after all are readied, on the first image, and its first read is reported as its load. The
+// readings that are compared are all of a reader already in memory
+const warmup = Buffer.from(await Bun.file(images[0]!).arrayBuffer());
+for (const engine of contestants) {
+  const started = performance.now();
+  await engine.read(warmup);
+  console.log(`${engine.name.padEnd(9)} loaded (with its first read) in ${Math.round(performance.now() - started)}ms`);
 }
 console.log("");
 let identical = 0;
