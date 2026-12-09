@@ -5,7 +5,8 @@ name: Server
 # Actions are pinned to commit SHAs with their tag beside them: a tag can be moved to point at other code, a commit
 # cannot. Raise one by replacing the SHA, not by trusting the tag.
 
-# Nothing here needs to write to the repository except the release jobs, which ask for it themselves.
+# Nothing here needs to write to the repository except the release job, which asks for it itself. The image job
+# writes only to Docker Hub, with a token of its own (DOCKERHUB_USERNAME, DOCKERHUB_TOKEN), never the repository's.
 permissions:
   contents: read
 
@@ -94,19 +95,30 @@ jobs:
           restore-keys: bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
 
-      - name: Build the executable and its archive
-        run: bun run build --archive
+      # The tag is the version: server-v1.2.3 builds a binary that says 1.2.3, whatever package.json last held.
+      # build.ts refuses anything not shaped like a version, so a stray tag fails here rather than ships.
+      - name: Build the executable and its archive, at the tagged version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: bun run build --archive --version="${TAG#server-v}"
 
       # The check that matters. Four separate faults in the first compiled binary — sharp's ESM binding, pino's
       # transports, the shared libraries, a metadata polyfill — were invisible to every test and appeared only when
       # somebody ran the thing. The doctor exits non-zero when something would stop the server; nothing ships until
       # an unpacked copy, somewhere else on the disk, answers for itself.
       - name: Unpack the archive elsewhere and ask it how it is
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           mkdir -p /tmp/unpacked
           tar -xzf dist/manga-reader-ubuntu64.tar.gz -C /tmp/unpacked --strip-components=1
           cd /tmp/unpacked
           ./app --doctor
+          reported="$(./app --version)"
+          if [ "$reported" != "manga-reader ${TAG#server-v}" ]; then
+            echo "::error::$TAG built a binary that says \"$reported\""
+            exit 1
+          fi
 
       - name: Attach it to the release
         env:
@@ -116,3 +128,85 @@ jobs:
           TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
         run: gh release create "$TAG" dist/manga-reader-ubuntu64.tar.gz --title "$TAG" --generate-notes --repo "$REPO" || gh release upload "$TAG" dist/manga-reader-ubuntu64.tar.gz --clobber --repo "$REPO"
+
+  image:
+    name: Publish the image to Docker Hub
+    if: startsWith(github.ref, 'refs/tags/server-v')
+    # Like the archive: nothing is published that failed the checks or wouldn't start
+    needs: [check, docker]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      IMAGE: deckyfx/manga-reader
+    steps:
+      # Checked first and by name: without them docker/login-action fails with a message about a username, much later
+      - name: The Docker Hub secrets are set
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          missing=""
+          [ -n "$DOCKERHUB_USERNAME" ] || missing="$missing DOCKERHUB_USERNAME"
+          [ -n "$DOCKERHUB_TOKEN" ] || missing="$missing DOCKERHUB_TOKEN"
+          if [ -n "$missing" ]; then
+            echo "::error::Repository secrets missing:$missing. Add them under Settings → Secrets and variables → Actions (the token is a Docker Hub access token with Read & Write; see README → Releasing), then re-run this job."
+            exit 1
+          fi
+
+      # server-v1.2.3 → 1.2.3. A prerelease (1.2.3-rc.1) gets its own tag but never :latest, which is what
+      # `docker compose up` pulls for everybody who didn't choose a version
+      - name: The version the tag names
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#server-v}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::$TAG doesn't name a version: tag server-v1.2.3, or server-v1.2.3-rc.1 for a prerelease"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$version" == *-* ]]; then echo "latest=false" >> "$GITHUB_OUTPUT"; else echo "latest=true" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # SERVER_VERSION stamps the executable, so /health and --version say what the tag says; both it and REVISION
+      # become OCI labels beside the source address the Dockerfile sets
+      - name: Build the image
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          REVISION: ${{ github.sha }}
+        run: |
+          docker build --platform linux/amd64 \
+            --build-arg SERVER_VERSION="$VERSION" --build-arg REVISION="$REVISION" \
+            -t "$IMAGE:$VERSION" server
+
+      - name: Ask the image how it is, and what version it is
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          docker run --rm "$IMAGE:$VERSION" --doctor
+          reported="$(docker run --rm "$IMAGE:$VERSION" --version)"
+          if [ "$reported" != "manga-reader $VERSION" ]; then
+            echo "::error::The image for $VERSION says \"$reported\""
+            exit 1
+          fi
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Push it
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          LATEST: ${{ steps.version.outputs.latest }}
+        run: |
+          docker push "$IMAGE:$VERSION"
+          if [ "$LATEST" = "true" ]; then
+            docker tag "$IMAGE:$VERSION" "$IMAGE:latest"
+            docker push "$IMAGE:latest"
+          fi

@@ -162,13 +162,30 @@ The models are not inside the binary; they are downloaded on first run into `DAT
 
 ### Running it in Docker
 
-[`compose.yaml`](compose.yaml) runs the same executable as a service, built by [`server/Dockerfile`](server/Dockerfile)
-on a slim Debian:
+Each release is published as an image, [`deckyfx/manga-reader`](https://hub.docker.com/r/deckyfx/manga-reader) on
+Docker Hub (`:latest` and `:<version>`, x86-64): the same executable, built by [`server/Dockerfile`](server/Dockerfile)
+on a slim Debian. On its own:
 
 ```bash
-docker compose up -d --build        # http://localhost:3579
-docker compose logs -f server       # a first start downloads the models before it listens
+mkdir -p manga-reader-data          # owned by you, uid 1000 in the container; see below
+docker run -d --name manga-reader --restart unless-stopped -p 127.0.0.1:3579:3579 \
+  -v "$PWD/manga-reader-data:/app/data" deckyfx/manga-reader:latest
 ```
+
+Settings go in as `-e NAME=value`, or `--env-file` with a file that leaves `HOST`, `PORT` and `DATA_DIR` alone: the
+image's own are right for it (every interface, 3579, `/app/data`), and a `HOST=127.0.0.1` written for a run from
+source would leave the server unreachable from outside its container. Or with [`compose.yaml`](compose.yaml), from the repository root, which takes care of that:
+
+```bash
+docker compose up -d                # the published image, on http://localhost:3579
+docker compose logs -f server       # a first start downloads the models before it listens
+docker compose pull && docker compose up -d   # moved to the newest release
+docker compose up -d --build        # built here from ./server instead, for a change to the code
+```
+
+`MANGA_READER_TAG=1.2.3` keeps it at a release rather than the newest. A `--build` is tagged with the published name,
+so it stands in for the published image until the next `docker compose pull`. Until the first release is out, the
+pull finds nothing, and `docker compose up -d` builds it here.
 
 It reads `server/.env`, the file a run from source uses, so one set of settings describes both; whatever should
 differ only in the container goes in `.env.docker` at the repository root, which is read second and wins. `HOST`,
@@ -181,6 +198,7 @@ and its DeepL key, out of the build.
 | `MANGA_READER_DATA` | `manga-reader-data` (a volume) | Where the database, pages, logs, secret key and models live. `./server/data` reuses what a run from source has filled — stop that run first. A folder must exist and be writable by uid 1000 beforehand (`mkdir -p` it yourself): one Docker creates for you belongs to root. |
 | `MANGA_READER_PORT` | `3579` | The port on the host. Anything else also needs `WEBAUTHN_ORIGIN` to match, for passkeys. |
 | `MANGA_READER_BIND` | `127.0.0.1` | `0.0.0.0` opens it to the network, with the same caveat as `HOST` above. |
+| `MANGA_READER_TAG` | `latest` | Which published release to run, e.g. `1.2.3`. |
 
 The container runs as uid 1000, so a bind-mounted folder stays yours. Its health check passes only once `/health`
 says `ready` (or `degraded`, the dictionary alone): OCR, the built-in translator or the text detector failing to load
@@ -191,6 +209,61 @@ are optional — if they fail, the server warns in its log and stays healthy wit
 waits for it to be ready — the first start downloads its model for a few minutes; put `SUGOI_URL=http://sugoi:14366`
 in `.env.docker` to use it. Only x86-64 for now — the build knows where onnxruntime
 and sharp keep their libraries on that platform alone.
+
+The compose project is always named `manga-reader` (so its volumes are `manga-reader_manga-reader-data` and so on,
+whichever folder it runs from).
+
+### PostgreSQL for development
+
+`compose.yaml` also holds a PostgreSQL 19 under the `db` profile. The server doesn't use it yet — it stays on SQLite —
+and doesn't wait for it; it is there for development until the server moves over.
+
+```bash
+docker compose up -d postgres       # naming it is enough; `--profile db up -d` starts it with everything else
+docker compose exec postgres psql -U manga -d manga_reader
+```
+
+It reads `POSTGRES_USER` (default `manga`), `POSTGRES_DB` (`manga_reader`), `POSTGRES_PASSWORD` (required) and
+`POSTGRES_PORT` (`5433`) from the `.env` at the repository root, the file compose reads for its own `${…}` (not
+`server/.env`). Without a password it refuses to start and says so; the server is unaffected. It listens on
+`127.0.0.1` only, and keeps its data in the `manga-reader_postgres-data` volume.
+
+## Releasing
+
+A server release is a tag. From an up-to-date `main`:
+
+```bash
+git tag server-v1.2.3
+git push origin server-v1.2.3
+```
+
+[`.github/workflows/server.yml`](.github/workflows/server.yml) then runs the checks and the container build, and if
+they pass:
+
+- **the binary**: `manga-reader-ubuntu64.tar.gz` (the executable and its `lib/`), attached to a GitHub release named
+  for the tag, once an unpacked copy has passed `--doctor`;
+- **the image**: `deckyfx/manga-reader:1.2.3` and `deckyfx/manga-reader:latest` on Docker Hub, for linux/amd64, once
+  it has passed `--doctor` too. A prerelease (`server-v1.2.3-rc.1`) gets its version tag but not `latest`.
+
+Both are stamped with the tag's version (`bun run build --version=1.2.3`, `--build-arg SERVER_VERSION=1.2.3`), so
+`--version`, `--doctor` and `/health`'s `version.server` say `1.2.3` whatever `server/package.json` holds, and the job
+fails if they don't. A tag that isn't `server-v` and a version (`1.2.3`, or `1.2.3-rc.1`) fails before anything is
+published. The image also carries OCI labels for its source, version and commit.
+
+The image needs two repository secrets, which nothing else uses:
+
+| Secret | What |
+|---|---|
+| `DOCKERHUB_USERNAME` | `deckyfx` |
+| `DOCKERHUB_TOKEN` | A Docker Hub access token: [Account settings → Personal access tokens](https://app.docker.com/settings/personal-access-tokens) → Generate new token, with **Read & Write** access. Not the account password. |
+
+```bash
+gh secret set DOCKERHUB_USERNAME --body deckyfx
+gh secret set DOCKERHUB_TOKEN       # paste the token when asked, so it stays out of the shell's history
+```
+
+Without them the image job stops at its first step and names whichever is missing; the binary is released either way.
+To try again after adding them, re-run the failed job from the tag's workflow run.
 
 ## Server Features
 

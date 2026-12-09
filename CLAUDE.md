@@ -11,7 +11,8 @@ desktop/     Avalonia desktop companion (C#, .NET 10); talks to the server's /he
 docs/        PLAN_dashboard_studio.md: the Studio / reader plan with per-phase design notes
              PLAN_translation_quality.md: what comes next for translation, lettering, the Studio and the reader, and why
 tools/       sugoi/: a containerised Sugoi translation server the Bun server can use (SUGOI_URL)
-compose.yaml the server as a Docker service (server/Dockerfile), Sugoi beside it under the `sugoi` profile
+compose.yaml the server as a Docker service (the published deckyfx/manga-reader image, or server/Dockerfile with
+             --build), Sugoi under the `sugoi` profile, a development PostgreSQL under `db`; project name `manga-reader`
 MangaReader.slnx  .NET solution for the desktop app
 ```
 
@@ -29,10 +30,14 @@ bun run typecheck        # bun check (covers src/, client/, scripts/); tsc stays
 bun run build            # embed migrations → typecheck → ./dist/app + dist/lib/*.so (built from src/boot.ts)
 bun run build --archive  # …and dist/manga-reader-<target>.tar.gz, for handing to CI or to a machine
 bun run build --target=macos-arm64   # ubuntu64 (default), linux-arm64, macos-arm64, macos-x64, windows64
+bun run build --version=1.2.3        # stamp that version (--version, --doctor, /health) instead of package.json's
 bun run start            # runs the built binary; it loads dist/lib itself, so no LD_LIBRARY_PATH is needed
 ./dist/app --doctor      # what this machine can and cannot run: libraries, models, fonts, folders
 ./dist/app --setup       # ask the settings questions again and write .env
-docker compose up -d --build   # from the repo root: the built executable in a container, reading server/.env
+docker compose up -d           # from the repo root: the published image (deckyfx/manga-reader), reading server/.env
+docker compose up -d --build   # …built here from ./server instead (tagged with the published name until a pull)
+docker compose up -d postgres  # development PostgreSQL 19 on 127.0.0.1:5433; POSTGRES_* from the root .env. The
+                               # server doesn't use it yet (SQLite until the Postgres PR)
 bun run db:generate      # after changing src/db/schema.ts: drizzle-kit generate + re-embed migrations
 bun run page <image>     # run the page pipeline from the CLI (scripts/page.ts)
 bun run types:api        # emit API types for the extension's Eden client (server/types/)
@@ -201,4 +206,9 @@ which engine.
   put it back. Several times now a test has passed for the wrong reason and only this caught it — including one
   that exercised `MigrationManager.runMigrations` and so proved nothing about the foreign-key pragma, because
   SQLite defaults foreign keys *off* and only `init()` turns them on.
+- **A release is the tag `server-vX.Y.Z`**, and only that (README → Releasing): it publishes the Linux x64 archive to
+  a GitHub release and `deckyfx/manga-reader:X.Y.Z` + `:latest` to Docker Hub (secrets `DOCKERHUB_USERNAME`,
+  `DOCKERHUB_TOKEN`). The tag is the version: both are built with it (`build.ts --version`, the Dockerfile's
+  `SERVER_VERSION`), read through `src/lib/server-version.ts`, so package.json's `version` isn't what a release says.
+  Never push an image or a tag by hand.
 - **`desktop/bin/`, `desktop/obj/`, `*/publish/`** are gitignored build output.
