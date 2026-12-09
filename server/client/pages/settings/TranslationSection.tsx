@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Loader2 } from "lucide-react";
-import { getSettings, patchDictionaryNotes, patchEngine, patchInpaintEngine, patchSfxLevel } from "../../api";
+import { getSettings, patchDictionaryNotes, patchEngine, patchSfxLevel } from "../../api";
 import { useAuth } from "../../auth/AuthProvider";
 import { fieldClass } from "../../lib/styles";
 import { SFX_LEVEL_LABELS, SFX_LEVELS, type SfxLevel } from "../../../src/shared/sfx-level";
@@ -29,7 +29,6 @@ export function TranslationSection() {
   const settings = settingsQ.data;
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["settings"] });
   const translationM = useMutation({ mutationFn: patchEngine, onSuccess: invalidate });
-  const inpaintM = useMutation({ mutationFn: patchInpaintEngine, onSuccess: invalidate });
   const sfxM = useMutation({ mutationFn: patchSfxLevel, onSuccess: invalidate });
   // Each toggle sends the whole list it sees, so the next one must see this one's: the answer goes into the settings at
   // once, and the controls stay disabled (the mutation pending) until they have been read again
@@ -69,9 +68,9 @@ export function TranslationSection() {
     { value: "local", label: localLabel, ready: localReady },
     { value: "llm", label: settings.llm.ready ? "language model" : "language model — not downloaded yet, see below", ready: settings.llm.ready },
   ];
-  const saving = translationM.isPending || inpaintM.isPending || sfxM.isPending || notesM.isPending || !mayChange;
+  const saving = translationM.isPending || sfxM.isPending || notesM.isPending || !mayChange;
   const notes = settings.dictionary_notes;
-  const error = translationM.error ?? inpaintM.error ?? sfxM.error ?? notesM.error;
+  const error = translationM.error ?? sfxM.error ?? notesM.error;
 
   return (
     <div className="flex max-w-2xl flex-col gap-2 text-sm">
@@ -99,16 +98,18 @@ export function TranslationSection() {
         <ReadyIcon ready={settings.sugoi_configured} />
       </div>
       <LlmRow llm={settings.llm} mayChange={mayChange} />
+      {/* Nothing to choose: each text area is cleaned by whichever method fits it (services/inpaint-service.ts) */}
       <div className="flex items-center justify-between gap-3 rounded-lg bg-gray-800 px-3 py-2">
-        <span className="text-gray-400">Inpaint engine</span>
-        <select
-          value={settings.inpaint_engine}
-          onChange={(e) => inpaintM.mutate(e.target.value)}
-          disabled={saving}
-          className={fieldClass}
-        >
-          {["auto", "lama", "flood_fill"].map((engine) => <option key={engine} value={engine}>{engine}</option>)}
-        </select>
+        <span className="flex flex-col text-gray-400">
+          <span>
+            Cleaning <span className="ml-1 rounded bg-gray-700 px-1.5 py-0.5 text-xs text-gray-300">automatic</span>
+          </span>
+          <span className="text-xs text-gray-500">
+            Each text area by what is behind it: filled flat on a plain background, the shading continued on a smooth
+            one, and redrawn by LaMa ({settings.inpaint.repo}) where it is art
+          </span>
+        </span>
+        <ReadyIcon ready={settings.inpaint.enabled ? settings.inpaint.ready : "disabled"} />
       </div>
       <div className="flex items-center justify-between gap-3 rounded-lg bg-gray-800 px-3 py-2">
         <span className="flex flex-col text-gray-400">

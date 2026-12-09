@@ -76,7 +76,6 @@ const POLICY: { prefix: string; needs: UserRole | "public"; sessionOnly?: boolea
   { prefix: "/api/settings/engine", needs: "admin", sessionOnly: true },
   // Gigabytes onto the server's disk
   { prefix: "/api/settings/llm", needs: "admin", sessionOnly: true },
-  { prefix: "/api/settings/inpaint-engine", needs: "admin", sessionOnly: true },
   { prefix: "/api/settings/sfx-level", needs: "admin", sessionOnly: true },
   { prefix: "/api/settings/dictionary-notes", needs: "admin", sessionOnly: true },
   { prefix: "/api/settings", needs: "contributor" },

@@ -54,12 +54,18 @@ describe("choosing an engine", () => {
     await call("PATCH", "/api/settings/engine", { engine: "local" }, { cookie });
   });
 
+  test("there is no cleaning engine to choose: the cleaning picks its method per area by itself", async () => {
+    // The setting it replaced was stored and shown but never read when a page was cleaned
+    const { cookie } = await signedIn("admin");
+    expect((await call("PATCH", "/api/settings/inpaint-engine", { engine: "lama" }, { cookie })).status).toBe(404);
+    const settings = await call<Record<string, unknown>>("GET", "/api/settings", undefined, { cookie });
+    expect(settings.body).not.toHaveProperty("inpaint_engine");
+  });
+
   test("is an admin's to change, though anyone may read the settings", async () => {
     const { cookie } = await signedIn("contributor");
     const refused = await call("PATCH", "/api/settings/engine", { engine: "deepl" }, { cookie });
     expect(refused.status).toBe(403);
-    const inpaint = await call("PATCH", "/api/settings/inpaint-engine", { engine: "lama" }, { cookie });
-    expect(inpaint.status).toBe(403);
     // …and the engine is unchanged by the attempt
     const unchanged: string = runtimeSettings.preferredTranslationEngine;
     expect(unchanged).toBe("local");
