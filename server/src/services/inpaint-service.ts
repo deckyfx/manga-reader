@@ -366,6 +366,8 @@ export class MangaInpainter {
       }
       if (masked > 0) work.push({ win, padW, padH, maskPlane });
     }
+    // Given up on already (the queue's deadline passed while the page was decoded): not worth loading LaMa for
+    if (work.length > 0 && signal?.aborted) throw new Error("Inference aborted (timeout)");
     if (work.length > 0) await this.lama.use((session) => this.redraw(session, result, width, height, pending, work, signal));
     const count = (method: CleanMethod): number => methods.filter((m) => m === method).length;
     return { rgb: result, flat: count("flat"), gradient: count("gradient"), lama: count("lama"), methods, redrawn };
