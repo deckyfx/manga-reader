@@ -24,16 +24,30 @@ const ZIP = "jitendex-yomitan.zip";
 const dictionary = holdModel("dictionary", {
   name: "Dictionary and tokenizer",
   load: async () => {
-    // Loaded by somebody else already (a test, a command-line tool): nothing more to do
-    if (!analyzeService.ready) await analyzeService.load();
-    if (!dictionaryService.ready) await dictionaryService.init();
-    return true;
+    try {
+      // Loaded by somebody else already (a test, a command-line tool): nothing more to do
+      if (!analyzeService.ready) await analyzeService.load();
+      if (!dictionaryService.ready) await dictionaryService.init();
+      return true;
+    } catch (err) {
+      // The holder has nothing to let go when the load fails, so what did load is let go here: the tokenizer, when the
+      // index failed, or the index itself, when only writing its cache did
+      unloadBoth();
+      throw err;
+    }
   },
-  unload: () => {
-    analyzeService.unload();
-    dictionaryService.unload();
-  },
+  unload: unloadBoth,
 });
+
+function unloadBoth(): void {
+  analyzeService.unload();
+  dictionaryService.unload();
+}
+
+/** Whether the latest attempt to load the dictionary failed (and nothing has loaded it since). */
+export function dictionaryFailedToLoad(): boolean {
+  return dictionary.state === "failed";
+}
 
 /** Makes the dictionary ready to load on first use. Nothing is loaded; missing files are said now. */
 export async function loadDictionary(): Promise<void> {

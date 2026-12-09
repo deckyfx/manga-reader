@@ -4,7 +4,7 @@ import { ErrBody } from "@/lib/schemas";
 import { cleanMangaText, splitSentences } from "@/lib/sanitizer";
 import { analyzeService, type TokenInfo } from "@/services/analyze-service";
 import { dictionaryService, type Definition } from "@/services/dictionary-service";
-import { withDictionary } from "@/services/dictionary-memory";
+import { dictionaryFailedToLoad, withDictionary } from "@/services/dictionary-memory";
 
 /** Caps concurrent lookups so Jisho mode doesn't fan out one HTTP call per token at once. */
 const LOOKUP_CONCURRENCY = 5;
@@ -55,8 +55,8 @@ export const routeAnalyze = new Elysia().post(
         return { tokens, definitions };
       });
     } catch (err) {
-      // It failed to load, and is no longer ready: said as it is when it never was
-      if (!bootState.dictionaryReady) return error(503, { error: `Dictionary service not ready: ${err instanceof Error ? err.message : String(err)}` });
+      // It failed to load: said as it is when it isn't there, and the next question tries loading it again
+      if (dictionaryFailedToLoad()) return error(503, { error: `Dictionary service not ready: ${err instanceof Error ? err.message : String(err)}` });
       throw err;
     }
     const { tokens, definitions } = found;

@@ -16,6 +16,8 @@ import { modelLoaded } from "@/services/model-memory";
 import { loadTextSegModel } from "@/services/text-seg-service";
 import { detectBubbles, loadBubbleModel } from "@/services/bubble-service";
 import { loadTranslateModel } from "@/services/translate-service";
+import { serveOcr } from "@/services/ocr-engine";
+import { ocrNotReady } from "@/services/page-engines";
 
 const dir = mkdtempSync(join(tmpdir(), "idle-models-"));
 const saved = { textSeg: Bun.env.TEXT_SEG_MODELS_DIR, bubble: Bun.env.BUBBLE_MODELS_DIR };
@@ -37,6 +39,7 @@ afterAll(() => {
     else Bun.env[key] = value;
   }
   Object.assign(bootState, flags);
+  bootState.loadFailures.clear();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -121,5 +124,24 @@ describe("the built-in translator", () => {
     } finally {
       create.mockRestore();
     }
+  });
+});
+
+describe("a reader that failed to load", () => {
+  test("is reported not ready, yet still sent work, and the next crop that loads it makes it ready again", async () => {
+    let broken = true;
+    serveOcr("Flaky reader", async () => {
+      if (broken) throw new Error("out of memory while loading");
+      return { recognize: async () => "読めた" };
+    });
+    const read = () => inferenceHandlers.ocr({ imageBuffer: Buffer.from("crop") }, new AbortController().signal);
+    await expect(read()).rejects.toThrow("out of memory while loading");
+    expect((await health()).ocr).toBe(false);
+    // What /ocr and the page pipeline check before sending a crop: the files are there, so the crop goes
+    expect(ocrNotReady()).toBeNull();
+
+    broken = false;
+    expect(await read()).toMatchObject({ text: "読めた" });
+    expect((await health()).ocr).toBe(true);
   });
 });

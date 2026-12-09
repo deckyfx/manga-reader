@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bootState } from "@/boot-state";
 import { routeAnalyze } from "@/plugins/route-analyze";
+import { routeHealth } from "@/plugins/route-health";
 import { analyzeService } from "@/services/analyze-service";
 import { loadDictionary, withDictionaryForNotes } from "@/services/dictionary-memory";
 import { dictionaryService } from "@/services/dictionary-service";
@@ -37,6 +38,7 @@ const TERMS = [[
   1, "",
 ]];
 
+const GOOD_ZIP = zipSync({ "index.json": strToU8("{}"), "term_bank_1.json": strToU8(JSON.stringify(TERMS)) });
 const dir = mkdtempSync(join(tmpdir(), "idle-dictionary-"));
 const before = {
   dict: Bun.env.DICT_DIR, kuromoji: Bun.env.KUROMOJI_DICT_DIR, ready: bootState.dictionaryReady,
@@ -44,7 +46,7 @@ const before = {
 };
 
 beforeAll(async () => {
-  await Bun.write(join(dir, "jitendex-yomitan.zip"), zipSync({ "index.json": strToU8("{}"), "term_bank_1.json": strToU8(JSON.stringify(TERMS)) }));
+  await Bun.write(join(dir, "jitendex-yomitan.zip"), GOOD_ZIP);
   Bun.env.DICT_DIR = dir;
   Bun.env.KUROMOJI_DICT_DIR = join(import.meta.dir, "../node_modules/@patdx/kuromoji/dict");
   await loadDictionary();
@@ -57,15 +59,27 @@ beforeEach(async () => {
   dictionaryService.unload();
 });
 afterAll(async () => {
+  // Not left in memory for the next file, which may want a dictionary of its own
+  await releaseModel("dictionary");
+  analyzeService.unload();
+  dictionaryService.unload();
   for (const [name, value] of [["DICT_DIR", before.dict], ["KUROMOJI_DICT_DIR", before.kuromoji]] as const) {
     if (value === undefined) delete Bun.env[name];
     else Bun.env[name] = value;
   }
   bootState.dictionaryReady = before.ready;
+  bootState.loadFailures.delete("dictionary");
   runtimeSettings.preferredTranslationEngine = before.engine;
   await setDictionaryNotes({ enabled: before.notes, categories: before.categories });
   rmSync(dir, { recursive: true, force: true });
 });
+
+const explain = (text: string): Promise<Response> => routeAnalyze.handle(new Request("http://localhost/analyze", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ text }),
+}));
+const health = async (): Promise<Record<string, unknown>> => (await routeHealth.handle(new Request("http://localhost/health"))).json();
 
 describe("the dictionary, let go when idle", () => {
   test("is ready, though not in memory", () => {
@@ -75,11 +89,7 @@ describe("the dictionary, let go when idle", () => {
   });
 
   test("Explain loads it, and answers from it", async () => {
-    const res = await routeAnalyze.handle(new Request("http://localhost/analyze", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text: "まな板だ" }),
-    }));
+    const res = await explain("まな板だ");
     expect(res.status).toBe(200);
     const body = (await res.json()) as { definitions: ({ word: string } | null)[] };
     expect(body.definitions.find((d) => d?.word === "まな板")).toBeDefined();
@@ -100,5 +110,32 @@ describe("the dictionary, let go when idle", () => {
     const loaded = await withDictionaryForNotes(page(), async () => analyzeService.ready || dictionaryService.ready);
     expect(loaded).toBe(false);
     expect(modelLoaded("dictionary")).toBe(false);
+  });
+});
+
+describe("a dictionary that fails to load", () => {
+  afterAll(async () => {
+    await Bun.write(join(dir, "jitendex-yomitan.zip"), GOOD_ZIP);
+  });
+
+  test("lets go of the half that loaded, says why, and is tried again by the next question", async () => {
+    // Not a zip: the index is built from it again (its size no longer matches the cache's), and that fails after the
+    // tokenizer has loaded
+    await Bun.write(join(dir, "jitendex-yomitan.zip"), "not a zip");
+    const failed = await explain("まな板だ");
+    expect(failed.status).toBe(503);
+    expect(((await failed.json()) as { error: string }).error).toStartWith("Dictionary service not ready: ");
+    expect(analyzeService.ready).toBe(false);
+    expect((await health()).dictionary).toBe(false);
+    const booted = bootState.isReady;
+    bootState.isReady = true;
+    expect((await health()).status).toBe("degraded");
+    bootState.isReady = booted;
+
+    // Put right, the next question loads it — nothing stood in its way — and it is reported ready again
+    await Bun.write(join(dir, "jitendex-yomitan.zip"), GOOD_ZIP);
+    const res = await explain("まな板だ");
+    expect(res.status).toBe(200);
+    expect((await health()).dictionary).toBe(true);
   });
 });

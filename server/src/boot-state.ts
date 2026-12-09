@@ -1,8 +1,13 @@
+/** The parts /health and the settings page report, each of them one model in memory (services/model-memory.ts). */
+export type ModelPart = "ocr" | "translate" | "inpaint" | "bubble" | "text_seg" | "dictionary";
+
 /** Mirrors C# BootState — tracks readiness of each service component. */
 export class BootState {
   private static instance: BootState;
 
   isReady = false;
+  // Whether each part's files are there, so that it can be loaded when something needs it. These are what routes check
+  // before sending work: a model that failed to load last time is still sent work, and the work tries loading it again
   ocrReady = false;
   translateReady = false;
   dictionaryReady = false;
@@ -13,6 +18,25 @@ export class BootState {
   inpaintEnabled = false;
   bubbleEnabled = false;
   textSegEnabled = false;
+
+  /**
+   * Why each part's last load failed, for as long as that is the latest word on it. Reported, never a gate: the next
+   * use tries again, and a load that succeeds takes the entry away.
+   */
+  readonly loadFailures = new Map<ModelPart, string>();
+
+  /** What /health and the settings page say of a part: its files are there, and its last load didn't fail. */
+  reportedReady(part: ModelPart): boolean {
+    const present = {
+      ocr: this.ocrReady,
+      translate: this.translateReady,
+      inpaint: this.inpaintReady,
+      bubble: this.bubbleReady,
+      text_seg: this.textSegReady,
+      dictionary: this.dictionaryReady,
+    }[part];
+    return present && !this.loadFailures.has(part);
+  }
 
   /** Per-file download progress: label → 0-100, or -1 while waiting for Content-Length. */
   readonly downloadProgress: Map<string, number> = new Map();
@@ -37,7 +61,7 @@ export class BootState {
 
   get healthStatus(): "starting" | "ready" | "degraded" {
     if (!this.isReady) return "starting";
-    if (!this.dictionaryReady) return "degraded";
+    if (!this.reportedReady("dictionary")) return "degraded";
     return "ready";
   }
 
