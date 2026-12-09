@@ -9,6 +9,7 @@ import { runtimeSettings, setDictionaryNotes, setRuntimeEngine, setSfxLevel, TRA
 import { SFX_LEVELS } from "@/shared/sfx-level";
 import { resolveTranslationEngine } from "@/services/translation-engine";
 import { NOTE_CATEGORIES } from "@/shared/dictionary-notes";
+import { notesAvailable } from "@/services/translation-notes";
 
 const LlmSchema = t.Object({
   /** Whether pages can be translated with it. */
@@ -33,13 +34,13 @@ const DictionaryNotesSchema = t.Object({
   /** Which kinds of sense count. */
   categories: t.Array(t.UnionEnum(NOTE_CATEGORIES)),
   /**
-   * Whether the tokenizer and dictionary they are made with are there (in memory, or loaded by the page that needs
-   * them); without them a page goes without notes.
+   * Whether the tokenizer and dictionary they are made with are there: ready to be loaded by the page that needs them,
+   * or loaded already (a command-line tool loads them itself). Without them a page goes without notes.
    */
   available: t.Boolean(),
 });
 
-const dictionaryNotes = () => ({ enabled: runtimeSettings.dictionaryNotes, categories: runtimeSettings.noteCategories, available: bootState.dictionaryReady });
+const dictionaryNotes = () => ({ enabled: runtimeSettings.dictionaryNotes, categories: runtimeSettings.noteCategories, available: bootState.dictionaryReady || notesAvailable() });
 
 const SettingsSchema = t.Object({
   ocr: ModelInfoSchema,
