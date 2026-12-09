@@ -46,6 +46,8 @@ let engineFrame: HTMLIFrameElement | null = null;
 let engineReady = false;
 let pendingEngineRequest: (() => void) | null = null;
 let activeRequestId: string | null = null;
+/** Whether the scan in progress asked the engine to translate as well. */
+let activeTranslate = false;
 let ocrStartTime = 0;
 
 // ── Init ──────────────────────────────────────────────────────────────────────
@@ -113,6 +115,7 @@ function init(): void {
         text: msg.text,
         translation: msg.translation,
         translationNote: msg.translationNote,
+        translateAsked: activeTranslate,
         elapsed_ms: elapsed,
       };
       chrome.runtime.sendMessage(doneMsg as unknown as FromContentMsg).catch(console.error);
@@ -130,6 +133,7 @@ function init(): void {
 function startLocalOcr(start: StartOcrLocalMsg): void {
   const { requestId, image, reader, lang, quality, translate } = start;
   activeRequestId = requestId;
+  activeTranslate = translate;
   ocrStartTime = Date.now();
 
   const send = (): void => {

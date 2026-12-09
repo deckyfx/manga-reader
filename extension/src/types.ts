@@ -149,6 +149,8 @@ export interface OcrLocalDoneMsg       {
   /** What Chrome's translator made of it, when the engine was asked to translate. */
   translation: string | null;
   translationNote: string | null;
+  /** Whether the engine was asked to translate: the settings may have changed while it read. */
+  translateAsked: boolean;
   elapsed_ms: number;
 }
 export interface ExplainRequestMsg     { type: "explain-request"; text: string }

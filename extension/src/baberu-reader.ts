@@ -8,6 +8,7 @@
  */
 import * as ort from "onnxruntime-web/wasm";
 import { BaberuDecoder, baberuInput, rgbaToRgb, type TensorMaker } from "../../server/src/shared/baberu";
+import { allOrRelease } from "./all-or-release";
 import { baberuFileBytes } from "./baberu-store";
 
 const TENSORS: TensorMaker<ort.Tensor> = {
@@ -23,14 +24,15 @@ async function load(): Promise<BaberuDecoder<ort.Tensor>> {
   ort.env.wasm.numThreads = 1;
   ort.env.wasm.proxy = false;
   const options: ort.InferenceSession.SessionOptions = { executionProviders: ["wasm"], graphOptimizationLevel: "all" };
-  const [vision, prefill, step, vocab] = await Promise.all([
-    baberuFileBytes("vision").then((b) => ort.InferenceSession.create(b, options)),
-    baberuFileBytes("prefill").then((b) => ort.InferenceSession.create(b, options)),
-    baberuFileBytes("step").then((b) => ort.InferenceSession.create(b, options)),
-    baberuFileBytes("vocab"),
-  ]);
+  // Every file first: one that isn't there (a download stopped half-way) fails before any session holds memory
+  const [visionBytes, prefillBytes, stepBytes, vocab] = await Promise.all(
+    (["vision", "prefill", "step", "vocab"] as const).map((name) => baberuFileBytes(name)),
+  );
+  const [vision, prefill, step] = await allOrRelease(
+    [visionBytes, prefillBytes, stepBytes].map((bytes) => ort.InferenceSession.create(bytes!, options)),
+  );
   const charset = JSON.parse(new TextDecoder().decode(vocab)) as string[];
-  return new BaberuDecoder(vision, prefill, step, charset, TENSORS);
+  return new BaberuDecoder(vision!, prefill!, step!, charset, TENSORS);
 }
 
 /** The reader, loaded on first use and kept; a failed load is tried again next time. */

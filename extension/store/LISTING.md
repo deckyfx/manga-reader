@@ -79,7 +79,8 @@ version before they are kept).
 
 **Data usage:** tick two boxes.
 - **Website content:** pictures of a selected region, page images, a chapter's address and title, and the text read
-  from them, sent only to the server the user configured. Read in the browser, they don't leave the computer.
+  from them, sent only to the server the user configured. A region read in the browser stays on the computer as a
+  picture; the text read from it goes to that server only when the user set "Translate with" to My server.
 - **Authentication information:** the API key for that server, which the user enters, kept in the browser's local
   extension storage and sent only to that server, as the `x-api-key` header.
 
@@ -94,14 +95,9 @@ not used for creditworthiness or lending.
 The dashboard's test instructions field, if it is offered:
 
 ```
-Region scan works without a server: open the extension's options, choose "This browser", then "Manga OCR" and click
-"Download (122 MB)" (or choose "Tesseract" and click "Check language"), then "Save settings" (the scan uses the saved
-settings). For translation without a server, choose "Translate with: This browser" and click "Download Japanese →
-English" if Chrome offers it (Chrome 138+ on a desktop). Then open an ordinary web page with
-Japanese text, such as https://ja.wikipedia.org/wiki/漫画 (not the Chrome Web Store, a new tab or the PDF viewer:
-Chrome lets no extension into those), click the toolbar icon → Region scan and draw a box round the text.
-Translate image and chapter import need a Manga Reader server (https://github.com/deckyfx/manga-reader); it runs
-locally with `docker compose up`.
+Everything below works without a server. Open the extension's options and choose "This browser". Under "Read text with", choose "Manga OCR" and click "Download (122 MB)". Under "Translate with", choose "This browser" and click "Download Japanese → English" if Chrome offers it (Chrome 138+ on a desktop; if the first click is refused, wait a minute and click again while Chrome fetches its translation component). Click "Save settings".
+Then open an ordinary web page with Japanese text, such as https://ja.wikipedia.org/wiki/漫画 (not the Chrome Web Store, a new tab or the PDF viewer: Chrome lets no extension into those), click the toolbar icon → Region scan, and draw a box round some Japanese text. The panel shows the Japanese and its English translation.
+Translate image, chapter import and Explain need a Manga Reader server, so in this mode they are shown greyed out.
 ```
 
 ## Releasing

@@ -120,7 +120,8 @@ async function refreshBaberu(): Promise<void> {
 
 baberuSizeHint.textContent =
   `The model (Baberu, ${megabytes(BABERU_TOTAL_BYTES)}) is downloaded once from huggingface.co and kept in this browser. ` +
-  "Nothing you read is sent anywhere.";
+  "The pictures you scan are read here and never leave this computer; the text read from them goes to your server " +
+  "only when \"Translate with\" is set to My server.";
 
 baberuDownloadBtn.addEventListener("click", () => {
   // A second click while it runs stops it; the files already finished are kept
@@ -179,12 +180,19 @@ const TRANSLATOR_STATES: Record<TranslatorAvailability | "missing", { text: stri
   missing: { text: "❌ This browser has no built-in translator: it needs Chrome 138 or later, on a computer", kind: "err" },
 };
 
+/** Set while Chrome is downloading a model this page didn't start, to look again until it is done. */
+let translatorPoll: ReturnType<typeof setTimeout> | null = null;
+
 async function refreshTranslator(): Promise<void> {
   const { state } = await translatorAvailability();
   const shown = TRANSLATOR_STATES[state];
   setInlineStatus(translatorStatusEl, shown.text, shown.kind);
   translatorDownloadBtn.hidden = state !== "downloadable" && state !== "downloading";
   translatorDownloadBtn.disabled = state === "downloading";
+  // A download already under way (another tab, or the page opened mid-download) reports nothing to this page, so
+  // ask again until it is no longer "downloading"
+  if (translatorPoll !== null) clearTimeout(translatorPoll);
+  translatorPoll = state === "downloading" ? setTimeout(() => { translatorPoll = null; void refreshTranslator(); }, 2000) : null;
 }
 
 // Creating the first translator is what downloads Chrome's model, and Chrome allows that only from a click

@@ -17,7 +17,7 @@ import { errorMessage, serverApi } from "./api";
 import { clearImport, createSeriesFromPage, currentImport, resumeChapterImport, retryChapterImport, startChapterImport } from "./import-queue";
 import { ensureContentScript } from "./inject";
 import { fetchResultImage, serveStreams, submitPageTranslation } from "./server-relay";
-import { translationRoute } from "./translation-route";
+import { engineTranslation, translationRoute } from "./translation-route";
 import { hasTranslator, translateHere } from "./browser-translator";
 
 // Registered at once, as a woken worker only hears about ports and messages it was already listening for
@@ -269,9 +269,8 @@ async function handleLocalDone(msg: OcrLocalDoneMsg, tabId: number): Promise<voi
       if ("translation" in answer) translation = answer.translation;
       else translationNote = answer.reason;
     } else {
-      // The engine asked Chrome's translator; it says why not when it couldn't
-      translation = msg.translation;
-      translationNote = msg.translation ? null : msg.translationNote;
+      // The engine asked Chrome's translator, if it was asked to as the scan started
+      ({ translation, translationNote } = engineTranslation(msg));
     }
   } else if (route.by === "server") {
     const { data, error } = await serverApi(settings.serverUrl, usableApiKey(settings))
