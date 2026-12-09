@@ -73,6 +73,11 @@ export const ModelInfoSchema = t.Object({
   files: t.Array(t.String()),
   /** Its files are there and it hasn't failed to load: it is in memory, or loads when something needs it. */
   ready: t.Boolean(),
+  /**
+   * Whether its files are there, so work can be sent to it. Unlike `ready`, a failed load leaves it true: the next piece
+   * of work tries loading again, so the model can still be chosen (the built-in translator, as the engine).
+   */
+  present: t.Optional(t.Boolean()),
   /** Whether it is in memory now. Models load on first use and are let go when idle (services/model-memory.ts). */
   loaded: t.Optional(t.Boolean()),
 });

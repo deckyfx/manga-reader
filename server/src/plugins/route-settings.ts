@@ -85,6 +85,7 @@ function currentSettings() {
       enabled: env.OCR_MODEL_ENABLED,
       files: env.OCR_MODEL_FILES,
       ready: bootState.reportedReady("ocr"),
+      present: bootState.ocrReady,
       loaded: modelLoaded("ocr"),
     },
     translate: {
@@ -93,6 +94,7 @@ function currentSettings() {
       enabled: env.TRANSLATE_MODEL_ENABLED,
       files: env.TRANSLATE_MODEL_FILES,
       ready: bootState.reportedReady("translate"),
+      present: bootState.translateReady,
       loaded: modelLoaded("translate"),
     },
     inpaint: {
@@ -101,6 +103,7 @@ function currentSettings() {
       enabled: env.INPAINT_MODEL_ENABLED,
       files: env.INPAINT_MODEL_FILES,
       ready: bootState.reportedReady("inpaint"),
+      present: bootState.inpaintReady,
       loaded: modelLoaded("inpaint"),
     },
     bubble: {
@@ -109,6 +112,7 @@ function currentSettings() {
       enabled: env.BUBBLE_MODEL_ENABLED,
       files: env.BUBBLE_MODEL_FILES,
       ready: bootState.reportedReady("bubble"),
+      present: bootState.bubbleReady,
       loaded: modelLoaded("bubble"),
     },
     text_seg: {
@@ -117,6 +121,7 @@ function currentSettings() {
       enabled: env.TEXT_SEG_MODEL_ENABLED,
       files: env.TEXT_SEG_MODEL_FILES,
       ready: bootState.reportedReady("text_seg"),
+      present: bootState.textSegReady,
       loaded: modelLoaded("text_seg"),
     },
     preferred_translation_engine: runtimeSettings.preferredTranslationEngine,

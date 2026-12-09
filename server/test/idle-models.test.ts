@@ -18,6 +18,7 @@ import { detectBubbles, loadBubbleModel } from "@/services/bubble-service";
 import { loadTranslateModel } from "@/services/translate-service";
 import { serveOcr } from "@/services/ocr-engine";
 import { ocrNotReady } from "@/services/page-engines";
+import { call, signedIn } from "./harness";
 
 const dir = mkdtempSync(join(tmpdir(), "idle-models-"));
 const saved = { textSeg: Bun.env.TEXT_SEG_MODELS_DIR, bubble: Bun.env.BUBBLE_MODELS_DIR };
@@ -121,6 +122,10 @@ describe("the built-in translator", () => {
       await expect(inferenceHandlers.translate({ texts: ["お前"], engine: "local" }, new AbortController().signal)).rejects.toThrow(/protobuf|parsing|load model/i);
       expect(made()).toBeGreaterThan(0);
       expect((await health()).translate).toBe(false);
+      // Settings reports it not ready, but there to choose: choosing it is how an admin has the load tried again
+      const { cookie } = await signedIn("admin");
+      const settings = await call<{ translate: { ready: boolean; present?: boolean } }>("GET", "/api/settings", undefined, { cookie });
+      expect(settings.body.translate).toMatchObject({ ready: false, present: true });
     } finally {
       create.mockRestore();
     }
