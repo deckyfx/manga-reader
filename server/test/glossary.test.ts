@@ -1,0 +1,182 @@
+/**
+ * The server's glossary: who may read and change it, one entry per Japanese, and its files (CSV, and the
+ * `[{"name", "message"}]` JSON of GalTransl and LinguaGacha) read back as they were written. What the language model is
+ * told of it is in dictionary-notes.test.ts, beside the dictionary's notes it shares a budget with.
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+import { db } from "@/db/index";
+import { glossaryTerms } from "@/db/schema";
+import { ruleFor } from "@/plugins/auth/guard";
+import { csvRows, glossaryCsv, parseGlossaryCsv, parseGlossaryJson } from "@/shared/glossary";
+import { GlossaryStore } from "@/stores/glossary-store";
+import { app, call, signedIn } from "./harness";
+import { SESSION_COOKIE } from "@/services/auth";
+
+const PATH = "/api/settings/glossary";
+
+// Other files share the database, and a glossary entry left behind would go with their pages
+afterEach(() => {
+  db.delete(glossaryTerms).run();
+});
+
+/** The export as it is downloaded: the file's text and how it is sent. */
+async function exported(format: "csv" | "json", cookie: string): Promise<{ status: number; type: string; disposition: string; text: string }> {
+  const res = await app.handle(new Request(`http://localhost${PATH}/export?format=${format}`, { headers: { cookie: `${SESSION_COOKIE}=${cookie}` } }));
+  return { status: res.status, type: res.headers.get("content-type") ?? "", disposition: res.headers.get("content-disposition") ?? "", text: await res.text() };
+}
+
+const entriesOf = (body: { entries: { ja: string; en: string; note: string | null }[] }) => body.entries.map(({ ja, en, note }) => ({ ja, en, note }));
+
+describe("who may", () => {
+  test("a contributor reads and exports it; only an admin, in a browser, changes it", async () => {
+    const { cookie: admin } = await signedIn("admin");
+    const { cookie: contributor } = await signedIn("contributor");
+    const { cookie: reader } = await signedIn("reader");
+    GlossaryStore.add({ ja: "結界", en: "barrier", note: null });
+    const id = GlossaryStore.list()[0]!.id;
+
+    expect((await call("GET", PATH, undefined, { cookie: reader })).status).toBe(403);
+    expect((await call("GET", PATH, undefined, { cookie: contributor })).status).toBe(200);
+    expect((await exported("csv", contributor)).status).toBe(200);
+
+    for (const [method, path, body] of [
+      ["POST", PATH, { ja: "魔王", en: "Demon King" }],
+      ["PUT", `${PATH}/${id}`, { ja: "結界", en: "ward" }],
+      ["DELETE", `${PATH}/${id}`, undefined],
+      ["POST", `${PATH}/import`, { format: "csv", text: "魔王,Demon King" }],
+    ] as const) {
+      expect([method, path, (await call(method, path, body, { cookie: contributor })).status]).toEqual([method, path, 403]);
+    }
+    expect(entriesOf((await call("GET", PATH, undefined, { cookie: admin })).body)).toEqual([{ ja: "結界", en: "barrier", note: null }]);
+
+    // A key is a tool's: changing what every series is told wants a person
+    expect(ruleFor(PATH, "POST")).toEqual({ needs: "admin", sessionOnly: true });
+    expect(ruleFor(`${PATH}/import`, "POST")).toEqual({ needs: "admin", sessionOnly: true });
+    expect(ruleFor(`${PATH}/1`, "DELETE")).toEqual({ needs: "admin", sessionOnly: true });
+    expect(ruleFor(PATH, "GET")).toEqual({ needs: "contributor", sessionOnly: false });
+    expect(ruleFor(`${PATH}/export`)).toEqual({ needs: "contributor", sessionOnly: false });
+    // The rule for changes is for this area alone: the settings beside it keep their own
+    expect(ruleFor("/api/settings", "PATCH")).toEqual({ needs: "contributor", sessionOnly: false });
+  });
+});
+
+describe("entries", () => {
+  test("are added, found, changed and removed; the same Japanese twice is refused", async () => {
+    const { cookie } = await signedIn("admin");
+    const added = await call("POST", PATH, { ja: " 結界 ", en: "barrier", note: "a magic wall" }, { cookie });
+    expect(added.status).toBe(201);
+    expect(added.body).toMatchObject({ ja: "結界", en: "barrier", note: "a magic wall" });
+    expect((await call("POST", PATH, { ja: "魔王", en: "Demon King" }, { cookie })).status).toBe(201);
+
+    // Tidied first, so a space doesn't make it another word
+    const again = await call("POST", PATH, { ja: "結界  ", en: "ward" }, { cookie });
+    expect(again.status).toBe(409);
+    expect(again.body.error).toContain("結界");
+
+    const searched = await call("GET", `${PATH}?q=wall`, undefined, { cookie });
+    expect(entriesOf(searched.body).map((e) => e.ja)).toEqual(["結界"]);
+    expect(searched.body.total).toBe(2);
+    // LIKE's own characters are only themselves
+    expect((await call("GET", `${PATH}?q=%25`, undefined, { cookie })).body.entries).toEqual([]);
+
+    const devil: number = (await call("GET", `${PATH}?q=Demon`, undefined, { cookie })).body.entries[0].id;
+    const renamed = await call("PUT", `${PATH}/${devil}`, { ja: "魔王", en: "Demon Lord", note: "" }, { cookie });
+    expect(renamed.status).toBe(200);
+    expect(renamed.body).toMatchObject({ ja: "魔王", en: "Demon Lord", note: null });
+    // Changed into a word the glossary has
+    expect((await call("PUT", `${PATH}/${devil}`, { ja: "結界", en: "x" }, { cookie })).status).toBe(409);
+
+    expect((await call("DELETE", `${PATH}/${devil}`, undefined, { cookie })).status).toBe(200);
+    expect((await call("DELETE", `${PATH}/${devil}`, undefined, { cookie })).status).toBe(404);
+    expect((await call("PUT", `${PATH}/${devil}`, { ja: "魔王", en: "x" }, { cookie })).status).toBe(404);
+    expect(entriesOf((await call("GET", PATH, undefined, { cookie })).body).map((e) => e.ja)).toEqual(["結界"]);
+  });
+
+  test("are held to their lengths, and to something in each name", async () => {
+    const { cookie } = await signedIn("admin");
+    expect((await call("POST", PATH, { ja: "あ".repeat(101), en: "x" }, { cookie })).status).toBe(422);
+    expect((await call("POST", PATH, { ja: "あ", en: "x".repeat(201) }, { cookie })).status).toBe(422);
+    expect((await call("POST", PATH, { ja: "あ", en: "x", note: "n".repeat(301) }, { cookie })).status).toBe(422);
+    expect((await call("POST", PATH, { ja: "   ", en: "x" }, { cookie })).status).toBe(422);
+    expect((await call("POST", PATH, { ja: "あ", en: " \n " }, { cookie })).status).toBe(422);
+    expect(GlossaryStore.count()).toBe(0);
+  });
+});
+
+describe("files", () => {
+  const ENTRIES = [
+    { ja: "結界", en: 'Barrier, "the sacred one"', note: "said by priests, never by Kuro" },
+    { ja: "魔王", en: "Demon King", note: null },
+    { ja: "お兄ちゃん", en: "big bro", note: null },
+  ];
+
+  for (const format of ["csv", "json"] as const) {
+    test(`${format} reads back as it was written`, async () => {
+      const { cookie } = await signedIn("admin");
+      for (const entry of ENTRIES) GlossaryStore.add(entry);
+      const file = await exported(format, cookie);
+      expect(file.type).toContain(format === "csv" ? "text/csv" : "application/json");
+      expect(file.disposition).toBe(`attachment; filename="glossary.${format}"`);
+      const before = entriesOf((await call("GET", PATH, undefined, { cookie })).body);
+
+      db.delete(glossaryTerms).run();
+      const imported = await call("POST", `${PATH}/import`, { format, text: file.text }, { cookie });
+      expect(imported.status).toBe(200);
+      expect(imported.body).toEqual({ added: 3, replaced: 0, skipped: 0 });
+      expect(entriesOf((await call("GET", PATH, undefined, { cookie })).body)).toEqual(before);
+    });
+  }
+
+  test("the JSON is name and message, with the note beside them only when there is one", async () => {
+    const { cookie } = await signedIn("admin");
+    for (const entry of ENTRIES.slice(0, 2)) GlossaryStore.add(entry);
+    expect(JSON.parse((await exported("json", cookie)).text)).toEqual([
+      { name: "結界", message: 'Barrier, "the sacred one"', note: "said by priests, never by Kuro" },
+      { name: "魔王", message: "Demon King" },
+    ]);
+    // As GalTransl and LinguaGacha write it, with keys of their own beside
+    expect(parseGlossaryJson(JSON.stringify([{ name: "ダリヤ", message: "Dahlia", src: "x" }]))).toEqual({ entries: [{ ja: "ダリヤ", en: "Dahlia", note: null }] });
+  });
+
+  test("the CSV quotes what it has to, and is read with or without its header", () => {
+    const csv = glossaryCsv([ENTRIES[0]!]);
+    expect(csv).toBe('japanese,english,note\r\n結界,"Barrier, ""the sacred one""","said by priests, never by Kuro"\r\n');
+    expect(csvRows('a,"b\nc",d\n\n"e""f",g')).toEqual([["a", "b\nc", "d"], ['e"f', "g"]]);
+    expect(parseGlossaryCsv("﻿魔王,Demon King\n結界,barrier,a wall")).toEqual({
+      entries: [{ ja: "魔王", en: "Demon King", note: null }, { ja: "結界", en: "barrier", note: "a wall" }],
+    });
+  });
+
+  test("a file with a bad row, or the same word twice, imports nothing", async () => {
+    const { cookie } = await signedIn("admin");
+    const twice = await call("POST", `${PATH}/import`, { format: "csv", text: "japanese,english\n魔王,Demon King\n結界,barrier\n魔王,Demon Lord" }, { cookie });
+    expect(twice.status).toBe(422);
+    expect(twice.body.error).toContain("row 4: 「魔王」 is already on row 2");
+    const empty = await call("POST", `${PATH}/import`, { format: "json", text: JSON.stringify([{ name: "結界", message: "barrier" }, { name: "魔王" }]) }, { cookie });
+    expect(empty.status).toBe(422);
+    expect(empty.body.error).toContain("entry 2");
+    expect((await call("POST", `${PATH}/import`, { format: "json", text: "{" }, { cookie })).status).toBe(422);
+    expect(GlossaryStore.count()).toBe(0);
+  });
+
+  test("a word the glossary has is kept, or given the file's English when asked", async () => {
+    const { cookie } = await signedIn("admin");
+    GlossaryStore.add({ ja: "結界", en: "barrier", note: "kept" });
+    const text = "結界,ward\n魔王,Demon King";
+    expect((await call("POST", `${PATH}/import`, { format: "csv", text }, { cookie })).body).toEqual({ added: 1, replaced: 0, skipped: 1 });
+    expect(GlossaryStore.list().find((e) => e.ja === "結界")).toMatchObject({ en: "barrier", note: "kept" });
+    expect((await call("POST", `${PATH}/import`, { format: "csv", text, mode: "replace" }, { cookie })).body).toEqual({ added: 0, replaced: 2, skipped: 0 });
+    expect(GlossaryStore.list().map(({ ja, en, note }) => ({ ja, en, note }))).toEqual([
+      { ja: "結界", en: "ward", note: null },
+      { ja: "魔王", en: "Demon King", note: null },
+    ]);
+  });
+});
+
+describe("matching a page", () => {
+  test("finds the entries a page's lines have, in the order they come, across a line break", () => {
+    for (const ja of ["魔王", "結界", "結界師", "勇者"]) GlossaryStore.add({ ja, en: ja, note: null });
+    expect(GlossaryStore.matching(["結界師が来た", "魔\n王だ"]).map((e) => e.ja)).toEqual(["結界師", "結界", "魔王"]);
+    expect(GlossaryStore.matching(["", "  "])).toEqual([]);
+  });
+});

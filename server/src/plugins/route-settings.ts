@@ -9,6 +9,7 @@ import { SFX_LEVELS } from "@/shared/sfx-level";
 import { resolveTranslationEngine } from "@/services/translation-engine";
 import { NOTE_CATEGORIES } from "@/shared/dictionary-notes";
 import { notesAvailable } from "@/services/translation-notes";
+import { routeGlossary } from "@/plugins/route-glossary";
 
 const LlmSchema = t.Object({
   /** Whether pages can be translated with it. */
@@ -125,6 +126,7 @@ function currentSettings() {
 }
 
 export const routeSettings = new Elysia({ prefix: "/api/settings" })
+  .use(routeGlossary)
   .get("/", () => currentSettings(), { response: { 200: SettingsSchema } })
   .patch(
     "/engine",

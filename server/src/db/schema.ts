@@ -154,6 +154,22 @@ export const seriesTerms = sqliteTable("series_terms", {
   seriesTermIdx: index("series_terms_series_idx").on(table.seriesId, table.sortOrder),
 }));
 
+/**
+ * The server's own glossary: a word and the English it is always given, whatever the series. The language model is
+ * told the entries whose Japanese a page has, in that page's question (services/llm-translate.ts); a series' own term
+ * for the same word wins. Edited by admins in Settings → Glossary. One entry per Japanese.
+ */
+export const glossaryTerms = sqliteTable("glossary_terms", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  ja: text("ja").notNull(),
+  en: text("en").notNull(),
+  note: text("note"),
+  createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+  updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+}, (table) => ({
+  glossaryJaIdx: uniqueIndex("glossary_terms_ja_idx").on(table.ja),
+}));
+
 /** A volume groups chapters of a series; chapters may also sit directly under the series. */
 export const volumes = sqliteTable("volumes", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -399,6 +415,12 @@ export const pages = sqliteTable("pages", {
    * before this was kept.
    */
   transcriptJson: text("transcript_json"),
+  /**
+   * What went with the page's last translation by the language model besides its lines: the server glossary's entries
+   * and the dictionary's notes, as a JSON `SentNotes` (shared/sent-notes.ts). Replaced by every translation of the page,
+   * and null after one by an engine that takes none, or when none went. Nothing reads it but the Studio, which lists it.
+   */
+  translationNotesJson: text("translation_notes_json"),
   /**
    * The Studio workspace this page is being worked on in; null = loose. Deleting a workspace never deletes its pages:
    * they fall back to loose. Within a workspace, `sortOrder` is the order the pages were imported in.
@@ -804,6 +826,7 @@ export type NewTranslateLog = typeof translateLogs.$inferInsert;
 export type Series = typeof series.$inferSelect;
 export type SeriesCharacter = typeof seriesCharacters.$inferSelect;
 export type SeriesTerm = typeof seriesTerms.$inferSelect;
+export type GlossaryTermRow = typeof glossaryTerms.$inferSelect;
 export type NewSeries = typeof series.$inferInsert;
 export type Review = typeof reviews.$inferSelect;
 export type NewReview = typeof reviews.$inferInsert;

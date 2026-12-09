@@ -11,7 +11,7 @@ export const pageEngines: PipelineEngines = {
   ocr: async (image) => (await inferenceQueue.enqueue<{ imageBuffer: Buffer }, { text: string }>("ocr", { imageBuffer: image })).text,
   translate: async (texts, context) => {
     const out = await translateTexts({ texts, sourceLang: PAGE_LANGUAGE, context });
-    return { texts: out.translations, engine: out.engine, notes: out.notes ?? 0 };
+    return { texts: out.translations, engine: out.engine, notes: out.notes ?? 0, told: out.told };
   },
   batchSize: translationBatchSize,
 };

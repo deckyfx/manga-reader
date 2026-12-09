@@ -8,6 +8,7 @@ import { resolveTranslationEngine, type TranslationEngine } from "@/services/tra
 import { ENGINE_CHANGED, LLM_BATCH } from "@/services/llm-translate";
 import { contextAround, type TranslationContext } from "@/services/translation-context";
 import { childLogger } from "@/lib/logger";
+import type { SentNotes } from "@/shared/sent-notes";
 import { retryAfterMs, Transient, withRetry } from "@/lib/retry";
 
 const log = childLogger("translate");
@@ -43,6 +44,8 @@ export interface TranslateManyOutput {
   processingTimeMs: number;
   /** How many dictionary notes went with the texts (see services/translation-notes.ts); only the language model takes any. */
   notes?: number;
+  /** The server glossary's entries and the dictionary's notes that went with the texts; only the language model takes any. */
+  told?: SentNotes;
 }
 
 /** How many texts DeepL takes in one request: the API's own limit. */

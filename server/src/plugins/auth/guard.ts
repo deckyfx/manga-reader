@@ -14,8 +14,10 @@ import type { UserRole } from "@/db/schema";
  * What a path needs: nothing, a role, and whether a tool's API key may be used at all. First match wins, so order
  * matters. `sessionOnly` marks the places where a stolen extension key must not reach — an API key exists to run
  * OCR, not to hand out accounts. `exact` matches that one path only; without it an entry covers its whole subtree.
+ * `changes` limits an entry to requests that change something (not GET, HEAD or OPTIONS), for an area anybody may read
+ * and only some may edit: a read falls through to the next entry that matches.
  */
-const POLICY: { prefix: string; needs: UserRole | "public"; sessionOnly?: boolean; exact?: boolean }[] = [
+const POLICY: { prefix: string; needs: UserRole | "public"; sessionOnly?: boolean; exact?: boolean; changes?: true }[] = [
   // Where you are in what you read is your own, kept for an account in a browser (a guest's stays in theirs). Listed
   // before the reader's own rule, which would leave it open
   { prefix: "/read/api/progress", needs: "reader", sessionOnly: true },
@@ -78,6 +80,9 @@ const POLICY: { prefix: string; needs: UserRole | "public"; sessionOnly?: boolea
   { prefix: "/api/settings/llm", needs: "admin", sessionOnly: true },
   { prefix: "/api/settings/sfx-level", needs: "admin", sessionOnly: true },
   { prefix: "/api/settings/dictionary-notes", needs: "admin", sessionOnly: true },
+  // The server's glossary goes with every series' pages: an admin edits it, in a browser; a contributor may read and
+  // export it (the general rule below)
+  { prefix: "/api/settings/glossary", needs: "admin", sessionOnly: true, changes: true },
   { prefix: "/api/settings", needs: "contributor" },
   // What the machine is doing, for the Studio's own display: a person working on pages, in a browser. Not an API
   // key's business — it says nothing about the library, and everything about the machine it runs on.
@@ -85,8 +90,10 @@ const POLICY: { prefix: string; needs: UserRole | "public"; sessionOnly?: boolea
 ];
 
 /** The rule for a path; anything unlisted needs an admin through a browser, so a new route is never left open. */
-export function ruleFor(pathname: string): { needs: UserRole | "public"; sessionOnly: boolean } {
-  const rule = POLICY.find((entry) => pathname === entry.prefix || (!entry.exact && pathname.startsWith(`${entry.prefix}/`)));
+export function ruleFor(pathname: string, method = "GET"): { needs: UserRole | "public"; sessionOnly: boolean } {
+  const changes = !["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase());
+  const rule = POLICY.find((entry) =>
+    (!entry.changes || changes) && (pathname === entry.prefix || (!entry.exact && pathname.startsWith(`${entry.prefix}/`))));
   return { needs: rule?.needs ?? "admin", sessionOnly: rule?.sessionOnly ?? rule === undefined };
 }
 
@@ -112,7 +119,7 @@ export const authGuard = new Elysia({ name: "auth-guard" })
   .use(authContext)
   .onBeforeHandle({ as: "global" }, ({ request, principal, status, redirect }) => {
     const url = new URL(request.url);
-    const { needs, sessionOnly } = ruleFor(url.pathname);
+    const { needs, sessionOnly } = ruleFor(url.pathname, request.method);
     if (needs === "public") return undefined;
 
     if (!principal) {

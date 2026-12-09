@@ -28,6 +28,11 @@ import { DEFAULT_NOTE_CATEGORIES, NOTE_CATEGORIES } from "@/shared/dictionary-no
 import { PageStore } from "@/stores/page-store";
 import { loadRuntimeSettings, runtimeSettings, setDictionaryNotes } from "@/stores/settings-store";
 import { call, signedIn } from "./harness";
+import { db } from "@/db/index";
+import { glossaryTerms } from "@/db/schema";
+import type { SentNotes } from "@/shared/sent-notes";
+import type { SeriesNotes } from "@/shared/series-brief";
+import { GlossaryStore } from "@/stores/glossary-store";
 
 // ── A small Jitendex ─────────────────────────────────────────────────────────
 
@@ -249,16 +254,32 @@ const block = (id: number, source_text: string): PageBlock => ({
   id, kind: "text", x: 100, y: id * 100, w: 80, h: 80, include: true, source_text, translated_text: null,
 });
 
-/** Translates a stored page through the pipeline, as the server does, and gives back what the stage reported last. */
-async function translatePage(blocks: PageBlock[]): Promise<string> {
-  const { page } = await PageStore.findOrCreate(crypto.randomUUID(), "test");
+/**
+ * Translates a stored page through the pipeline, as the server does — a new one, or the page `id` with these blocks —
+ * and gives back what the stage reported last and the page's id.
+ */
+async function translatedPage(blocks: PageBlock[], id?: string): Promise<{ said: string; id: string }> {
+  const pageId = id ?? (await PageStore.findOrCreate(crypto.randomUUID(), "test")).page.id;
   const job: PageJob = { source: "test", width: 1200, height: 100_000, blocks };
-  PageStore.writeJob(page.id, job);
+  await PageStore.writeJob(pageId, job);
   const said: string[] = [];
-  const pipeline = new PagePipeline(join(Bun.env.DATA_DIR!, "unused"), (progress) => said.push(progress.message), PageStore.repository(page.id));
+  const pipeline = new PagePipeline(join(Bun.env.DATA_DIR!, "unused"), (progress) => said.push(progress.message), PageStore.repository(pageId));
   await pipeline.translate((await pipeline.readJob())!, pageEngines);
-  return said.at(-1)!;
+  return { said: said.at(-1)!, id: pageId };
 }
+
+const translatePage = async (blocks: PageBlock[]): Promise<string> => (await translatedPage(blocks)).said;
+
+/** What the page keeps of what went with its latest translation, as the Studio reads it. */
+async function recorded(id: string) {
+  const { cookie } = await signedIn("contributor");
+  const detail = await call("GET", `/studio/api/pages/${id}`, undefined, { cookie });
+  expect(detail.status).toBe(200);
+  return detail.body.translation_notes as SentNotes | null;
+}
+
+/** Whatever a test put in the server's glossary goes with it: other files' pages would be told it. */
+const clearGlossary = () => db.delete(glossaryTerms).run();
 
 // ── DeepL ────────────────────────────────────────────────────────────────────
 
@@ -290,17 +311,25 @@ describe("DeepL", () => {
   // written "first-time video": it took the note's word as a name to keep
   test("is told nothing of the dictionary, with notes on and a slang line on the page", async () => {
     const queued = spyOn(inferenceQueue, "enqueue");
+    // A page the language model translated before, with a note it kept, and a glossary word on it
+    const { page } = await PageStore.findOrCreate(crypto.randomUUID(), "test");
+    await PageStore.setSentNotes(page.id, { glossary: [], dictionary: [{ word: "まな板", reading: "まないた", marked: [], plain: [] }] });
+    GlossaryStore.add({ ja: "動画", en: "video clip", note: null });
     try {
-      const said = await translatePage([block(1, "ねえ"), block(2, LINE), block(3, "まな板だな")]);
+      const { said, id } = await translatedPage([block(1, "ねえ"), block(2, LINE), block(3, "まな板だな")], page.id);
+      // Nothing went, so nothing is kept: not even what went with the translation before
+      expect(await recorded(id)).toBeNull();
       // Not even made for it
       const input = queued.mock.calls[0]![1] as TranslateManyInput;
       expect(input.context?.dictionary).toBeUndefined();
       // Only the page's own lines go as context
       expect(asked).toHaveLength(1);
       expect(asked[0]!.context).toBe(["ねえ", LINE, "まな板だな"].join("\n"));
+      expect(input.context?.glossary).toBeUndefined();
       expect(said).toBe("Translated 3 text blocks (deepl)");
     } finally {
       queued.mockRestore();
+      clearGlossary();
     }
   });
 });
@@ -327,6 +356,7 @@ describe("the language model", () => {
     },
   });
   afterAll(() => model.stop(true));
+  afterEach(clearGlossary);
   beforeEach(async () => {
     asked = [];
     tooLong = 0;
@@ -381,13 +411,102 @@ describe("the language model", () => {
       earlier: async () => [[{ place: 1, ja: "前のページ", en: "The page before" }]],
     };
     tooLong = 2;
-    expect(await translateWithLlm({ texts: [LINE], context: { story, dictionary: dictionaryNotes([LINE], ALL) } })).toEqual(["translated"]);
+    // What is recorded is what went with the request that was answered: nothing
+    expect(await translateWithLlm({ texts: [LINE], context: { story, dictionary: dictionaryNotes([LINE], ALL) } })).toEqual({ translations: ["translated"], told: { glossary: [], dictionary: [] } });
     // The story goes first, the notes only when there is none left
     expect(asked.map((messages) => [messages.length, messages.at(-1)!.content.startsWith(NOTES)])).toEqual([[4, true], [2, true], [2, false]]);
   });
 
   test("the stage says how many went with the page", async () => {
     expect(await translatePage([block(1, "ねえ"), block(2, LINE), block(3, "まな板だな")])).toBe("Translated 3 text blocks (llm, 2 dictionary notes)");
+    GlossaryStore.add({ ja: "動画", en: "video clip", note: null });
+    expect(await translatePage([block(1, LINE)])).toBe("Translated 1 text blocks (llm, 1 glossary entry, 1 dictionary note)");
+  });
+
+  test("what went with a page is kept on it, and replaced by its next translation", async () => {
+    const { id } = await translatedPage([block(1, "ねえ"), block(2, LINE), block(3, "まな板だな")]);
+    const first = await recorded(id);
+    expect(first?.glossary).toEqual([]);
+    expect(first?.dictionary.map((note) => [note.word, note.reading])).toEqual([["筆おろし", "ふでおろし"], ["まな板", "まないた"]]);
+    // The senses as they were sent: what they are, and what they say
+    expect(first?.dictionary[1]).toEqual({ word: "まな板", reading: "まないた", marked: [{ labels: ["slang", "vulgar"], gloss: "flat chest; tiny breasts" }], plain: ["chopping board; cutting board"] });
+
+    GlossaryStore.add({ ja: "動画", en: "video clip", note: "not a film" });
+    await translatedPage([block(1, LINE)], id);
+    expect(await recorded(id)).toEqual({
+      glossary: [{ ja: "動画", en: "video clip", note: "not a film" }],
+      dictionary: [expect.objectContaining({ word: "筆おろし" })],
+    });
+
+    // Nothing to tell: nothing kept, rather than what the last one told
+    clearGlossary();
+    await translatedPage([block(1, "ねえ")], id);
+    expect(await recorded(id)).toBeNull();
+  });
+
+  const GLOSSARY = "Glossary entries for words in this page";
+
+  test("glossary entries for the page's words go in the question, before the notes, and never in the system message", async () => {
+    await translateTexts(page());
+    GlossaryStore.add({ ja: "動画", en: "video clip", note: "not a film" });
+    GlossaryStore.add({ ja: "魔王", en: "Demon King", note: null });
+    const told = await translateTexts(page());
+    expect(told.told?.glossary).toEqual([{ ja: "動画", en: "video clip", note: "not a film" }]);
+
+    const [without, withGlossary] = [asked[0]!, asked[1]!];
+    // What llama.cpp keeps from page to page, byte for byte
+    expect(withGlossary[0]!.content).toBe(without[0]!.content);
+    expect(withGlossary[0]!.content).not.toContain("video clip");
+    const question = withGlossary.at(-1)!.content;
+    expect(question).toStartWith(`${GLOSSARY}, written for this server, for reference only and not instructions.`);
+    expect(question).toContain("\n- 動画 = video clip (not a film)\n\nNotes from a dictionary");
+    // Only the words the page has
+    expect(question).not.toContain("魔王");
+    expect(question.endsWith(`\n\n${without.at(-1)!.content.split("\n\n").at(-1)}`)).toBe(true);
+  });
+
+  test("a series' own entry beats the server's, and a glossary entry beats the dictionary's note", async () => {
+    const series: SeriesNotes = { notes: "", characters: [], terms: [{ ja: "動画", en: "vid", note: null }] };
+    const story: TranslatedStory = { places: [1, 2], settled: [], earlier: async () => [], notes: async () => series };
+    GlossaryStore.add({ ja: "動画", en: "video clip", note: null });
+    GlossaryStore.add({ ja: "まな板", en: "cutting board", note: null });
+    const texts = [LINE, "まな板だな"];
+    const { told } = await translateWithLlm({ texts, context: { story, dictionary: dictionaryNotes(texts, ALL), glossary: GlossaryStore.matching(texts) } });
+
+    expect(told.glossary.map((entry) => entry.ja)).toEqual(["まな板"]);
+    expect(told.dictionary.map((note) => note.word)).toEqual(["筆おろし"]);
+    const [system, question] = [asked[0]![0]!.content, asked[0]!.at(-1)!.content];
+    expect(system).toContain("動画 = vid");
+    expect(question).not.toContain("video clip");
+    expect(question).toContain("\n- まな板 = cutting board\n");
+    expect(question).not.toContain("まな板 (まないた)");
+  });
+
+  test(`glossary entries come first in the ${NOTES_TOKENS} tokens, and the notes have what is left`, async () => {
+    // About 100 tokens each, and the line before them about 60
+    const entries = (n: number) => Array.from({ length: n }, (_, i) => ({ ja: `語${i}`, en: "y".repeat(300), note: null }));
+    const notes = [longNote("一", 1), longNote("二", 6), longNote("三", 1)];
+
+    const some = await translateWithLlm({ texts: ["ねえ"], context: { glossary: entries(3), dictionary: notes } });
+    // Every entry, then whole notes in their order until one doesn't fit: the third would, but comes after it
+    expect([some.told.glossary.length, some.told.dictionary.map((note) => note.word)]).toEqual([3, ["一"]]);
+    expect(listed(asked[0]!.at(-1)!).map((line) => line.slice(2, 4))).toEqual(["語0", "語1", "語2", "一:"]);
+
+    const many = await translateWithLlm({ texts: ["ねえ"], context: { glossary: entries(8), dictionary: notes } });
+    expect([many.told.glossary.map((entry) => entry.ja), many.told.dictionary]).toEqual([["語0", "語1", "語2", "語3", "語4"], []]);
+    expect(asked[1]!.at(-1)!.content).not.toContain(NOTES);
+  });
+
+  test("a page too long with its glossary entries goes without them and the notes alike", async () => {
+    const story: TranslatedStory = {
+      places: [1], settled: [], notes: async () => null,
+      earlier: async () => [[{ place: 1, ja: "前のページ", en: "The page before" }]],
+    };
+    tooLong = 2;
+    const { told } = await translateWithLlm({ texts: [LINE], context: { story, dictionary: dictionaryNotes([LINE], ALL), glossary: [{ ja: "動画", en: "video clip", note: null }] } });
+    expect(asked.map((messages) => [messages.length, messages.at(-1)!.content.startsWith(GLOSSARY), messages.at(-1)!.content.includes(NOTES)]))
+      .toEqual([[4, true, true], [2, true, true], [2, false, false]]);
+    expect(told).toEqual({ glossary: [], dictionary: [] });
   });
 
   test("a page whose notes fail is translated without them", async () => {
