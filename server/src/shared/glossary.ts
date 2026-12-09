@@ -101,11 +101,11 @@ export interface CsvRecord {
  * is dropped, and a blank line is no record. Each keeps the line it starts on, so an error can point into the file as it
  * is, blank lines and fields that run over lines included.
  *
- * Throws on what RFC 4180 doesn't allow, which a lenient reader would join into one field running over the rows after
+ * Throws once there are more than `maxRecords`, and on what RFC 4180 doesn't allow, which a lenient reader would join into one field running over the rows after
  * it: a quoted field never closed, a quote inside a field that isn't quoted, and anything between a closing quote and
  * the next comma or line end.
  */
-export function csvRows(text: string): CsvRecord[] {
+export function csvRows(text: string, maxRecords = Number.POSITIVE_INFINITY): CsvRecord[] {
   const records: CsvRecord[] = [];
   let cells: string[] = [];
   let field = "";
@@ -118,7 +118,11 @@ export function csvRows(text: string): CsvRecord[] {
   const source = text.replace(/^\uFEFF/, "");
   const endRecord = () => {
     cells.push(field);
-    if (cells.some((cell) => cell.trim())) records.push({ line: recordLine, cells });
+    if (cells.some((cell) => cell.trim())) {
+      // Stopped at once rather than after holding the rest of a file far too long to import
+      if (records.length >= maxRecords) throw new Error(`the file has more than ${maxRecords} records, and a glossary holds ${GLOSSARY_MAX_ENTRIES} entries at most`);
+      records.push({ line: recordLine, cells });
+    }
     cells = [];
     field = "";
     closed = false;
@@ -189,18 +193,34 @@ function collect(rows: { at: string; ja: unknown; en: unknown; note: unknown }[]
   return { entries };
 }
 
+/** The column names a header row is made of, in order; the third column is optional. */
+const HEADER_COLUMNS = [/^(japanese|ja)$/i, /^(english|en)$/i, /^(notes?)?$/i];
+
 /**
- * The entries of a CSV file: Japanese, English and an optional note, in that order. A first record whose first field is
- * "japanese" or "ja" (any case) is a header and is skipped. Problems are told by the file's own line numbers.
+ * Whether a record is a header row: its first two columns name the Japanese and the English (`japanese,english`, `ja,en`),
+ * and a third, if any, the note. One word alone isn't enough — `JA,Japan Agricultural Cooperatives` is an entry.
+ */
+const isHeader = (cells: readonly string[]): boolean =>
+  cells.length >= 2 && cells.length <= 3 && cells.every((cell, i) => HEADER_COLUMNS[i]!.test(cell.trim()));
+
+/**
+ * The entries of a CSV file: Japanese, English and an optional note, in that order, after a header row if there is one
+ * ({@link isHeader}). Problems are told by the file's own line numbers.
+ *
+ * A cell the export guarded against spreadsheet formulas has that guard taken off ({@link unguarded}): only an
+ * apostrophe before apostrophes and then `=`, `+`, `-` or `@`, which the export always writes doubled for a value that
+ * itself begins that way. So `'-san` reads as `-san`, which is what the export of `-san` looks like; a file written by
+ * hand that means the apostrophe writes `''-san`, and every other cell — `'tis`, `don't` — is read as it is.
  */
 export function parseGlossaryCsv(text: string): ParsedGlossary {
   let records: CsvRecord[];
   try {
-    records = csvRows(text);
+    // A full glossary, and its header
+    records = csvRows(text, GLOSSARY_MAX_ENTRIES + 1);
   } catch (err) {
     return { errors: [err instanceof Error ? err.message : String(err)] };
   }
-  const headed = records.length > 0 && /^(japanese|ja)$/i.test(records[0]!.cells[0]!.trim());
+  const headed = records.length > 0 && isHeader(records[0]!.cells);
   return collect(records.slice(headed ? 1 : 0).map(({ line, cells }) => ({
     at: `line ${line}`,
     ja: unguarded(cells[0] ?? ""),
@@ -225,6 +245,7 @@ export function parseGlossaryJson(text: string): ParsedGlossary {
     return { errors: ["the file is not JSON"] };
   }
   if (!Array.isArray(parsed)) return { errors: ['the file must be a list of {"name", "message"} objects'] };
+  if (parsed.length > GLOSSARY_MAX_ENTRIES) return { errors: [`the file has ${parsed.length} entries, more than the ${GLOSSARY_MAX_ENTRIES} a glossary may hold`] };
   return collect(parsed.map((item, i) => {
     const at = `entry ${i + 1}`;
     if (!item || typeof item !== "object") return { at, ja: undefined, en: undefined, note: undefined };

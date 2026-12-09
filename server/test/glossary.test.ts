@@ -195,6 +195,42 @@ describe("files", () => {
     expect(parseGlossaryCsv('結界,"say ""barrier"""')).toEqual({ entries: [{ ja: "結界", en: 'say "barrier"', note: null }] });
   });
 
+  test("a header is a row naming the columns, not any row starting with JA", () => {
+    expect(parseGlossaryCsv("JA,Japan Agricultural Cooperatives\n魔王,Demon King")).toEqual({
+      entries: [{ ja: "JA", en: "Japan Agricultural Cooperatives", note: null }, { ja: "魔王", en: "Demon King", note: null }],
+    });
+    for (const header of ["japanese,english", "ja,en", "Japanese,English,Note", "ja,en,notes", "ja,en,"]) {
+      expect([header, parseGlossaryCsv(`${header}\n魔王,Demon King`)]).toEqual([header, { entries: [{ ja: "魔王", en: "Demon King", note: null }] }]);
+    }
+    // Two words that name columns, with an entry's third field after them, are an entry
+    expect(parseGlossaryCsv("ja,en,Japanese for 'en'\n魔王,Demon King")).toEqual({
+      entries: [{ ja: "ja", en: "en", note: "Japanese for 'en'" }, { ja: "魔王", en: "Demon King", note: null }],
+    });
+  });
+
+  test("a file of far too many rows is refused while it is read, a full glossary and its header aren't", () => {
+    const rows = (n: number) => Array.from({ length: n }, (_, i) => `語${i},x`).join("\n");
+    expect(parseGlossaryCsv(rows(GLOSSARY_MAX_ENTRIES + 2))).toEqual({ errors: [`the file has more than ${GLOSSARY_MAX_ENTRIES + 1} records, and a glossary holds ${GLOSSARY_MAX_ENTRIES} entries at most`] });
+    expect(parseGlossaryCsv(`japanese,english\n${rows(GLOSSARY_MAX_ENTRIES)}`)).toMatchObject({ entries: expect.any(Array) });
+    // The same word over and over: refused for its length before any entry is looked at, not for thousands of repeats
+    expect(parseGlossaryJson(JSON.stringify(Array.from({ length: GLOSSARY_MAX_ENTRIES + 1 }, () => ({ name: "語", message: "x" }))))).toEqual({
+      errors: [`the file has ${GLOSSARY_MAX_ENTRIES + 1} entries, more than the ${GLOSSARY_MAX_ENTRIES} a glossary may hold`],
+    });
+  });
+
+  test("only an apostrophe the export would have put before a formula's start is taken off", () => {
+    expect(parseGlossaryCsv("さん,'-san\nちゃん,''-chan\n夕方,'tis evening\nだめ,don't")).toEqual({
+      entries: [
+        // What the export writes for -san
+        { ja: "さん", en: "-san", note: null },
+        // A hand-written apostrophe before a formula's start is written twice
+        { ja: "ちゃん", en: "'-chan", note: null },
+        { ja: "夕方", en: "'tis evening", note: null },
+        { ja: "だめ", en: "don't", note: null },
+      ],
+    });
+  });
+
   test("a problem is told by the file's own line, past blank lines and fields over several lines", () => {
     expect(parseGlossaryCsv("japanese,english\n\n魔王,\n")).toEqual({ errors: ["line 3: the English is empty"] });
     expect(parseGlossaryCsv('japanese,english,note\n結界,barrier,"a\nwall"\n魔王,\n')).toEqual({ errors: ["line 4: the English is empty"] });
