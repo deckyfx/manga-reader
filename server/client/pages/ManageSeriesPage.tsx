@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { useId, useRef, useState } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, BookOpen, Check, FolderPlus, Languages, Layers, Loader2, Plus, SquarePen, Trash2, X } from "lucide-react";
 import {
@@ -31,6 +31,18 @@ export function ManageSeriesPage() {
   const confirm = useConfirm();
   const navigate = useNavigate();
   const [editing, setEditing] = useState(false);
+  // The tab is in the address, so a reload or the back button comes back to it; chapters unless it says otherwise
+  const [params, setParams] = useSearchParams();
+  const tab: SeriesTab = params.get("tab") === "covers" ? "covers" : "chapters";
+  const selectTab = (next: SeriesTab) => {
+    if (next === tab) return;
+    setParams((current) => {
+      const updated = new URLSearchParams(current);
+      if (next === "chapters") updated.delete("tab");
+      else updated.set("tab", next);
+      return updated;
+    });
+  };
 
   const seriesQ = useQuery({ queryKey: ["series", seriesId, "library"], queryFn: () => getSeries(seriesId, true), enabled: Number.isFinite(seriesId) });
   /** Every mutation here answers with the whole series, so the page refreshes from the response. */
@@ -177,46 +189,50 @@ export function ManageSeriesPage() {
           </div>
         </div>
 
-        <div className="border-b border-gray-800 p-4">
-          <CoverGallery seriesId={series.id} />
-        </div>
+        <SeriesTabs
+          tab={tab}
+          onSelect={selectTab}
+          chapters={
+            <div className="space-y-5">
+              {/* New things first, then what there is: a volume before the chapters that go in it */}
+              <section className="space-y-2 rounded-lg border border-gray-800 bg-gray-900/40 p-3">
+                <AddRow label="Add volume" titlePlaceholder="Volume title" icon={<FolderPlus size={13} />} onAdd={(title, number) => addVolumeM.mutate({ title, number })} />
+                <AddRow
+                  label="Add chapter"
+                  titlePlaceholder="Chapter title"
+                  onAdd={(title, number) => addChapterM.mutate({ volume_id: null, title, number })}
+                />
+              </section>
 
-        <div className="space-y-5 p-4">
-          {volumes.map((volume) => (
-            <VolumeSection
-              key={volume.id}
-              volume={volume}
-              volumeOptions={volumeOptions}
-              onRename={(title, number) => editVolumeM.mutate({ id: volume.id, title, number })}
-              onDelete={() => void removeVolume(volume)}
-              onAddChapter={(title, number) => addChapterM.mutate({ volume_id: volume.id, title, number })}
-              onEditChapter={(chapter, fields) => editChapterM.mutate({ id: chapter.id, ...fields })}
-              onDeleteChapter={(chapter) => void removeChapter(chapter)}
-            />
-          ))}
+              {volumes.map((volume) => (
+                <VolumeSection
+                  key={volume.id}
+                  volume={volume}
+                  volumeOptions={volumeOptions}
+                  onRename={(title, number) => editVolumeM.mutate({ id: volume.id, title, number })}
+                  onDelete={() => void removeVolume(volume)}
+                  onAddChapter={(title, number) => addChapterM.mutate({ volume_id: volume.id, title, number })}
+                  onEditChapter={(chapter, fields) => editChapterM.mutate({ id: chapter.id, ...fields })}
+                  onDeleteChapter={(chapter) => void removeChapter(chapter)}
+                />
+              ))}
 
-          <section className="space-y-2">
-            <h2 className="flex items-center gap-2 text-sm font-semibold text-gray-300">
-              <Layers size={14} className="text-gray-500" />
-              {volumes.length > 0 ? "Chapters outside a volume" : "Chapters"}
-            </h2>
-            <ChapterRows
-              chapters={unsorted}
-              volumeOptions={volumeOptions}
-              onEditChapter={(chapter, fields) => editChapterM.mutate({ id: chapter.id, ...fields })}
-              onDeleteChapter={(chapter) => void removeChapter(chapter)}
-            />
-            <AddRow
-              label="Add chapter"
-              titlePlaceholder="Chapter title"
-              onAdd={(title, number) => addChapterM.mutate({ volume_id: null, title, number })}
-            />
-          </section>
-
-          <section className="border-t border-gray-800 pt-4">
-            <AddRow label="Add volume" titlePlaceholder="Volume title" icon={<FolderPlus size={13} />} onAdd={(title, number) => addVolumeM.mutate({ title, number })} />
-          </section>
-        </div>
+              <section className="space-y-2">
+                <h2 className="flex items-center gap-2 text-sm font-semibold text-gray-300">
+                  <Layers size={14} className="text-gray-500" />
+                  {volumes.length > 0 ? "Chapters outside a volume" : "Chapters"}
+                </h2>
+                <ChapterRows
+                  chapters={unsorted}
+                  volumeOptions={volumeOptions}
+                  onEditChapter={(chapter, fields) => editChapterM.mutate({ id: chapter.id, ...fields })}
+                  onDeleteChapter={(chapter) => void removeChapter(chapter)}
+                />
+              </section>
+            </div>
+          }
+          covers={<CoverGallery seriesId={series.id} />}
+        />
       </div>
 
       {editing && (
@@ -391,6 +407,68 @@ function NameFields({ title, number, onSave, onCancel }: { title: string; number
         <X size={14} />
       </button>
     </div>
+  );
+}
+
+const SERIES_TABS = [
+  { id: "chapters", label: "Chapters" },
+  { id: "covers", label: "Cover art" },
+] as const;
+type SeriesTab = (typeof SERIES_TABS)[number]["id"];
+
+/**
+ * The series' chapters and its cover art, a tab each. Arrow keys, Home and End move between the tabs and select as they
+ * go; the selected one is underlined, not only coloured.
+ */
+function SeriesTabs({ tab, onSelect, chapters, covers }: { tab: SeriesTab; onSelect: (tab: SeriesTab) => void; chapters: React.ReactNode; covers: React.ReactNode }) {
+  const base = useId();
+  const refs = useRef(new Map<SeriesTab, HTMLButtonElement>());
+  const move = (to: number) => {
+    const next = SERIES_TABS[(to + SERIES_TABS.length) % SERIES_TABS.length]!.id;
+    onSelect(next);
+    refs.current.get(next)?.focus();
+  };
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const at = SERIES_TABS.findIndex((entry) => entry.id === tab);
+    if (e.key === "ArrowRight") move(at + 1);
+    else if (e.key === "ArrowLeft") move(at - 1);
+    else if (e.key === "Home") move(0);
+    else if (e.key === "End") move(-1);
+    else return;
+    e.preventDefault();
+  };
+  return (
+    <>
+      <div role="tablist" aria-label="Series" onKeyDown={onKeyDown} className="flex gap-1 border-b border-gray-800 px-4">
+        {SERIES_TABS.map((entry) => {
+          const selected = entry.id === tab;
+          return (
+            <button
+              key={entry.id}
+              ref={(el) => {
+                if (el) refs.current.set(entry.id, el);
+                else refs.current.delete(entry.id);
+              }}
+              id={`${base}-tab-${entry.id}`}
+              role="tab"
+              type="button"
+              aria-selected={selected}
+              aria-controls={`${base}-panel-${entry.id}`}
+              tabIndex={selected ? 0 : -1}
+              onClick={() => onSelect(entry.id)}
+              className={`-mb-px border-b-2 px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                selected ? "border-indigo-400 font-semibold text-gray-50" : "border-transparent text-gray-400 hover:border-gray-600 hover:text-gray-200"
+              }`}
+            >
+              {entry.label}
+            </button>
+          );
+        })}
+      </div>
+      <div id={`${base}-panel-${tab}`} role="tabpanel" aria-labelledby={`${base}-tab-${tab}`} tabIndex={0} className="p-4 outline-none">
+        {tab === "chapters" ? chapters : covers}
+      </div>
+    </>
   );
 }
 
