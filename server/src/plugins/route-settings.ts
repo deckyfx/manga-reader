@@ -3,12 +3,12 @@ import { env } from "@/env";
 import { bootState } from "@/boot-state";
 import { ErrBody, ModelInfoSchema, requiredEnum } from "@/lib/schemas";
 import { llamaServer } from "@/services/llama-server";
+import { modelLoaded } from "@/services/model-memory";
 import { installLlm, llmStatus } from "@/services/llm-install";
 import { runtimeSettings, setDictionaryNotes, setRuntimeEngine, setSfxLevel, TRANSLATION_ENGINES } from "@/stores/settings-store";
 import { SFX_LEVELS } from "@/shared/sfx-level";
 import { resolveTranslationEngine } from "@/services/translation-engine";
 import { NOTE_CATEGORIES } from "@/shared/dictionary-notes";
-import { notesAvailable } from "@/services/translation-notes";
 
 const LlmSchema = t.Object({
   /** Whether pages can be translated with it. */
@@ -32,11 +32,14 @@ const DictionaryNotesSchema = t.Object({
   enabled: t.Boolean(),
   /** Which kinds of sense count. */
   categories: t.Array(t.UnionEnum(NOTE_CATEGORIES)),
-  /** Whether the tokenizer and dictionary they are made with are loaded; without them a page goes without notes. */
+  /**
+   * Whether the tokenizer and dictionary they are made with are there (in memory, or loaded by the page that needs
+   * them); without them a page goes without notes.
+   */
   available: t.Boolean(),
 });
 
-const dictionaryNotes = () => ({ enabled: runtimeSettings.dictionaryNotes, categories: runtimeSettings.noteCategories, available: notesAvailable() });
+const dictionaryNotes = () => ({ enabled: runtimeSettings.dictionaryNotes, categories: runtimeSettings.noteCategories, available: bootState.dictionaryReady });
 
 const SettingsSchema = t.Object({
   ocr: ModelInfoSchema,
@@ -81,6 +84,7 @@ function currentSettings() {
       enabled: env.OCR_MODEL_ENABLED,
       files: env.OCR_MODEL_FILES,
       ready: bootState.ocrReady,
+      loaded: modelLoaded("ocr"),
     },
     translate: {
       repo: env.TRANSLATE_MODEL_REPO,
@@ -88,6 +92,7 @@ function currentSettings() {
       enabled: env.TRANSLATE_MODEL_ENABLED,
       files: env.TRANSLATE_MODEL_FILES,
       ready: bootState.translateReady,
+      loaded: modelLoaded("translate"),
     },
     inpaint: {
       repo: env.INPAINT_MODEL_REPO,
@@ -95,6 +100,7 @@ function currentSettings() {
       enabled: env.INPAINT_MODEL_ENABLED,
       files: env.INPAINT_MODEL_FILES,
       ready: bootState.inpaintReady,
+      loaded: modelLoaded("inpaint"),
     },
     bubble: {
       repo: env.BUBBLE_MODEL_REPO,
@@ -102,6 +108,7 @@ function currentSettings() {
       enabled: env.BUBBLE_MODEL_ENABLED,
       files: env.BUBBLE_MODEL_FILES,
       ready: bootState.bubbleReady,
+      loaded: modelLoaded("bubble"),
     },
     text_seg: {
       repo: env.TEXT_SEG_MODEL_REPO,
@@ -109,6 +116,7 @@ function currentSettings() {
       enabled: env.TEXT_SEG_MODEL_ENABLED,
       files: env.TEXT_SEG_MODEL_FILES,
       ready: bootState.textSegReady,
+      loaded: modelLoaded("text_seg"),
     },
     preferred_translation_engine: runtimeSettings.preferredTranslationEngine,
     translation_engine_in_use: resolveTranslationEngine(),

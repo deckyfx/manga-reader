@@ -2,6 +2,7 @@ import * as ort from "onnxruntime-node";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { ByteLevelDecoder, type TokenizerFile } from "@/lib/byte-level";
+import { SESSION_OPTIONS } from "@/lib/onnx-options";
 import { pillowResize } from "@/shared/pillow-resize";
 
 const DEBUG_DIR = "./data/debug/ocr";
@@ -150,7 +151,7 @@ export function gridPositions(table: PositionTable, grid: PatchGrid, target: Flo
 // ── The model ────────────────────────────────────────────────────────────────
 
 /** What is needed of an onnxruntime session, so the decoding can be tested without the weights. */
-type Graph = Pick<ort.InferenceSession, "run">;
+type Graph = Pick<ort.InferenceSession, "run"> & Partial<Pick<ort.InferenceSession, "release">>;
 
 const int64 = (values: number[], dims: number[]): ort.Tensor => new ort.Tensor("int64", BigInt64Array.from(values.map(BigInt)), dims);
 
@@ -176,15 +177,23 @@ export class HayaiOcr {
     private readonly tokens: ByteLevelDecoder,
   ) {}
 
-  static async load(dir: string): Promise<HayaiOcr> {
+  /** Throws when a file is missing from `dir`, without loading anything. */
+  static check(dir: string): void {
     const missing = [PREFILL_FILE, DECODE_FILE, POSITIONS_FILE, TOKENIZER_FILE].filter((file) => !existsSync(join(dir, file)));
     if (missing.length > 0) throw new Error(`Hayai OCR model files missing in ${dir}: ${missing.join(", ")}`);
+  }
 
-    const options: ort.InferenceSession.SessionOptions = { executionProviders: ["cpu"], graphOptimizationLevel: "all" };
-    const [prefill, decode] = await Promise.all([PREFILL_FILE, DECODE_FILE].map((file) => ort.InferenceSession.create(join(dir, file), options)));
+  static async load(dir: string): Promise<HayaiOcr> {
+    HayaiOcr.check(dir);
+    const [prefill, decode] = await Promise.all([PREFILL_FILE, DECODE_FILE].map((file) => ort.InferenceSession.create(join(dir, file), SESSION_OPTIONS)));
     const positions = parsePositions(await Bun.file(join(dir, POSITIONS_FILE)).arrayBuffer());
     const tokens = new ByteLevelDecoder((await Bun.file(join(dir, TOKENIZER_FILE)).json()) as TokenizerFile);
     return new HayaiOcr(prefill, decode, positions, tokens);
+  }
+
+  /** Gives the sessions' memory back; the reader can't be used after. */
+  async release(): Promise<void> {
+    await Promise.all([this.prefill, this.decode].map((graph) => graph.release?.()));
   }
 
   /** The crop as rows of 16×16 patches, each with its place, and the sizes the graph asks to be told. */

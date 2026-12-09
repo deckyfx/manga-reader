@@ -71,7 +71,10 @@ export const ModelInfoSchema = t.Object({
   dir: t.String(),
   enabled: t.Boolean(),
   files: t.Array(t.String()),
+  /** Its files are there and it hasn't failed to load: it is in memory, or loads when something needs it. */
   ready: t.Boolean(),
+  /** Whether it is in memory now. Models load on first use and are let go when idle (services/model-memory.ts). */
+  loaded: t.Optional(t.Boolean()),
 });
 
 /**

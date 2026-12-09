@@ -9,16 +9,15 @@ import sharp from "@/lib/sharp";
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { env } from "@/env";
-import { bootState } from "@/boot-state";
 import { inferenceHandlers } from "@/queue/inference-queue";
-import { childLogger } from "@/lib/logger";
+import { LazyModel } from "@/lib/lazy-model";
+import { SESSION_OPTIONS } from "@/lib/onnx-options";
+import { holdModel, markPresent } from "@/services/model-memory";
 import { colourDistance, medianColour } from "@/lib/colour";
 import { dilateMask, type Box } from "@/lib/mask";
 import { fitSurface } from "@/lib/surface-fit";
 import { findSurround, type Surround } from "@/services/lettering-surround";
 import { DEFAULT_FLAT_TOLERANCE, DEFAULT_GRADIENT_TOLERANCE, DEFAULT_MASK_DILATE } from "@/shared/page-tuning";
-
-const log = childLogger("inpaint");
 
 /** Surrounding pixels fed to LaMa with each region so it can continue the texture. */
 const CONTEXT_MARGIN = 48;
@@ -293,27 +292,41 @@ export function planClean(
   return { rgb: result, pending, methods, redrawn, reach };
 }
 
+/** What is needed of LaMa's session: running it. The tests stand in for it. */
+type LamaGraph = Pick<ort.InferenceSession, "run">;
+
+/** Where LaMa is had from: held in memory while a clean uses it (lib/lazy-model.ts). */
+interface LamaSource {
+  use<T>(task: (session: LamaGraph) => Promise<T>): Promise<T>;
+}
+
+/** LaMa from `modelPath`, loaded when a region first needs it. */
+function lamaFrom(modelPath: string): LazyModel<ort.InferenceSession> {
+  return new LazyModel({
+    name: "LaMa",
+    load: () => ort.InferenceSession.create(modelPath, SESSION_OPTIONS),
+    unload: (session) => session.release(),
+    idleMs: () => 0,
+  });
+}
+
 export class MangaInpainter {
-  private session: ort.InferenceSession | null = null;
+  private constructor(private readonly lama: LamaSource) {}
 
-  private constructor(private readonly modelPath: string) {}
-
-  /** `eager = false` defers loading LaMa until a region actually needs it. */
+  /**
+   * An inpainter with a LaMa of its own, kept once loaded. `eager = false` defers loading LaMa until a region actually
+   * needs it. The server's own inpainter is {@link getInpainter}'s, whose LaMa is let go when idle.
+   */
   static async load(modelPath: string, eager = true): Promise<MangaInpainter> {
     if (!existsSync(modelPath)) throw new Error(`Inpaint model not found at ${modelPath}`);
-    const inpainter = new MangaInpainter(modelPath);
-    if (eager) await inpainter.getSession();
-    return inpainter;
+    const lama = lamaFrom(modelPath);
+    if (eager) await lama.use(async () => {});
+    return new MangaInpainter(lama);
   }
 
-  /** Load LaMa now instead of on the first region that needs it. */
-  async preload(): Promise<void> {
-    await this.getSession();
-  }
-
-  private async getSession(): Promise<ort.InferenceSession> {
-    this.session ??= await ort.InferenceSession.create(this.modelPath, { executionProviders: ["cpu"], graphOptimizationLevel: "all" });
-    return this.session;
+  /** An inpainter that gets LaMa from `lama`. */
+  static using(lama: LamaSource): MangaInpainter {
+    return new MangaInpainter(lama);
   }
 
   /**
@@ -336,11 +349,12 @@ export class MangaInpainter {
     const lamaRegions = reach.filter((_, i) => redrawn[i]);
     const windows = mergeWindows(lamaRegions.map((region) => expand(region, CONTEXT_MARGIN, width, height)));
 
+    // The windows don't overlap (they were merged where they did), so what each is to redraw is known before any is
+    // redrawn — and LaMa is only loaded when there is something for it
+    const work: { win: Box; padW: number; padH: number; maskPlane: Float32Array }[] = [];
     for (const win of windows) {
-      if (signal?.aborted) throw new Error("Inference aborted (timeout)");
       const padW = Math.ceil(win.w / STRIDE) * STRIDE, padH = Math.ceil(win.h / STRIDE) * STRIDE;
-      const plane = padW * padH;
-      const maskPlane = new Float32Array(plane);
+      const maskPlane = new Float32Array(padW * padH);
       let masked = 0;
       for (let y = 0; y < win.h; y++) {
         for (let x = 0; x < win.w; x++) {
@@ -350,8 +364,26 @@ export class MangaInpainter {
           }
         }
       }
-      if (masked === 0) continue;
+      if (masked > 0) work.push({ win, padW, padH, maskPlane });
+    }
+    if (work.length > 0) await this.lama.use((session) => this.redraw(session, result, width, height, pending, work, signal));
+    const count = (method: CleanMethod): number => methods.filter((m) => m === method).length;
+    return { rgb: result, flat: count("flat"), gradient: count("gradient"), lama: count("lama"), methods, redrawn };
+  }
 
+  /** Has LaMa redraw each window's masked pixels in `result`, and marks them done in `pending`. */
+  private async redraw(
+    session: LamaGraph,
+    result: Buffer,
+    width: number,
+    height: number,
+    pending: Uint8Array,
+    work: { win: Box; padW: number; padH: number; maskPlane: Float32Array }[],
+    signal?: AbortSignal,
+  ): Promise<void> {
+    for (const { win, padW, padH, maskPlane } of work) {
+      if (signal?.aborted) throw new Error("Inference aborted (timeout)");
+      const plane = padW * padH;
       const crop = await sharp(result, { raw: { width, height, channels: 3 } })
         .extract({ left: win.x, top: win.y, width: win.w, height: win.h })
         .extend({ right: padW - win.w, bottom: padH - win.h, extendWith: "mirror" })
@@ -362,7 +394,6 @@ export class MangaInpainter {
         for (let c = 0; c < 3; c++) image[c * plane + i] = crop[i * 3 + c] / 255;
       }
 
-      const session = await this.getSession();
       const out = (await session.run({
         image: new ort.Tensor("float32", image, [1, 3, padH, padW]),
         mask: new ort.Tensor("float32", maskPlane, [1, 1, padH, padW]),
@@ -377,8 +408,6 @@ export class MangaInpainter {
         }
       }
     }
-    const count = (method: CleanMethod): number => methods.filter((m) => m === method).length;
-    return { rgb: result, flat: count("flat"), gradient: count("gradient"), lama: count("lama"), methods, redrawn };
   }
 }
 
@@ -387,20 +416,27 @@ export function inpaintModelPath(): string {
   return join(env.INPAINT_MODELS_DIR, basename(env.INPAINT_MODEL_FILES[0]));
 }
 
-let sharedInpainter: Promise<MangaInpainter> | null = null;
+const lama = holdModel("inpaint", {
+  name: "LaMa",
+  load: () => ort.InferenceSession.create(inpaintModelPath(), SESSION_OPTIONS),
+  unload: (session) => session.release(),
+});
 
-/** Process-wide inpainter shared by the inference queue and the page pipeline; LaMa loads on first need. */
-export function getInpainter(): Promise<MangaInpainter> {
-  sharedInpainter ??= MangaInpainter.load(inpaintModelPath(), false).catch((err: unknown) => {
-    sharedInpainter = null;
-    throw err;
-  });
+let sharedInpainter: MangaInpainter | null = null;
+
+/**
+ * Process-wide inpainter shared by the inference queue and the page pipeline. LaMa loads when a region first needs it,
+ * and is let go when idle; a page cleaned by flat and gradient fills alone never loads it.
+ */
+export async function getInpainter(): Promise<MangaInpainter> {
+  if (!existsSync(inpaintModelPath())) throw new Error(`Inpaint model not found at ${inpaintModelPath()}`);
+  sharedInpainter ??= MangaInpainter.using(lama);
   return sharedInpainter;
 }
 
+/** Makes the inpainter ready to load LaMa on first need. Nothing is loaded here; a missing file is said now. */
 export async function loadInpaintModel(): Promise<void> {
   const inpainter = await getInpainter();
-  await inpainter.preload();
   inferenceHandlers.inpaint = async (input: unknown, signal: AbortSignal): Promise<InpaintOutput> => {
     const { imageBuffer, mask, regions } = input as InpaintInput;
     const start = Date.now();
@@ -410,6 +446,5 @@ export async function loadInpaintModel(): Promise<void> {
     const png = await sharp(rgb, { raw: { width: info.width, height: info.height, channels: 3 } }).png().toBuffer();
     return { imageBuffer: png, processingTimeMs: Date.now() - start };
   };
-  bootState.inpaintReady = true;
-  log.info("Inpaint (manga LaMa) model loaded.");
+  markPresent("inpaint");
 }

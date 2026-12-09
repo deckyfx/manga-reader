@@ -243,10 +243,10 @@ describe("choosing the engine", () => {
     }
   });
 
-  test("a loaded reader answers the queue", async () => {
+  test("a reader answers the queue, loaded by the first crop", async () => {
     const { serveOcr } = await import("@/services/ocr-engine");
     bootState.ocrReady = false;
-    serveOcr("Test", { recognize: async (image) => `read ${image.length} bytes` });
+    serveOcr("Test", async () => ({ recognize: async (image: Buffer) => `read ${image.length} bytes` }));
     expect(bootState.ocrReady).toBe(true);
     expect(await inferenceHandlers.ocr({ imageBuffer: Buffer.from("abc") }, new AbortController().signal)).toMatchObject({ text: "read 3 bytes" });
   });

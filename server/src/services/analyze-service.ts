@@ -49,6 +49,11 @@ class AnalyzeService {
     log.info("Tokenizer loaded.");
   }
 
+  /** Lets the tokenizer go; {@link load} brings it back. */
+  unload(): void {
+    this.tokenizer = null;
+  }
+
   /** Whether the tokenizer is loaded. */
   get ready(): boolean {
     return this.tokenizer !== null;

@@ -4,6 +4,7 @@ import { ErrBody } from "@/lib/schemas";
 import { cleanMangaText, splitSentences } from "@/lib/sanitizer";
 import { analyzeService, type TokenInfo } from "@/services/analyze-service";
 import { dictionaryService, type Definition } from "@/services/dictionary-service";
+import { withDictionary } from "@/services/dictionary-memory";
 
 /** Caps concurrent lookups so Jisho mode doesn't fan out one HTTP call per token at once. */
 const LOOKUP_CONCURRENCY = 5;
@@ -43,10 +44,22 @@ export const routeAnalyze = new Elysia().post(
     const start = Date.now();
     const sanitized = body.sanitize === false ? body.text : cleanMangaText(body.text);
     const mode = body.mode === "jisho" ? "jisho" : "local";
-    const tokens = analyzeService.tokenize(sanitized);
-    const definitions = await mapLimit<TokenInfo, Definition | null>(tokens, LOOKUP_CONCURRENCY, async (token) =>
-      analyzeService.shouldSkip(token.pos) ? null : dictionaryService.lookup(token.dictionary_form, mode),
-    );
+    // Loaded by the first question in a while, and let go again when nobody has asked for a while
+    let found: { tokens: TokenInfo[]; definitions: (Definition | null)[] };
+    try {
+      found = await withDictionary(async () => {
+        const tokens = analyzeService.tokenize(sanitized);
+        const definitions = await mapLimit<TokenInfo, Definition | null>(tokens, LOOKUP_CONCURRENCY, async (token) =>
+          analyzeService.shouldSkip(token.pos) ? null : dictionaryService.lookup(token.dictionary_form, mode),
+        );
+        return { tokens, definitions };
+      });
+    } catch (err) {
+      // It failed to load, and is no longer ready: said as it is when it never was
+      if (!bootState.dictionaryReady) return error(503, { error: `Dictionary service not ready: ${err instanceof Error ? err.message : String(err)}` });
+      throw err;
+    }
+    const { tokens, definitions } = found;
 
     return {
       original: body.text,

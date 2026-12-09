@@ -7,6 +7,7 @@ import { bootState } from "@/boot-state";
 import { env } from "@/env";
 import { inferenceQueue } from "@/queue/inference-queue";
 import { installLlm, llmNotReady } from "@/services/llm-install";
+import { withDictionaryForNotes } from "@/services/dictionary-memory";
 import { translateWithLlm } from "@/services/llm-translate";
 import type { TranslateManyInput, TranslateManyOutput } from "@/services/translate-service";
 import { resolveTranslationEngine, type TranslationEngine } from "@/services/translation-engine";
@@ -21,7 +22,8 @@ const log = childLogger("translate");
  * error, whichever engine gave it: position is all that ties a translation to its text, so there is no telling which.
  */
 export async function translateTexts(input: TranslateManyInput): Promise<TranslateManyOutput> {
-  const out = await translatedBy(withNotes(input));
+  // The notes are made from the dictionary, which is in memory only while something uses it
+  const out = await withDictionaryForNotes(input, () => translatedBy(withNotes(input)));
   if (out.translations.length !== input.texts.length)
     throw new Error(`The ${out.engine} translator answered with ${out.translations.length} translations for ${input.texts.length} texts`);
   return out;

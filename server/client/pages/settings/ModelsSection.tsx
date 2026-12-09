@@ -34,7 +34,10 @@ function standby(key: ModelKey, settings: Settings): string | null {
   return null;
 }
 
-/** Which model each stage of the pipeline loads, whether it is up, and whether it is the one in use. */
+/**
+ * Which model each stage of the pipeline loads, whether it is up, whether it is the one in use, and whether it is in
+ * memory now: models load on first use and are let go when idle, so a ready one often isn't.
+ */
 export function ModelsSection() {
   const settingsQ = useQuery({ queryKey: ["settings"], queryFn: getSettings });
   const settings = settingsQ.data;
@@ -71,6 +74,9 @@ export function ModelsSection() {
             </div>
             <div className="mt-0.5 text-xs text-gray-400">{role.does}</div>
             <div className="mt-0.5 truncate font-mono text-xs text-gray-500" title={model.repo}>{model.repo}</div>
+            {model.enabled && model.ready && model.loaded !== undefined && (
+              <div className="mt-0.5 text-xs text-gray-500">{model.loaded ? "In memory" : "Loads on use"}</div>
+            )}
             {idle && <div className="mt-1 text-xs text-amber-300/80">{idle}</div>}
           </div>
         );

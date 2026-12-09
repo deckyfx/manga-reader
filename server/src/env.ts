@@ -186,6 +186,15 @@ class EnvConfig {
     return (Bun.env.TEXT_SEG_MODEL_FILES ?? "comictextdetector.pt.onnx").split(",");
   }
 
+  /**
+   * How long a model stays in memory with nothing to do (the readers, detectors, LaMa, the built-in translator and the
+   * dictionary): each is loaded by its first use and given back after this. 0 keeps a model once it is loaded.
+   */
+  get MODEL_IDLE_MINUTES(): number {
+    const minutes = Number(Bun.env.MODEL_IDLE_MINUTES);
+    return Bun.env.MODEL_IDLE_MINUTES?.trim() && Number.isFinite(minutes) && minutes >= 0 ? minutes : 10;
+  }
+
   // ── Debug ────────────────────────────────────────────────────────────────
 
   /** When true, saves each OCR input image to ./data/debug/ocr/ for inspection. */
