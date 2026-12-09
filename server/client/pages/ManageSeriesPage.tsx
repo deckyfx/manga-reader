@@ -491,9 +491,20 @@ function SeriesTabs({ tab, onSelect, chapters, covers }: { tab: SeriesTab; onSel
           );
         })}
       </div>
-      <div id={`${base}-panel-${tab}`} role="tabpanel" aria-labelledby={`${base}-tab-${tab}`} tabIndex={0} className="p-4 outline-none">
-        {tab === "chapters" ? chapters : covers}
-      </div>
+      {/* Both stay mounted, the other one hidden, so a rename or a title half typed is still there on coming back */}
+      {SERIES_TABS.map((entry) => (
+        <div
+          key={entry.id}
+          id={`${base}-panel-${entry.id}`}
+          role="tabpanel"
+          aria-labelledby={`${base}-tab-${entry.id}`}
+          hidden={entry.id !== tab}
+          tabIndex={0}
+          className="p-4 outline-none"
+        >
+          {entry.id === "chapters" ? chapters : covers}
+        </div>
+      ))}
     </>
   );
 }

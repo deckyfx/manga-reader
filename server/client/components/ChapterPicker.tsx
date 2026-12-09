@@ -278,8 +278,13 @@ export function ChapterPicker({
         <div className="space-y-3">
           {madeOneshot && fileM.isError && (
             <p className="rounded-lg border border-amber-800/60 bg-amber-950/40 px-3 py-2 text-xs text-amber-200">
-              The series “{madeOneshot}” and its chapter “Oneshot” were made, but the pages couldn't be filed into it:{" "}
-              {fileM.error.message}. Choose “Oneshot” below to try again, or delete the series from Manage.
+              The series “{madeOneshot}” and its chapter “Oneshot” were made, but{" "}
+              {workspaceId === undefined ? "the page couldn't be filed into it" : "the pages couldn't be filed into it"}: {fileM.error.message}.{" "}
+              {workspaceId === undefined
+                ? // A copy is made before it is published, so a failure after that leaves the copy in the chapter
+                  "The page may be in “Oneshot” already: open that chapter in Manage to check before choosing it again, or a second copy is made."
+                : "Choose “Oneshot” below to try again: pages already moved are not moved twice."}{" "}
+              Or delete the series from Manage.
             </p>
           )}
           <button

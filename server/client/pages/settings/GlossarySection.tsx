@@ -27,6 +27,9 @@ const iconButton = "rounded p-1 text-gray-500 hover:bg-gray-800 hover:text-gray-
 
 const blank: GlossaryInput = { ja: "", en: "", note: "" };
 
+/** Whether a form still holds what was sent: only then is it done with when the save comes back. */
+const same = (a: GlossaryInput, b: GlossaryInput): boolean => a.ja === b.ja && a.en === b.en && (a.note ?? "") === (b.note ?? "");
+
 /** The three fields of an entry, for adding one or changing it. */
 function EntryFields({ value, onChange, autoFocus }: { value: GlossaryInput; onChange: (next: GlossaryInput) => void; autoFocus?: boolean }) {
   return (
@@ -74,15 +77,31 @@ export function GlossarySection() {
 
   const listQ = useQuery({ queryKey: ["glossary", query.trim()], queryFn: () => listGlossary(query), placeholderData: keepPreviousData });
   const refresh = () => qc.invalidateQueries({ queryKey: ["glossary"] });
+  // What the latest change to fail said: an older one's error mustn't stand in for it, nor outlive a change that worked
+  const [error, setError] = useState<Error | null>(null);
+  const tracked = { onMutate: () => setError(null), onError: (err: Error) => setError(err) };
 
-  const addM = useMutation({ mutationFn: addGlossaryEntry, onSuccess: () => { setDraft(blank); return refresh(); } });
+  const addM = useMutation({
+    mutationFn: addGlossaryEntry,
+    ...tracked,
+    // The form is cleared only if it still holds what was added: anything typed since is kept
+    onSuccess: (_entry, sent) => {
+      setDraft((current) => (same(current, sent) ? blank : current));
+      return refresh();
+    },
+  });
   const updateM = useMutation({
     mutationFn: ({ id, value }: { id: number; value: GlossaryInput }) => updateGlossaryEntry(id, value),
-    onSuccess: () => { setEditing(null); return refresh(); },
+    ...tracked,
+    onSuccess: (_entry, sent) => {
+      setEditing((current) => (current && current.id === sent.id && same(current.value, sent.value) ? null : current));
+      return refresh();
+    },
   });
-  const deleteM = useMutation({ mutationFn: deleteGlossaryEntry, onSuccess: refresh });
+  const deleteM = useMutation({ mutationFn: deleteGlossaryEntry, ...tracked, onSuccess: refresh });
   const importM = useMutation({
     mutationFn: importGlossary,
+    ...tracked,
     onSuccess: (result) => {
       toast.success(`Imported: ${result.added} added, ${result.replaced} replaced, ${result.skipped} already there and kept`);
       return refresh();
@@ -101,7 +120,6 @@ export function GlossarySection() {
   };
 
   const list = listQ.data;
-  const error = addM.error ?? updateM.error ?? deleteM.error ?? importM.error;
   const busy = addM.isPending || updateM.isPending || deleteM.isPending || importM.isPending;
 
   return (
