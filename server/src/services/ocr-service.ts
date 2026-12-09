@@ -2,7 +2,7 @@ import * as ort from "onnxruntime-node";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { env } from "@/env";
-import { SESSION_OPTIONS } from "@/lib/onnx-options";
+import { createSessions, releasedOnFailure } from "@/lib/onnx-options";
 
 const DEBUG_DIR = "./data/debug/ocr";
 
@@ -36,11 +36,11 @@ export class MangaOcr {
 
   static async load(dir: string = env.OCR_MODELS_DIR): Promise<MangaOcr> {
     MangaOcr.check(dir);
-    const [encoder, decoder] = await Promise.all(
-      [FILES[0], FILES[1]].map((file) => ort.InferenceSession.create(join(dir, file), SESSION_OPTIONS)),
-    );
-    const vocab = readFileSync(join(dir, FILES[2]), "utf8").split("\n").map((l) => l.trim());
-    return new MangaOcr(encoder!, decoder!, vocab);
+    const sessions = await createSessions([FILES[0], FILES[1]].map((file) => join(dir, file)));
+    return releasedOnFailure(sessions, () => {
+      const vocab = readFileSync(join(dir, FILES[2]), "utf8").split("\n").map((l) => l.trim());
+      return new MangaOcr(sessions[0]!, sessions[1]!, vocab);
+    });
   }
 
   /** Gives the sessions' memory back; the reader can't be used after. */

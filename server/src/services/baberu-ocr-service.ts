@@ -1,7 +1,7 @@
 import * as ort from "onnxruntime-node";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { SESSION_OPTIONS } from "@/lib/onnx-options";
+import { createSessions, releasedOnFailure } from "@/lib/onnx-options";
 import { BABERU_SIZE, BaberuDecoder, baberuInput, type BaberuGraph, type TensorMaker } from "@/shared/baberu";
 
 const DEBUG_DIR = "./data/debug/ocr";
@@ -41,14 +41,13 @@ export class BaberuOcr {
 
   static async load(dir: string): Promise<BaberuOcr> {
     BaberuOcr.check(dir);
-    const sessions = await Promise.all(
-      [VISION_FILE, PREFILL_FILE, STEP_FILE].map((f) => ort.InferenceSession.create(join(dir, f), SESSION_OPTIONS)),
-    );
-    const [vision, prefill, step] = sessions;
-    const charset = (await Bun.file(join(dir, VOCAB_FILE)).json()) as string[];
-    const reader = new BaberuOcr(vision!, prefill!, step!, charset);
-    reader.sessions = sessions;
-    return reader;
+    const sessions = await createSessions([VISION_FILE, PREFILL_FILE, STEP_FILE].map((f) => join(dir, f)));
+    return releasedOnFailure(sessions, async () => {
+      const charset = (await Bun.file(join(dir, VOCAB_FILE)).json()) as string[];
+      const reader = new BaberuOcr(sessions[0]!, sessions[1]!, sessions[2]!, charset);
+      reader.sessions = sessions;
+      return reader;
+    });
   }
 
   /** The sessions to release, when it was loaded from files rather than given its graphs. */

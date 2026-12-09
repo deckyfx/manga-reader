@@ -2,7 +2,7 @@ import * as ort from "onnxruntime-node";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { ByteLevelDecoder, type TokenizerFile } from "@/lib/byte-level";
-import { SESSION_OPTIONS } from "@/lib/onnx-options";
+import { createSessions, releasedOnFailure } from "@/lib/onnx-options";
 import { pillowResize } from "@/shared/pillow-resize";
 
 const DEBUG_DIR = "./data/debug/ocr";
@@ -185,10 +185,12 @@ export class HayaiOcr {
 
   static async load(dir: string): Promise<HayaiOcr> {
     HayaiOcr.check(dir);
-    const [prefill, decode] = await Promise.all([PREFILL_FILE, DECODE_FILE].map((file) => ort.InferenceSession.create(join(dir, file), SESSION_OPTIONS)));
-    const positions = parsePositions(await Bun.file(join(dir, POSITIONS_FILE)).arrayBuffer());
-    const tokens = new ByteLevelDecoder((await Bun.file(join(dir, TOKENIZER_FILE)).json()) as TokenizerFile);
-    return new HayaiOcr(prefill, decode, positions, tokens);
+    const sessions = await createSessions([PREFILL_FILE, DECODE_FILE].map((file) => join(dir, file)));
+    return releasedOnFailure(sessions, async () => {
+      const positions = parsePositions(await Bun.file(join(dir, POSITIONS_FILE)).arrayBuffer());
+      const tokens = new ByteLevelDecoder((await Bun.file(join(dir, TOKENIZER_FILE)).json()) as TokenizerFile);
+      return new HayaiOcr(sessions[0]!, sessions[1]!, positions, tokens);
+    });
   }
 
   /** Gives the sessions' memory back; the reader can't be used after. */

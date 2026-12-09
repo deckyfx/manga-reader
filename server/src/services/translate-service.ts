@@ -2,7 +2,7 @@ import * as ort from "onnxruntime-node";
 import { readFileSync, existsSync } from "fs";
 import { join } from "path";
 import { env } from "@/env";
-import { SESSION_OPTIONS } from "@/lib/onnx-options";
+import { createSessions, releasedOnFailure } from "@/lib/onnx-options";
 import { holdModel, markPresent } from "@/services/model-memory";
 import { inferenceHandlers } from "@/queue/inference-queue";
 import { resolveTranslationEngine, type TranslationEngine } from "@/services/translation-engine";
@@ -96,9 +96,12 @@ async function loadLocalModel(): Promise<LocalModel> {
     throw new Error(`Translate model files not found in ${dir}.`);
   }
 
-  const encoder = await ort.InferenceSession.create(encoderPath, SESSION_OPTIONS);
-  const decoder = await ort.InferenceSession.create(decoderPath, SESSION_OPTIONS);
+  const sessions = await createSessions([encoderPath, decoderPath]);
+  return releasedOnFailure(sessions, () => withTokenizer(dir, tokenizerPath, sessions[0]!, sessions[1]!));
+}
 
+/** The built-in model from its two sessions, with the tokenizer and the tokens it starts and ends with. */
+function withTokenizer(dir: string, tokenizerPath: string, encoder: ort.InferenceSession, decoder: ort.InferenceSession): LocalModel {
   // Load tokenizer.json — also extract BOS/EOS token IDs from added_tokens so
   // config.json is not required (MarianMT: EOS = </s> id, BOS = <pad> id).
   const tokenizerJson = JSON.parse(readFileSync(tokenizerPath, "utf8")) as Record<string, unknown>;
