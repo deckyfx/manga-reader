@@ -75,6 +75,8 @@ export const UserSchema = t.Object({
   role: t.UnionEnum([...USER_ROLES]),
   /** Whether the reader shows this account adult series. */
   show_adult: t.Boolean(),
+  /** Whether this account wants the server resource monitor on its pages (offered to those who may read it). */
+  resource_monitor: t.Boolean(),
   disabled: t.Boolean(),
   email: t.Nullable(t.String()),
   last_seen_at: t.Nullable(t.String()),
@@ -89,6 +91,7 @@ export const toUser = (user: User) => ({
   disabled: user.disabledAt !== null,
   email: user.email,
   show_adult: user.showAdult,
+  resource_monitor: user.showResourceMonitor,
   last_seen_at: user.lastSeenAt,
   created_at: user.createdAt,
 });
@@ -301,14 +304,24 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
     "/me",
     async ({ body, principal, status }) => {
       if (!principal) return status(401, { error: AUTH_FAILED });
-      await UserStore.update(principal.user.id, { showAdult: body.show_adult });
+      // Only what was sent changes: each switch on the account page saves on its own
+      const changes = {
+        ...(body.show_adult === undefined ? {} : { showAdult: body.show_adult }),
+        ...(body.resource_monitor === undefined ? {} : { showResourceMonitor: body.resource_monitor }),
+      };
+      if (Object.keys(changes).length > 0) await UserStore.update(principal.user.id, changes);
       const updated = await UserStore.findById(principal.user.id);
       return { user: updated ? toUser(updated) : toUser(principal.user) };
     },
     {
       body: t.Object({
         /** Whether the reader shows adult series to this account. Off by default, and never on for a guest. */
-        show_adult: t.Boolean(),
+        show_adult: t.Optional(t.Boolean()),
+        /**
+         * Whether the server resource monitor is on this account's pages. Stored for any account, but only shown to one
+         * that may read `/api/resources` (contributors and admins): the client offers it to no one else.
+         */
+        resource_monitor: t.Optional(t.Boolean()),
       }),
       response: { 200: t.Object({ user: UserSchema }), 401: ErrBody },
     },

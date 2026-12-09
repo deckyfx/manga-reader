@@ -37,6 +37,7 @@ import m0032 from "./migrations/0032_burly_pepper_potts.sql" with { type: "text"
 import m0033 from "./migrations/0033_furry_giant_man.sql" with { type: "text" };
 import m0034 from "./migrations/0034_bubble_search.sql" with { type: "text" };
 import m0035 from "./migrations/0035_hesitant_vin_gonzales.sql" with { type: "text" };
+import m0036 from "./migrations/0036_wet_bloodscream.sql" with { type: "text" };
 
 const files: Record<string, string> = {
   "0000_tidy_namor.sql": m0000,
@@ -75,6 +76,7 @@ const files: Record<string, string> = {
   "0033_furry_giant_man.sql": m0033,
   "0034_bubble_search.sql": m0034,
   "0035_hesitant_vin_gonzales.sql": m0035,
+  "0036_wet_bloodscream.sql": m0036,
 };
 
 /** Embedded migration SQL keyed by filename, plus the raw journal JSON. */

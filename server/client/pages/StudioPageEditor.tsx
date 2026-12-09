@@ -52,7 +52,6 @@ import { usePageJobEvents } from "../hooks/usePageJobEvents";
 import { isTyping } from "../studio/canvas/config";
 import { pageTurner } from "../studio/canvas/page-turner";
 import { PageCanvas, type PageCanvasHandle } from "../studio/canvas/PageCanvas";
-import { ResourceHud } from "../studio/ResourceHud";
 import { buildLettering, relayoutBlock, useInstalledFonts, useTypesetter } from "../studio/text/typesetter";
 import { placementOf } from "../../src/shared/text-styles";
 import { LetteringContext, type LetteringContextValue } from "../studio/editor/lettering-context";
@@ -1155,7 +1154,6 @@ export function StudioPageEditor() {
           onClose={() => setFindOpen(false)}
         />
       )}
-      <ResourceHud />
     </div>
     </BlockSaveContext.Provider>
     </LetteringContext.Provider>

@@ -129,6 +129,9 @@ export const logout = () => changingSession(() => unwrap(api.auth.api.logout.pos
 /** Whether the reader shows this account adult series. */
 export const setShowAdult = (show: boolean) => unwrap(api.auth.api.me.patch({ show_adult: show }));
 
+/** Whether the server resource monitor is on this account's pages. */
+export const setResourceMonitor = (show: boolean) => unwrap(api.auth.api.me.patch({ resource_monitor: show }));
+
 /** Changes your own password; every other session is signed out. */
 export const changePassword = (body: { current: string; next: string }) => unwrap(api.auth.api.password.post(body));
 

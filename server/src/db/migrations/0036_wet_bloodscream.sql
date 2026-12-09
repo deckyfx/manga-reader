@@ -1,0 +1,1 @@
+ALTER TABLE `users` ADD `show_resource_monitor` integer DEFAULT true NOT NULL;

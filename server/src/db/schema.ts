@@ -702,6 +702,12 @@ export const users = sqliteTable("users", {
   role: text("role").notNull().default("reader"),
   /** Whether this account wants adult series in the reader. Off until somebody turns it on; guests never see them. */
   showAdult: integer("show_adult", { mode: "boolean" }).notNull().default(false),
+  /**
+   * Whether this account is shown the monitor of what the server's machine is doing, on every page. Only an account
+   * that may read it (`/api/resources`, contributors and admins) is offered it. On until somebody turns it off: the
+   * monitor starts closed, and samples only while it is open.
+   */
+  showResourceMonitor: integer("show_resource_monitor", { mode: "boolean" }).notNull().default(true),
   /** Set when the account is suspended: it keeps its work but can't sign in. */
   disabledAt: text("disabled_at"),
   lastSeenAt: text("last_seen_at"),
