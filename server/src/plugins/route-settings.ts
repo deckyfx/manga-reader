@@ -4,7 +4,7 @@ import { bootState } from "@/boot-state";
 import { ErrBody, ModelInfoSchema, requiredEnum } from "@/lib/schemas";
 import { llamaServer } from "@/services/llama-server";
 import { installLlm, llmStatus } from "@/services/llm-install";
-import { INPAINT_ENGINES, runtimeSettings, setDictionaryNotes, setRuntimeEngine, setSfxLevel, TRANSLATION_ENGINES } from "@/stores/settings-store";
+import { runtimeSettings, setDictionaryNotes, setRuntimeEngine, setSfxLevel, TRANSLATION_ENGINES } from "@/stores/settings-store";
 import { SFX_LEVELS } from "@/shared/sfx-level";
 import { NOTE_CATEGORIES } from "@/shared/dictionary-notes";
 import { notesAvailable } from "@/services/translation-notes";
@@ -48,7 +48,6 @@ const SettingsSchema = t.Object({
   sugoi_url: t.String(),
   /** The language model of the `llm` engine, which is only there once somebody asked for it. */
   llm: LlmSchema,
-  inpaint_engine: t.String(),
   /** How sound effects are cleaned when neither the request nor the page says. */
   sfx_level: t.UnionEnum(SFX_LEVELS),
   dictionary_notes: DictionaryNotesSchema,
@@ -104,7 +103,6 @@ function currentSettings() {
       ready: bootState.textSegReady,
     },
     preferred_translation_engine: runtimeSettings.preferredTranslationEngine,
-    inpaint_engine: runtimeSettings.inpaintEngine,
     sfx_level: runtimeSettings.sfxLevel,
     dictionary_notes: dictionaryNotes(),
     deepl_configured: !!env.DEEPL_API_KEY,
@@ -149,16 +147,6 @@ export const routeSettings = new Elysia({ prefix: "/api/settings" })
       body: t.Object({ enabled: t.Optional(t.Boolean()), categories: t.Optional(t.Array(requiredEnum(NOTE_CATEGORIES))) }),
       response: { 200: DictionaryNotesSchema },
     },
-  )
-  .patch(
-    "/inpaint-engine",
-    async ({ body, status: error }) => {
-      if (!INPAINT_ENGINES.includes(body.engine as (typeof INPAINT_ENGINES)[number]))
-        return error(400, { error: `engine must be one of: ${INPAINT_ENGINES.join(", ")}` });
-      await setRuntimeEngine("inpaint", body.engine);
-      return { inpaint_engine: body.engine };
-    },
-    { body: t.Object({ engine: t.String() }) },
   )
   // Starts the download and answers at once: it takes minutes, and GET /api/settings says how it goes
   .post(
