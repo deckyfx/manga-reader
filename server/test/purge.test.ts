@@ -354,8 +354,9 @@ describe("purging", () => {
     const draft = db.select({ id: pages.id }).from(pages).where(eq(pages.originPageId, origin)).get()!.id;
     expect((await call("PUT", `/manage/api/pages/${draft}`, { chapter_id: lib.chapterB }, { cookie: admin })).status).toBe(200);
     expect(plain < draft).toBe(true);
-    // Planned now, the draft goes first; with its origin gone, by id, after the other page
-    expect(lockOrder([plain, draft])).toEqual([draft, plain]);
+    // Its origin isn't among these pages, so it is ranked like any other, by id: the order is the same before and after
+    // that origin goes, which is what kept two plans from crossing
+    expect(lockOrder([plain, draft])).toEqual([plain, draft]);
     const scopeOf = async (kind: string, id: string | number) => (await call("GET", `/manage/api/purge/${kind}/${id}`, undefined, { cookie: admin })).body.scope as string;
     const [chapterScope, originScope] = [await scopeOf("chapter", lib.chapterB), await scopeOf("page", origin)];
     const purgeWith = (kind: string, id: string | number, scope: string) => call("DELETE", `/manage/api/purge/${kind}/${id}?scope=${scope}`, undefined, { cookie: admin });
@@ -380,6 +381,49 @@ describe("purging", () => {
     // The first purge took chapter B; the second found nothing left to purge
     expect(settled).toEqual([200, 200, 404]);
     expect(pageRows([plain, draft, origin])).toEqual([]);
+  });
+
+  test("puts every draft before its origin, however long the chain", async () => {
+    // A page and 40 drafts each made from the one before, made in that order, so by id the origins come first
+    const chain: string[] = [];
+    for (let i = 0; i <= 40; i++) {
+      const { page } = await PageStore.findOrCreate(crypto.randomUUID(), "test");
+      if (i > 0) db.update(pages).set({ originPageId: chain[i - 1]! }).where(eq(pages.id, page.id)).run();
+      chain.push(page.id);
+    }
+    const unrelated = (await PageStore.findOrCreate(crypto.randomUUID(), "test")).page.id;
+    const order = lockOrder([...chain, unrelated].toReversed());
+    for (let i = 1; i < chain.length; i++) {
+      expect([i, order.indexOf(chain[i]!) < order.indexOf(chain[i - 1]!)]).toEqual([i, true]);
+    }
+    // Part of a chain: the drafts here before their origins here, whatever is missing between
+    expect(lockOrder([chain[0]!, chain[39]!, chain[40]!])).toEqual([chain[40]!, chain[0]!, chain[39]!]);
+    // A cycle, which copying never makes, still gives an order
+    db.update(pages).set({ originPageId: chain[2]! }).where(eq(pages.id, chain[1]!)).run();
+    db.update(pages).set({ originPageId: chain[1]! }).where(eq(pages.id, chain[2]!)).run();
+    expect(lockOrder([chain[1]!, chain[2]!]).toSorted()).toEqual([chain[1]!, chain[2]!].toSorted());
+  });
+
+  test("runs one purge at a time", async () => {
+    const [one, two] = [await library(), await library()];
+    const parked: string[] = [];
+    const realPark = pageDiscard.parkPageFolder;
+    const park = spyOn(pageDiscard, "parkPageFolder").mockImplementation(async (id: string) => {
+      parked.push(id);
+      await Bun.sleep(5);
+      return realPark(id);
+    });
+    try {
+      const answers = await Promise.all([purgeIt("series", one.seriesId), purgeIt("series", two.seriesId)]);
+      expect(answers.map((answer) => answer.status)).toEqual([200, 200]);
+    } finally {
+      park.mockRestore();
+    }
+    // Every folder of whichever went first set aside before any of the other's: one switch from one to the other
+    const ofOne = new Set([...one.pagesA, ...one.pagesB]);
+    const whose = parked.map((id) => ofOne.has(id));
+    expect(whose.filter((mine, i) => i > 0 && mine !== whose[i - 1])).toHaveLength(1);
+    expect(parked).toHaveLength(6);
   });
 
   test("removes a cover added while the folders were being set aside", async () => {

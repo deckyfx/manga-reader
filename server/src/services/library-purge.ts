@@ -152,34 +152,42 @@ export function purgeScope(kind: PurgeKind, id: string): PurgeScope | null {
   };
 }
 
-/** How far an origin chain is followed: a draft of a draft of a page is two; nothing real goes near this. */
-const MAX_ORIGIN_DEPTH = 32;
-
 /**
  * The order a purge takes its pages' locks in, the one every path that holds two page locks at once agrees with.
  *
- * Publishing a draft holds the draft's lock and then takes its origin's (services/draft-publish.ts), so a draft's lock
- * always comes before its origin's. Here that is: deepest in an origin chain first — a draft before the page it was
- * made from, a draft of a draft before both — and by id among pages as deep. Two pages as deep are never a draft and
- * its origin, so nothing else takes them in the other order. Two purges agree with each other the same way.
+ * Publishing a draft holds the draft's lock and then takes its origin's (services/draft-publish.ts): that pair, a draft
+ * and the page it was made from, is the only one taken together anywhere else. So among the pages here, a draft comes
+ * before its origin whenever both are here. Each page is ranked by its height in the set: how many of its origins,
+ * followed link by link, are in the set too — a page whose origin is elsewhere, or none, is 0, and a draft is always one
+ * more than its origin. Highest first, then by id, puts every draft before its origin however long the chain, with no
+ * cap that could rank the two alike. The links are read once, in one query; a cycle, which copying never makes, is cut
+ * where it is found rather than followed for ever.
  */
 export function lockOrder(ids: readonly string[]): string[] {
-  const depth = new Map<string, number>();
-  const depthOf = (id: string): number => {
-    const known = depth.get(id);
-    if (known !== undefined) return known;
-    let steps = 0;
-    const seen = new Set<string>([id]);
-    for (let at: string | null = id; steps < MAX_ORIGIN_DEPTH; steps++) {
-      const origin: string | null = db.select({ origin: pages.originPageId }).from(pages).where(eq(pages.id, at)).get()?.origin ?? null;
-      if (origin === null || seen.has(origin)) break;
-      seen.add(origin);
-      at = origin;
+  const inSet = new Set(ids);
+  const originOf = new Map<string, string | null>();
+  if (ids.length > 0) {
+    for (const row of db.select({ id: pages.id, origin: pages.originPageId }).from(pages).where(inArray(pages.id, [...inSet])).all()) {
+      originOf.set(row.id, row.origin);
     }
-    depth.set(id, steps);
-    return steps;
+  }
+  const height = new Map<string, number>();
+  const heightOf = (id: string): number => {
+    // The chain up from here, while it stays in the set and hasn't a height yet
+    const chain: string[] = [];
+    const onChain = new Set<string>();
+    let at: string | null = id;
+    while (at !== null && inSet.has(at) && !height.has(at) && !onChain.has(at)) {
+      chain.push(at);
+      onChain.add(at);
+      at = originOf.get(at) ?? null;
+    }
+    // Where it stopped: a page with a height, or the end of what is in the set (a cycle ends here too)
+    let next = at !== null && height.has(at) ? height.get(at)! + 1 : 0;
+    for (let i = chain.length - 1; i >= 0; i--) height.set(chain[i]!, next++);
+    return height.get(id)!;
   };
-  return [...ids].sort((a, b) => depthOf(b) - depthOf(a) || (a < b ? -1 : a > b ? 1 : 0));
+  return [...inSet].sort((a, b) => heightOf(b) - heightOf(a) || (a < b ? -1 : a > b ? 1 : 0));
 }
 
 /**
