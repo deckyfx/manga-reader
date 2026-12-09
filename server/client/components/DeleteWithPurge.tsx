@@ -27,21 +27,21 @@ export function DeleteWithPurge({ kind, id, name, disabled = false, onPurged, ch
   const { can } = useAuth();
   const confirm = useConfirm();
   const toast = useToast();
+  // The target is the mutation's variables, captured when its preview was confirmed: never read from the props, which
+  // may by then be another series' (the page changed while the dialog was open, keeping this component)
   const purgeM = useMutation({
-    mutationFn: () => purgeLibrary(kind, id),
-    onSuccess: (done) => {
-      toast.success(`Purged: ${plural(done.pages, "page")} removed for good`);
-      if (done.folders_left > 0) toast.info(`${plural(done.folders_left, "folder")} couldn't be removed yet; the server removes them at its next start`);
-      onPurged();
-    },
+    mutationFn: purgeLibrary,
     onError: (err) => toast.error(`Couldn't purge it: ${err.message}`),
   });
   if (!can("admin")) return <>{children}</>;
 
   const ask = async () => {
+    // What this confirmation is about, fixed now: the props are read once
+    const target = { kind, id };
+    const purged = onPurged;
     let scope;
     try {
-      scope = await purgePreview(kind, id);
+      scope = await purgePreview(target.kind, target.id);
     } catch (err) {
       toast.error(`Couldn't tell what would be purged: ${err instanceof Error ? err.message : String(err)}`);
       return;
@@ -51,8 +51,8 @@ export function DeleteWithPurge({ kind, id, name, disabled = false, onPurged, ch
       return;
     }
     const also = [
-      kind !== "page" && kind !== "chapter" && scope.chapters > 0 ? plural(scope.chapters, "chapter") : null,
-      kind === "series" && scope.volumes > 0 ? plural(scope.volumes, "volume") : null,
+      scope.kind !== "page" && scope.kind !== "chapter" && scope.chapters > 0 ? plural(scope.chapters, "chapter") : null,
+      scope.kind === "series" && scope.volumes > 0 ? plural(scope.volumes, "volume") : null,
     ].filter(Boolean);
     const confirmed = await confirm({
       title: `Delete and purge “${scope.name}”?`,
@@ -61,15 +61,25 @@ export function DeleteWithPurge({ kind, id, name, disabled = false, onPurged, ch
           {scope.pages > 0
             ? <>{plural(scope.pages, "page")} {scope.pages === 1 ? "is" : "are"} deleted for good: {scope.pages === 1 ? "its" : "their"} images, translations, lettering and publish history. They don't go back to the Inbox. </>
             : <>It has no pages. </>}
-          {kind === "series" && <>The series goes with {also.length > 0 ? `its ${also.join(" and ")}` : "it"}, its covers, notes and reviews, and everyone's reading progress in it. </>}
-          {(kind === "chapter" || kind === "volume") && <>The {WHAT[kind]}{also.length > 0 ? ` and its ${also.join(" and ")}` : ""} {also.length > 0 ? "go" : "goes"} too, with reviews and reading progress. </>}
+          {scope.kind === "series" && <>The series goes with {also.length > 0 ? `its ${also.join(" and ")}` : "it"}, its covers, notes and reviews, and everyone's reading progress in it. </>}
+          {(scope.kind === "chapter" || scope.kind === "volume") && <>The {WHAT[scope.kind]}{also.length > 0 ? ` and its ${also.join(" and ")}` : ""} {also.length > 0 ? "go" : "goes"} too, with reviews and reading progress. </>}
           Copies elsewhere — Studio drafts, the same image in another chapter — are kept. This can't be undone.
         </>
       ),
       confirmLabel: "Delete and purge",
       danger: true,
     });
-    if (confirmed) purgeM.mutate();
+    if (!confirmed) return;
+    purgeM.mutate(
+      { ...target, scope: scope.scope },
+      {
+        onSuccess: (done) => {
+          toast.success(`Purged “${scope.name}”: ${plural(done.pages, "page")} removed for good`);
+          if (done.folders_left > 0) toast.info(`${plural(done.folders_left, "folder")} couldn't be removed yet; the server removes them at its next start`);
+          purged();
+        },
+      },
+    );
   };
 
   return (

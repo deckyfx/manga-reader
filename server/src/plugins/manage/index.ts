@@ -957,7 +957,9 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
 
   .put(
     "/pages/:id",
-    async ({ params, body, status }) => {
+    // Under the page's lock, read again there: a purge holds it from reading its scope to deleting, and a page moved in
+    // between would be purged from where it went, or left in the Inbox by a chapter purged from under it
+    ({ params, body, status }) => withPageLock(params.id, async () => {
       const page = await PageStore.findById(params.id);
       if (!page) return status(404, { error: "page not found" });
       if (body.chapter_id !== undefined && body.chapter_id !== null && !(await ChapterStore.findById(body.chapter_id))) {
@@ -975,7 +977,7 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
       });
       const updated = await PageStore.findById(params.id);
       return updated ? toPage(updated) : status(404, { error: "page not found" });
-    },
+    }),
     {
       params: t.Object({ id: PageIdParam }),
       body: t.Object({
@@ -990,14 +992,15 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
 
   .delete(
     "/pages/:id",
-    async ({ params, status }) => {
+    // Under the page's lock, as a move is
+    ({ params, status }) => withPageLock(params.id, async () => {
       const page = await PageStore.findById(params.id);
       if (!page) return status(404, { error: "page not found" });
       // Only unfiles it: deleting the page and its images is the Studio's "Discard page"
       await PageStore.filePage(params.id, { chapterId: null, sortOrder: 0 });
       const updated = await PageStore.findById(params.id);
       return updated ? toPage(updated) : status(404, { error: "page not found" });
-    },
+    }),
     { params: t.Object({ id: PageIdParam }), response: { 200: ReadPageSchema, 404: ErrBody } },
   )
 
@@ -1007,9 +1010,17 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
   .get(
     "/purge/:kind/:id",
     async ({ params, status }) => {
-      const scope = await purgeScope(params.kind, params.id);
+      const scope = purgeScope(params.kind, params.id);
       if (!scope) return status(404, { error: `${params.kind} not found` });
-      return { kind: scope.kind, name: scope.name, pages: scope.pageIds.length, chapters: scope.chapterIds.length, volumes: scope.volumeIds.length, blocked: scope.blocked };
+      return {
+        kind: scope.kind,
+        name: scope.name,
+        pages: scope.pageIds.length,
+        chapters: scope.chapterIds.length,
+        volumes: scope.volumeIds.length,
+        blocked: scope.blocked,
+        scope: scope.fingerprint,
+      };
     },
     {
       params: t.Object({ kind: requiredEnum(PURGE_KINDS), id: t.String({ pattern: "^[A-Za-z0-9-]+$", maxLength: 64 }) }),
@@ -1022,6 +1033,8 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
           volumes: t.Integer(),
           /** Why it can't be purged now (a page being translated, a run going), or null. */
           blocked: t.Nullable(t.String()),
+          /** Names exactly what this shows: the DELETE sends it back, and is refused once the scope is any other. */
+          scope: t.String(),
         }),
         404: ErrBody,
       },
@@ -1030,13 +1043,15 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
 
   .delete(
     "/purge/:kind/:id",
-    async ({ params, status }) => {
-      const result = await purge(params.kind, params.id);
+    async ({ params, query, status }) => {
+      const result = await purge(params.kind, params.id, query.scope);
       if (!result.ok) return status(result.code, { error: result.error });
       return { pages: result.pages, chapters: result.chapters, volumes: result.volumes, series: result.series, folders_left: result.foldersLeft };
     },
     {
       params: t.Object({ kind: requiredEnum(PURGE_KINDS), id: t.String({ pattern: "^[A-Za-z0-9-]+$", maxLength: 64 }) }),
+      /** The `scope` of the preview that was confirmed: what is purged is what was shown, or nothing. */
+      query: t.Object({ scope: t.String({ minLength: 1, maxLength: 64 }) }),
       response: {
         200: t.Object({
           pages: t.Integer(),

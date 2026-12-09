@@ -10,6 +10,8 @@ import { db } from "@/db/index";
 import { chapters, lineReports, pageBlocks, pageStages, pages, readingProgress, reviews, series, seriesTags, volumes } from "@/db/schema";
 import { coverFilePath } from "@/services/library-covers";
 import * as pageBatch from "@/services/page-batch";
+import * as pageDiscard from "@/services/page-discard";
+import { withPageLock } from "@/queue/page-queue";
 import { CoverStore } from "@/stores/cover-store";
 import { pageDir, PageStore } from "@/stores/page-store";
 import { call, png, signedIn } from "./harness";
@@ -62,6 +64,20 @@ async function library() {
   return { seriesId, volumeId, chapterA, chapterB, pagesA, pagesB, covers: await CoverStore.paths(seriesId) };
 }
 
+/** A purge as the Manage page does it: the preview, then the purge of exactly what it showed. */
+async function purgeIt(kind: string, id: string | number) {
+  const preview = await call("GET", `/manage/api/purge/${kind}/${id}`, undefined, { cookie: admin });
+  expect(preview.status).toBe(200);
+  return call("DELETE", `/manage/api/purge/${kind}/${id}?scope=${preview.body.scope}`, undefined, { cookie: admin });
+}
+
+/** A promise to settle by hand, for holding a lock while something else is tried. */
+function deferred() {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => (release = resolve));
+  return { promise, release };
+}
+
 const pageRows = (ids: readonly string[]) => db.select({ id: pages.id }).from(pages).where(inArray(pages.id, [...ids])).all();
 const hanging = (ids: readonly string[]) => ({
   blocks: db.select().from(pageBlocks).where(inArray(pageBlocks.pageId, [...ids])).all().length,
@@ -80,7 +96,7 @@ describe("purging", () => {
     const preview = await call("GET", `/manage/api/purge/series/${lib.seriesId}`, undefined, { cookie: admin });
     expect(preview.body).toMatchObject({ kind: "series", pages: 3, chapters: 2, volumes: 1, blocked: null });
 
-    const purged = await call("DELETE", `/manage/api/purge/series/${lib.seriesId}`, undefined, { cookie: admin });
+    const purged = await purgeIt("series", lib.seriesId);
     expect(purged.status).toBe(200);
     expect(purged.body).toEqual({ pages: 3, chapters: 2, volumes: 1, series: 1, folders_left: 0 });
 
@@ -100,7 +116,7 @@ describe("purging", () => {
 
   test("a volume removes its chapters and their pages, and leaves the rest of the series", async () => {
     const lib = await library();
-    const purged = await call("DELETE", `/manage/api/purge/volume/${lib.volumeId}`, undefined, { cookie: admin });
+    const purged = await purgeIt("volume", lib.volumeId);
     expect(purged.body).toMatchObject({ pages: 2, chapters: 1, volumes: 1, series: 0 });
     expect(pageRows(lib.pagesA)).toEqual([]);
     expect(folders(lib.pagesA)).toEqual([false, false]);
@@ -116,7 +132,7 @@ describe("purging", () => {
 
   test("a chapter removes its pages and itself, and nothing beside it", async () => {
     const lib = await library();
-    const purged = await call("DELETE", `/manage/api/purge/chapter/${lib.chapterA}`, undefined, { cookie: admin });
+    const purged = await purgeIt("chapter", lib.chapterA);
     expect(purged.body).toMatchObject({ pages: 2, chapters: 1, volumes: 0, series: 0 });
     expect(pageRows(lib.pagesA)).toEqual([]);
     expect(hanging(lib.pagesA)).toEqual({ blocks: 0, stages: 0, reports: 0 });
@@ -132,7 +148,7 @@ describe("purging", () => {
     const [gone, kept] = lib.pagesA as [string, string];
     const preview = await call("GET", `/manage/api/purge/page/${gone}`, undefined, { cookie: admin });
     expect(preview.body).toMatchObject({ kind: "page", pages: 1, chapters: 0, volumes: 0 });
-    const purged = await call("DELETE", `/manage/api/purge/page/${gone}`, undefined, { cookie: admin });
+    const purged = await purgeIt("page", gone);
     expect(purged.body).toMatchObject({ pages: 1, chapters: 0 });
     expect(pageRows([gone])).toEqual([]);
     expect(hanging([gone])).toEqual({ blocks: 0, stages: 0, reports: 0 });
@@ -153,7 +169,7 @@ describe("purging", () => {
     expect(drafts.length).toBeGreaterThan(0);
     expect(folders([copy, ...drafts]).every(Boolean)).toBe(true);
 
-    await call("DELETE", `/manage/api/purge/chapter/${lib.chapterA}`, undefined, { cookie: admin });
+    await purgeIt("chapter", lib.chapterA);
     expect(folders(lib.pagesA)).toEqual([false, false]);
     // Their own folders, untouched; a draft only forgets where it came from
     expect(folders([copy, ...drafts]).every(Boolean)).toBe(true);
@@ -166,7 +182,7 @@ describe("purging", () => {
     const lib = await library();
     await PageStore.update(lib.pagesB[0]!, { status: "running" });
     for (const [kind, id] of [["series", lib.seriesId], ["chapter", lib.chapterB], ["page", lib.pagesB[0]]] as const) {
-      const refused = await call("DELETE", `/manage/api/purge/${kind}/${id}`, undefined, { cookie: admin });
+      const refused = await purgeIt(kind, id!);
       expect([kind, refused.status, refused.body.error]).toEqual([kind, 409, expect.stringContaining("still being translated")]);
     }
     expect((await call("GET", `/manage/api/purge/chapter/${lib.chapterB}`, undefined, { cookie: admin })).body.blocked).toContain("still being translated");
@@ -175,7 +191,7 @@ describe("purging", () => {
     // A chapter run between pages has no page running, and is still going
     const going = spyOn(pageBatch, "batchRun").mockImplementation((key) => (key === `chapter:${lib.chapterA}` ? { running: true } as never : null));
     try {
-      expect((await call("DELETE", `/manage/api/purge/volume/${lib.volumeId}`, undefined, { cookie: admin })).status).toBe(409);
+      expect((await purgeIt("volume", lib.volumeId)).status).toBe(409);
     } finally {
       going.mockRestore();
     }
@@ -183,13 +199,124 @@ describe("purging", () => {
     expect(folders([...lib.pagesA, ...lib.pagesB])).toEqual([true, true, true]);
   });
 
+  test("purges only what was confirmed: a page filed in since, or another series' preview, refuses it", async () => {
+    const lib = await library();
+    const shown = (await call("GET", `/manage/api/purge/chapter/${lib.chapterB}`, undefined, { cookie: admin })).body;
+    expect(shown.pages).toBe(1);
+    // Somebody files another page in while the confirmation is open
+    const [, added] = await upload(lib.chapterB, 1);
+    const refused = await call("DELETE", `/manage/api/purge/chapter/${lib.chapterB}?scope=${shown.scope}`, undefined, { cookie: admin });
+    expect(refused.status).toBe(409);
+    expect(refused.body.error).toContain("changed since you confirmed");
+    expect(pageRows([...lib.pagesB, added!])).toHaveLength(2);
+    expect(folders([...lib.pagesB, added!])).toEqual([true, true]);
+
+    // A confirmation of one series sent for another, as a page changed under the dialog would
+    const other = await library();
+    const a = (await call("GET", `/manage/api/purge/series/${lib.seriesId}`, undefined, { cookie: admin })).body.scope;
+    expect((await call("DELETE", `/manage/api/purge/series/${other.seriesId}?scope=${a}`, undefined, { cookie: admin })).status).toBe(409);
+    expect(db.select().from(series).where(eq(series.id, other.seriesId)).all()).toHaveLength(1);
+    expect(folders([...other.pagesA, ...other.pagesB]).every(Boolean)).toBe(true);
+  });
+
+  test("a page moved out while the folders were set aside stops the purge, and everything is put back", async () => {
+    const lib = await library();
+    const [moved, stays] = lib.pagesA as [string, string];
+    const elsewhere: number = (await call("POST", "/manage/api/chapters", { series_id: lib.seriesId, title: "Elsewhere" }, { cookie: admin })).body.chapter_id;
+    const shown = (await call("GET", `/manage/api/purge/chapter/${lib.chapterA}`, undefined, { cookie: admin })).body.scope;
+    // Moved by a route that takes no lock, at the worst moment: after the scope was read under the locks, while the
+    // folders are being set aside
+    const realPark = pageDiscard.parkPageFolder;
+    let once = true;
+    const park = spyOn(pageDiscard, "parkPageFolder").mockImplementation(async (id: string) => {
+      if (once) {
+        once = false;
+        db.update(pages).set({ chapterId: elsewhere }).where(eq(pages.id, moved)).run();
+      }
+      return realPark(id);
+    });
+    try {
+      const refused = await call("DELETE", `/manage/api/purge/chapter/${lib.chapterA}?scope=${shown}`, undefined, { cookie: admin });
+      expect([refused.status, refused.body.error]).toEqual([409, expect.stringContaining("changed since you confirmed")]);
+      expect(park).toHaveBeenCalled();
+    } finally {
+      park.mockRestore();
+    }
+    // Nothing deleted, every folder back where it was, and the moved page where it went
+    expect(pageRows([moved, stays])).toHaveLength(2);
+    expect(folders([moved, stays])).toEqual([true, true]);
+    expect((await PageStore.findById(moved))?.chapterId).toBe(elsewhere);
+    expect(db.select().from(chapters).where(eq(chapters.id, lib.chapterA)).all()).toHaveLength(1);
+    expect(await PageStore.sweepDeletedPageFolders()).toBe(0);
+  });
+
+  test("a move waits for the page's lock, so it can't slip between a purge's reading and its deleting", async () => {
+    const lib = await library();
+    const page = lib.pagesB[0]!;
+    // Each in turn: held, then let go
+    for (const [request, after] of [
+      [() => call("PUT", `/manage/api/pages/${page}`, { chapter_id: lib.chapterA }, { cookie: admin }), lib.chapterA],
+      [() => call("DELETE", `/manage/api/pages/${page}`, undefined, { cookie: admin }), null],
+    ] as const) {
+      const before = (await PageStore.findById(page))?.chapterId;
+      const held = deferred();
+      const holding = withPageLock(page, () => held.promise);
+      const sent = request();
+      await Bun.sleep(50);
+      expect((await PageStore.findById(page))?.chapterId).toBe(before);
+      held.release();
+      await holding;
+      expect((await sent).status).toBe(200);
+      expect((await PageStore.findById(page))?.chapterId).toBe(after);
+    }
+  });
+
+  test("is refused at once while a page is being translated, rather than waiting for it and purging after", async () => {
+    const lib = await library();
+    const page = lib.pagesB[0]!;
+    const { scope } = (await call("GET", `/manage/api/purge/page/${page}`, undefined, { cookie: admin })).body;
+    // A translation holds the page's lock until it is done, and the page is running meanwhile
+    await PageStore.update(page, { status: "running" });
+    const held = deferred();
+    const holding = withPageLock(page, () => held.promise);
+    try {
+      const answer = await Promise.race([
+        call("DELETE", `/manage/api/purge/page/${page}?scope=${scope}`, undefined, { cookie: admin }),
+        Bun.sleep(1000).then(() => null),
+      ]);
+      expect(answer?.status).toBe(409);
+    } finally {
+      await PageStore.update(page, { status: "done" });
+      held.release();
+      await holding;
+    }
+    expect(pageRows([page])).toHaveLength(1);
+  });
+
+  test("a page alone is refused while its chapter is being run, and its chapter is kept when it goes", async () => {
+    const lib = await library();
+    const page = lib.pagesA[1]!;
+    const going = spyOn(pageBatch, "batchRun").mockImplementation((key) => (key === `chapter:${lib.chapterA}` ? { running: true } as never : null));
+    try {
+      const refused = await purgeIt("page", page);
+      expect([refused.status, refused.body.error]).toEqual([409, expect.stringContaining("being run")]);
+    } finally {
+      going.mockRestore();
+    }
+    expect((await purgeIt("page", page)).status).toBe(200);
+    expect(db.select().from(chapters).where(eq(chapters.id, lib.chapterA)).all()).toHaveLength(1);
+  });
+
   test("is an admin's, in a browser", async () => {
     const lib = await library();
+    const { scope } = (await call("GET", `/manage/api/purge/chapter/${lib.chapterB}`, undefined, { cookie: admin })).body;
     for (const method of ["GET", "DELETE"]) {
-      expect((await call(method, `/manage/api/purge/chapter/${lib.chapterB}`, undefined, { cookie: contributor })).status).toBe(403);
+      expect((await call(method, `/manage/api/purge/chapter/${lib.chapterB}?scope=${scope}`, undefined, { cookie: contributor })).status).toBe(403);
     }
-    expect((await call("DELETE", `/manage/api/purge/chapter/${lib.chapterB}`)).status).toBe(401);
-    expect((await call("DELETE", "/manage/api/purge/chapter/999999", undefined, { cookie: admin })).status).toBe(404);
+    expect((await call("DELETE", `/manage/api/purge/chapter/${lib.chapterB}?scope=${scope}`)).status).toBe(401);
+    expect((await call("DELETE", "/manage/api/purge/chapter/999999?scope=x", undefined, { cookie: admin })).status).toBe(404);
+    // A purge names what it confirmed, always
+    expect((await call("DELETE", `/manage/api/purge/chapter/${lib.chapterB}`, undefined, { cookie: admin })).status).toBe(422);
     expect(pageRows(lib.pagesB)).toHaveLength(1);
   });
 });

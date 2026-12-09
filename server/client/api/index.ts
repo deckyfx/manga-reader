@@ -700,8 +700,12 @@ export const createOneshot = (body: { title: string; adult?: boolean; tags?: str
 export type PurgeKind = "page" | "chapter" | "volume" | "series";
 /** What "Delete and purge" would remove, and why it can't now (`blocked`), for the confirmation. */
 export const purgePreview = (kind: PurgeKind, id: string | number) => unwrap(api.manage.api.purge({ kind })({ id: String(id) }).get());
-/** Removes it for good: every page under it with its files, then its chapters, volumes and series as far as it reaches. */
-export const purgeLibrary = (kind: PurgeKind, id: string | number) => unwrap(api.manage.api.purge({ kind })({ id: String(id) }).delete());
+/**
+ * Removes it for good: every page under it with its files, then its chapters, volumes and series as far as it reaches.
+ * `scope` is the confirmed preview's: the server refuses (409) once what it would remove is anything else.
+ */
+export const purgeLibrary = (target: { kind: PurgeKind; id: string | number; scope: string }) =>
+  unwrap(api.manage.api.purge({ kind: target.kind })({ id: String(target.id) }).delete(undefined, { query: { scope: target.scope } }));
 
 export const updateSeries = (id: number, body: {
   title?: string;
