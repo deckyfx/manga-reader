@@ -42,6 +42,8 @@
  * POST   /manage/api/users                      add an account (admin)
  * PUT    /manage/api/users/:id                  change a role, suspend, rename or reset a password (admin)
  * DELETE /manage/api/users/:id                  delete an account (admin)
+ * GET    /manage/api/purge/:kind/:id            what "Delete and purge" would remove: pages, chapters, volumes (admin)
+ * DELETE /manage/api/purge/:kind/:id            remove a page, chapter, volume or series for good, with every page under it (admin)
  * GET    /manage/api/inbox                      pages not filed into a chapter yet
  * PUT    /manage/api/pages/:id                  move a page between chapters / the Inbox, rename, reorder
  * DELETE /manage/api/pages/:id                  take a page out of its chapter (back to the Inbox)
@@ -73,6 +75,7 @@ import { ScanStore } from "@/stores/scan-store";
 import { backfillPublishes, backfillRanAt, pagesBlockedFromPublish, pagesNeedingPublish } from "@/services/publish-backfill";
 import { authContext, SessionSchema, toUser, UserSchema } from "@/plugins/auth/index";
 import { REVIEW_TARGETS, USER_ROLES } from "@/db/schema";
+import { purge, PURGE_KINDS, purgeScope } from "@/services/library-purge";
 import { briefTooLong, CHARACTER_PRONOUNS, type SeriesNotes } from "@/shared/series-brief";
 import { PageStore } from "@/stores/page-store";
 import {
@@ -996,6 +999,57 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
       return updated ? toPage(updated) : status(404, { error: "page not found" });
     },
     { params: t.Object({ id: PageIdParam }), response: { 200: ReadPageSchema, 404: ErrBody } },
+  )
+
+  // ── Delete and purge (admin, in a browser) ─────────────────────────────────
+  // The plain deletes above return pages to the Inbox; these remove them, and their folders, for good
+
+  .get(
+    "/purge/:kind/:id",
+    async ({ params, status }) => {
+      const scope = await purgeScope(params.kind, params.id);
+      if (!scope) return status(404, { error: `${params.kind} not found` });
+      return { kind: scope.kind, name: scope.name, pages: scope.pageIds.length, chapters: scope.chapterIds.length, volumes: scope.volumeIds.length, blocked: scope.blocked };
+    },
+    {
+      params: t.Object({ kind: requiredEnum(PURGE_KINDS), id: t.String({ pattern: "^[A-Za-z0-9-]+$", maxLength: 64 }) }),
+      response: {
+        200: t.Object({
+          kind: t.UnionEnum([...PURGE_KINDS]),
+          name: t.String(),
+          pages: t.Integer(),
+          chapters: t.Integer(),
+          volumes: t.Integer(),
+          /** Why it can't be purged now (a page being translated, a run going), or null. */
+          blocked: t.Nullable(t.String()),
+        }),
+        404: ErrBody,
+      },
+    },
+  )
+
+  .delete(
+    "/purge/:kind/:id",
+    async ({ params, status }) => {
+      const result = await purge(params.kind, params.id);
+      if (!result.ok) return status(result.code, { error: result.error });
+      return { pages: result.pages, chapters: result.chapters, volumes: result.volumes, series: result.series, folders_left: result.foldersLeft };
+    },
+    {
+      params: t.Object({ kind: requiredEnum(PURGE_KINDS), id: t.String({ pattern: "^[A-Za-z0-9-]+$", maxLength: 64 }) }),
+      response: {
+        200: t.Object({
+          pages: t.Integer(),
+          chapters: t.Integer(),
+          volumes: t.Integer(),
+          series: t.Integer(),
+          /** Folders that couldn't be removed now; they go at the next server start. */
+          folders_left: t.Integer(),
+        }),
+        404: ErrBody,
+        409: ErrBody,
+      },
+    },
   )
 
   // ── Reviews (any signed-in account, in a browser) ──────────────────────────
