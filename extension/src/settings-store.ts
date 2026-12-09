@@ -19,12 +19,13 @@ const isLocal = (key: string): key is LocalKey => (LOCAL_KEYS as readonly string
 
 /**
  * Settings this build no longer has, dropped wherever an older one left them. The server decides how things are
- * translated now, so the DeepL key the extension used to keep is not a setting any more — it is somebody's
- * credential lying about, and it goes. So does the yes or no about sound effects: it was saved as no along with
- * everything else, whether or not anybody had looked at it, and would keep them from ever being cleaned.
+ * translated, so the DeepL key the extension used to keep is not a setting any more — it is somebody's credential
+ * lying about, and it goes. Whether to translate and how to treat sound effects are the server's too now: what is
+ * read is translated whenever there is a server to do it, with the server's engine and sound-effect level.
  */
-const TRANSLATION_KEYS = ["deeplApiKey", "deeplTargetLang", "clientTranslation", "serverTranslation"] as const;
-const RETIRED_KEYS = [...TRANSLATION_KEYS, "pageCleanSfx"] as const;
+const RETIRED_KEYS = [
+  "deeplApiKey", "deeplTargetLang", "clientTranslation", "serverTranslation", "pageCleanSfx", "translate", "pageSfxLevel",
+] as const;
 
 /** Every setting, with anything an older build left in sync pulled across. */
 export async function loadSettings(): Promise<Settings> {
@@ -47,34 +48,20 @@ export async function loadSettings(): Promise<Settings> {
     await chrome.storage.sync.remove([...inSync]);
   }
 
-  await retire(synced);
+  await retire();
 
   const shared = Object.fromEntries(Object.entries(synced).filter(([key]) => !isLocal(key)));
   return { ...DEFAULT_SETTINGS, ...shared, ...local } as Settings;
 }
 
-/**
- * Clears what older builds stored, keeping the one thing still worth knowing: somebody who had turned translation
- * off meant it, and shouldn't find it back on. Best effort — a browser that won't let go of these shouldn't keep
- * the settings from loading.
- */
-async function retire(synced: Partial<Settings>): Promise<void> {
+/** Clears what older builds stored. Best effort: a browser that won't let go of these shouldn't keep the settings from loading. */
+async function retire(): Promise<void> {
   try {
     // Both stores: the engine choices were synced, the DeepL key was kept on this machine
     const [fromSync, fromLocal] = await Promise.all([
       chrome.storage.sync.get([...RETIRED_KEYS]) as Promise<Record<string, string | undefined>>,
       chrome.storage.local.get([...RETIRED_KEYS]) as Promise<Record<string, string | undefined>>,
     ]);
-    const old = { ...fromLocal, ...fromSync };
-    if (!Object.hasOwn(synced, "translate") && TRANSLATION_KEYS.some((key) => Object.hasOwn(old, key))) {
-      // Each of the two only ever applied to one engine — serverTranslation in server mode, clientTranslation in
-      // Tesseract mode — and both were saved whatever the engine. Reading both would turn translation on for every
-      // Tesseract user who never touched the server tab, since serverTranslation defaulted to "auto".
-      const was = synced.ocrEngine === "server" ? old.serverTranslation : old.clientTranslation;
-      const wanted = (was ?? "none") !== "none";
-      await chrome.storage.sync.set({ translate: wanted });
-      synced.translate = wanted;
-    }
     // Only what is actually there. Settings are read on every scan, and chrome.storage.sync counts every remove
     // against its hourly quota whether or not it removed anything — spent here, it wouldn't be there for a save.
     await Promise.all([
@@ -100,12 +87,11 @@ export async function saveSettings(settings: Settings): Promise<void> {
 }
 
 /** Just the pieces the content script needs to talk to the server. */
-export async function loadServerAccess(): Promise<{ serverUrl: string; apiKey: string; sfxLevel: Settings["pageSfxLevel"] }> {
+export async function loadServerAccess(): Promise<{ serverUrl: string; apiKey: string }> {
   const settings = await loadSettings();
   return {
     serverUrl: settings.serverUrl.replace(/\/$/, ""),
     apiKey: usableApiKey(settings),
-    sfxLevel: settings.pageSfxLevel,
   };
 }
 

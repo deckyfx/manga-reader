@@ -1,34 +1,35 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8" />
+  <meta name="color-scheme" content="light dark" />
+  <link rel="stylesheet" href="ui.css" />
   <link rel="stylesheet" href="popup.css" />
 </head>
 <body>
-  <div class="menu">
-    <p class="title">What do you want to do?</p>
-    <button id="btn-region" class="menu-btn">
-      <span class="icon">▭</span>
-      <span class="labels">
-        <span class="label">Region scan</span>
-        <span class="desc">Draw to select a screen region</span>
-      </span>
-    </button>
-    <button id="btn-image" class="menu-btn">
-      <span class="icon">🖼</span>
-      <span class="labels">
-        <span class="label">Translate image</span>
-        <span class="desc">Click an image on the page</span>
-      </span>
-    </button>
-  </div>
+  <header class="top">
+    <img src="icons/48.png" alt="" width="28" height="28" />
+    <span class="name">Manga Reader</span>
+    <span id="version" class="version"></span>
+  </header>
 
-  <section class="menu import-panel">
-    <p class="title">Chapter import</p>
+  <nav class="actions" aria-label="Read this page">
+    <button id="btn-region" class="action" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M9 12h6"/></svg>
+      <span class="action-label">Region scan</span>
+      <span class="action-desc">Draw a box round the text</span>
+    </button>
+    <button id="btn-image" class="action" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="m21 15-5-5L5 21"/><circle cx="9" cy="9" r="2"/></svg>
+      <span class="action-label">Translate image</span>
+      <span class="action-desc">Click a page to letter it in English</span>
+    </button>
+  </nav>
+
+  <section class="import-panel" aria-labelledby="import-title">
+    <h2 id="import-title" class="section-title">Chapter import</h2>
     <div id="import-body"><p class="muted">Looking at this page…</p></div>
   </section>
-
-  <p id="version" class="version"></p>
 
   <script src="popup.js"></script>
 </body>

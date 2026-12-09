@@ -1,0 +1,199 @@
+/*
+ * The extension's look, shared by the options page and the popup: tokens that follow the system's light or dark
+ * theme, and the controls both use. Only Chrome runs this, so Chrome's newer CSS is used where it helps, with
+ * the plain control left as the fallback (customizable <select>).
+ */
+
+*, *::before, *::after { box-sizing: border-box; }
+
+:root {
+  /* The icon's teal and orange, each tuned for the scheme it sits on */
+  --brand-light: oklch(48% 0.09 225);
+  --brand-dark: oklch(74% 0.1 215);
+  --spark: oklch(73% 0.17 55);
+
+  --bg: light-dark(oklch(98.5% 0.004 230), oklch(17% 0.012 250));
+  --surface: light-dark(oklch(100% 0 0), oklch(21% 0.014 250));
+  --surface-2: light-dark(oklch(96% 0.006 230), oklch(25% 0.016 250));
+  --surface-3: light-dark(oklch(92% 0.008 230), oklch(30% 0.018 250));
+  --line: light-dark(oklch(89% 0.008 230), oklch(32% 0.016 250));
+  --text: light-dark(oklch(24% 0.02 250), oklch(93% 0.01 240));
+  --muted: light-dark(oklch(48% 0.02 250), oklch(70% 0.02 245));
+  /* At least 4.5:1 on every surface, in both schemes: small text (the 11px section titles) uses it */
+  --faint: light-dark(oklch(52% 0.016 250), oklch(68% 0.02 250));
+  --brand: light-dark(var(--brand-light), var(--brand-dark));
+  --on-brand: light-dark(oklch(99% 0 0), oklch(18% 0.02 240));
+  --brand-soft: color-mix(in oklch, var(--brand) 14%, transparent);
+  --ok: light-dark(oklch(50% 0.13 150), oklch(80% 0.14 150));
+  --bad: light-dark(oklch(52% 0.19 25), oklch(76% 0.14 20));
+  --warn: light-dark(oklch(55% 0.13 70), oklch(84% 0.13 85));
+  --focus: light-dark(oklch(55% 0.17 55), oklch(80% 0.15 60));
+
+  --radius: 12px;
+  --radius-sm: 8px;
+  --shadow: 0 1px 2px oklch(0% 0 0 / 0.06), 0 8px 24px -12px oklch(0% 0 0 / 0.25);
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+
+  color-scheme: light dark;
+  accent-color: var(--brand);
+  scrollbar-color: var(--surface-3) transparent;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+::selection { background: var(--brand-soft); }
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+code {
+  font-family: ui-monospace, "SF Mono", monospace;
+  font-size: 0.9em;
+  padding: 0.05em 0.35em;
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--brand);
+}
+
+/* ── Text fields ─────────────────────────────────────────────────────────── */
+
+input:is([type="url"], [type="text"], [type="password"]),
+textarea,
+select {
+  inline-size: 100%;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 9px 12px;
+  transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s;
+
+  &:hover { border-color: color-mix(in oklch, var(--line), var(--text) 18%); }
+  &:focus-visible {
+    outline: none;
+    border-color: var(--brand);
+    background: var(--surface);
+    box-shadow: 0 0 0 3px var(--brand-soft);
+  }
+  &::placeholder { color: var(--faint); }
+}
+
+/* Only once somebody has typed something wrong, not on a page that has just opened */
+input:user-invalid {
+  border-color: var(--bad);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--bad) 18%, transparent);
+}
+
+textarea { field-sizing: content; min-block-size: 3lh; max-block-size: 10lh; resize: vertical; }
+
+/* ── Select: Chrome's customizable select, with the ordinary one as it was where that isn't there ── */
+
+select {
+  cursor: pointer;
+}
+
+@supports (appearance: base-select) {
+  select,
+  select::picker(select) {
+    appearance: base-select;
+  }
+
+  select::picker-icon {
+    color: var(--muted);
+    transition: rotate 0.2s var(--ease);
+  }
+  select:open::picker-icon { rotate: 180deg; }
+
+  select::picker(select) {
+    margin-block: 6px;
+    padding: 4px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    max-block-size: 18rem;
+  }
+
+  select option {
+    padding: 7px 10px;
+    border-radius: 6px;
+    font-size: 13px;
+    cursor: pointer;
+
+    &:hover,
+    &:focus-visible { background: var(--surface-2); outline: none; }
+    &:checked { color: var(--brand); font-weight: 600; }
+    &::checkmark { color: var(--brand); }
+  }
+}
+
+/* ── Buttons ─────────────────────────────────────────────────────────────── */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 9px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s, border-color 0.15s, translate 0.15s var(--ease), opacity 0.15s;
+
+  &:hover:not(:disabled) { background: var(--surface-3); }
+  &:active:not(:disabled) { translate: 0 1px; }
+  &:disabled { opacity: 0.5; cursor: not-allowed; }
+
+  & svg { inline-size: 16px; block-size: 16px; flex: none; }
+}
+
+.btn-primary {
+  background: var(--brand);
+  border-color: transparent;
+  color: var(--on-brand);
+
+  &:hover:not(:disabled) { background: color-mix(in oklch, var(--brand), var(--text) 12%); }
+}
+
+/* ── Small status lines beside a control ─────────────────────────────────── */
+
+.inline-status {
+  font-size: 12px;
+  color: var(--muted);
+  min-block-size: 1lh;
+
+  &.inline-ok { color: var(--ok); }
+  &.inline-err { color: var(--bad); }
+}
+
+.hint {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 6px 0 0;
+  line-height: 1.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
