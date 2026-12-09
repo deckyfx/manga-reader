@@ -8,7 +8,7 @@ changes there, not here.
 **Name:** Manga Reader
 
 **Summary** (from the manifest, 132 characters at most):
-Read Japanese manga in English: read a panel's text in your browser, and translate panels or whole pages with your own server.
+Read Japanese manga in English: read and translate a panel right in your browser, or whole pages with your own server.
 
 **Category:** Tools
 
@@ -31,9 +31,13 @@ WHAT IT DOES
 • Right-click any page or image for the same three.
 
 READING WITHOUT A SERVER
-Region scan can also read text in the browser itself (with Tesseract): the picture and the text stay on your computer,
-and only Tesseract's language file is downloaded, from tessdata.projectnaptha.com. Translation needs the server, and
-once one is set, what Tesseract reads is sent to it to be translated.
+Region scan can also read and translate in the browser itself, with nothing sent anywhere:
+• Manga OCR reads the Japanese in a bubble, vertical text included. Its model (Baberu, about 122 MB) is downloaded
+  once from huggingface.co and kept in the browser; you can remove it in the options.
+• Or Tesseract, which needs no big download and reads many languages, though manga bubbles poorly.
+• Chrome's built-in translator turns the Japanese into English on your computer (Chrome 138 or later, on a desktop).
+  Chrome downloads its translation model from Google once.
+Or have your server translate what the browser read.
 
 PRIVATE BY DESIGN
 Nothing goes to us. Pictures and pages go only to the server you set in the options, and the extension does nothing on
@@ -56,7 +60,7 @@ Setting up a server: https://github.com/deckyfx/manga-reader
 
 **Single purpose:**
 Reading Japanese manga in English: the extension reads and translates the text of manga the user selects in the
-browser, through the user's own Manga Reader server.
+browser, either on the user's computer or through the user's own Manga Reader server.
 
 **Permission justifications:**
 
@@ -64,16 +68,18 @@ browser, through the user's own Manga Reader server.
 |---|---|
 | `activeTab` | Region scan takes a picture of the tab the user started it on, and the selection box is drawn in that tab. |
 | `scripting` | The selection box, the "click an image" picker and the chapter reader are put into a page only when the user starts one of them there; nothing is injected on its own. |
-| `storage` | The user's settings (server address, API key, reader and translation choices) and an import in progress, so it survives the background worker sleeping. |
+| `storage` | The user's settings (server address, API key, reader and translation choices) and an import in progress, so it survives the background worker sleeping. The manga reader's model is kept in the extension's Cache Storage, which needs no permission. |
 | `contextMenus` | Region scan, Translate image and Import chapter on the right-click menu. |
 | Host permission `<all_urls>` | The server is at an address the user chooses, often on their own network. Translate image downloads the clicked image from whichever site hosts it, and chapter import reads the chapter on the site the user is reading (pages with that site's cookies, as the user would open them; images without). These are whatever sites the user reads, so they can't be listed in advance. |
 
-**Remote code:** No. Everything the extension runs is in its package; it downloads only data (images, and Tesseract's
-language files).
+**Remote code:** No. Everything the extension runs is in its package, including onnxruntime-web's WebAssembly (loaded
+from the extension's own `ort/` folder, never a CDN). It downloads only data: images, Tesseract's language files, and
+the manga reader's model weights (ONNX files from huggingface.co, checked against the hashes published for the pinned
+version before they are kept).
 
 **Data usage:** tick two boxes.
 - **Website content:** pictures of a selected region, page images, a chapter's address and title, and the text read
-  from them, sent only to the server the user configured.
+  from them, sent only to the server the user configured. Read in the browser, they don't leave the computer.
 - **Authentication information:** the API key for that server, which the user enters, kept in the browser's local
   extension storage and sent only to that server, as the `x-api-key` header.
 
@@ -88,8 +94,10 @@ not used for creditworthiness or lending.
 The dashboard's test instructions field, if it is offered:
 
 ```
-Region scan works without a server: open the extension's options, choose "This browser" (Tesseract) and Japanese,
-click "Check language", then "Save settings" (the scan uses the saved settings). Then open an ordinary web page with
+Region scan works without a server: open the extension's options, choose "This browser", then "Manga OCR" and click
+"Download (122 MB)" (or choose "Tesseract" and click "Check language"), then "Save settings" (the scan uses the saved
+settings). For translation without a server, choose "Translate with: This browser" and click "Download Japanese →
+English" if Chrome offers it (Chrome 138+ on a desktop). Then open an ordinary web page with
 Japanese text, such as https://ja.wikipedia.org/wiki/漫画 (not the Chrome Web Store, a new tab or the PDF viewer:
 Chrome lets no extension into those), click the toolbar icon → Region scan and draw a box round the text.
 Translate image and chapter import need a Manga Reader server (https://github.com/deckyfx/manga-reader); it runs
