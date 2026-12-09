@@ -83,6 +83,8 @@ describe("letting go when idle", () => {
     await model.use(async () => {});
     await clock.advance(IDLE - 1);
     expect(model.state).toBe("loaded");
+    // Asked early (a timer set under a shorter idle time, say), it counts from the last use and declines
+    expect(await model.releaseIfIdle()).toBe(false);
     await clock.advance(1);
     expect(model.state).toBe("unloaded");
     expect(counts.unloads).toBe(1);
@@ -97,6 +99,8 @@ describe("letting go when idle", () => {
     await Bun.sleep(0);
     await clock.advance(IDLE * 3);
     expect(await model.releaseIfIdle()).toBe(false);
+    // Nor when asked outright
+    expect(await model.release()).toBe(false);
     expect(model.state).toBe("loaded");
     finish();
     await running;
