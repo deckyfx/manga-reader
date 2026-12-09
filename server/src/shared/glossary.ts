@@ -64,51 +64,71 @@ export function glossaryCsv(entries: readonly GlossaryEntry[]): string {
   return rows.map((row) => row.map(csvField).join(",")).join("\r\n") + "\r\n";
 }
 
+/** A record of a CSV file: its fields, and the line of the file it starts on. */
+export interface CsvRecord {
+  line: number;
+  cells: string[];
+}
+
 /**
- * The rows of a CSV text: quoted fields may hold commas, quotes and line breaks. A byte-order mark is dropped. Throws
- * when a quoted field is never closed: everything after its quote would otherwise be read as that one field.
+ * The records of a CSV text (RFC 4180): quoted fields may hold commas, doubled quotes and line breaks. A byte-order mark
+ * is dropped, and a blank line is no record. Each keeps the line it starts on, so an error can point into the file as it
+ * is, blank lines and fields that run over lines included.
+ *
+ * Throws on what RFC 4180 doesn't allow, which a lenient reader would join into one field running over the rows after
+ * it: a quoted field never closed, a quote inside a field that isn't quoted, and anything between a closing quote and
+ * the next comma or line end.
  */
-export function csvRows(text: string): string[][] {
-  const rows: string[][] = [];
-  let row: string[] = [];
+export function csvRows(text: string): CsvRecord[] {
+  const records: CsvRecord[] = [];
+  let cells: string[] = [];
   let field = "";
+  /** Inside a quoted field; and just after one closed, where only a comma or a line end may come. */
   let quoted = false;
-  /** Where the open quoted field began, by line, for the error. */
-  let openedOnLine = 0;
+  let closed = false;
   let line = 1;
+  let recordLine = 1;
+  let fieldLine = 1;
   const source = text.replace(/^\uFEFF/, "");
+  const endRecord = () => {
+    cells.push(field);
+    if (cells.some((cell) => cell.trim())) records.push({ line: recordLine, cells });
+    cells = [];
+    field = "";
+    closed = false;
+  };
   for (let i = 0; i < source.length; i++) {
     const c = source[i]!;
     if (quoted) {
-      if (c === "\n") line++;
+      if (c === "\n" || (c === "\r" && source[i + 1] !== "\n")) line++;
       if (c !== '"') field += c;
       else if (source[i + 1] === '"') {
         field += '"';
         i++;
-      } else quoted = false;
-    } else if (c === '"') {
-      quoted = true;
-      openedOnLine = line;
-    }
-    else if (c === ",") {
-      row.push(field);
+      } else {
+        quoted = false;
+        closed = true;
+      }
+    } else if (c === ",") {
+      cells.push(field);
       field = "";
+      closed = false;
     } else if (c === "\n" || c === "\r") {
       if (c === "\r" && source[i + 1] === "\n") i++;
+      endRecord();
       line++;
-      row.push(field);
-      rows.push(row);
-      row = [];
-      field = "";
+      recordLine = line;
+    } else if (closed) {
+      throw new Error(`line ${line}: something follows a quoted field before the next comma`);
+    } else if (c === '"') {
+      if (field) throw new Error(`line ${line}: a quote inside a field that isn't quoted (quote the whole field, and double the quotes in it)`);
+      quoted = true;
+      fieldLine = line;
     } else field += c;
   }
-  if (quoted) throw new Error(`the quote opened on line ${openedOnLine} is never closed`);
-  if (field || row.length > 0) {
-    row.push(field);
-    rows.push(row);
-  }
-  // A blank line is no entry
-  return rows.filter((r) => r.some((cell) => cell.trim()));
+  if (quoted) throw new Error(`line ${fieldLine}: the quote opened here is never closed`);
+  if (field || cells.length > 0 || closed) endRecord();
+  return records;
 }
 
 /** What a file gave: the entries, in order, or what is wrong with it, row by row. */
@@ -144,18 +164,18 @@ function collect(rows: { at: string; ja: unknown; en: unknown; note: unknown }[]
 }
 
 /**
- * The entries of a CSV file: Japanese, English and an optional note, in that order. A first row whose first field is
- * "japanese" or "ja" (any case) is a header and is skipped.
+ * The entries of a CSV file: Japanese, English and an optional note, in that order. A first record whose first field is
+ * "japanese" or "ja" (any case) is a header and is skipped. Problems are told by the file's own line numbers.
  */
 export function parseGlossaryCsv(text: string): ParsedGlossary {
-  let rows: string[][];
+  let records: CsvRecord[];
   try {
-    rows = csvRows(text);
+    records = csvRows(text);
   } catch (err) {
     return { errors: [err instanceof Error ? err.message : String(err)] };
   }
-  const headed = rows.length > 0 && /^(japanese|ja)$/i.test(rows[0]![0]!.trim());
-  return collect(rows.slice(headed ? 1 : 0).map((row, i) => ({ at: `row ${i + (headed ? 2 : 1)}`, ja: row[0] ?? "", en: row[1] ?? "", note: row[2] })));
+  const headed = records.length > 0 && /^(japanese|ja)$/i.test(records[0]!.cells[0]!.trim());
+  return collect(records.slice(headed ? 1 : 0).map(({ line, cells }) => ({ at: `line ${line}`, ja: cells[0] ?? "", en: cells[1] ?? "", note: cells[2] })));
 }
 
 // ── JSON (GalTransl, LinguaGacha) ────────────────────────────────────────────

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 
 /** Another thing the button can do, offered from its caret. */
@@ -33,6 +33,7 @@ export function SplitButton({ children, actions, label, disabled = false, quiet 
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const menuRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
 
   const focusItem = (index: number) => itemRefs.current[(index + actions.length) % actions.length]?.focus();
@@ -49,6 +50,18 @@ export function SplitButton({ children, actions, label, disabled = false, quiet 
     }
     setOpen(true);
   };
+
+  // Placed under the caret, then — once it is drawn and its height known — above it instead when the screen ends first,
+  // before it is seen: a menu below the fold can't be scrolled to, since scrolling closes it
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    const trigger = triggerRef.current;
+    if (!open || !quiet || !at || !menu || !trigger) return;
+    const height = menu.getBoundingClientRect().height;
+    const below = at.top + height <= window.innerHeight - 8;
+    const above = Math.max(8, trigger.getBoundingClientRect().top - 4 - height);
+    if (!below && above !== at.top) setAt({ ...at, top: above });
+  }, [open, quiet, at]);
 
   useEffect(() => {
     if (open) focusItem(0);
@@ -122,6 +135,7 @@ export function SplitButton({ children, actions, label, disabled = false, quiet 
       </button>
       {open && (!quiet || at) && (
         <div
+          ref={menuRef}
           id={menuId}
           role="menu"
           aria-label={label}

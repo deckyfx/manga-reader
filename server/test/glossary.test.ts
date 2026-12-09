@@ -141,7 +141,8 @@ describe("files", () => {
   test("the CSV quotes what it has to, and is read with or without its header", () => {
     const csv = glossaryCsv([ENTRIES[0]!]);
     expect(csv).toBe('japanese,english,note\r\n結界,"Barrier, ""the sacred one""","said by priests, never by Kuro"\r\n');
-    expect(csvRows('a,"b\nc",d\n\n"e""f",g')).toEqual([["a", "b\nc", "d"], ['e"f', "g"]]);
+    // Each record with the line it starts on: past a field that runs over two lines, and a blank one
+    expect(csvRows('a,"b\nc",d\n\n"e""f",g')).toEqual([{ line: 1, cells: ["a", "b\nc", "d"] }, { line: 4, cells: ['e"f', "g"] }]);
     expect(parseGlossaryCsv("﻿魔王,Demon King\n結界,barrier,a wall")).toEqual({
       entries: [{ ja: "魔王", en: "Demon King", note: null }, { ja: "結界", en: "barrier", note: "a wall" }],
     });
@@ -152,10 +153,28 @@ describe("files", () => {
     GlossaryStore.add({ ja: "結界", en: "barrier", note: null });
     const refused = await call("POST", `${PATH}/import`, { format: "csv", text: '結界,"ward\n魔王,Demon King\n', mode: "replace" }, { cookie });
     expect(refused.status).toBe(422);
-    expect(refused.body.error).toContain("the quote opened on line 1 is never closed");
+    expect(refused.body.error).toContain("line 1: the quote opened here is never closed");
     expect(GlossaryStore.list().map(({ ja, en }) => [ja, en])).toEqual([["結界", "barrier"]]);
     // One that is closed may still run over lines
     expect(parseGlossaryCsv('結界,"a\nwall"\n魔王,Demon King')).toEqual({ entries: [{ ja: "結界", en: "a wall", note: null }, { ja: "魔王", en: "Demon King", note: null }] });
+  });
+
+  test("a quote inside a field that isn't quoted, or after one that is, is refused rather than joining rows", async () => {
+    const { cookie } = await signedIn("admin");
+    GlossaryStore.add({ ja: "結界", en: "barrier", note: null });
+    for (const text of ['結界,bar"rier\n魔王,Demon" King\n', '結界,"barrier"x\n']) {
+      const refused = await call("POST", `${PATH}/import`, { format: "csv", text, mode: "replace" }, { cookie });
+      expect([text, refused.status]).toEqual([text, 422]);
+      expect(refused.body.error).toContain("line 1:");
+    }
+    expect(GlossaryStore.list().map(({ ja, en }) => [ja, en])).toEqual([["結界", "barrier"]]);
+    // A field that is quoted from its start may hold quotes, doubled
+    expect(parseGlossaryCsv('結界,"say ""barrier"""')).toEqual({ entries: [{ ja: "結界", en: 'say "barrier"', note: null }] });
+  });
+
+  test("a problem is told by the file's own line, past blank lines and fields over several lines", () => {
+    expect(parseGlossaryCsv("japanese,english\n\n魔王,\n")).toEqual({ errors: ["line 3: the English is empty"] });
+    expect(parseGlossaryCsv('japanese,english,note\n結界,barrier,"a\nwall"\n魔王,\n')).toEqual({ errors: ["line 4: the English is empty"] });
   });
 
   test("a full glossary at every limit exports to a file that imports again", async () => {
@@ -179,7 +198,7 @@ describe("files", () => {
     const { cookie } = await signedIn("admin");
     const twice = await call("POST", `${PATH}/import`, { format: "csv", text: "japanese,english\n魔王,Demon King\n結界,barrier\n魔王,Demon Lord" }, { cookie });
     expect(twice.status).toBe(422);
-    expect(twice.body.error).toContain("row 4: 「魔王」 is already on row 2");
+    expect(twice.body.error).toContain("line 4: 「魔王」 is already on line 2");
     const empty = await call("POST", `${PATH}/import`, { format: "json", text: JSON.stringify([{ name: "結界", message: "barrier" }, { name: "魔王" }]) }, { cookie });
     expect(empty.status).toBe(422);
     expect(empty.body.error).toContain("entry 2");
