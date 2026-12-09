@@ -8,7 +8,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { LLAMA_CPP, LLM_MODEL, PINNED_MODELS } from "@/lib/model-pins";
+import { LLAMA_CPP, LLM_MODEL, PINNED_MODELS } from "@/shared/model-pins";
 import { llamaHome, llamaServerPath, llmModelPath } from "@/services/llm-files";
 import { installLlm, llmNotReady, llmStatus } from "@/services/llm-install";
 import { installLlmIfChosen } from "@/services/translator";

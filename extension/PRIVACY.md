@@ -1,6 +1,6 @@
 # Manga Reader extension: privacy policy
 
-_Last updated: 8 December 2026_
+_Last updated: 9 December 2026_
 
 The Manga Reader extension reads and translates the Japanese text in manga you look at in your browser. It has no
 account with us, shows no ads, and sends nothing to us, the people who make it. This page says what it reads, where
@@ -26,15 +26,23 @@ The extension does nothing on a page until you use it there.
 - **Your Manga Reader server.** Pictures, images and chapters are sent to the server address you enter in the
   extension's options, with the API key you enter there. That server is one you or somebody you trust runs; we
   do not run it and cannot see what goes to it. What it keeps is up to whoever runs it.
-- **Nowhere, for a region scan read in the browser.** With the in-browser reader (Tesseract) chosen, a region scan's
-  picture is read on your computer and never leaves it. When a server is set, the text it read is sent to that server
-  to be translated; without one, the text stays on your computer too.
+- **Nowhere, for a region scan read and translated in the browser.** With "This browser" chosen, a region scan's
+  picture is read on your computer (by the manga reader or by Tesseract) and never leaves it. With translation set to
+  this browser, the text is translated on your computer by Chrome's built-in translator and doesn't leave it either.
+  With translation set to your server, the text that was read is sent to that server to be translated.
 - **Wherever your server translates.** Your server may hand the text it translates to a translation service, such as
   DeepL, if whoever runs it chose one in its settings. That choice is the server's, and what such a service does with
   the text is under its own terms; the extension itself sends to your server only.
-- **Language files.** The in-browser reader downloads the language file for the language you chose from
-  `tessdata.projectnaptha.com` when it starts. That site sees an ordinary download request from your browser, and
-  nothing about the pages you read.
+- **Model and language files.** These are the only downloads the in-browser mode makes, and none of them carries
+  anything you read:
+  - The manga reader's model (Baberu, about 122 MB) is downloaded once, when you click Download in the options, from
+    `huggingface.co` (which hands the files over from its download servers, such as `cdn.hf.co`). It is kept in this
+    browser until you remove it there.
+  - Tesseract downloads the language file for the language you chose from `tessdata.projectnaptha.com` when it starts.
+  - Chrome's built-in translator runs on your computer. Chrome downloads its Japanese → English model from Google,
+    once, when you click its Download button in the options; that download is Chrome's own, under Google's terms.
+
+  Those sites see an ordinary download request from your browser, and nothing about the pages you read.
 
 - **The sites the images are on.** An image you click, when the page doesn't let it be read directly, and a chapter's
   images when you import it, are downloaded from the sites that host them. Those sites see an ordinary image request,
@@ -47,6 +55,8 @@ Nothing goes anywhere else: no analytics, no crash reports, no tracking.
 - **Settings**, in your browser's extension storage: the server address and API key stay on this computer; your other
   choices (which reader to use, which dictionary, and similar) are kept in Chrome's synced storage, so Chrome carries
   them to your other computers if you have Chrome sync turned on.
+- **The manga reader's model**, in this browser's cache storage for the extension, until you click "Remove download"
+  in the options or remove the extension.
 - **An import**, in the browser's session storage: the chapter's address and title, the addresses of its images (or,
   for a gallery read one page at a time, of its pages), and the import's progress: when it started and finished, how
   far it got, and any error. It stays until you clear it in the popup (Done) or the browser session ends.

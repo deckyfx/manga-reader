@@ -2,7 +2,7 @@ import * as ort from "onnxruntime-node";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { ByteLevelDecoder, type TokenizerFile } from "@/lib/byte-level";
-import { pillowResize } from "@/lib/pillow-resize";
+import { pillowResize } from "@/shared/pillow-resize";
 
 const DEBUG_DIR = "./data/debug/ocr";
 

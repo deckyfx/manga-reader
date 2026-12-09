@@ -9,6 +9,7 @@ import type {
   FetchImageMsg,
   ImageUpdatedRelayMsg,
   ImageUpdatedMsg,
+  OcrLocalDoneMsg,
 } from "./types";
 import { DEFAULT_SETTINGS } from "./types";
 import { loadSettings, usableApiKey } from "./settings-store";
@@ -16,6 +17,8 @@ import { errorMessage, serverApi } from "./api";
 import { clearImport, createSeriesFromPage, currentImport, resumeChapterImport, retryChapterImport, startChapterImport } from "./import-queue";
 import { ensureContentScript } from "./inject";
 import { fetchResultImage, serveStreams, submitPageTranslation } from "./server-relay";
+import { engineTranslation, translationRoute } from "./translation-route";
+import { hasTranslator, translateHere } from "./browser-translator";
 
 // Registered at once, as a woken worker only hears about ports and messages it was already listening for
 serveStreams();
@@ -24,6 +27,7 @@ serveStreams();
 
 chrome.runtime.onInstalled.addListener((details) => {
   createContextMenus();
+  void syncMenusWithMode();
   if (details.reason === "install") {
     chrome.tabs.create({ url: chrome.runtime.getURL("options.html") });
   }
@@ -47,6 +51,23 @@ function createContextMenus(): void {
     chrome.contextMenus.create({ id: MENU.importChapter, title: "Import chapter…", contexts });
   });
 }
+
+/**
+ * In "This browser" mode only Region scan works: Translate image and chapter import are the server's work. Their menu
+ * entries are greyed out then, and come back when the mode changes (the worker hears the setting change).
+ */
+async function syncMenusWithMode(): Promise<void> {
+  const { ocrEngine } = await loadSettings();
+  const enabled = ocrEngine === "server";
+  await Promise.allSettled([
+    chrome.contextMenus.update(MENU.image, { enabled }),
+    chrome.contextMenus.update(MENU.importChapter, { enabled }),
+  ]);
+}
+
+chrome.storage.onChanged.addListener((changes) => {
+  if ("ocrEngine" in changes) void syncMenusWithMode();
+});
 
 /**
  * The import panel in a window of its own, for when the popup can't be opened from here: an older Chrome, or one that
@@ -88,6 +109,9 @@ async function handlePopupMode(mode: "region" | "image", knownTabId?: number): P
   if (tabId === undefined) return;
 
   const settings = await loadSettings();
+
+  // Translate image is the server's work: in "This browser" mode it isn't offered (the popup and menu grey it out)
+  if (mode === "image" && settings.ocrEngine !== "server") return;
 
   // Image mode always requires a server URL regardless of engine setting
   if ((settings.ocrEngine === "server" || mode === "image") && !settings.serverUrl) {
@@ -171,7 +195,7 @@ chrome.runtime.onMessage.addListener((
   } else if (msg.type === "selection-complete" && tabId !== undefined) {
     void handleSelection(msg.rect, tabId);
   } else if (msg.type === "ocr-local-done" && tabId !== undefined) {
-    void handleLocalDone(msg.requestId, msg.text, msg.elapsed_ms, tabId);
+    void handleLocalDone(msg, tabId);
   } else if (msg.type === "explain-request" && tabId !== undefined) {
     void handleExplain(msg.text, tabId);
   } else if ((msg as ImageUpdatedRelayMsg).type === "image-updated-relay") {
@@ -202,8 +226,13 @@ async function handleSelection(rect: SelectionRect, tabId: number): Promise<void
   }
 }
 
-// ── Tesseract flow ────────────────────────────────────────────────────────────
+// ── In-browser flow ───────────────────────────────────────────────────────────
 
+/**
+ * Reading in this browser happens in the engine iframe the content script keeps. Chrome's translator runs here in
+ * the worker where Chrome offers it to extension workers (Chrome 158 does), where no site's Permissions-Policy can turn
+ * it off; where it doesn't, the engine iframe translates instead.
+ */
 async function runTesseractFlow(
   imageB64: string,
   settings: Settings,
@@ -214,35 +243,52 @@ async function runTesseractFlow(
   sendToTab(tabId, {
     type: "start-ocr-local",
     image: imageB64,
+    reader: settings.localReader,
     lang: settings.tesseractLang,
     quality: settings.tesseractQuality,
+    translate: translationRoute(settings).by === "browser" && !hasTranslator(),
     requestId,
   } satisfies ToContentMsg);
   // Result comes back via "ocr-local-done" message from content script
 }
 
-// ── Handle Tesseract result + optional client-side translation ────────────────
+// ── Handle the in-browser result, translated by whoever the settings say ──────
 
-async function handleLocalDone(
-  _requestId: string,
-  text: string,
-  elapsed_ms: number,
-  tabId: number,
-): Promise<void> {
+async function handleLocalDone(msg: OcrLocalDoneMsg, tabId: number): Promise<void> {
   const settings = await loadSettings();
+  const { text, elapsed_ms } = msg;
+  const route = translationRoute(settings);
 
-  // Translating is the server's job, engine and all: it is asked whenever there is one, and without one there is
-  // nobody to ask
   let translation: string | null = null;
-  if (text.trim() && settings.serverUrl) {
+  let translationNote: string | null = null;
+  if (!text.trim()) {
+    // Nothing read, nothing to translate
+  } else if (route.by === "browser") {
+    if (hasTranslator()) {
+      const answer = await translateHere(text);
+      if ("translation" in answer) translation = answer.translation;
+      else translationNote = answer.reason;
+    } else {
+      // The engine asked Chrome's translator, if it was asked to as the scan started
+      ({ translation, translationNote } = engineTranslation(msg));
+    }
+  } else if (route.by === "server") {
     const { data, error } = await serverApi(settings.serverUrl, usableApiKey(settings))
       .translate.post({ text })
       .catch((e: unknown) => ({ data: null, error: e }));
-    if (error) console.warn("Translation failed:", error);
+    if (error) {
+      console.warn("Translation failed:", error);
+      const why = typeof error === "object" && error !== null && "status" in error && "value" in error
+        ? errorMessage(error as { status: unknown; value: unknown })
+        : errMsg(error);
+      translationNote = `your server didn't translate it (${why})`;
+    }
     translation = data?.translation ?? null;
+  } else {
+    translationNote = route.reason;
   }
 
-  sendToTab(tabId, { type: "ocr-result", text, translation, elapsed_ms } satisfies ToContentMsg);
+  sendToTab(tabId, { type: "ocr-result", text, translation, translationNote, elapsed_ms, serverless: true } satisfies ToContentMsg);
 }
 
 // ── Server flow ───────────────────────────────────────────────────────────────

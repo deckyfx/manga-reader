@@ -4,7 +4,7 @@
  *   Image.fromarray(source.reshape(4, 5, 3)).resize((7, 3), Image.BICUBIC)
  */
 import { describe, expect, test } from "bun:test";
-import { pillowResize } from "@/lib/pillow-resize";
+import { pillowResize } from "@/shared/pillow-resize";
 
 /** Five by four pixels of hard edges, where an almost-right resize shows. */
 const source = {

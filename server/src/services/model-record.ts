@@ -11,7 +11,7 @@
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { env } from "@/env";
-import { defaultRevision, LLM_MODEL, PINNED_MODELS, TEXT_SEG_RELEASE } from "@/lib/model-pins";
+import { defaultRevision, LLM_MODEL, PINNED_MODELS, TEXT_SEG_RELEASE } from "@/shared/model-pins";
 
 /** A model the server may download, and where its files go. */
 export interface ModelSource {

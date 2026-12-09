@@ -51,7 +51,13 @@ export async function loadSettings(): Promise<Settings> {
   await retire();
 
   const shared = Object.fromEntries(Object.entries(synced).filter(([key]) => !isLocal(key)));
-  return { ...DEFAULT_SETTINGS, ...shared, ...local } as Settings;
+  const settings = { ...DEFAULT_SETTINGS, ...shared, ...local } as Settings;
+  // Anything but the two choices (an empty value an older build saved) is Standard, so the options page shows one
+  if (settings.tesseractQuality !== "4.0.0_best") settings.tesseractQuality = "4.0.0";
+  // Likewise for the newer choices: anything a later build might store that this one doesn't know is the default
+  if (settings.localReader !== "baberu") settings.localReader = "tesseract";
+  if (settings.translateWith !== "browser" && settings.translateWith !== "server") settings.translateWith = "";
+  return settings;
 }
 
 /** Clears what older builds stored. Best effort: a browser that won't let go of these shouldn't keep the settings from loading. */

@@ -11,6 +11,7 @@ import type {
   ToEngineMsg,
   FromEngineMsg,
   FetchImageMsg,
+  StartOcrLocalMsg,
 } from "./types";
 import { extractChapterHere, extractSeriesHere, resolvePageHere } from "./chapter-extract";
 import type { PageJobEvent, PageLiveEvent } from "./api";
@@ -45,6 +46,8 @@ let engineFrame: HTMLIFrameElement | null = null;
 let engineReady = false;
 let pendingEngineRequest: (() => void) | null = null;
 let activeRequestId: string | null = null;
+/** Whether the scan in progress asked the engine to translate as well. */
+let activeTranslate = false;
 let ocrStartTime = 0;
 
 // ── Init ──────────────────────────────────────────────────────────────────────
@@ -53,7 +56,7 @@ function init(): void {
   chrome.runtime.onMessage.addListener((msg: ToContentMsg) => {
     if      (msg.type === "start-selection")  startSelection();
     else if (msg.type === "start-image-mode") startImageMode();
-    else if (msg.type === "start-ocr-local")  startLocalOcr(msg.image, msg.lang, msg.quality, msg.requestId);
+    else if (msg.type === "start-ocr-local")  startLocalOcr(msg);
     else if (msg.type === "ocr-result")       showResult(msg);
     else if (msg.type === "ocr-error")        showError(msg.message);
     else if (msg.type === "explain-result")   showExplain(msg.tokens, msg.definitions, msg.mode);
@@ -110,6 +113,9 @@ function init(): void {
         type: "ocr-local-done",
         requestId: msg.requestId,
         text: msg.text,
+        translation: msg.translation,
+        translationNote: msg.translationNote,
+        translateAsked: activeTranslate,
         elapsed_ms: elapsed,
       };
       chrome.runtime.sendMessage(doneMsg as unknown as FromContentMsg).catch(console.error);
@@ -124,12 +130,14 @@ function init(): void {
 
 // ── Local OCR flow ────────────────────────────────────────────────────────────
 
-function startLocalOcr(image: string, lang: string, quality: string, requestId: string): void {
+function startLocalOcr(start: StartOcrLocalMsg): void {
+  const { requestId, image, reader, lang, quality, translate } = start;
   activeRequestId = requestId;
+  activeTranslate = translate;
   ocrStartTime = Date.now();
 
   const send = (): void => {
-    const req: ToEngineMsg = { type: "ocr-request", requestId, image, lang, quality };
+    const req: ToEngineMsg = { type: "ocr-request", requestId, image, reader, lang, quality, translate };
     engineFrame!.contentWindow!.postMessage(req, "*");
   };
 
@@ -147,6 +155,8 @@ function ensureEngineFrame(): void {
 
   const frame = document.createElement("iframe");
   frame.src = chrome.runtime.getURL("engine.html");
+  // Chrome's translator is off in a cross-origin frame unless the page lets it in; the engine translates there
+  frame.allow = "translator";
   frame.style.cssText = "display:none!important;position:fixed!important;width:0!important;height:0!important;border:none!important;";
   frame.setAttribute("aria-hidden", "true");
   document.documentElement.appendChild(frame);
@@ -326,13 +336,18 @@ function showResult(msg: OcrResultMsg): void {
     <div class="socr-text">${escHtml(msg.text || "(no text recognized)")}</div>
     <div class="socr-actions">
       <button class="socr-copy" data-text="${escAttr(msg.text)}">Copy</button>
-      ${hasText ? `<button class="socr-explain" data-text="${escAttr(msg.text)}">Explain</button>` : ""}
+      ${hasText ? (msg.serverless
+        ? `<button class="socr-explain" disabled title="Explain looks words up through your server: choose My server in the options">Explain</button>`
+        : `<button class="socr-explain" data-text="${escAttr(msg.text)}">Explain</button>`) : ""}
       <button class="socr-rescan">Re-scan</button>
     </div>
     ${msg.translation ? `
       <div class="socr-text-label">Translation</div>
       <div class="socr-text">${escHtml(msg.translation)}</div>
       <button class="socr-copy" data-text="${escAttr(msg.translation)}">Copy Translation</button>
+    ` : msg.translationNote && hasText ? `
+      <div class="socr-text-label">Translation</div>
+      <div class="socr-note">Not translated: ${escHtml(msg.translationNote)}.</div>
     ` : ""}
     <div class="socr-elapsed">${msg.elapsed_ms} ms</div>
   `);

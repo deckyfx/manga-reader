@@ -1,5 +1,8 @@
 /* The options page: header, the choice of where text is read, the cards, the save bar and the toast. */
 
+/* What the script hides stays hidden, whatever display its class gives it (.btn is inline-flex) */
+[hidden] { display: none !important; }
+
 body {
   min-block-size: 100dvh;
   background:
@@ -110,6 +113,72 @@ svg {
 .seg-text { display: flex; flex-direction: column; min-inline-size: 0; }
 .seg-title { font-weight: 600; font-size: 14px; }
 .seg-sub { font-size: 12px; color: var(--muted); }
+
+/* ── A choice inside a card: radios drawn as rows ── */
+
+.choices {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 14px;
+  padding: 0;
+  border: 0;
+
+  & legend {
+    padding: 0;
+    margin-block-end: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+}
+
+.choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s;
+
+  &:hover { border-color: color-mix(in oklch, var(--line), var(--text) 18%); }
+  &:has(input:checked) {
+    border-color: var(--brand);
+    background: color-mix(in oklch, var(--surface), var(--brand) 6%);
+  }
+
+  & input { margin: 3px 0 0; inline-size: 16px; block-size: 16px; flex: none; }
+}
+
+.choice-text { display: flex; flex-direction: column; gap: 2px; min-inline-size: 0; }
+.choice-title { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; }
+.choice-sub { font-size: 12px; color: var(--muted); line-height: 1.45; }
+.badge-inline { margin-inline-start: 0; }
+
+/* What goes with the chosen option: its download, its language */
+.panel {
+  padding-block-start: 4px;
+
+  &[hidden] { display: none; }
+}
+
+progress {
+  display: block;
+  inline-size: 100%;
+  block-size: 8px;
+  margin-block-start: 12px;
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+
+  &::-webkit-progress-bar { background: var(--surface-3); border-radius: 999px; }
+  &::-webkit-progress-value { background: var(--brand); border-radius: 999px; transition: inline-size 0.2s; }
+  &[hidden] { display: none; }
+}
 
 /* ── Cards ── */
 

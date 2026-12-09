@@ -7,7 +7,7 @@
 import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { env } from "@/env";
-import { LLAMA_CPP, LLM_MODEL, type LlamaArchive } from "@/lib/model-pins";
+import { LLAMA_CPP, LLM_MODEL, type LlamaArchive } from "@/shared/model-pins";
 import { llmModelSource, modelState, readRecord } from "@/services/model-record";
 
 /** The build of llama.cpp for this machine, or undefined when its release has none. */

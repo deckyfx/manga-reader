@@ -1,6 +1,6 @@
 {
   "name": "manga-reader-chrome",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@elysiajs/eden": "1.4.9",
+    "onnxruntime-web": "1.31.1",
     "tesseract.js": "^7.0.0"
   }
 }
