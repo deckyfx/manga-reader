@@ -1,6 +1,14 @@
 // ── Engine / settings types ───────────────────────────────────────────────────
 
+/** Where text is read: "tesseract" is this browser (the stored name from before there was a choice of reader there). */
 export type OcrEngine         = "tesseract" | "server";
+/** Which reader runs in this browser: the manga model (downloaded once) or Tesseract (no download to speak of). */
+export type LocalReader       = "baberu" | "tesseract";
+/**
+ * Who translates what this browser read: Chrome's built-in translator, or the server. Empty (never chosen) means the
+ * server when one is set and the browser otherwise, which is what a build from before the choice did with a server.
+ */
+export type TranslateWith     = "browser" | "server" | "";
 export type DictMode          = "local" | "jisho";
 /**
  * The model choice as stored. "4.0.0" (Standard) stays the stored value although it loads the fast set (see
@@ -33,10 +41,11 @@ export interface Settings {
   allowInsecureServer: boolean;
   dictMode: DictMode;
 
-  // Tesseract-mode settings
+  // In-browser settings
+  localReader: LocalReader;
+  translateWith: TranslateWith;
   tesseractLang: string;
   tesseractQuality: TesseractQuality;
-
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -45,7 +54,11 @@ export const DEFAULT_SETTINGS: Settings = {
   serverApiKey: "",
   allowInsecureServer: false,
   dictMode: "jisho",
-  tesseractLang: "jpn",
+  // Tesseract stays the default: it works at once, and a browser synced from an older build has no model downloaded
+  localReader: "tesseract",
+  translateWith: "",
+  // Most manga bubbles are vertical, and jpn_vert read them far better than jpn (docs: the 2026-12 bench)
+  tesseractLang: "jpn_vert",
   tesseractQuality: "4.0.0",
 };
 
@@ -83,8 +96,18 @@ export interface SelectionRect {
 
 export interface StartSelectionMsg  { type: "start-selection" }
 /** Background has cropped the image; content should run Tesseract in the engine iframe */
-export interface StartOcrLocalMsg   { type: "start-ocr-local"; image: string; lang: string; quality: string; requestId: string }
-export interface OcrResultMsg       { type: "ocr-result"; text: string; translation: string | null; elapsed_ms: number }
+export interface StartOcrLocalMsg   {
+  type: "start-ocr-local";
+  image: string;
+  reader: LocalReader;
+  lang: string;
+  quality: string;
+  /** Translate in the engine with Chrome's translator after reading. */
+  translate: boolean;
+  requestId: string;
+}
+/** `translationNote` says why there is no translation, when there could have been one. */
+export interface OcrResultMsg       { type: "ocr-result"; text: string; translation: string | null; translationNote?: string | null; elapsed_ms: number }
 export interface OcrErrorMsg        { type: "ocr-error"; message: string }
 export interface ExplainResultMsg   { type: "explain-result"; tokens: TokenInfo[]; definitions: (JishoEntry | null)[]; mode: "local" | "jisho" }
 export interface ExplainErrorMsg    { type: "explain-error"; message: string }
@@ -118,7 +141,15 @@ export type ToContentMsg =
 
 export interface SelectionCompleteMsg  { type: "selection-complete"; rect: SelectionRect }
 /** Tesseract finished; background should do translation and send ocr-result back */
-export interface OcrLocalDoneMsg       { type: "ocr-local-done"; requestId: string; text: string; elapsed_ms: number }
+export interface OcrLocalDoneMsg       {
+  type: "ocr-local-done";
+  requestId: string;
+  text: string;
+  /** What Chrome's translator made of it, when the engine was asked to translate. */
+  translation: string | null;
+  translationNote: string | null;
+  elapsed_ms: number;
+}
 export interface ExplainRequestMsg     { type: "explain-request"; text: string }
 /** Relays a manga-reader:image-updated postMessage from the Studio page to background. */
 export interface ImageUpdatedRelayMsg  { type: "image-updated-relay"; jobId: string; resultUrl: string }
@@ -204,9 +235,17 @@ export type FromContentMsg =
 // ── Messages: engine iframe ↔ content (window.postMessage) ───────────────────
 
 export interface EngineReadyMsg      { type: "engine-ready" }
-export interface EngineOcrRequestMsg { type: "ocr-request"; requestId: string; image: string; lang: string; quality: string }
+export interface EngineOcrRequestMsg {
+  type: "ocr-request";
+  requestId: string;
+  image: string;
+  reader: LocalReader;
+  lang: string;
+  quality: string;
+  translate: boolean;
+}
 export interface EngineProgressMsg   { type: "ocr-progress"; requestId: string; status: string; progress: number }
-export interface EngineResultMsg     { type: "ocr-result";   requestId: string; text: string }
+export interface EngineResultMsg     { type: "ocr-result";   requestId: string; text: string; translation: string | null; translationNote: string | null }
 export interface EngineErrorMsg      { type: "ocr-error";    requestId: string; message: string }
 
 export type ToEngineMsg   = EngineOcrRequestMsg;

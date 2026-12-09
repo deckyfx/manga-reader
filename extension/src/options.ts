@@ -1,5 +1,7 @@
-import type { Settings, OcrEngine, DictMode, TesseractQuality } from "./types";
+import type { Settings, OcrEngine, DictMode, TesseractQuality, LocalReader, TranslateWith } from "./types";
 import { DEFAULT_SETTINGS, tessdataSet } from "./types";
+import { BABERU_TOTAL_BYTES, baberuStatus, downloadBaberu, megabytes, removeBaberu } from "./baberu-store";
+import { createTranslator, translatorAvailability, type TranslatorAvailability } from "./browser-translator";
 import { isPlainHttpOverNetwork, loadSettings, saveSettings as persistSettings } from "./settings-store";
 import { errorMessage, serverApi } from "./api";
 
@@ -15,7 +17,24 @@ const tesseractQualitySel        = document.getElementById("tesseractQuality")  
 const checkLangBtn               = document.getElementById("checkLangBtn")            as HTMLButtonElement;
 const checkLangStatus            = document.getElementById("checkLangStatus")!;
 
-/** The same setting, offered in whichever tab is open. */
+const readerBaberu               = document.getElementById("reader-baberu")           as HTMLInputElement;
+const readerTesseract            = document.getElementById("reader-tesseract")        as HTMLInputElement;
+const baberuPanel                = document.getElementById("baberuPanel")!;
+const tesseractPanel             = document.getElementById("tesseractPanel")!;
+const baberuSizeHint             = document.getElementById("baberuSizeHint")!;
+const baberuProgress             = document.getElementById("baberuProgress")          as HTMLProgressElement;
+const baberuDownloadBtn          = document.getElementById("baberuDownloadBtn")       as HTMLButtonElement;
+const baberuDownloadLabel        = document.getElementById("baberuDownloadLabel")!;
+const baberuRemoveBtn            = document.getElementById("baberuRemoveBtn")         as HTMLButtonElement;
+const baberuStatusEl             = document.getElementById("baberuStatus")!;
+
+const translateBrowser           = document.getElementById("translate-browser")       as HTMLInputElement;
+const translateServer            = document.getElementById("translate-server")        as HTMLInputElement;
+const translatorPanel            = document.getElementById("translatorPanel")!;
+const translatorProgress         = document.getElementById("translatorProgress")      as HTMLProgressElement;
+const translatorDownloadBtn      = document.getElementById("translatorDownloadBtn")   as HTMLButtonElement;
+const translatorStatusEl         = document.getElementById("translatorStatus")!;
+const serverTranslateHint        = document.getElementById("serverTranslateHint")!;
 
 const serverUrlInput             = document.getElementById("serverUrl")               as HTMLInputElement;
 const serverApiKeyInput          = document.getElementById("serverApiKey")            as HTMLInputElement;
@@ -31,17 +50,19 @@ const statusEl                   = document.getElementById("status")            
 // ── Gate state ────────────────────────────────────────────────────────────────
 
 let activeEngine: OcrEngine = DEFAULT_SETTINGS.ocrEngine;
+let activeReader: LocalReader = DEFAULT_SETTINGS.localReader;
 let tesseractVerified = false;
 let serverVerified    = false;
+/** The manga model is all here, so the manga reader can be saved as the choice. */
+let baberuReady       = false;
 
 function updateSaveBtn(): void {
-  const blocked = activeEngine === "tesseract" ? !tesseractVerified : !serverVerified;
-  saveBtn.disabled = blocked;
-  saveBtn.title    = blocked
-    ? activeEngine === "tesseract"
-      ? "Check language data first"
-      : "Test server connection first"
-    : "";
+  let why = "";
+  if (activeEngine === "server") why = serverVerified ? "" : "Test server connection first";
+  else if (activeReader === "baberu") why = baberuReady ? "" : "Download the manga reader's model first";
+  else why = tesseractVerified ? "" : "Check language data first";
+  saveBtn.disabled = why !== "";
+  saveBtn.title    = why;
 }
 
 // ── Engine tabs ───────────────────────────────────────────────────────────────
@@ -59,6 +80,131 @@ function setEngine(engine: OcrEngine): void {
 
 tabTesseract.addEventListener("change", () => setEngine("tesseract"));
 tabServer.addEventListener("change",    () => setEngine("server"));
+
+// ── Which reader runs in this browser ─────────────────────────────────────────
+
+function setReader(reader: LocalReader): void {
+  activeReader = reader;
+  readerBaberu.checked = reader === "baberu";
+  readerTesseract.checked = reader === "tesseract";
+  baberuPanel.hidden = reader !== "baberu";
+  tesseractPanel.hidden = reader !== "tesseract";
+  updateSaveBtn();
+}
+
+readerBaberu.addEventListener("change", () => setReader("baberu"));
+readerTesseract.addEventListener("change", () => setReader("tesseract"));
+
+// ── The manga reader's model: download, progress, removal ─────────────────────
+
+let baberuDownload: AbortController | null = null;
+
+async function refreshBaberu(): Promise<void> {
+  const { ready, bytes } = await baberuStatus();
+  baberuReady = ready;
+  baberuRemoveBtn.hidden = bytes === 0 || baberuDownload !== null;
+  if (baberuDownload) return;
+  baberuDownloadBtn.hidden = ready;
+  baberuProgress.hidden = true;
+  if (ready) {
+    setInlineStatus(baberuStatusEl, `✅ Downloaded (${megabytes(BABERU_TOTAL_BYTES)}), ready to read`, "ok");
+  } else if (bytes > 0) {
+    baberuDownloadLabel.textContent = `Finish the download (${megabytes(BABERU_TOTAL_BYTES - bytes)} left)`;
+    setInlineStatus(baberuStatusEl, `${megabytes(bytes)} of ${megabytes(BABERU_TOTAL_BYTES)} downloaded`, "");
+  } else {
+    baberuDownloadLabel.textContent = `Download (${megabytes(BABERU_TOTAL_BYTES)})`;
+    setInlineStatus(baberuStatusEl, "Not downloaded", "");
+  }
+  updateSaveBtn();
+}
+
+baberuSizeHint.textContent =
+  `The model (Baberu, ${megabytes(BABERU_TOTAL_BYTES)}) is downloaded once from huggingface.co and kept in this browser. ` +
+  "Nothing you read is sent anywhere.";
+
+baberuDownloadBtn.addEventListener("click", () => {
+  // A second click while it runs stops it; the files already finished are kept
+  if (baberuDownload) {
+    baberuDownload.abort();
+    return;
+  }
+  void runBaberuDownload();
+});
+
+async function runBaberuDownload(): Promise<void> {
+  const controller = new AbortController();
+  baberuDownload = controller;
+  baberuProgress.hidden = false;
+  baberuRemoveBtn.hidden = true;
+  baberuDownloadLabel.textContent = "Stop";
+  try {
+    await downloadBaberu((loaded, total) => {
+      baberuProgress.value = loaded / total;
+      setInlineStatus(baberuStatusEl, `Downloading… ${megabytes(loaded)} of ${megabytes(total)}`, "");
+    }, controller.signal);
+    baberuDownload = null;
+    await refreshBaberu();
+  } catch (err) {
+    baberuDownload = null;
+    await refreshBaberu();
+    const stopped = controller.signal.aborted;
+    setInlineStatus(baberuStatusEl, stopped ? "Stopped; what finished is kept" : `❌ ${err instanceof Error ? err.message : String(err)}`, stopped ? "" : "err");
+  }
+}
+
+baberuRemoveBtn.addEventListener("click", () => {
+  void removeBaberu().then(refreshBaberu).then(() => setInlineStatus(baberuStatusEl, "Removed. Download it again to read with it.", ""));
+});
+
+// ── Translation: who translates, and Chrome's translator's state ──────────────
+
+let activeTranslate: TranslateWith = DEFAULT_SETTINGS.translateWith;
+
+function setTranslateWith(choice: "browser" | "server"): void {
+  activeTranslate = choice;
+  translateBrowser.checked = choice === "browser";
+  translateServer.checked = choice === "server";
+  translatorPanel.hidden = choice !== "browser";
+  serverTranslateHint.hidden = choice !== "server" || serverUrlInput.value.trim() !== "";
+}
+
+translateBrowser.addEventListener("change", () => setTranslateWith("browser"));
+translateServer.addEventListener("change", () => setTranslateWith("server"));
+
+const TRANSLATOR_STATES: Record<TranslatorAvailability | "missing", { text: string; kind: "ok" | "err" | "" }> = {
+  available: { text: "✅ Ready: Chrome translates Japanese to English on this computer", kind: "ok" },
+  downloadable: { text: "Chrome needs to download its Japanese → English model first", kind: "" },
+  downloading: { text: "Chrome is downloading its Japanese → English model…", kind: "" },
+  unavailable: { text: "❌ Chrome can't translate Japanese to English on this computer", kind: "err" },
+  missing: { text: "❌ This browser has no built-in translator: it needs Chrome 138 or later, on a computer", kind: "err" },
+};
+
+async function refreshTranslator(): Promise<void> {
+  const { state } = await translatorAvailability();
+  const shown = TRANSLATOR_STATES[state];
+  setInlineStatus(translatorStatusEl, shown.text, shown.kind);
+  translatorDownloadBtn.hidden = state !== "downloadable" && state !== "downloading";
+  translatorDownloadBtn.disabled = state === "downloading";
+}
+
+// Creating the first translator is what downloads Chrome's model, and Chrome allows that only from a click
+translatorDownloadBtn.addEventListener("click", () => {
+  translatorDownloadBtn.disabled = true;
+  translatorProgress.hidden = false;
+  translatorProgress.value = 0;
+  setInlineStatus(translatorStatusEl, "Downloading…", "");
+  createTranslator((fraction) => {
+    translatorProgress.value = fraction;
+    setInlineStatus(translatorStatusEl, `Downloading… ${Math.round(fraction * 100)}%`, "");
+  })
+    .then((translator) => translator.translate("こんにちは").then(() => translator.destroy()))
+    .then(() => { translatorProgress.hidden = true; return refreshTranslator(); })
+    .catch((err: unknown) => {
+      translatorProgress.hidden = true;
+      translatorDownloadBtn.disabled = false;
+      setInlineStatus(translatorStatusEl, `❌ ${err instanceof Error ? err.message : String(err)}`, "err");
+    });
+});
 
 // ── Tesseract: language / quality changes reset verification ──────────────────
 
@@ -143,6 +289,7 @@ serverApiKeyInput.addEventListener("input", () => {
 
 serverUrlInput.addEventListener("input", () => {
   updateInsecureVisibility();
+  serverTranslateHint.hidden = activeTranslate !== "server" || serverUrlInput.value.trim() !== "";
   serverVerified = false;
   setInlineStatus(testBtnStatus, "", "");
   updateSaveBtn();
@@ -230,6 +377,7 @@ loadSettings()
 
     tesseractLangInput.value    = s.tesseractLang;
     tesseractQualitySel.value   = s.tesseractQuality;
+    setReader(s.localReader);
 
 
     serverUrlInput.value        = s.serverUrl;
@@ -254,7 +402,11 @@ loadSettings()
       setInlineStatus(testBtnStatus, "Previously saved — re-test if URL changed", "ok");
     }
 
+    // Never chosen: the server when one is set, as before there was a choice, and this browser otherwise
+    setTranslateWith(s.translateWith || (s.serverUrl ? "server" : "browser"));
+
     setEngine(s.ocrEngine);
+    return Promise.all([refreshBaberu(), refreshTranslator()]);
   })
   .catch(console.error);
 
@@ -277,6 +429,8 @@ async function saveSettings(): Promise<void> {
     serverApiKey:      serverApiKeyInput.value.trim(),
     allowInsecureServer: allowInsecureInput.checked,
     dictMode:          dictModeSelect.value as DictMode,
+    localReader:       activeReader,
+    translateWith:     activeTranslate,
     tesseractLang:     tesseractLangInput.value,
     tesseractQuality:  tesseractQualitySel.value as TesseractQuality,
   };

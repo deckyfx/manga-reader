@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Manga Reader",
-  "version": "0.1.1",
-  "description": "Read Japanese manga in English: read a panel's text in your browser, and translate panels or whole pages with your own server.",
+  "version": "0.2.0",
+  "description": "Read Japanese manga in English: read and translate a panel right in your browser, or whole pages with your own server.",
   "permissions": [
     "activeTab",
     "scripting",

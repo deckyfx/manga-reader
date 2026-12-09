@@ -1,6 +1,7 @@
 import type { createWorker, PSM } from "tesseract.js";
 import type { ToEngineMsg, FromEngineMsg } from "./types";
 import { tessdataSet } from "./types";
+import { translateHere } from "./browser-translator";
 
 // Tesseract UMD global loaded via <script src="tesseract/tesseract.min.js"> in engine.html
 declare const Tesseract: { createWorker: typeof createWorker };
@@ -26,16 +27,29 @@ postUp({ type: "engine-ready" });
 // ── OCR request handler ───────────────────────────────────────────────────────
 
 async function handleOcrRequest(msg: ToEngineMsg): Promise<void> {
-  const { requestId, image, lang, quality } = msg;
+  const { requestId, image, reader, lang, quality, translate } = msg;
+  const imageUrl = `data:image/jpeg;base64,${image}`;
 
   try {
-    const w = await getWorker(lang, quality, requestId);
+    let text: string;
+    if (reader === "baberu") {
+      text = await readWithManga(imageUrl, requestId);
+    } else {
+      const w = await getWorker(lang, quality, requestId);
+      postUp({ type: "ocr-progress", requestId, status: "Recognizing text…", progress: 0.85 });
+      text = (await w.recognize(imageUrl)).data.text;
+    }
 
-    postUp({ type: "ocr-progress", requestId, status: "Recognizing text…", progress: 0.85 });
+    let translation: string | null = null;
+    let translationNote: string | null = null;
+    if (translate && text.trim()) {
+      postUp({ type: "ocr-progress", requestId, status: "Translating…", progress: 1 });
+      const answer = await translateHere(text);
+      if ("translation" in answer) translation = answer.translation;
+      else translationNote = answer.reason;
+    }
 
-    const result = await w.recognize(`data:image/jpeg;base64,${image}`);
-
-    postUp({ type: "ocr-result", requestId, text: result.data.text });
+    postUp({ type: "ocr-result", requestId, text, translation, translationNote });
   } catch (err) {
     postUp({
       type: "ocr-error",
@@ -43,6 +57,23 @@ async function handleOcrRequest(msg: ToEngineMsg): Promise<void> {
       message: err instanceof Error ? err.message : String(err),
     });
   }
+}
+
+// ── The manga reader (Baberu) ─────────────────────────────────────────────────
+
+/** Loaded only when chosen: onnxruntime and the model are a lot to load for somebody reading with Tesseract. */
+let mangaReader: Promise<typeof import("./baberu-reader")> | null = null;
+let mangaWarm = false;
+
+async function readWithManga(imageUrl: string, requestId: string): Promise<string> {
+  if (!mangaWarm) postUp({ type: "ocr-progress", requestId, status: "Loading the manga reader…", progress: 0.1 });
+  mangaReader ??= import("./baberu-reader");
+  const module = await mangaReader;
+  await module.warmBaberu();
+  mangaWarm = true;
+  postUp({ type: "ocr-progress", requestId, status: "Recognizing text…", progress: 0.6 });
+  // Baberu reads in its own reading order and writes no spaces or line ends of its own
+  return module.readWithBaberu(imageUrl);
 }
 
 // ── Worker lifecycle ──────────────────────────────────────────────────────────

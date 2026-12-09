@@ -108,9 +108,9 @@ version (`INDEX_VERSION` in `dictionary-service.ts`), raised whenever what is in
 
 **Finalized pages** lose their blocks, so `markFinalized` keeps a transcript first (`pages.transcript_json`: place, Japanese and the English that counts, per block in reading order, excluded blocks left out). `PageStore.repository` reads it wherever it would have read the page's blocks for context — the language model's story and DeepL's lines of the page before. A draft published over a finalized chapter page remakes its transcript from the blocks copied in. Pages finalized before it was kept have none and contribute nothing.
 
-**OCR engines** (`src/services/ocr-engine.ts`): `OCR_ENGINE` picks `hayai` (default), `baberu` or `manga-ocr`; what each is made of is the table in `src/lib/model-pins.ts`. Baberu and Hayai are ports of their authors' Python, held to its numbers by tests — including the resize, which is Pillow's rather than sharp's (`src/lib/pillow-resize.ts`), because the models were trained behind it.
+**OCR engines** (`src/services/ocr-engine.ts`): `OCR_ENGINE` picks `hayai` (default), `baberu` or `manga-ocr`; what each is made of is the table in `src/shared/model-pins.ts`. Baberu and Hayai are ports of their authors' Python, held to its numbers by tests — including the resize, which is Pillow's rather than sharp's (`src/shared/pillow-resize.ts`), because the models were trained behind it.
 
-**Model files** (`src/lib/model-pins.ts`, `src/services/model-installer.ts`, `model-record.ts`): every default model is pinned to a commit, and a start-up moves an existing install to a raised pin — downloaded beside, checked against the published hashes, swapped in as a set. To raise one, change `revision` and move the old commit to `supersedes`: that list is how the server knows files it may replace from files somebody put there. The `.models.json` in a model folder records what was verified, so nothing is hashed twice.
+**Model files** (`src/shared/model-pins.ts`, `src/services/model-installer.ts`, `model-record.ts`): every default model is pinned to a commit, and a start-up moves an existing install to a raised pin — downloaded beside, checked against the published hashes, swapped in as a set. To raise one, change `revision` and move the old commit to `supersedes`: that list is how the server knows files it may replace from files somebody put there. The `.models.json` in a model folder records what was verified, so nothing is hashed twice.
 
 **Resource measurement** (`src/lib/resource-probe.ts`, `src/services/resource-monitor.ts`): each stage is sampled while it runs and logged with what it used (processor, resident memory and what the stage added, GPU where sysfs can report it). `/api/resources/events` streams the same readings to the Studio's display, sampling only while somebody watches.
 
@@ -128,8 +128,17 @@ block's own style over it. Fonts beyond Anime Ace are whatever `.ttf` / `.otf` f
 
 ## Extension architecture
 
-MV3 extension with two OCR engines:
-- **Tesseract.js**: runs entirely in-browser via `engine.ts`
+MV3 extension; a region scan is read either in the browser or by the server:
+- **In the browser**, in the engine iframe the content script keeps (`engine.html` / `engine.ts`, an ES module):
+  - **Manga OCR (Baberu)** on onnxruntime-web's plain wasm build, one thread (a frame inside a site's page can't be
+    cross-origin isolated). Preprocessing and decoding are the server's own (`server/src/shared/baberu.ts`); the model
+    is downloaded once by the options page from Hugging Face at the server's pin, checked against the hashes in
+    `BABERU_FILES` (raise them with the pin), and kept in Cache Storage (`baberu-store.ts`), which the iframe reads.
+    `ort/` in the zip holds the wasm; `ort.env.wasm.wasmPaths` points there, never at a CDN.
+  - **Tesseract.js**, with language files from tessdata.projectnaptha.com.
+  - Translation by Chrome's built-in Translator API (`browser-translator.ts`), in the same iframe (`allow="translator"`):
+    it isn't in workers, and its availability is per origin, so the options page (same extension origin) makes the
+    first translator from a click, which downloads Chrome's model; or by the server (`translation-route.ts`).
 - **Remote server**: calls the Bun server's routes through a typed Eden client (`src/api.ts`)
 
 Key files: `background.ts` (service worker), `content.ts` (overlay + selection), `options.ts` (settings page), `types.ts` (shared types).

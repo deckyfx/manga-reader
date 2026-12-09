@@ -54,6 +54,9 @@ export async function loadSettings(): Promise<Settings> {
   const settings = { ...DEFAULT_SETTINGS, ...shared, ...local } as Settings;
   // Anything but the two choices (an empty value an older build saved) is Standard, so the options page shows one
   if (settings.tesseractQuality !== "4.0.0_best") settings.tesseractQuality = "4.0.0";
+  // Likewise for the newer choices: anything a later build might store that this one doesn't know is the default
+  if (settings.localReader !== "baberu") settings.localReader = "tesseract";
+  if (settings.translateWith !== "browser" && settings.translateWith !== "server") settings.translateWith = "";
   return settings;
 }
 

@@ -178,6 +178,18 @@
   background: #45475a !important;
 }
 
+/* Why a line wasn't translated */
+.socr-note {
+  all: initial;
+  display: block;
+  font-family: system-ui, -apple-system, sans-serif !important;
+  font-size: 12px !important;
+  line-height: 1.45 !important;
+  color: #a6adc8 !important;
+  font-style: italic !important;
+  margin-bottom: 6px !important;
+}
+
 /* Elapsed time */
 .socr-elapsed {
   all: initial;

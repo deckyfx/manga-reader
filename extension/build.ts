@@ -73,31 +73,24 @@ const entries = [
   { name: "background", file: "./src/background.ts" },
   { name: "content",    file: "./src/content.ts" },
   { name: "options",    file: "./src/options.ts" },
-  { name: "engine",     file: "./src/engine.ts" },
+  // A module, split: the manga reader (onnxruntime and all) is a chunk of its own, loaded only when it is chosen
+  { name: "engine",     file: "./src/engine.ts", module: true },
   { name: "popup",      file: "./src/popup.ts" },
 ];
 
-// Resolve the extension's runtime URL prefix for engine.ts WASM paths.
-// We inject it as a build-time define so no chrome.runtime call is needed inside engine.ts.
-// In practice the worker reads its own URL, but we use a placeholder that engine.ts uses
-// via __EXTENSION_URL__ which at runtime is replaced with chrome.runtime.getURL("").
-// Actually we pass it as a define so engine.ts can use it without a runtime chrome.runtime call
-// (engine.html runs as a web-accessible resource with full access to chrome.runtime anyway).
-
 let ok = true;
 
-for (const { name, file } of entries) {
+for (const { name, file, module } of entries) {
   process.stdout.write(`  Building ${name}.ts...`);
 
   const result = await Bun.build({
     entrypoints: [file],
     outdir: "./dist",
     target: "browser",
-    format: "iife",
+    format: module ? "esm" : "iife",
+    splitting: module === true,
+    naming: { chunk: "chunks/[name]-[hash].[ext]" },
     minify: !DEV,
-    // engine.ts needs to call chrome.runtime.getURL at runtime, so we pass a placeholder
-    // that gets replaced at runtime. The define just ensures the symbol resolves.
-    define: {},
   });
 
   if (!result.success) {
@@ -135,22 +128,20 @@ const tJsSrc = path.join(nodeModules, "tesseract.js", "dist", "tesseract.min.js"
 await $`cp ${tJsSrc} ./dist/tesseract/tesseract.min.js`;
 process.stdout.write(`    tesseract.min.js ✅\n`);
 
-// tesseract.js-core WASM files (simd-lstm variant: best cross-browser + accuracy)
-const coreDir = path.join(nodeModules, "tesseract.js-core");
-const wasmFiles = [
-  "tesseract-core-simd-lstm.wasm.js",
-  "tesseract-core-simd-lstm.wasm",
-];
+// tesseract.js-core (simd-lstm variant). The .wasm.js carries the WebAssembly inside it, base64, and is all the
+// worker loads: the separate .wasm beside it in node_modules was shipped for years and never fetched.
+const coreFile = path.join(nodeModules, "tesseract.js-core", "tesseract-core-simd-lstm.wasm.js");
+await $`cp ${coreFile} ./dist/tesseract/tesseract-core-simd-lstm.wasm.js`;
+process.stdout.write(`    tesseract-core-simd-lstm.wasm.js ✅\n`);
 
-for (const f of wasmFiles) {
-  const src = path.join(coreDir, f);
-  try {
-    await $`cp ${src} ./dist/tesseract/${f}`;
-    process.stdout.write(`    ${f} ✅\n`);
-  } catch {
-    // Some versions bundle only the .js wrapper (contains embedded WASM); skip .wasm if missing
-    process.stdout.write(`    ${f} — not found, skipping\n`);
-  }
+// ── Vendor onnxruntime-web (the manga reader) ─────────────────────────────────
+// The plain WebAssembly build, single-threaded: its .wasm is loaded from the extension's own files (ort.env.wasm
+// .wasmPaths), never from a CDN, since remote code isn't allowed. The model is data, downloaded on first use.
+console.log("  Copying onnxruntime-web files...");
+await $`mkdir -p ./dist/ort`;
+for (const f of ["ort-wasm-simd-threaded.wasm", "ort-wasm-simd-threaded.mjs"]) {
+  await $`cp ${path.join(nodeModules, "onnxruntime-web", "dist", f)} ./dist/ort/${f}`;
+  process.stdout.write(`    ${f} ✅\n`);
 }
 
 console.log("  ✅\n");
