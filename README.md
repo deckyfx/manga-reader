@@ -167,25 +167,32 @@ Docker Hub (`:latest` and `:<version>`, x86-64): the same executable, built by [
 on a slim Debian. On its own:
 
 ```bash
-mkdir -p manga-reader-data          # owned by you, uid 1000 in the container; see below
 docker run -d --name manga-reader --restart unless-stopped -p 127.0.0.1:3579:3579 \
-  -v "$PWD/manga-reader-data:/app/data" deckyfx/manga-reader:latest
+  -v manga-reader-data:/app/data deckyfx/manga-reader:latest
 ```
+
+`manga-reader-data` is a named volume, which Docker creates owned by the image's user (uid 1000). To keep the data in
+a folder instead, it has to be writable by uid 1000, whoever you are on the host:
+`mkdir -p manga-reader-data && sudo chown 1000:1000 manga-reader-data`, then `-v "$PWD/manga-reader-data:/app/data"`.
 
 Settings go in as `-e NAME=value`, or `--env-file` with a file that leaves `HOST`, `PORT` and `DATA_DIR` alone: the
 image's own are right for it (every interface, 3579, `/app/data`), and a `HOST=127.0.0.1` written for a run from
-source would leave the server unreachable from outside its container. Or with [`compose.yaml`](compose.yaml), from the repository root, which takes care of that:
+source would leave the server unreachable from outside its container. Or with [`compose.yaml`](compose.yaml), which takes care of that. Run it from the repository root: compose names the
+project after the folder it runs in, and the volumes after the project (`manga-reader_manga-reader-data`, …), so from
+a copy under another name the same commands would start on empty volumes.
 
 ```bash
 docker compose up -d                # the published image, on http://localhost:3579
 docker compose logs -f server       # a first start downloads the models before it listens
 docker compose pull && docker compose up -d   # moved to the newest release
 docker compose up -d --build        # built here from ./server instead, for a change to the code
+docker compose up -d --pull never   # the build made last, never the published image
 ```
 
-`MANGA_READER_TAG=1.2.3` keeps it at a release rather than the newest. A `--build` is tagged with the published name,
-so it stands in for the published image until the next `docker compose pull`. Until the first release is out, the
-pull finds nothing, and `docker compose up -d` builds it here.
+`MANGA_READER_TAG=1.2.3` keeps it at a release rather than the newest. A `--build` is tagged with the published name.
+A plain `docker compose up -d` keeps using it while it is here, but `docker compose pull` (or `up --pull always`)
+puts the published image back under that name, so use `--pull never` when the local build is what you mean to run.
+Until the first release is out, the pull finds nothing, and `docker compose up -d` builds it here.
 
 It reads `server/.env`, the file a run from source uses, so one set of settings describes both; whatever should
 differ only in the container goes in `.env.docker` at the repository root, which is read second and wins. `HOST`,
@@ -210,9 +217,6 @@ waits for it to be ready — the first start downloads its model for a few minut
 in `.env.docker` to use it. Only x86-64 for now — the build knows where onnxruntime
 and sharp keep their libraries on that platform alone.
 
-The compose project is always named `manga-reader` (so its volumes are `manga-reader_manga-reader-data` and so on,
-whichever folder it runs from).
-
 ### PostgreSQL for development
 
 `compose.yaml` also holds a PostgreSQL 19 under the `db` profile. The server doesn't use it yet — it stays on SQLite —
@@ -220,13 +224,14 @@ and doesn't wait for it; it is there for development until the server moves over
 
 ```bash
 docker compose up -d postgres       # naming it is enough; `--profile db up -d` starts it with everything else
-docker compose exec postgres psql -U manga -d manga_reader
+docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'   # as configured, below
 ```
 
 It reads `POSTGRES_USER` (default `manga`), `POSTGRES_DB` (`manga_reader`), `POSTGRES_PASSWORD` (required) and
 `POSTGRES_PORT` (`5433`) from the `.env` at the repository root, the file compose reads for its own `${…}` (not
 `server/.env`). Without a password it refuses to start and says so; the server is unaffected. It listens on
-`127.0.0.1` only, and keeps its data in the `manga-reader_postgres-data` volume.
+`127.0.0.1` only, and keeps its data in the `postgres-data` volume (`manga-reader_postgres-data`, run from the
+repository root).
 
 ## Releasing
 
@@ -246,8 +251,10 @@ they pass:
   it has passed `--doctor` too. A prerelease (`server-v1.2.3-rc.1`) gets its version tag but not `latest`.
 
 Both are stamped with the tag's version (`bun run build --version=1.2.3`, `--build-arg SERVER_VERSION=1.2.3`), so
-`--version`, `--doctor` and `/health`'s `version.server` say `1.2.3` whatever `server/package.json` holds, and the job
-fails if they don't. A tag that isn't `server-v` and a version (`1.2.3`, or `1.2.3-rc.1`) fails before anything is
+they report `1.2.3` whatever `server/package.json` holds. Each job asks its artefact's `--version` and fails unless it
+says the tag's version, and fails if `--doctor` reports a problem. `/health` isn't asked, since the server only listens
+once its models are downloaded; its `version.server` and `--doctor`'s header read the same value as `--version`
+(`src/lib/server-version.ts`), which `test/server-version.test.ts` pins. A tag that isn't `server-v` and a version (`1.2.3`, or `1.2.3-rc.1`) fails before anything is
 published. The image also carries OCI labels for its source, version and commit.
 
 The image needs two repository secrets, which nothing else uses:

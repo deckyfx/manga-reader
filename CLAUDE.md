@@ -12,7 +12,8 @@ docs/        PLAN_dashboard_studio.md: the Studio / reader plan with per-phase d
              PLAN_translation_quality.md: what comes next for translation, lettering, the Studio and the reader, and why
 tools/       sugoi/: a containerised Sugoi translation server the Bun server can use (SUGOI_URL)
 compose.yaml the server as a Docker service (the published deckyfx/manga-reader image, or server/Dockerfile with
-             --build), Sugoi under the `sugoi` profile, a development PostgreSQL under `db`; project name `manga-reader`
+             --build), Sugoi under the `sugoi` profile, a development PostgreSQL under `db`. Run it from the repo
+             root: the folder names the project, and the project its volumes
 MangaReader.slnx  .NET solution for the desktop app
 ```
 
@@ -35,7 +36,8 @@ bun run start            # runs the built binary; it loads dist/lib itself, so n
 ./dist/app --doctor      # what this machine can and cannot run: libraries, models, fonts, folders
 ./dist/app --setup       # ask the settings questions again and write .env
 docker compose up -d           # from the repo root: the published image (deckyfx/manga-reader), reading server/.env
-docker compose up -d --build   # …built here from ./server instead (tagged with the published name until a pull)
+docker compose up -d --build   # …built here from ./server instead (tagged with the published name)
+docker compose up -d --pull never  # …that local build, never replaced by the published image
 docker compose up -d postgres  # development PostgreSQL 19 on 127.0.0.1:5433; POSTGRES_* from the root .env. The
                                # server doesn't use it yet (SQLite until the Postgres PR)
 bun run db:generate      # after changing src/db/schema.ts: drizzle-kit generate + re-embed migrations
