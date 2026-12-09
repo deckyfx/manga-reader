@@ -1,10 +1,10 @@
 import Elysia, { t } from "elysia";
 import { bootState } from "@/boot-state";
-import pkg from "../../package.json" with { type: "json" };
+import { SERVER_VERSION } from "@/lib/server-version";
 
 /** Read once: it can't change while the process runs. */
 const VERSION = {
-  server: (pkg as { version: string }).version,
+  server: SERVER_VERSION,
   bun: Bun.version,
   started_at: new Date().toISOString(),
 };

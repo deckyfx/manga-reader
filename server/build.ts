@@ -1,6 +1,7 @@
 import { mkdir, readdir, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import tailwind from "bun-plugin-tailwind";
+import pkg from "./package.json" with { type: "json" };
 
 /**
  * Fullstack build: the server entry bundles its HTML import → React client + Tailwind inline, and the whole thing
@@ -14,6 +15,7 @@ import tailwind from "bun-plugin-tailwind";
  *   bun run build                      the machine this runs on
  *   bun run build --target=macos-arm64 somebody else's machine (see the note on cross-building below)
  *   bun run build --archive            …and a tar.gz of the result, named for its target
+ *   bun run build --version=1.2.3      stamped 1.2.3 rather than package.json's version (what a release does)
  */
 
 /** What a target is called here, what Bun calls it, and which of this machine's libraries suit it. */
@@ -63,6 +65,19 @@ const target = TARGETS[requested];
 const archive = Bun.argv.includes("--archive");
 
 /**
+ * The version the binary reports (`--version`, `--doctor`, `/health`): the one asked for, else package.json's. A
+ * release passes the tag's, so `server-v1.2.3` reports 1.2.3 whatever package.json last said; package.json is not
+ * rewritten, so a release leaves the working tree as it found it. Held to what a Docker tag can also carry (no `+`),
+ * since the image is published under the same name.
+ */
+const givenVersion = argument("version");
+if (givenVersion !== undefined && !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(givenVersion)) {
+  console.error(`--version=${givenVersion} won't do: it should look like 1.2.3 or 1.2.3-rc.1`);
+  process.exit(1);
+}
+const version = givenVersion ?? pkg.version;
+
+/**
  * Whether this machine's native libraries suit the target. Cross-building the JavaScript is Bun's business and it
  * does it happily; the libraries are ours, and we only have the ones that were installed here. A binary for
  * another platform therefore comes out incomplete, and says so rather than looking finished.
@@ -91,6 +106,8 @@ const result = await Bun.build({
   sourcemap: "inline",
   define: {
     "process.env.NODE_ENV": JSON.stringify("production"),
+    // Read by src/lib/server-version.ts; a run from source leaves it undeclared and falls back to package.json
+    MANGA_READER_VERSION: JSON.stringify(version),
   },
 });
 
@@ -152,7 +169,7 @@ if (archive) {
   console.log(`Archived → ${out} (${(Bun.file(out).size / 1_048_576).toFixed(0)} MB)`);
 }
 
-console.log(`Build complete → ${join(OUT_DIR, target.binary)} for ${requested}`);
+console.log(`Build complete → ${join(OUT_DIR, target.binary)} for ${requested}, version ${version}`);
 if (nativeMatches) console.log(`  ${copied} shared libraries in ${libDir}, loaded by the binary itself`);
 else {
   const why = libDirs.length === 0
