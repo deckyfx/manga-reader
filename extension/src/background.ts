@@ -27,6 +27,7 @@ serveStreams();
 
 chrome.runtime.onInstalled.addListener((details) => {
   createContextMenus();
+  void syncMenusWithMode();
   if (details.reason === "install") {
     chrome.tabs.create({ url: chrome.runtime.getURL("options.html") });
   }
@@ -50,6 +51,23 @@ function createContextMenus(): void {
     chrome.contextMenus.create({ id: MENU.importChapter, title: "Import chapter…", contexts });
   });
 }
+
+/**
+ * In "This browser" mode only Region scan works: Translate image and chapter import are the server's work. Their menu
+ * entries are greyed out then, and come back when the mode changes (the worker hears the setting change).
+ */
+async function syncMenusWithMode(): Promise<void> {
+  const { ocrEngine } = await loadSettings();
+  const enabled = ocrEngine === "server";
+  await Promise.allSettled([
+    chrome.contextMenus.update(MENU.image, { enabled }),
+    chrome.contextMenus.update(MENU.importChapter, { enabled }),
+  ]);
+}
+
+chrome.storage.onChanged.addListener((changes) => {
+  if ("ocrEngine" in changes) void syncMenusWithMode();
+});
 
 /**
  * The import panel in a window of its own, for when the popup can't be opened from here: an older Chrome, or one that
@@ -91,6 +109,9 @@ async function handlePopupMode(mode: "region" | "image", knownTabId?: number): P
   if (tabId === undefined) return;
 
   const settings = await loadSettings();
+
+  // Translate image is the server's work: in "This browser" mode it isn't offered (the popup and menu grey it out)
+  if (mode === "image" && settings.ocrEngine !== "server") return;
 
   // Image mode always requires a server URL regardless of engine setting
   if ((settings.ocrEngine === "server" || mode === "image") && !settings.serverUrl) {
@@ -268,7 +289,7 @@ async function handleLocalDone(msg: OcrLocalDoneMsg, tabId: number): Promise<voi
     translationNote = route.reason;
   }
 
-  sendToTab(tabId, { type: "ocr-result", text, translation, translationNote, elapsed_ms } satisfies ToContentMsg);
+  sendToTab(tabId, { type: "ocr-result", text, translation, translationNote, elapsed_ms, serverless: true } satisfies ToContentMsg);
 }
 
 // ── Server flow ───────────────────────────────────────────────────────────────

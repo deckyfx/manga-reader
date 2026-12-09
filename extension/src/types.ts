@@ -107,7 +107,8 @@ export interface StartOcrLocalMsg   {
   requestId: string;
 }
 /** `translationNote` says why there is no translation, when there could have been one. */
-export interface OcrResultMsg       { type: "ocr-result"; text: string; translation: string | null; translationNote?: string | null; elapsed_ms: number }
+/** `serverless`: read in this browser, where Explain (the server's dictionary) isn't offered. */
+export interface OcrResultMsg       { type: "ocr-result"; text: string; translation: string | null; translationNote?: string | null; elapsed_ms: number; serverless?: boolean }
 export interface OcrErrorMsg        { type: "ocr-error"; message: string }
 export interface ExplainResultMsg   { type: "explain-result"; tokens: TokenInfo[]; definitions: (JishoEntry | null)[]; mode: "local" | "jisho" }
 export interface ExplainErrorMsg    { type: "explain-error"; message: string }

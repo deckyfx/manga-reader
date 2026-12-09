@@ -72,12 +72,14 @@ p { margin: 0; }
     box-sizing: content-box;
   }
 
-  &:hover {
+  &:hover:not(:disabled) {
     border-color: color-mix(in oklch, var(--brand) 45%, var(--line));
     box-shadow: var(--shadow);
     translate: 0 -1px;
   }
-  &:active { translate: 0 0; }
+  &:active:not(:disabled) { translate: 0 0; }
+  /* Server-only actions in "This browser" mode */
+  &:disabled { opacity: 0.55; cursor: not-allowed; }
 }
 
 .action-label { font-weight: 600; }
