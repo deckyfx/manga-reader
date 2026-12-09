@@ -6,6 +6,7 @@ import { Elysia } from "elysia";
 import { cors } from "@elysiajs/cors";
 import { api } from "@/api";
 import { authGuard } from "@/plugins/auth/guard";
+import { clientCompat } from "@/plugins/plugin-client-compat";
 import { authPlugin } from "@/plugins/auth/index";
 import { komgaPlugin } from "@/plugins/komga/index";
 import { managePlugin } from "@/plugins/manage/index";
@@ -24,6 +25,9 @@ export const app = new Elysia({ serve: { routes: spaRoutes } })
   // Before every route that has a parameter in its path
   .use(plainParams)
   .use(cors())
+  // After cors, so a refused client's 426 carries the CORS headers and the extension can read why; before the guard,
+  // so an old client is told to update rather than that its key is wrong
+  .use(clientCompat)
   // Before every area: the table in plugins/auth/guard.ts decides what each path needs
   .use(authGuard)
   .use(authPlugin)

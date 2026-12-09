@@ -11,9 +11,9 @@ desktop/     Avalonia desktop companion (C#, .NET 10); talks to the server's /he
 docs/        PLAN_dashboard_studio.md: the Studio / reader plan with per-phase design notes
              PLAN_translation_quality.md: what comes next for translation, lettering, the Studio and the reader, and why
 tools/       sugoi/: a containerised Sugoi translation server the Bun server can use (SUGOI_URL)
-compose.yaml the server as a Docker service (the published deckyfx/manga-reader image, or server/Dockerfile with
-             --build), Sugoi under the `sugoi` profile, a development PostgreSQL under `db`. Run it from the repo
-             root: the folder names the project, and the project its volumes
+compose.yaml the stack `manga-reader` (fixed `name:`, so every checkout shares its volumes): `server` (the published
+             deckyfx/manga-reader image, or server/Dockerfile with --build) and `db`, a development PostgreSQL
+             under the `db` profile; Sugoi is there commented out
 MangaReader.slnx  .NET solution for the desktop app
 ```
 
@@ -38,8 +38,9 @@ bun run start            # runs the built binary; it loads dist/lib itself, so n
 docker compose up -d           # from the repo root: the published image (deckyfx/manga-reader), reading server/.env
 docker compose up -d --build   # …built here from ./server instead (tagged with the published name)
 docker compose up -d --pull never  # …that local build, never replaced by the published image
-docker compose up -d postgres  # development PostgreSQL 19 on 127.0.0.1:5433; POSTGRES_* from the root .env. The
-                               # server doesn't use it yet (SQLite until the Postgres PR)
+docker compose up -d db        # development PostgreSQL 19 (manga-reader-db) on 127.0.0.1:5433; POSTGRES_* from the
+                               # root .env. The server doesn't use it yet (SQLite until the Postgres PR)
+docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 bun run db:generate      # after changing src/db/schema.ts: drizzle-kit generate + re-embed migrations
 bun run page <image>     # run the page pipeline from the CLI (scripts/page.ts)
 bun run types:api        # emit API types for the extension's Eden client (server/types/)
@@ -188,6 +189,22 @@ is pinned from the other side by `server/test/desktop-contract.test.ts`. `/healt
 need a contributor's key, while `/health` answers anyone — so Test Connection asks `/api/whoami` too, or it passes
 while the hotkey fails. Like the server's routes, the desktop says *whether* to translate (`translate: true`), never
 which engine.
+
+## Client compatibility
+
+`server/src/shared/client-compat.ts` (browser-safe; the extension imports it) is the contract between the server and
+its clients:
+- **Clients name themselves** in every request: `X-Client: extension/0.2.1` or `desktop/1.2.3`.
+  `src/plugins/plugin-client-compat.ts` (in `src/app.ts`, after `cors`, before the auth guard) answers a known client
+  below its minimum with `426 { error, client, version, min_version }` on every route but `/health`. No header, an
+  unknown kind or an unreadable version is served as before (the SPA, browsers, older clients). Each kind and version
+  served is logged once per process.
+- **The server publishes** `api` (`API_VERSION`) and `min_client` (`MIN_CLIENT_VERSIONS`) in `/health`, which answers
+  even a refused client, so it can say why; `/api/settings` carries `api` beside `capabilities`.
+- **A new feature is announced in `capabilities`**, never by raising `api`. `API_VERSION` is raised only for a breaking
+  change: a route removed, a field renamed, a meaning changed.
+- **Raise `MIN_CLIENT_VERSIONS` only for a breaking change**, and keep the previous API working for a release: the
+  Chrome Web Store can hold an extension's update back for days.
 
 ## Key invariants
 
