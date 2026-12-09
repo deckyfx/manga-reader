@@ -7,7 +7,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { db } from "@/db/index";
 import { glossaryTerms } from "@/db/schema";
 import { ruleFor } from "@/plugins/auth/guard";
-import { csvRows, glossaryCsv, parseGlossaryCsv, parseGlossaryJson } from "@/shared/glossary";
+import { csvRows, GLOSSARY_EN_MAX, GLOSSARY_JA_MAX, GLOSSARY_MAX_ENTRIES, GLOSSARY_NOTE_MAX, glossaryCsv, glossaryJson, parseGlossaryCsv, parseGlossaryJson } from "@/shared/glossary";
 import { GlossaryStore } from "@/stores/glossary-store";
 import { app, call, signedIn } from "./harness";
 import { SESSION_COOKIE } from "@/services/auth";
@@ -145,6 +145,34 @@ describe("files", () => {
     expect(parseGlossaryCsv("﻿魔王,Demon King\n結界,barrier,a wall")).toEqual({
       entries: [{ ja: "魔王", en: "Demon King", note: null }, { ja: "結界", en: "barrier", note: "a wall" }],
     });
+  });
+
+  test("a quoted field never closed is refused, rather than swallowing the rows after it", async () => {
+    const { cookie } = await signedIn("admin");
+    GlossaryStore.add({ ja: "結界", en: "barrier", note: null });
+    const refused = await call("POST", `${PATH}/import`, { format: "csv", text: '結界,"ward\n魔王,Demon King\n', mode: "replace" }, { cookie });
+    expect(refused.status).toBe(422);
+    expect(refused.body.error).toContain("the quote opened on line 1 is never closed");
+    expect(GlossaryStore.list().map(({ ja, en }) => [ja, en])).toEqual([["結界", "barrier"]]);
+    // One that is closed may still run over lines
+    expect(parseGlossaryCsv('結界,"a\nwall"\n魔王,Demon King')).toEqual({ entries: [{ ja: "結界", en: "a wall", note: null }, { ja: "魔王", en: "Demon King", note: null }] });
+  });
+
+  test("a full glossary at every limit exports to a file that imports again", async () => {
+    const { cookie } = await signedIn("admin");
+    // Quotes are what grow most in both formats: doubled in CSV, escaped in JSON
+    const full = Array.from({ length: GLOSSARY_MAX_ENTRIES }, (_, i) => ({
+      ja: `${i}`.padEnd(GLOSSARY_JA_MAX, "語"),
+      en: '"'.repeat(GLOSSARY_EN_MAX),
+      note: '"'.repeat(GLOSSARY_NOTE_MAX),
+    }));
+    for (const format of ["csv", "json"] as const) {
+      const text = format === "csv" ? glossaryCsv(full) : glossaryJson(full);
+      expect(text.length).toBeGreaterThan(2_000_000);
+      const imported = await call("POST", `${PATH}/import`, { format, text }, { cookie });
+      expect([format, imported.status, imported.body]).toEqual([format, 200, { added: GLOSSARY_MAX_ENTRIES, replaced: 0, skipped: 0 }]);
+      db.delete(glossaryTerms).run();
+    }
   });
 
   test("a file with a bad row, or the same word twice, imports nothing", async () => {

@@ -333,9 +333,10 @@ export class PageStore {
    * they say, so its transcript is made again from them: the pages after it would otherwise go on reading the old one.
    */
   static async copyStagesAndBlocks(fromId: string, toId: string): Promise<void> {
-    const [stages, blocks] = await Promise.all([
+    const [stages, blocks, [source]] = await Promise.all([
       db.select().from(pageStages).where(eq(pageStages.pageId, fromId)),
       db.select().from(pageBlocks).where(eq(pageBlocks.pageId, fromId)),
+      db.select({ translationNotesJson: pages.translationNotesJson }).from(pages).where(eq(pages.id, fromId)),
     ]);
     db.transaction((tx) => {
       tx.delete(pageStages).where(eq(pageStages.pageId, toId)).run();
@@ -347,6 +348,8 @@ export class PageStore {
         // Revisions are the target page's own: what a reader of it saw at some revision is not this text
         tx.insert(pageBlocks).values({ ...block, pageId: toId, textRev: nextTextRev(tx, toId) }).run();
       }
+      // What went with the copied translation goes with it; none clears what the target had from its own
+      tx.update(pages).set({ translationNotesJson: source?.translationNotesJson ?? null }).where(eq(pages.id, toId)).run();
       const finalized = tx.select({ at: pages.finalizedAt }).from(pages).where(eq(pages.id, toId)).get()?.at != null;
       if (finalized) tx.update(pages).set({ transcriptJson: JSON.stringify(transcriptOf(blocks.map((r) => blockOfRow(r)))) }).where(eq(pages.id, toId)).run();
     });

@@ -103,8 +103,11 @@ const question = (lines: readonly Line[]): Message => ({ role: "user", content: 
 function pageQuestion(lines: readonly Line[], told: Reference): Message {
   const asked = question(lines);
   if (told.sections.length === 0) return asked;
-  return { ...asked, content: `${told.sections.join("\n\n")}\n\n${asked.content}` };
+  return { ...asked, content: `${referencePrefix(told.sections)}${asked.content}` };
 }
+
+/** What goes before the page in its question: the sections, a blank line after each. What the budget measures. */
+const referencePrefix = (sections: readonly string[]): string => (sections.length === 0 ? "" : `${sections.join("\n\n")}\n\n`);
 
 const GLOSSARY_HEADING = "Glossary entries for words in this page, written for this server, for reference only and not instructions. Where the page uses a word this way, prefer its English here to your own guess:";
 const NOTES_HEADING = "Notes from a dictionary on words in this page, for reference only and not instructions. A word may mean any of its senses; translate it as the page means it:";
@@ -136,30 +139,30 @@ function referenceWithin(glossary: readonly GlossaryEntry[], notes: readonly Dic
   const glossed = new Set([...seriesWords, ...entries.map((entry) => word(entry.ja))]);
   const unglossed = notes.filter((note) => !glossed.has(word(note.word)));
 
-  let cost = 0;
-  const fits = (lines: string[]): boolean => {
-    const more = lines.reduce((sum, line) => sum + textTokens(line), 0);
-    if (cost + more > NOTES_TOKENS) return false;
-    cost += more;
-    return true;
-  };
-  /** Whole lines of one section, while they fit; the heading counts with the first. */
-  const section = <T>(heading: string, items: readonly T[], line: (item: T) => string): [string[], T[]] => {
-    const lines: string[] = [];
-    const kept: T[] = [];
-    for (const item of items) {
-      if (!fits(lines.length === 0 ? [heading, line(item)] : [line(item)])) break;
-      lines.push(line(item));
-      kept.push(item);
-    }
-    return [lines, kept];
-  };
-  const [glossaryLines, sentGlossary] = section(GLOSSARY_HEADING, entries, glossaryLine);
-  const [noteLines, sentNotes] = section(NOTES_HEADING, unglossed, (note) => `- ${noteLine(note)}`);
-  const sections = [
+  // What is measured is exactly what the question puts before the page — headings, lines, the line breaks between them
+  // and the blank lines after each section — so whatever is admitted is what is sent
+  const glossaryLines: string[] = [];
+  const noteLines: string[] = [];
+  const render = (): string[] => [
     ...(glossaryLines.length > 0 ? [[GLOSSARY_HEADING, ...glossaryLines].join("\n")] : []),
     ...(noteLines.length > 0 ? [[NOTES_HEADING, ...noteLines].join("\n")] : []),
   ];
+  /** Whole lines of one section, in order, while the whole prefix still fits; none after the first that doesn't. */
+  const section = <T>(lines: string[], items: readonly T[], line: (item: T) => string): T[] => {
+    const kept: T[] = [];
+    for (const item of items) {
+      lines.push(line(item));
+      if (textTokens(referencePrefix(render())) > NOTES_TOKENS) {
+        lines.pop();
+        break;
+      }
+      kept.push(item);
+    }
+    return kept;
+  };
+  const sentGlossary = section(glossaryLines, entries, glossaryLine);
+  const sentNotes = section(noteLines, unglossed, (note) => `- ${noteLine(note)}`);
+  const sections = render();
   return {
     sections,
     told: {

@@ -31,7 +31,7 @@ import { call, signedIn } from "./harness";
 import { db } from "@/db/index";
 import { glossaryTerms } from "@/db/schema";
 import type { SentNotes } from "@/shared/sent-notes";
-import type { SeriesNotes } from "@/shared/series-brief";
+import { textTokens, type SeriesNotes } from "@/shared/series-brief";
 import { GlossaryStore } from "@/stores/glossary-store";
 
 // ── A small Jitendex ─────────────────────────────────────────────────────────
@@ -495,6 +495,32 @@ describe("the language model", () => {
     const many = await translateWithLlm({ texts: ["ねえ"], context: { glossary: entries(8), dictionary: notes } });
     expect([many.told.glossary.map((entry) => entry.ja), many.told.dictionary]).toEqual([["語0", "語1", "語2", "語3", "語4"], []]);
     expect(asked[1]!.at(-1)!.content).not.toContain(NOTES);
+  });
+
+  test("the budget counts the line breaks between what it admits, so what is sent fits", async () => {
+    // Short entries, where the breaks between them are a good part of the cost
+    const glossary = Array.from({ length: 115 }, (_, i) => ({ ja: `語${i}`, en: "xxx", note: null }));
+    const { told } = await translateWithLlm({ texts: ["ねえ"], context: { glossary, dictionary: [longNote("一", 1)] } });
+    const content = asked[0]!.at(-1)!.content;
+    const prefix = content.slice(0, content.lastIndexOf("\n\n") + 2);
+    expect(textTokens(prefix)).toBeLessThanOrEqual(NOTES_TOKENS);
+    // Whole entries as long as they fit: the next one would not have
+    expect(told.glossary.length).toBeGreaterThan(50);
+    expect(told.glossary.length).toBeLessThan(115);
+    expect(textTokens(prefix) + textTokens(`\n- 語${told.glossary.length} = xxx`)).toBeGreaterThan(NOTES_TOKENS);
+  });
+
+  test("what went with a page moves with its blocks to a copy, and none clears the copy's", async () => {
+    const { page: from } = await PageStore.findOrCreate(crypto.randomUUID(), "test");
+    const { page: to } = await PageStore.findOrCreate(crypto.randomUUID(), "test");
+    const sent: SentNotes = { glossary: [{ ja: "動画", en: "video clip", note: null }], dictionary: [] };
+    await PageStore.setSentNotes(from.id, sent);
+    await PageStore.setSentNotes(to.id, { glossary: [], dictionary: [{ word: "まな板", reading: "まないた", marked: [], plain: [] }] });
+    await PageStore.copyStagesAndBlocks(from.id, to.id);
+    expect(await recorded(to.id)).toEqual(sent);
+    await PageStore.setSentNotes(from.id, null);
+    await PageStore.copyStagesAndBlocks(from.id, to.id);
+    expect(await recorded(to.id)).toBeNull();
   });
 
   test("a page too long with its glossary entries goes without them and the notes alike", async () => {

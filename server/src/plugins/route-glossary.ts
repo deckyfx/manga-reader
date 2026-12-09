@@ -17,6 +17,7 @@ import { IdParam } from "@/plugins/read/index";
 import {
   GLOSSARY_EN_MAX,
   GLOSSARY_FORMATS,
+  GLOSSARY_IMPORT_MAX_CHARS,
   GLOSSARY_JA_MAX,
   GLOSSARY_MAX_ENTRIES,
   GLOSSARY_NOTE_MAX,
@@ -50,8 +51,6 @@ const ListSchema = t.Object({
   max: t.Integer(),
 });
 
-/** A file of up to the most entries the glossary holds, with room for long notes: some 2 MB. */
-const MAX_IMPORT_CHARS = 2_000_000;
 
 const duplicate = (ja: string) => ({ error: `「${ja}」 is in the glossary already; edit that entry instead` });
 
@@ -117,7 +116,7 @@ export const routeGlossary = new Elysia({ prefix: "/glossary" })
     {
       body: t.Object({
         format: requiredEnum(GLOSSARY_FORMATS),
-        text: t.String({ maxLength: MAX_IMPORT_CHARS }),
+        text: t.String({ maxLength: GLOSSARY_IMPORT_MAX_CHARS }),
         /** What becomes of a word the glossary has already: kept as it is (the default), or given the file's English and note. */
         mode: t.Optional(requiredEnum(IMPORT_MODES)),
       }),

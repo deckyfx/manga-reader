@@ -15,6 +15,13 @@ export const GLOSSARY_NOTE_MAX = 300;
 /** The most entries the server keeps. Only those a page has go with it, so this is about the editor, not the model. */
 export const GLOSSARY_MAX_ENTRIES = 5_000;
 
+/**
+ * The longest file an import takes: a full glossary at every field's limit, written by the format that grows most.
+ * JSON writes a control character as `\uXXXX`, six characters for one, and each entry carries its keys and indents;
+ * CSV at most doubles a field's quotes. So anything this server exports, and any file within the limits, is taken.
+ */
+export const GLOSSARY_IMPORT_MAX_CHARS = 64 + GLOSSARY_MAX_ENTRIES * (6 * (GLOSSARY_JA_MAX + GLOSSARY_EN_MAX + GLOSSARY_NOTE_MAX) + 64);
+
 export const GLOSSARY_FORMATS = ["csv", "json"] as const;
 export type GlossaryFormat = (typeof GLOSSARY_FORMATS)[number];
 
@@ -57,33 +64,45 @@ export function glossaryCsv(entries: readonly GlossaryEntry[]): string {
   return rows.map((row) => row.map(csvField).join(",")).join("\r\n") + "\r\n";
 }
 
-/** The rows of a CSV text: quoted fields may hold commas, quotes and line breaks. A byte-order mark is dropped. */
+/**
+ * The rows of a CSV text: quoted fields may hold commas, quotes and line breaks. A byte-order mark is dropped. Throws
+ * when a quoted field is never closed: everything after its quote would otherwise be read as that one field.
+ */
 export function csvRows(text: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
   let quoted = false;
-  const source = text.replace(/^﻿/, "");
+  /** Where the open quoted field began, by line, for the error. */
+  let openedOnLine = 0;
+  let line = 1;
+  const source = text.replace(/^\uFEFF/, "");
   for (let i = 0; i < source.length; i++) {
     const c = source[i]!;
     if (quoted) {
+      if (c === "\n") line++;
       if (c !== '"') field += c;
       else if (source[i + 1] === '"') {
         field += '"';
         i++;
       } else quoted = false;
-    } else if (c === '"') quoted = true;
+    } else if (c === '"') {
+      quoted = true;
+      openedOnLine = line;
+    }
     else if (c === ",") {
       row.push(field);
       field = "";
     } else if (c === "\n" || c === "\r") {
       if (c === "\r" && source[i + 1] === "\n") i++;
+      line++;
       row.push(field);
       rows.push(row);
       row = [];
       field = "";
     } else field += c;
   }
+  if (quoted) throw new Error(`the quote opened on line ${openedOnLine} is never closed`);
   if (field || row.length > 0) {
     row.push(field);
     rows.push(row);
@@ -129,7 +148,12 @@ function collect(rows: { at: string; ja: unknown; en: unknown; note: unknown }[]
  * "japanese" or "ja" (any case) is a header and is skipped.
  */
 export function parseGlossaryCsv(text: string): ParsedGlossary {
-  const rows = csvRows(text);
+  let rows: string[][];
+  try {
+    rows = csvRows(text);
+  } catch (err) {
+    return { errors: [err instanceof Error ? err.message : String(err)] };
+  }
   const headed = rows.length > 0 && /^(japanese|ja)$/i.test(rows[0]![0]!.trim());
   return collect(rows.slice(headed ? 1 : 0).map((row, i) => ({ at: `row ${i + (headed ? 2 : 1)}`, ja: row[0] ?? "", en: row[1] ?? "", note: row[2] })));
 }
@@ -145,7 +169,7 @@ export function glossaryJson(entries: readonly GlossaryEntry[]): string {
 export function parseGlossaryJson(text: string): ParsedGlossary {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text.replace(/^﻿/, ""));
+    parsed = JSON.parse(text.replace(/^\uFEFF/, ""));
   } catch {
     return { errors: ["the file is not JSON"] };
   }
