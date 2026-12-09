@@ -20,6 +20,8 @@ export interface BaberuStatus {
 }
 
 export async function baberuStatus(): Promise<BaberuStatus> {
+  // Asked without opening, which would make an empty cache again right after a removal
+  if (!(await caches.has(CACHE_NAME))) return { ready: false, bytes: 0 };
   const cache = await caches.open(CACHE_NAME);
   let bytes = 0;
   let ready = true;

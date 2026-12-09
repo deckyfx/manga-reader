@@ -1,5 +1,8 @@
 /* The options page: header, the choice of where text is read, the cards, the save bar and the toast. */
 
+/* What the script hides stays hidden, whatever display its class gives it (.btn is inline-flex) */
+[hidden] { display: none !important; }
+
 body {
   min-block-size: 100dvh;
   background:

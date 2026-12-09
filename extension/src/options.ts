@@ -202,7 +202,13 @@ translatorDownloadBtn.addEventListener("click", () => {
     .catch((err: unknown) => {
       translatorProgress.hidden = true;
       translatorDownloadBtn.disabled = false;
-      setInlineStatus(translatorStatusEl, `❌ ${err instanceof Error ? err.message : String(err)}`, "err");
+      // Seen in a fresh Chrome profile: Chrome refuses until it has fetched its translation component, a minute or two
+      // after it starts, and then the same click works
+      setInlineStatus(
+        translatorStatusEl,
+        `❌ ${err instanceof Error ? err.message : String(err)} Chrome may still be setting its translator up: try again in a minute.`,
+        "err",
+      );
     });
 });
 

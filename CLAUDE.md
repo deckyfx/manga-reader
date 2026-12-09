@@ -136,9 +136,11 @@ MV3 extension; a region scan is read either in the browser or by the server:
     `BABERU_FILES` (raise them with the pin), and kept in Cache Storage (`baberu-store.ts`), which the iframe reads.
     `ort/` in the zip holds the wasm; `ort.env.wasm.wasmPaths` points there, never at a CDN.
   - **Tesseract.js**, with language files from tessdata.projectnaptha.com.
-  - Translation by Chrome's built-in Translator API (`browser-translator.ts`), in the same iframe (`allow="translator"`):
-    it isn't in workers, and its availability is per origin, so the options page (same extension origin) makes the
-    first translator from a click, which downloads Chrome's model; or by the server (`translation-route.ts`).
+  - Translation by Chrome's built-in Translator API (`browser-translator.ts`), or by the server (`translation-route.ts`).
+    Chrome 158 offers the API in the extension's service worker, so the worker translates (no site's
+    Permissions-Policy reaches it); without it there, the engine iframe does (`allow="translator"`). Availability is
+    per origin, so the options page (the same extension origin) makes the first translator from a click, which
+    downloads Chrome's model; a content script, in the site's origin, would never find it ready.
 - **Remote server**: calls the Bun server's routes through a typed Eden client (`src/api.ts`)
 
 Key files: `background.ts` (service worker), `content.ts` (overlay + selection), `options.ts` (settings page), `types.ts` (shared types).

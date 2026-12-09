@@ -1,13 +1,16 @@
 /**
  * Chrome's built-in Translator API (on-device, Chrome 138+ on desktop), Japanese to English.
  *
- * Written from Chrome's own documentation (developer.chrome.com/docs/ai/translator-api). Where it can run decides how
- * it is used here:
- * - It is a window API: not in workers, so not in the background service worker.
- * - A cross-origin iframe needs `allow="translator"`, which the content script gives the engine iframe.
- * - Availability is reported per origin ("downloadable" until that origin has made a translator for the pair), and
- *   making one that must download needs a user's click. So the options page, on the extension's own origin, makes the
- *   first one from a button; after that the engine iframe, the same origin, finds it available and needs no click.
+ * Written from Chrome's own documentation (developer.chrome.com/docs/ai/translator-api) and what Chrome 158 was seen
+ * to do. Where it can run decides how it is used here:
+ * - The documentation says windows and same-origin frames, not web workers; Chrome 158 also offers it in the
+ *   extension's service worker, which is where the scan translates when it is there (background.ts).
+ * - A cross-origin iframe needs `allow="translator"`, which the content script gives the engine iframe: the place it
+ *   translates when the worker has no translator.
+ * - Availability is reported per origin ("downloadable" until that origin has made a translator for the pair, so a
+ *   content script, in the site's origin, would never find it ready), and making one that must download needs a
+ *   user's click. So the options page, on the extension's own origin, makes the first one from a button; after that
+ *   the worker and the engine iframe, the same origin, find it available and need no click.
  */
 
 /** What `Translator.availability()` answers. */
@@ -38,6 +41,11 @@ interface TranslatorStatic {
 }
 
 const PAIR: TranslatorLanguages = { sourceLanguage: "ja", targetLanguage: "en" };
+
+/** Whether this context has the API at all. */
+export function hasTranslator(): boolean {
+  return api() !== null;
+}
 
 /** The API, when this context has it. */
 function api(): TranslatorStatic | null {

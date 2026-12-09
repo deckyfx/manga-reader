@@ -18,6 +18,7 @@ import { clearImport, createSeriesFromPage, currentImport, resumeChapterImport, 
 import { ensureContentScript } from "./inject";
 import { fetchResultImage, serveStreams, submitPageTranslation } from "./server-relay";
 import { translationRoute } from "./translation-route";
+import { hasTranslator, translateHere } from "./browser-translator";
 
 // Registered at once, as a woken worker only hears about ports and messages it was already listening for
 serveStreams();
@@ -207,8 +208,9 @@ async function handleSelection(rect: SelectionRect, tabId: number): Promise<void
 // ── In-browser flow ───────────────────────────────────────────────────────────
 
 /**
- * Reading in this browser happens in the engine iframe the content script keeps, and so does translating with
- * Chrome's translator: it is a window API, which this worker doesn't have.
+ * Reading in this browser happens in the engine iframe the content script keeps. Chrome's translator runs here in
+ * the worker where Chrome offers it to extension workers (Chrome 158 does), where no site's Permissions-Policy can turn
+ * it off; where it doesn't, the engine iframe translates instead.
  */
 async function runTesseractFlow(
   imageB64: string,
@@ -223,7 +225,7 @@ async function runTesseractFlow(
     reader: settings.localReader,
     lang: settings.tesseractLang,
     quality: settings.tesseractQuality,
-    translate: translationRoute(settings).by === "browser",
+    translate: translationRoute(settings).by === "browser" && !hasTranslator(),
     requestId,
   } satisfies ToContentMsg);
   // Result comes back via "ocr-local-done" message from content script
@@ -241,9 +243,15 @@ async function handleLocalDone(msg: OcrLocalDoneMsg, tabId: number): Promise<voi
   if (!text.trim()) {
     // Nothing read, nothing to translate
   } else if (route.by === "browser") {
-    // The engine already asked Chrome's translator; it says why not when it couldn't
-    translation = msg.translation;
-    translationNote = msg.translation ? null : msg.translationNote;
+    if (hasTranslator()) {
+      const answer = await translateHere(text);
+      if ("translation" in answer) translation = answer.translation;
+      else translationNote = answer.reason;
+    } else {
+      // The engine asked Chrome's translator; it says why not when it couldn't
+      translation = msg.translation;
+      translationNote = msg.translation ? null : msg.translationNote;
+    }
   } else if (route.by === "server") {
     const { data, error } = await serverApi(settings.serverUrl, usableApiKey(settings))
       .translate.post({ text })
