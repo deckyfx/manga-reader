@@ -366,7 +366,7 @@ export function StudioWorkspacePage() {
         />
       )}
 
-      <div className="flex-1 overflow-y-auto p-4">
+      <div className="flex-1 overflow-y-auto hud-clear p-4">
         {pages.length === 0 ? (
           <p className="text-sm text-gray-500">No pages yet. Add some with “Add pages”, or import a chapter from the extension.</p>
         ) : (

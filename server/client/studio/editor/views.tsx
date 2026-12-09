@@ -68,7 +68,7 @@ export function ProcessingView({ pageId, status, version, job, onTurnPage }: {
           <Loader2 className="mt-8 animate-spin text-gray-600" />
         )}
       </section>
-      <aside className="lg:w-96 shrink-0 border-t lg:border-t-0 lg:border-l border-gray-800 overflow-y-auto p-4 space-y-3">
+      <aside className="lg:w-96 shrink-0 border-t lg:border-t-0 lg:border-l border-gray-800 overflow-y-auto hud-clear p-4 space-y-3">
         <div className="flex items-center gap-2 text-sm">
           <Loader2 size={14} className="animate-spin text-indigo-400" />
           <span className="font-medium">{status === "queued" ? "Waiting in the queue…" : "Translating this page…"}</span>
@@ -348,7 +348,7 @@ export function FinalizedView({ pageId, rawKept, version, onTurnPage }: { pageId
   const container = useRef<HTMLDivElement>(null);
   useWheelTurns(container, onTurnPage);
   return (
-    <div ref={container} className="flex flex-1 min-h-0 flex-col items-center gap-3 overflow-y-auto p-6">
+    <div ref={container} className="flex flex-1 min-h-0 flex-col items-center gap-3 overflow-y-auto hud-clear p-6">
       <p className="max-w-xl text-center text-sm text-gray-400">
         This page is finalized: its working files, regions and stages were removed, and this is its final image.{" "}
         {rawKept
