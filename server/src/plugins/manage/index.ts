@@ -3,6 +3,7 @@
  * `/read/api`, so this whole area can later be put behind a sign-in without touching the reader.
  *
  * POST   /manage/api/series                     create a series (title, synopsis, author, status, direction, tags)
+ * POST   /manage/api/series/oneshot             a one-shot: a series tagged `oneshot` and its one chapter, "Oneshot", together
  * PUT    /manage/api/series/:id                 edit it; `tags` replaces the whole set
  * POST   /manage/api/series/:id/covers          add a cover image (multipart); the newest is what shows
  * PUT    /manage/api/series/:id/covers/:coverId/pin  show this one instead of the newest
@@ -48,7 +49,7 @@
 import Elysia, { t } from "elysia";
 import { childLogger } from "@/lib/logger";
 import { ErrBody, optionalEnum, requiredEnum } from "@/lib/schemas";
-import { MAX_SERIES_TAGS, MAX_TAG_LENGTH } from "@/shared/tags";
+import { MAX_SERIES_TAGS, MAX_TAG_LENGTH, withOneshotTag } from "@/shared/tags";
 import { chapterRun, pagesToRun, startChapterRun } from "@/services/chapter-batch";
 import { exportChapter } from "@/services/chapter-export";
 import { importIntoChapter, type ImportSource } from "@/services/chapter-import";
@@ -60,7 +61,7 @@ import { withPageLock } from "@/queue/page-queue";
 import { CoverTooLargeError, deleteCover, saveCover } from "@/services/library-covers";
 import { CoverStore } from "@/stores/cover-store";
 import { copyPageIntoChapter } from "@/services/page-copy";
-import { ChapterStore, SeriesStore, SERIES_STATUSES, VolumeStore } from "@/stores/library-store";
+import { ChapterStore, normaliseTags, SeriesStore, SERIES_STATUSES, VolumeStore } from "@/stores/library-store";
 import { SeriesNotesStore } from "@/stores/series-notes-store";
 import { holdsHandEdits } from "@/services/hand-edits";
 import { SessionStore, UserStore } from "@/stores/user-store";
@@ -92,6 +93,9 @@ import {
 import { requestedSfxLevel, SfxRequest } from "@/lib/sfx-request";
 
 const log = childLogger("manage");
+
+/** What the one chapter of a one-shot is called. */
+export const ONESHOT_CHAPTER = "Oneshot";
 
 const Title = t.String({ minLength: 1, maxLength: 200 });
 const Tags = t.Array(t.String({ maxLength: MAX_TAG_LENGTH }), { maxItems: MAX_SERIES_TAGS });
@@ -200,6 +204,51 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
         tags: t.Optional(Tags),
       }),
       response: { 200: SeriesDetail, 404: ErrBody },
+    },
+  )
+
+  // A series and its one chapter in one transaction, for filing pages straight into it: the File dialog's "Create as
+  // one-shot". The pages go in through the same route as any chapter's, so what becomes of them is the same
+  .post(
+    "/series/oneshot",
+    async ({ body, status }) => {
+      const tagged = withOneshotTag(normaliseTags(body.tags ?? []));
+      const { series, chapterId } = SeriesStore.insertWithChapter(
+        {
+          title: body.title,
+          synopsis: body.synopsis ?? null,
+          author: body.author ?? null,
+          // As the dialog's "Create series" makes it, so the one-shot ends as that path would with a chapter "Oneshot"
+          status: "ongoing",
+          readingDirection: body.reading_direction ?? "rtl",
+          adult: body.adult ?? false,
+        },
+        tagged.tags,
+        { title: ONESHOT_CHAPTER, number: "1" },
+      );
+      const detail = await seriesDetail(series.id);
+      return detail ? { ...detail, chapter_id: chapterId, oneshot_tag: tagged.added } : status(404, { error: "series not found" });
+    },
+    {
+      body: t.Object({
+        title: Title,
+        synopsis: t.Optional(t.Nullable(t.String({ maxLength: 4000 }))),
+        author: t.Optional(t.Nullable(t.String({ maxLength: 200 }))),
+        reading_direction: optionalEnum(READING_DIRECTIONS),
+        adult: t.Optional(t.Boolean()),
+        tags: t.Optional(Tags),
+      }),
+      response: {
+        200: t.Composite([
+          SeriesDetail,
+          t.Object({
+            chapter_id: t.Integer(),
+            /** Whether `oneshot` was added to the tags, was there already, or found no room among the most a series may carry. */
+            oneshot_tag: t.UnionEnum(["added", "present", "full"]),
+          }),
+        ]),
+        404: ErrBody,
+      },
     },
   )
 

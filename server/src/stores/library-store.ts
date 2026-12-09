@@ -224,6 +224,21 @@ export class SeriesStore {
     return row;
   }
 
+  /**
+   * A series with one chapter, made together in one transaction: a one-shot. Either both are there afterwards or
+   * neither, so a failure leaves no series without its chapter behind.
+   */
+  static insertWithChapter(data: NewSeries, tags: readonly string[], chapter: { title: string; number: string | null }): { series: Series; chapterId: number } {
+    const wanted = normaliseTags(tags);
+    return db.transaction((tx) => {
+      const row = tx.insert(series).values(data).returning().get();
+      if (wanted.length > 0) tx.insert(seriesTags).values(wanted.map((tag) => ({ seriesId: row.id, tag }))).run();
+      // The first chapter of a new series, as ChapterStore.nextOrder would number it
+      const made = tx.insert(chapters).values({ seriesId: row.id, volumeId: null, title: chapter.title, number: chapter.number, sortOrder: 1 }).returning({ id: chapters.id }).get();
+      return { series: row, chapterId: made.id };
+    });
+  }
+
   /** Updates the series; `tags` (when given) replaces its whole tag set. */
   static async update(id: number, data: Partial<NewSeries>, tags?: readonly string[]): Promise<Series | undefined> {
     const [row] = await db

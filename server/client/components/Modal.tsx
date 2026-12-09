@@ -31,6 +31,8 @@ export function Modal({ title, onClose, children, footer, width = "max-w-lg" }: 
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        // An open menu inside the dialog closes itself first; the next Escape is the dialog's
+        if (e.target instanceof Element && e.target.closest("[data-closes-on-escape]")) return;
         e.preventDefault();
         e.stopPropagation();
         onClose();

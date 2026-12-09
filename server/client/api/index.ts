@@ -689,6 +689,12 @@ export const createSeries = (body: {
   tags?: string[];
 }) => unwrap(api.manage.api.series.post(body));
 
+/**
+ * A one-shot: a series tagged `oneshot` (unless a tag says so already, or there is no room) and its one chapter,
+ * "Oneshot", made together. File pages into `chapter_id` as into any chapter.
+ */
+export const createOneshot = (body: { title: string; adult?: boolean; tags?: string[] }) => unwrap(api.manage.api.series.oneshot.post(body));
+
 export const updateSeries = (id: number, body: {
   title?: string;
   synopsis?: string | null;
