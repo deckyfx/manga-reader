@@ -177,9 +177,7 @@ a folder instead, it has to be writable by uid 1000, whoever you are on the host
 
 Settings go in as `-e NAME=value`, or `--env-file` with a file that leaves `HOST`, `PORT` and `DATA_DIR` alone: the
 image's own are right for it (every interface, 3579, `/app/data`), and a `HOST=127.0.0.1` written for a run from
-source would leave the server unreachable from outside its container. Or with [`compose.yaml`](compose.yaml), which takes care of that. Run it from the repository root: compose names the
-project after the folder it runs in, and the volumes after the project (`manga-reader_manga-reader-data`, …), so from
-a copy under another name the same commands would start on empty volumes.
+source would leave the server unreachable from outside its container. Or with [`compose.yaml`](compose.yaml), from the repository root, which takes care of that:
 
 ```bash
 docker compose up -d                # the published image, on http://localhost:3579
@@ -212,26 +210,37 @@ says `ready` (or `degraded`, the dictionary alone): OCR, the built-in translator
 leaves the server answering but not working, and that should not look healthy. The inpainter and the bubble detector
 are optional — if they fail, the server warns in its log and stays healthy without them.
 
-`docker compose --profile sugoi up -d --build` starts a [Sugoi](tools/sugoi/) translator beside it, and the server
-waits for it to be ready — the first start downloads its model for a few minutes; put `SUGOI_URL=http://sugoi:14366`
-in `.env.docker` to use it. Only x86-64 for now — the build knows where onnxruntime
-and sharp keep their libraries on that platform alone.
+A [Sugoi](tools/sugoi/) translator can run beside it: it is commented out in `compose.yaml`. Uncomment its block, the
+`sugoi-models` volume and the server's `depends_on` (so the server waits while Sugoi's first start downloads its model),
+run `docker compose up -d --build sugoi`, and put `SUGOI_URL=http://sugoi:14366` in `.env.docker`. Only x86-64 for
+now — the build knows where onnxruntime and sharp keep their libraries on that platform alone.
+
+The stack is always called `manga-reader` (`name:` in `compose.yaml`), so every checkout, clone and worktree shares
+the same project and volumes: `manga-reader_manga-reader-data` and `manga-reader_db-data`. That was chosen on purpose,
+and it has a cost: a stack first started from a folder with another name was named after that folder, and its data is
+still in `<oldname>_manga-reader-data`, which this one doesn't see. Nothing is lost. Either keep using it, by putting
+`COMPOSE_PROJECT_NAME=<oldname>` in the root `.env`, or copy it across once, with the stack stopped:
+
+```bash
+docker volume create manga-reader_manga-reader-data
+docker run --rm -v <oldname>_manga-reader-data:/from:ro -v manga-reader_manga-reader-data:/to alpine cp -a /from/. /to/
+```
 
 ### PostgreSQL for development
 
-`compose.yaml` also holds a PostgreSQL 19 under the `db` profile. The server doesn't use it yet — it stays on SQLite —
-and doesn't wait for it; it is there for development until the server moves over.
+`compose.yaml` also holds a PostgreSQL 19, the service `db` (container `manga-reader-db`), under the `db` profile.
+The server doesn't use it yet — it stays on SQLite — and doesn't wait for it; it is there for development until the
+server moves over.
 
 ```bash
-docker compose up -d postgres       # naming it is enough; `--profile db up -d` starts it with everything else
-docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'   # as configured, below
+docker compose up -d db             # naming it is enough; `--profile db up -d` starts it with everything else
+docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'   # as configured, below
 ```
 
 It reads `POSTGRES_USER` (default `manga`), `POSTGRES_DB` (`manga_reader`), `POSTGRES_PASSWORD` (required) and
 `POSTGRES_PORT` (`5433`) from the `.env` at the repository root, the file compose reads for its own `${…}` (not
 `server/.env`). Without a password it refuses to start and says so; the server is unaffected. It listens on
-`127.0.0.1` only, and keeps its data in the `postgres-data` volume (`manga-reader_postgres-data`, run from the
-repository root).
+`127.0.0.1` only, and keeps its data in the `manga-reader_db-data` volume.
 
 ## Releasing
 

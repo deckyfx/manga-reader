@@ -1,13 +1,10 @@
-# The server as a long-running service. Run compose from the repository root, the folder this file is in: compose
-# names the project after that folder, and the volumes after the project (manga-reader_manga-reader-data, …), so the
-# same commands from a copy under another name would start on empty volumes.
+# The server as a long-running service, and a PostgreSQL for development beside it.
 #
 #   docker compose up -d                            the published image (deckyfx/manga-reader), on http://localhost:3579
 #   docker compose pull && docker compose up -d     …moved to the newest release
 #   docker compose up -d --build                    built here from ./server instead (what a change to the code needs)
 #   docker compose up -d --pull never               …the build made last, never replaced by the published image
-#   docker compose --profile sugoi up -d            …and a Sugoi translator beside it (see tools/sugoi/README.md)
-#   docker compose up -d postgres                   PostgreSQL for development, on 127.0.0.1:5433 (profile `db`)
+#   docker compose up -d db                         PostgreSQL for development, on 127.0.0.1:5433 (profile `db`)
 #   docker compose logs -f server                   the first start downloads the models before it listens
 #
 # MANGA_READER_TAG picks a release (1.2.3) rather than the newest. A local --build is tagged with the published name:
@@ -18,6 +15,13 @@
 # should differ only in the container goes in .env.docker beside this file, which is read second and wins.
 # Neither file has to exist: without them the server starts on its defaults. The .env beside this file is a third,
 # and different: compose reads it for the ${…} below (MANGA_READER_*, POSTGRES_*), and the server never sees it.
+#
+# A Sugoi translator can run beside the server too: it is among the services below, commented out.
+
+# Fixed, so every checkout, clone and worktree is the same stack, with the same volumes (manga-reader_manga-reader-data,
+# manga-reader_db-data). A stack once started from a folder of another name keeps its data in <folder>_manga-reader-data:
+# README → "Running it in Docker" says how to carry on with it.
+name: manga-reader
 
 services:
   server:
@@ -49,13 +53,11 @@ services:
       DATA_DIR: /app/data
       # TCP, never a Unix socket: the port mapping and the health check both expect 3579 (empty means unset)
       SOCKET_PATH: ""
-    depends_on:
-      # With the sugoi profile, the server waits for the translator to be ready: its first start downloads the model
-      # for minutes, far longer than a translation's retries wait. Without the profile there is nothing to wait for —
-      # `required: false` lets the server start on its own then.
-      sugoi:
-        condition: service_healthy
-        required: false
+    # With Sugoi uncommented below, uncomment this too: the server then waits for the translator to be ready, whose
+    # first start downloads the model for minutes, far longer than a translation's retries wait.
+    # depends_on:
+    #   sugoi:
+    #     condition: service_healthy
     volumes:
       # The database, page folders, logs, the secret key and the models. A named volume by default; set
       # MANGA_READER_DATA=./server/data to use the folder a run from source has been filling (stop that run first —
@@ -63,38 +65,37 @@ services:
       # by uid 1000: given a path that isn't there, Docker creates it owned by root, and the server can't write it.
       - ${MANGA_READER_DATA:-manga-reader-data}:/app/data
 
-  # Optional, research-use-only translator; nothing starts it unless the profile is asked for. The server finds it
-  # once .env.docker says SUGOI_URL=http://sugoi:14366 — set only when this runs, since `auto` prefers Sugoi whenever
-  # an address is configured.
-  sugoi:
-    profiles: [sugoi]
-    build: ./tools/sugoi
-    image: manga-reader-sugoi
-    restart: unless-stopped
-    # No published port: only the server talks to it, over the compose network
-    volumes: ["sugoi-models:/models"]
-    environment:
-      SUGOI_DEVICE: cpu
-      SUGOI_BEAM_SIZE: "5"
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:14366/health')"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      # The first start downloads the model; checking often meanwhile means the server isn't kept waiting long after
-      start_period: 300s
-      start_interval: 5s
+  # Optional Sugoi translator: uncomment this block and the sugoi-models volume, then `docker compose up -d --build sugoi` (see tools/sugoi/README.md)
+  # # Research use only. The server finds it once .env.docker says SUGOI_URL=http://sugoi:14366 — set only while this
+  # # runs, since `auto` prefers Sugoi whenever an address is configured.
+  # sugoi:
+  #   build: ./tools/sugoi
+  #   image: manga-reader-sugoi
+  #   restart: unless-stopped
+  #   # No published port: only the server talks to it, over the compose network
+  #   volumes: ["sugoi-models:/models"]
+  #   environment:
+  #     SUGOI_DEVICE: cpu
+  #     SUGOI_BEAM_SIZE: "5"
+  #   healthcheck:
+  #     test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:14366/health')"]
+  #     interval: 30s
+  #     timeout: 5s
+  #     retries: 3
+  #     # The first start downloads the model; checking often meanwhile means the server isn't kept waiting long after
+  #     start_period: 300s
+  #     start_interval: 5s
 
   # PostgreSQL, for development until the server moves to it (it stays on SQLite for now, and doesn't wait for this).
   # Settings come from the .env at the repository root, which compose reads for interpolation: POSTGRES_USER,
   # POSTGRES_DB, POSTGRES_PASSWORD (required) and POSTGRES_PORT. Under a profile so that `docker compose up -d` is
-  # still the server alone; naming it starts it (`docker compose up -d postgres`).
-  postgres:
+  # still the server alone; naming it starts it (`docker compose up -d db`).
+  db:
     profiles: [db]
     # 19.0 is a release (after 19rc2). The major is pinned and minors follow; moving to 20 needs pg_upgrade or a dump
     # and restore, since a data folder only opens in the major that wrote it
     image: postgres:19-alpine
-    container_name: manga-reader-postgres
+    container_name: manga-reader-db
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-manga}
@@ -114,7 +115,7 @@ services:
     volumes:
       # The image keeps its data under /var/lib/postgresql/<major>/ since 18, so the volume goes one level up: that
       # way a later major's pg_upgrade can see both folders in one volume
-      - postgres-data:/var/lib/postgresql
+      - db-data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 10s
@@ -125,5 +126,5 @@ services:
 
 volumes:
   manga-reader-data:
-  sugoi-models:
-  postgres-data:
+  db-data:
+  # sugoi-models:
