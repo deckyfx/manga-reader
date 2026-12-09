@@ -345,6 +345,43 @@ describe("purging", () => {
     expect(outcome).not.toBe("deadlocked");
   });
 
+  test("two purges can't wait on each other when one clears the other's origin link meanwhile", async () => {
+    const lib = await library();
+    const origin = lib.pagesA[0]!;
+    const plain = lib.pagesB[0]!;
+    // A draft of a page of chapter A, filed into chapter B beside a page made before it
+    expect((await call("POST", `/manage/api/chapters/${lib.chapterA}/to-studio`, undefined, { cookie: admin })).status).toBe(200);
+    const draft = db.select({ id: pages.id }).from(pages).where(eq(pages.originPageId, origin)).get()!.id;
+    expect((await call("PUT", `/manage/api/pages/${draft}`, { chapter_id: lib.chapterB }, { cookie: admin })).status).toBe(200);
+    expect(plain < draft).toBe(true);
+    // Planned now, the draft goes first; with its origin gone, by id, after the other page
+    expect(lockOrder([plain, draft])).toEqual([draft, plain]);
+    const scopeOf = async (kind: string, id: string | number) => (await call("GET", `/manage/api/purge/${kind}/${id}`, undefined, { cookie: admin })).body.scope as string;
+    const [chapterScope, originScope] = [await scopeOf("chapter", lib.chapterB), await scopeOf("page", origin)];
+    const purgeWith = (kind: string, id: string | number, scope: string) => call("DELETE", `/manage/api/purge/${kind}/${id}?scope=${scope}`, undefined, { cookie: admin });
+
+    // Something holds the draft (a mask save, say) while a purge of chapter B waits for it
+    const held = deferred();
+    const holding = withPageLock(draft, () => held.promise);
+    const first = purgeWith("chapter", lib.chapterB, chapterScope);
+    await Bun.sleep(30);
+    // The origin is purged, which clears the draft's link to it without its lock; then chapter B is purged again
+    const originGone = purgeWith("page", origin, originScope);
+    await Bun.sleep(80);
+    const second = purgeWith("chapter", lib.chapterB, chapterScope);
+    await Bun.sleep(30);
+    held.release();
+    await holding;
+    const settled = await Promise.race([
+      Promise.all([first, originGone, second]).then((answers) => answers.map((answer) => answer.status)),
+      Bun.sleep(3000).then(() => "deadlocked" as const),
+    ]);
+    expect(settled).not.toBe("deadlocked");
+    // The first purge took chapter B; the second found nothing left to purge
+    expect(settled).toEqual([200, 200, 404]);
+    expect(pageRows([plain, draft, origin])).toEqual([]);
+  });
+
   test("removes a cover added while the folders were being set aside", async () => {
     const lib = await library();
     const { scope } = (await call("GET", `/manage/api/purge/series/${lib.seriesId}`, undefined, { cookie: admin })).body;

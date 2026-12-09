@@ -201,6 +201,25 @@ class ScopeMoved extends Error {}
 
 const CHANGED = "it changed since you confirmed (pages were filed in, moved or removed); look again and confirm what is there now";
 
+/** The purge whose turn it is, and those after it; see {@link oneAtATime}. */
+let purgeTurn: Promise<unknown> = Promise.resolve();
+
+/**
+ * Runs purges one after another, each planning its lock order only once its turn comes.
+ *
+ * A purge holds several page locks at once, ordered by where its pages stand in their origin chains ({@link lockOrder}),
+ * and that standing can change while it waits: purging an origin clears its drafts' `origin_page_id` (the foreign key
+ * does it, taking no lock), so a second purge planned after that orders the same pages the other way round, takes the
+ * one the first still waits for, and the two wait on each other for good. Only purges hold more than one page lock in
+ * an order they work out; publishing holds a draft's and then its origin's, which every order here agrees with. So with
+ * one purge at a time, no two lock plans can cross. A purge is rare and an admin's, so the wait costs nothing.
+ */
+function oneAtATime<T>(task: () => Promise<T>): Promise<T> {
+  const result = purgeTurn.then(task);
+  purgeTurn = result.then(() => undefined, () => undefined);
+  return result;
+}
+
 /**
  * Purges it, if it is still exactly what `fingerprint` names: every page under it and their folders, then its chapters,
  * volumes and series as far as it reaches. Refused at once when something under it is busy, rather than waiting for its
@@ -211,7 +230,7 @@ export async function purge(kind: PurgeKind, id: string, fingerprint: string): P
   if (!first) return { ok: false, code: 404, error: `${kind} not found` };
   if (first.fingerprint !== fingerprint) return { ok: false, code: 409, error: CHANGED };
   if (first.blocked) return { ok: false, code: 409, error: first.blocked };
-  return withPageLocks(first.pageIds, async (): Promise<PurgeResult> => {
+  return oneAtATime(() => withPageLocks(first.pageIds, async (): Promise<PurgeResult> => {
     // Work that started, or a page that moved, while the locks were being taken
     const scope = purgeScope(kind, id);
     if (!scope) return { ok: false, code: 404, error: `${kind} not found` };
@@ -266,5 +285,5 @@ export async function purge(kind: PurgeKind, id: string, fingerprint: string): P
     };
     log.info({ kind, id, ...result }, "Purged");
     return result;
-  });
+  }));
 }
