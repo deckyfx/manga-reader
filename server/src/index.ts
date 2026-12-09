@@ -123,6 +123,8 @@ async function loadModels(): Promise<void> {
     }
   }
 
+  // Each model is made ready here — its files checked and its handler registered — but loaded into memory only by its
+  // first use, and given back when idle (services/model-memory.ts). A missing file is said now, as a failed load was
   const loadErrors: string[] = [];
 
   if (env.OCR_MODEL_ENABLED) {
@@ -155,15 +157,8 @@ async function loadModels(): Promise<void> {
 
   // Dictionary is non-fatal (health reports "degraded"); /analyze needs both tokenizer and index.
   if (env.DICT_MODEL_ENABLED) {
-    const { analyzeService } = await import("@/services/analyze-service");
-    const { dictionaryService } = await import("@/services/dictionary-service");
-    try {
-      await analyzeService.load();
-      await dictionaryService.init();
-      bootState.dictionaryReady = true;
-    } catch (err) {
-      bootLog.warn({ err }, "Dictionary unavailable — /analyze will return 503");
-    }
+    const { loadDictionary } = await import("@/services/dictionary-memory");
+    await loadDictionary().catch((err: Error) => bootLog.warn({ err }, "Dictionary unavailable — /analyze will return 503"));
   }
 
   // Not waited for, and not one of the things that make the server ready: it is gigabytes, and only pages need it
@@ -175,7 +170,9 @@ async function loadModels(): Promise<void> {
   }
 
   bootState.isReady = true;
-  bootLog.info("Boot complete — server ready.");
+  bootLog.info(env.MODEL_IDLE_MINUTES > 0
+    ? `Boot complete — server ready. Models load on first use and are let go after ${env.MODEL_IDLE_MINUTES} idle minute(s).`
+    : "Boot complete — server ready. Models load on first use and are kept.");
 }
 
 await migrateDb();

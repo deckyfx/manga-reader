@@ -1,0 +1,167 @@
+/**
+ * A model held only while it is wanted (lib/lazy-model.ts): loaded by its first use, never let go while in use, let
+ * go when idle, loaded again after. The loader here is a stand-in that counts, and the clock is the test's own, so
+ * "ten minutes later" is a number rather than a wait.
+ */
+import { describe, expect, test } from "bun:test";
+import { LazyModel, type IdleClock } from "@/lib/lazy-model";
+
+/** A clock that moves only when told, and runs the timers that fall due. */
+class FakeClock implements IdleClock {
+  time = 1_000;
+  private timers: { at: number; run: () => void; live: boolean }[] = [];
+
+  now(): number {
+    return this.time;
+  }
+
+  after(ms: number, run: () => void): { cancel(): void } {
+    const timer = { at: this.time + ms, run, live: true };
+    this.timers.push(timer);
+    return { cancel: () => void (timer.live = false) };
+  }
+
+  /** Moves time on, running what falls due, and lets what those started settle. */
+  async advance(ms: number): Promise<void> {
+    this.time += ms;
+    for (const timer of this.timers.filter((t) => t.live && t.at <= this.time)) {
+      timer.live = false;
+      timer.run();
+    }
+    this.timers = this.timers.filter((t) => t.live);
+    await Bun.sleep(0);
+  }
+
+  get pending(): number {
+    return this.timers.filter((t) => t.live).length;
+  }
+}
+
+const IDLE = 10 * 60_000;
+
+function holder(options: { fail?: () => boolean; loadMs?: number; idleMs?: number } = {}) {
+  const clock = new FakeClock();
+  const counts = { loads: 0, unloads: 0, unloaded: 0 };
+  const model = new LazyModel<{ id: number }>({
+    name: "Test model",
+    load: async () => {
+      counts.loads++;
+      if (options.loadMs) await Bun.sleep(options.loadMs);
+      if (options.fail?.()) throw new Error("the weights are not a model");
+      return { id: counts.loads };
+    },
+    unload: () => void counts.unloads++,
+    onUnloaded: () => void counts.unloaded++,
+    idleMs: () => options.idleMs ?? IDLE,
+    clock,
+  });
+  return { model, clock, counts };
+}
+
+describe("loading on use", () => {
+  test("nothing is loaded until the first use, which loads it", async () => {
+    const { model, counts } = holder();
+    expect(model.state).toBe("unloaded");
+    expect(counts.loads).toBe(0);
+    expect(await model.use(async (m) => m.id)).toBe(1);
+    expect(model.state).toBe("loaded");
+    expect(await model.use(async (m) => m.id)).toBe(1);
+    expect(counts.loads).toBe(1);
+  });
+
+  test("first uses arriving together share one load", async () => {
+    const { model, counts } = holder({ loadMs: 20 });
+    const seen = await Promise.all(Array.from({ length: 5 }, () => model.use(async (m) => m.id)));
+    expect(seen).toEqual([1, 1, 1, 1, 1]);
+    expect(counts.loads).toBe(1);
+  });
+});
+
+describe("letting go when idle", () => {
+  test("is let go once idle for the idle time, and not before", async () => {
+    const { model, clock, counts } = holder();
+    await model.use(async () => {});
+    await clock.advance(IDLE - 1);
+    expect(model.state).toBe("loaded");
+    // Asked early (a timer set under a shorter idle time, say), it counts from the last use and declines
+    expect(await model.releaseIfIdle()).toBe(false);
+    await clock.advance(1);
+    expect(model.state).toBe("unloaded");
+    expect(counts.unloads).toBe(1);
+    // So the process can hand the memory back
+    expect(counts.unloaded).toBe(1);
+  });
+
+  test("is never let go while a use runs, however long it takes", async () => {
+    const { model, clock, counts } = holder();
+    let finish!: () => void;
+    const running = model.use(() => new Promise<void>((resolve) => (finish = resolve)));
+    await Bun.sleep(0);
+    await clock.advance(IDLE * 3);
+    expect(await model.releaseIfIdle()).toBe(false);
+    // Nor when asked outright
+    expect(await model.release()).toBe(false);
+    expect(model.state).toBe("loaded");
+    finish();
+    await running;
+    // The idle time counts from the end of the last use
+    await clock.advance(IDLE - 1);
+    expect(model.state).toBe("loaded");
+    await clock.advance(1);
+    expect(model.state).toBe("unloaded");
+    expect(counts.unloads).toBe(1);
+  });
+
+  test("a use in the meantime starts the idle time over", async () => {
+    const { model, clock } = holder();
+    await model.use(async () => {});
+    await clock.advance(IDLE / 2);
+    await model.use(async () => {});
+    await clock.advance(IDLE / 2);
+    expect(model.state).toBe("loaded");
+    await clock.advance(IDLE / 2);
+    expect(model.state).toBe("unloaded");
+  });
+
+  test("the next use after it was let go loads it again", async () => {
+    const { model, clock, counts } = holder();
+    expect(await model.use(async (m) => m.id)).toBe(1);
+    await clock.advance(IDLE);
+    expect(model.state).toBe("unloaded");
+    expect(await model.use(async (m) => m.id)).toBe(2);
+    expect(counts.loads).toBe(2);
+  });
+
+  test("an idle time of 0 keeps it once loaded", async () => {
+    const { model, clock } = holder({ idleMs: 0 });
+    await model.use(async () => {});
+    expect(clock.pending).toBe(0);
+    await clock.advance(IDLE * 100);
+    expect(await model.releaseIfIdle()).toBe(false);
+    expect(model.state).toBe("loaded");
+  });
+});
+
+describe("a load that fails", () => {
+  test("is reported to the use that asked, and the next use tries again", async () => {
+    let broken = true;
+    const { model, counts } = holder({ fail: () => broken });
+    await expect(model.use(async () => "read")).rejects.toThrow("the weights are not a model");
+    expect(model.state).toBe("failed");
+    expect(model.error?.message).toBe("the weights are not a model");
+    broken = false;
+    expect(await model.use(async () => "read")).toBe("read");
+    expect(model.state).toBe("loaded");
+    expect(model.error).toBeNull();
+    expect(counts.loads).toBe(2);
+  });
+
+  test("fails every use that was waiting on it, and leaves nothing to let go", async () => {
+    const { model, clock, counts } = holder({ fail: () => true, loadMs: 10 });
+    const uses = await Promise.allSettled([model.use(async () => {}), model.use(async () => {})]);
+    expect(uses.map((u) => u.status)).toEqual(["rejected", "rejected"]);
+    expect(counts.loads).toBe(1);
+    expect(clock.pending).toBe(0);
+    expect(model.inUse).toBe(0);
+  });
+});

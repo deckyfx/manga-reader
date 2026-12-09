@@ -1,13 +1,9 @@
 import * as ort from "onnxruntime-node";
-import { readFileSync } from "fs";
-import { join } from "path";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { env } from "@/env";
-import { inferenceHandlers } from "@/queue/inference-queue";
-import { bootState } from "@/boot-state";
-import { childLogger } from "@/lib/logger";
-import { mkdirSync } from "node:fs";
+import { createSessions, releasedOnFailure } from "@/lib/onnx-options";
 
-const log = childLogger("ocr");
 const DEBUG_DIR = "./data/debug/ocr";
 
 export interface OcrInput {
@@ -20,50 +16,58 @@ export interface OcrOutput {
   processingTimeMs: number;
 }
 
-/** manga-ocr-onnx encoder/decoder sessions */
-let encoderSession: ort.InferenceSession | null = null;
-let decoderSession: ort.InferenceSession | null = null;
-let vocab: string[] = [];
+/** The files manga-ocr is made of, in its folder. */
+const FILES = ["encoder_model.onnx", "decoder_model.onnx", "vocab.txt"] as const;
 
-export async function loadOcrModel(dir: string = env.OCR_MODELS_DIR): Promise<void> {
-  const encoderPath = join(dir, "encoder_model.onnx");
-  const decoderPath = join(dir, "decoder_model.onnx");
-  const vocabPath = join(dir, "vocab.txt");
+/** manga-ocr (kha-white/manga-ocr, ONNX): a ViT encoder and a BERT decoder, greedy. */
+export class MangaOcr {
+  private constructor(
+    private readonly encoderSession: ort.InferenceSession,
+    private readonly decoderSession: ort.InferenceSession,
+    private readonly vocab: string[],
+  ) {}
 
-  // Validate files exist before loading sessions
-  const { existsSync } = await import("fs");
-  if (!existsSync(encoderPath) || !existsSync(decoderPath) || !existsSync(vocabPath)) {
-    throw new Error(`OCR model files not found in ${dir}. Run model download first.`);
+  /** Throws when a file is missing from `dir`, without loading anything. */
+  static check(dir: string): void {
+    if (FILES.some((file) => !existsSync(join(dir, file)))) {
+      throw new Error(`OCR model files not found in ${dir}. Run model download first.`);
+    }
   }
 
-  encoderSession = await ort.InferenceSession.create(encoderPath, {
-    executionProviders: ["cpu"],
-    graphOptimizationLevel: "all",
-  });
-  decoderSession = await ort.InferenceSession.create(decoderPath, {
-    executionProviders: ["cpu"],
-    graphOptimizationLevel: "all",
-  });
+  static async load(dir: string = env.OCR_MODELS_DIR): Promise<MangaOcr> {
+    MangaOcr.check(dir);
+    const sessions = await createSessions([FILES[0], FILES[1]].map((file) => join(dir, file)));
+    return releasedOnFailure(sessions, () => {
+      const vocab = readFileSync(join(dir, FILES[2]), "utf8").split("\n").map((l) => l.trim());
+      return new MangaOcr(sessions[0]!, sessions[1]!, vocab);
+    });
+  }
 
-  vocab = readFileSync(vocabPath, "utf8").split("\n").map((l) => l.trim());
+  /** Gives the sessions' memory back; the reader can't be used after. */
+  async release(): Promise<void> {
+    await Promise.all([this.encoderSession.release(), this.decoderSession.release()]);
+  }
 
-  inferenceHandlers.ocr = runOcr as (input: unknown, signal: AbortSignal) => Promise<unknown>;
-  bootState.ocrReady = true;
-  log.info("OCR model loaded.");
+  async recognize(imageBuffer: Buffer, signal?: AbortSignal, debugTag?: string): Promise<string> {
+    return runOcr(this.encoderSession, this.decoderSession, this.vocab, imageBuffer, signal, debugTag);
+  }
 }
 
-async function runOcr(input: unknown, signal?: AbortSignal): Promise<OcrOutput> {
-  const { imageBuffer } = input as OcrInput;
-  if (!encoderSession || !decoderSession) throw new Error("OCR model not loaded");
+async function runOcr(
+  encoderSession: ort.InferenceSession,
+  decoderSession: ort.InferenceSession,
+  vocab: string[],
+  imageBuffer: Buffer,
+  signal?: AbortSignal,
+  debugTag?: string,
+): Promise<string> {
   if (signal?.aborted) throw new Error("Inference aborted (timeout)");
-
-  const start = Date.now();
-  const tag = start.toString(36); // short unique tag per request
+  const tag = debugTag ?? "";
 
   const sharp = (await import("@/lib/sharp")).default;
   const SIZE = 224;
 
-  if (env.OCR_DEBUG) {
+  if (debugTag) {
     mkdirSync(DEBUG_DIR, { recursive: true });
     await sharp(imageBuffer).png().toFile(`${DEBUG_DIR}/${tag}_raw.png`);
   }
@@ -147,13 +151,12 @@ async function runOcr(input: unknown, signal?: AbortSignal): Promise<OcrOutput> 
     .replace(/▁/g, " ")
     .trim();
 
-  if (env.OCR_DEBUG) {
+  if (debugTag) {
     // Exact pixels fed to the encoder
     await sharp(data, { raw: { width: SIZE, height: SIZE, channels: 1 } })
       .png()
       .toFile(`${DEBUG_DIR}/${tag}_224x224.png`);
-    log.debug({ tag, tokens: decoded, text }, `OCR debug — "${text}"`);
   }
 
-  return { text, processingTimeMs: Date.now() - start };
+  return text;
 }

@@ -10,12 +10,10 @@ import sharp from "@/lib/sharp";
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { env } from "@/env";
-import { bootState } from "@/boot-state";
 import { inferenceHandlers } from "@/queue/inference-queue";
-import { childLogger } from "@/lib/logger";
 import { buildBlocks, type Box, type TextBlock } from "@/lib/mask";
-
-const log = childLogger("textseg");
+import { SESSION_OPTIONS } from "@/lib/onnx-options";
+import { holdModel, markPresent } from "@/services/model-memory";
 
 const MODEL_SIZE = 1024;
 const MASK_THRESHOLD = 0.3;
@@ -86,8 +84,13 @@ export class TextSegmenter {
 
   static async load(modelPath: string): Promise<TextSegmenter> {
     if (!existsSync(modelPath)) throw new Error(`TextSeg model not found at ${modelPath}`);
-    const session = await ort.InferenceSession.create(modelPath, { executionProviders: ["cpu"], graphOptimizationLevel: "all" });
+    const session = await ort.InferenceSession.create(modelPath, SESSION_OPTIONS);
     return new TextSegmenter(session);
+  }
+
+  /** Gives the session's memory back; the segmenter can't be used after. */
+  release(): Promise<void> {
+    return this.session.release();
   }
 
   /**
@@ -159,26 +162,29 @@ export function textSegModelPath(): string {
   return join(env.TEXT_SEG_MODELS_DIR, basename(env.TEXT_SEG_MODEL_FILES[0]));
 }
 
-let sharedSegmenter: Promise<TextSegmenter> | null = null;
+const segmenter = holdModel("text_seg", {
+  name: "Text detector",
+  load: () => TextSegmenter.load(textSegModelPath()),
+  unload: (loaded) => loaded.release(),
+});
 
-/** Process-wide segmenter, loaded on first use and shared by the inference queue and the page pipeline. */
-export function getTextSegmenter(): Promise<TextSegmenter> {
-  sharedSegmenter ??= TextSegmenter.load(textSegModelPath()).catch((err: unknown) => {
-    sharedSegmenter = null;
-    throw err;
-  });
-  return sharedSegmenter;
+/** Runs `task` with the process-wide segmenter, loading it first when it isn't in memory. */
+export function withTextSegmenter<T>(task: (segmenter: TextSegmenter) => Promise<T>): Promise<T> {
+  return segmenter.use(task);
 }
 
+/**
+ * Makes the detector ready to load on first use, shared by the inference queue and the page pipeline. Nothing is
+ * loaded here; a missing file is said now rather than on the first page.
+ */
 export async function loadTextSegModel(): Promise<void> {
-  const segmenter = await getTextSegmenter();
+  if (!existsSync(textSegModelPath())) throw new Error(`TextSeg model not found at ${textSegModelPath()}`);
   inferenceHandlers["text-seg"] = async (input: unknown, signal: AbortSignal): Promise<TextSegOutput> => {
     if (signal.aborted) throw new Error("Inference aborted (timeout)");
     const start = Date.now();
-    const result = await segmenter.segment((input as TextSegInput).imageBuffer);
+    const result = await withTextSegmenter((loaded) => loaded.segment((input as TextSegInput).imageBuffer));
     const boxes = result.blocks.filter((b) => b.kind === "text").map(({ x, y, w, h }) => ({ x, y, w, h }));
     return { boxes, mask: result.mask, width: result.width, height: result.height, processingTimeMs: Date.now() - start };
   };
-  bootState.textSegReady = true;
-  log.info("TextSeg (comictextdetector) model loaded.");
+  markPresent("text_seg");
 }

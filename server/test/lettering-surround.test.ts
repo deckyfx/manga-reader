@@ -30,7 +30,8 @@ beforeAll(async () => {
     for (let c = 0; c < 3; c++) data.fill(REDRAWN[c]! / 255, c * plane, (c + 1) * plane);
     return { inpainted: new ort.Tensor("float32", data, image.dims) };
   };
-  Object.assign(inpainter, { session: { run } });
+  // LaMa is had through its holder, which hands the stand-in to every clean
+  Object.assign(inpainter, { lama: { use: <T>(task: (session: { run: typeof run }) => Promise<T>) => task({ run }) } });
 });
 
 /** Dark screentone, as outlined lettering is drawn over: black with white showing through, neither of them for long. */
