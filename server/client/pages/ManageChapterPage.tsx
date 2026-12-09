@@ -25,7 +25,7 @@ import {
 } from "../api";
 import { AddPageUrlsDialog } from "../components/AddPageUrlsDialog";
 import { useConfirm } from "../components/ConfirmDialog";
-import { DeleteWithPurge } from "../components/DeleteWithPurge";
+import { useConfirmDelete } from "../hooks/useConfirmDelete";
 import { publishWarning } from "../studio/editor/ChecksPanel";
 import { SfxLevelSelect } from "../components/SfxLevelSelect";
 import { pageStatus, StatusBadge } from "../components/StatusBadge";
@@ -41,6 +41,7 @@ export function ManageChapterPage() {
   const navigate = useNavigate();
   const toast = useToast();
   const confirm = useConfirm();
+  const { confirmDelete, purging } = useConfirmDelete();
   /** Asking how many checks are open, before a publish. */
   const [askingChecks, setAskingChecks] = useState(false);
   const chapterQ = useQuery({
@@ -178,11 +179,11 @@ export function ManageChapterPage() {
   };
 
   const removePage = async (page: ReadPage) => {
-    const confirmed = await confirm({
+    const confirmed = await confirmDelete({
       title: "Take this page out of the chapter?",
       message: "The page and its translation are kept; it returns to the Inbox.",
       confirmLabel: "Remove from chapter",
-    });
+    }, { kind: "page", id: page.id, onPurged: afterPurge });
     if (confirmed) unfileM.mutate(page.id);
   };
 
@@ -406,7 +407,7 @@ export function ManageChapterPage() {
         />
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+      <div className="min-h-0 flex-1 overflow-y-auto hud-clear p-4">
         {pages.length === 0 ? (
           <p className="text-sm text-gray-500">No pages yet. Add images or a ZIP / CBZ, or pick pages from the Inbox.</p>
         ) : (
@@ -475,19 +476,15 @@ export function ManageChapterPage() {
                   >
                     <RefreshCw size={13} />
                   </button>
-                  <span className="flex items-center rounded bg-gray-900/90">
-                    <DeleteWithPurge kind="page" id={page.id} name={page.name ?? `page ${index + 1}`} onPurged={afterPurge}>
-                      <button
-                        onClick={() => void removePage(page)}
-                        disabled={unfileM.isPending}
-                        title="Remove from this chapter"
-                        aria-label="Remove from this chapter"
-                        className="rounded p-1 text-gray-300 hover:text-red-300 disabled:opacity-40"
-                      >
-                        <X size={13} />
-                      </button>
-                    </DeleteWithPurge>
-                  </span>
+                  <button
+                    onClick={() => void removePage(page)}
+                    disabled={unfileM.isPending || purging}
+                    title="Remove from this chapter"
+                    aria-label="Remove from this chapter"
+                    className="rounded bg-gray-900/90 p-1 text-gray-300 hover:text-red-300 disabled:opacity-40"
+                  >
+                    <X size={13} />
+                  </button>
                 </div>
               </div>
             ))}

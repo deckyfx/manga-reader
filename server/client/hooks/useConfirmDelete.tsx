@@ -1,47 +1,46 @@
 /**
- * A delete button with "Delete and purge…" beside it, for an admin: the plain delete returns pages to the Inbox, the
- * purge removes them and their files for good (services/library-purge.ts). Anybody else gets the plain button alone.
+ * The delete confirmation, which for an admin also offers "Delete and purge…": the plain delete returns pages to the
+ * Inbox, the purge removes them and their files for good (services/library-purge.ts). Anybody else gets the plain
+ * question alone, exactly as `useConfirm` asks it.
  */
-import type { ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { purgeLibrary, purgePreview, type PurgeKind } from "../api";
 import { useAuth } from "../auth/AuthProvider";
-import { useConfirm } from "./ConfirmDialog";
-import { SplitButton } from "./SplitButton";
-import { toast } from "./Toast";
+import { useChoice, useConfirm, type ConfirmOptions } from "../components/ConfirmDialog";
+import { toast } from "../components/Toast";
 
-/** What a confirmed purge is of, fixed when it was confirmed. */
-interface PurgeTarget {
+/** What a delete could purge instead, and what to do once it has. */
+export interface PurgeOffer {
   kind: PurgeKind;
   id: string | number;
+  onPurged: () => void;
+}
+
+/** What a confirmed purge is of, fixed when it was confirmed. */
+interface PurgeTarget extends PurgeOffer {
   /** The preview's: the server purges this scope or nothing. */
   scope: string;
   name: string;
-  onPurged: () => void;
 }
 
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
 const WHAT: Record<PurgeKind, string> = { page: "page", chapter: "chapter", volume: "volume", series: "series" };
 
-export function DeleteWithPurge({ kind, id, name, disabled = false, onPurged, children }: {
-  kind: PurgeKind;
-  id: string | number;
-  /** What it is called, for the menu's label. */
-  name: string;
-  disabled?: boolean;
-  onPurged: () => void;
-  /** The plain delete button. */
-  children: ReactNode;
-}) {
+/**
+ * Returns `confirmDelete(options, purge)` — resolving true when the plain delete was confirmed, so the caller deletes —
+ * and `purging`, while a purge runs. Choosing "Delete and purge…" leads to the purge's own preview and confirmation,
+ * and the purge itself, here; the caller only hears of it through `purge.onPurged`.
+ */
+export function useConfirmDelete(): { confirmDelete: (options: ConfirmOptions, purge: PurgeOffer) => Promise<boolean>; purging: boolean } {
   const { can } = useAuth();
+  const choose = useChoice();
   const confirm = useConfirm();
   const qc = useQueryClient();
-  // The target is the mutation's variables, captured when its preview was confirmed: never read from the props, which
-  // may by then be another series' (the page changed while the dialog was open, keeping this component). What follows
-  // a purge is here, with the mutation, rather than in `mutate`'s own callbacks: those are dropped once the component
-  // is gone — a search that hides the card while the purge runs — and these run whatever became of it. The toasts are
-  // the app-wide ones, for the same reason
+  // The target is the mutation's variables, captured when its preview was confirmed: never read from the page, which
+  // may by then show another series. What follows a purge is here, with the mutation, rather than in `mutate`'s own
+  // callbacks: those are dropped once the component is gone — the page left while the purge runs — and these run
+  // whatever became of it. The toasts are the app-wide ones, for the same reason
   const purgeM = useMutation({
     mutationFn: (target: PurgeTarget) => purgeLibrary(target),
     onSuccess: (done, target) => {
@@ -53,15 +52,12 @@ export function DeleteWithPurge({ kind, id, name, disabled = false, onPurged, ch
     },
     onError: (err, target) => toast.error(`Couldn't purge “${target.name}”: ${err.message}`),
   });
-  if (!can("admin")) return <>{children}</>;
 
-  const ask = async () => {
-    // What this confirmation is about, fixed now: the props are read once
-    const target = { kind, id };
-    const purged = onPurged;
+  /** The purge's preview, its refusal or its own confirmation, then the purge. */
+  const askPurge = async ({ kind, id, onPurged }: PurgeOffer) => {
     let scope;
     try {
-      scope = await purgePreview(target.kind, target.id);
+      scope = await purgePreview(kind, id);
     } catch (err) {
       toast.error(`Couldn't tell what would be purged: ${err instanceof Error ? err.message : String(err)}`);
       return;
@@ -90,17 +86,17 @@ export function DeleteWithPurge({ kind, id, name, disabled = false, onPurged, ch
       danger: true,
     });
     if (!confirmed) return;
-    purgeM.mutate({ ...target, scope: scope.scope, name: scope.name, onPurged: purged });
+    purgeM.mutate({ kind, id, onPurged, scope: scope.scope, name: scope.name });
   };
 
-  return (
-    <SplitButton
-      quiet
-      label={`More ways to delete ${name}`}
-      disabled={disabled || purgeM.isPending}
-      actions={[{ key: "purge", label: "Delete and purge…", hint: kind === "page" ? "Remove the page and its files for good" : "Remove it with its pages and their files, for good", danger: true, onSelect: () => void ask() }]}
-    >
-      {children}
-    </SplitButton>
-  );
+  const confirmDelete = async (options: ConfirmOptions, purge: PurgeOffer): Promise<boolean> => {
+    // What this confirmation is about, fixed now: the caller's values are read once
+    const offer = { ...purge };
+    if (!can("admin")) return confirm(options);
+    const choice = await choose({ ...options, alternative: { label: "Delete and purge…", danger: true } });
+    if (choice === "alternative") void askPurge(offer);
+    return choice === "confirm";
+  };
+
+  return { confirmDelete, purging: purgeM.isPending };
 }
