@@ -156,38 +156,50 @@ export function purgeScope(kind: PurgeKind, id: string): PurgeScope | null {
  * The order a purge takes its pages' locks in, the one every path that holds two page locks at once agrees with.
  *
  * Publishing a draft holds the draft's lock and then takes its origin's (services/draft-publish.ts): that pair, a draft
- * and the page it was made from, is the only one taken together anywhere else. So among the pages here, a draft comes
- * before its origin whenever both are here. Each page is ranked by its height in the set: how many of its origins,
- * followed link by link, are in the set too — a page whose origin is elsewhere, or none, is 0, and a draft is always one
- * more than its origin. Highest first, then by id, puts every draft before its origin however long the chain, with no
- * cap that could rank the two alike. The links are read once, in one query; a cycle, which copying never makes, is cut
- * where it is found rather than followed for ever.
+ * and the page it was made from, is the only one taken together anywhere else. Publishes chain, though — one of C holds
+ * C and waits for B, one of B holds B and waits for A — so a purge holding A while it waits for C would close a circle
+ * even with B nowhere in it. So pages are ranked by their depth in the whole origin chain, followed through pages that
+ * aren't being purged as well: a draft is always one deeper than its origin, so deepest first puts every page before
+ * all of its ancestors, here or not, and every publish takes its two locks in the same order. Ties go by id.
+ *
+ * No cap: the chains are read a level at a time, one query per level for every page still being followed, and a cycle,
+ * which copying never makes, is cut where it is found rather than followed for ever.
+ *
+ * A depth goes down when an ancestor is deleted (the foreign key clears the link), but by as much for a draft as for its
+ * origin, since what was deleted is above both: a plan made before still takes every such pair in the right order.
+ * Purges planned at different times could disagree on unrelated pages, which is why they run one at a time.
  */
 export function lockOrder(ids: readonly string[]): string[] {
-  const inSet = new Set(ids);
+  const unique = [...new Set(ids)];
+  // Every page's origin, for the pages here and everything above them, a level of the chains at a time
   const originOf = new Map<string, string | null>();
-  if (ids.length > 0) {
-    for (const row of db.select({ id: pages.id, origin: pages.originPageId }).from(pages).where(inArray(pages.id, [...inSet])).all()) {
+  for (let level = unique; level.length > 0; ) {
+    const rows = db.select({ id: pages.id, origin: pages.originPageId }).from(pages).where(inArray(pages.id, level)).all();
+    const found = new Set<string>();
+    for (const row of rows) {
       originOf.set(row.id, row.origin);
+      found.add(row.id);
     }
+    // A page that is gone ends its chain
+    for (const id of level) if (!found.has(id)) originOf.set(id, null);
+    level = [...new Set(rows.flatMap((row) => (row.origin !== null && !originOf.has(row.origin) ? [row.origin] : [])))];
   }
-  const height = new Map<string, number>();
-  const heightOf = (id: string): number => {
-    // The chain up from here, while it stays in the set and hasn't a height yet
+  const depth = new Map<string, number>();
+  const depthOf = (id: string): number => {
+    // Up the chain to a page whose depth is known, or its top; a page met twice is a cycle, cut there
     const chain: string[] = [];
     const onChain = new Set<string>();
     let at: string | null = id;
-    while (at !== null && inSet.has(at) && !height.has(at) && !onChain.has(at)) {
+    while (at !== null && !depth.has(at) && !onChain.has(at)) {
       chain.push(at);
       onChain.add(at);
       at = originOf.get(at) ?? null;
     }
-    // Where it stopped: a page with a height, or the end of what is in the set (a cycle ends here too)
-    let next = at !== null && height.has(at) ? height.get(at)! + 1 : 0;
-    for (let i = chain.length - 1; i >= 0; i--) height.set(chain[i]!, next++);
-    return height.get(id)!;
+    let next = at !== null && depth.has(at) ? depth.get(at)! + 1 : 0;
+    for (let i = chain.length - 1; i >= 0; i--) depth.set(chain[i]!, next++);
+    return depth.get(id)!;
   };
-  return [...inSet].sort((a, b) => heightOf(b) - heightOf(a) || (a < b ? -1 : a > b ? 1 : 0));
+  return unique.sort((a, b) => depthOf(b) - depthOf(a) || (a < b ? -1 : a > b ? 1 : 0));
 }
 
 /**

@@ -354,9 +354,9 @@ describe("purging", () => {
     const draft = db.select({ id: pages.id }).from(pages).where(eq(pages.originPageId, origin)).get()!.id;
     expect((await call("PUT", `/manage/api/pages/${draft}`, { chapter_id: lib.chapterB }, { cookie: admin })).status).toBe(200);
     expect(plain < draft).toBe(true);
-    // Its origin isn't among these pages, so it is ranked like any other, by id: the order is the same before and after
-    // that origin goes, which is what kept two plans from crossing
-    expect(lockOrder([plain, draft])).toEqual([plain, draft]);
+    // Planned now, the draft goes first, its origin being above it; once that origin is gone, by id, after the other
+    // page. Two purges planned either side of that would cross, but they run one at a time
+    expect(lockOrder([plain, draft])).toEqual([draft, plain]);
     const scopeOf = async (kind: string, id: string | number) => (await call("GET", `/manage/api/purge/${kind}/${id}`, undefined, { cookie: admin })).body.scope as string;
     const [chapterScope, originScope] = [await scopeOf("chapter", lib.chapterB), await scopeOf("page", origin)];
     const purgeWith = (kind: string, id: string | number, scope: string) => call("DELETE", `/manage/api/purge/${kind}/${id}?scope=${scope}`, undefined, { cookie: admin });
@@ -396,12 +396,51 @@ describe("purging", () => {
     for (let i = 1; i < chain.length; i++) {
       expect([i, order.indexOf(chain[i]!) < order.indexOf(chain[i - 1]!)]).toEqual([i, true]);
     }
-    // Part of a chain: the drafts here before their origins here, whatever is missing between
-    expect(lockOrder([chain[0]!, chain[39]!, chain[40]!])).toEqual([chain[40]!, chain[0]!, chain[39]!]);
+    // Part of a chain: every page before its ancestors here, whatever is missing between. A ← B ← C with only A and C
+    // here: C first, though A was made first and B isn't here to rank them by
+    expect(lockOrder([chain[0]!, chain[2]!])).toEqual([chain[2]!, chain[0]!]);
+    expect(lockOrder([chain[0]!, chain[39]!, chain[40]!])).toEqual([chain[40]!, chain[39]!, chain[0]!]);
     // A cycle, which copying never makes, still gives an order
     db.update(pages).set({ originPageId: chain[2]! }).where(eq(pages.id, chain[1]!)).run();
     db.update(pages).set({ originPageId: chain[1]! }).where(eq(pages.id, chain[2]!)).run();
     expect(lockOrder([chain[1]!, chain[2]!]).toSorted()).toEqual([chain[1]!, chain[2]!].toSorted());
+  });
+
+  test("a purge and two chained publishes can't close a circle through a page outside the purge", async () => {
+    const lib = await library();
+    // A in chapter A; B, a draft of A, filed in chapter B; C, a draft of B, filed back in chapter A. Purging chapter A
+    // takes A and C, not B
+    const a = lib.pagesA[0]!;
+    expect((await call("POST", `/manage/api/chapters/${lib.chapterA}/to-studio`, undefined, { cookie: admin })).status).toBe(200);
+    const b = db.select({ id: pages.id }).from(pages).where(eq(pages.originPageId, a)).get()!.id;
+    expect((await call("PUT", `/manage/api/pages/${b}`, { chapter_id: lib.chapterB }, { cookie: admin })).status).toBe(200);
+    expect((await call("POST", `/manage/api/chapters/${lib.chapterB}/to-studio`, undefined, { cookie: admin })).status).toBe(200);
+    const c = db.select({ id: pages.id }).from(pages).where(eq(pages.originPageId, b)).get()!.id;
+    expect((await call("PUT", `/manage/api/pages/${c}`, { chapter_id: lib.chapterA }, { cookie: admin })).status).toBe(200);
+    // By id, A would be taken before C
+    expect(a < c).toBe(true);
+    const { scope } = (await call("GET", `/manage/api/purge/chapter/${lib.chapterA}`, undefined, { cookie: admin })).body;
+
+    // Publishing C holds C and then takes B; publishing B holds B and then takes A
+    const [goC, goB] = [deferred(), deferred()];
+    const publishC = withPageLock(c, async () => {
+      await goC.promise;
+      await publishDraft((await PageStore.findById(c))!).catch(() => undefined);
+    });
+    const publishB = withPageLock(b, async () => {
+      await goB.promise;
+      await publishDraft((await PageStore.findById(b))!).catch(() => undefined);
+    });
+    const purging = call("DELETE", `/manage/api/purge/chapter/${lib.chapterA}?scope=${scope}`, undefined, { cookie: admin });
+    await Bun.sleep(50);
+    goB.release();
+    await Bun.sleep(30);
+    goC.release();
+    const outcome = await Promise.race([
+      Promise.all([publishB, publishC, purging]).then(() => "settled" as const),
+      Bun.sleep(3000).then(() => "deadlocked" as const),
+    ]);
+    expect(outcome).toBe("settled");
   });
 
   test("runs one purge at a time", async () => {
