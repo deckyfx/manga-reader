@@ -4,6 +4,7 @@ import type { StyleLook } from "../../src/shared/text-styles";
 import type { App } from "../../src/app";
 import type { SfxLevel } from "../../src/shared/sfx-level";
 import type { NoteCategory } from "../../src/shared/dictionary-notes";
+import type { GlossaryFormat } from "../../src/shared/glossary";
 import { newSession } from "../lib/session-epoch";
 
 /** Type-safe API client via Eden Treaty; request and response shapes come from the server's route schemas. */
@@ -60,6 +61,22 @@ export const patchDictionaryNotes = (change: { enabled?: boolean; categories?: N
 /** Has the server fetch its language model; how that goes is in {@link getSettings}. */
 export const downloadLlm = () => unwrap(api.api.settings.llm.download.post());
 
+// ── The server's glossary: read by contributors, changed by admins ──────────
+
+export const listGlossary = (q?: string) => unwrap(api.api.settings.glossary.get({ query: q?.trim() ? { q: q.trim() } : {} }));
+export type GlossaryList = Awaited<ReturnType<typeof listGlossary>>;
+export type GlossaryItem = GlossaryList["entries"][number];
+export type GlossaryInput = { ja: string; en: string; note?: string | null };
+
+export const addGlossaryEntry = (entry: GlossaryInput) => unwrap(api.api.settings.glossary.post(entry));
+export const updateGlossaryEntry = (id: number, entry: GlossaryInput) => unwrap(api.api.settings.glossary({ id }).put(entry));
+export const deleteGlossaryEntry = (id: number) => unwrap(api.api.settings.glossary({ id }).delete());
+/** Adds a file's entries; a word already there is kept (`skip`) or given the file's English (`replace`). All or nothing. */
+export const importGlossary = (body: { format: GlossaryFormat; text: string; mode?: "skip" | "replace" }) =>
+  unwrap(api.api.settings.glossary.import.post(body));
+/** Where the whole glossary downloads from, as a file: a plain link, so the browser saves it. */
+export const glossaryExportUrl = (format: GlossaryFormat) => `/api/settings/glossary/export?format=${format}`;
+
 
 // ── Accounts ──────────────────────────────────────────────────────────────────
 
@@ -111,6 +128,9 @@ export const logout = () => changingSession(() => unwrap(api.auth.api.logout.pos
 
 /** Whether the reader shows this account adult series. */
 export const setShowAdult = (show: boolean) => unwrap(api.auth.api.me.patch({ show_adult: show }));
+
+/** Whether the server resource monitor is on this account's pages. */
+export const setResourceMonitor = (show: boolean) => unwrap(api.auth.api.me.patch({ resource_monitor: show }));
 
 /** Changes your own password; every other session is signed out. */
 export const changePassword = (body: { current: string; next: string }) => unwrap(api.auth.api.password.post(body));
@@ -668,6 +688,24 @@ export const createSeries = (body: {
   adult?: boolean;
   tags?: string[];
 }) => unwrap(api.manage.api.series.post(body));
+
+/**
+ * A one-shot: a series tagged `oneshot` (unless a tag says so already, or there is no room) and its one chapter,
+ * "Oneshot", made together. File pages into `chapter_id` as into any chapter.
+ */
+export const createOneshot = (body: { title: string; adult?: boolean; tags?: string[] }) => unwrap(api.manage.api.series.oneshot.post(body));
+
+// ── Delete and purge (admin) ─────────────────────────────────────────────────
+
+export type PurgeKind = "page" | "chapter" | "volume" | "series";
+/** What "Delete and purge" would remove, and why it can't now (`blocked`), for the confirmation. */
+export const purgePreview = (kind: PurgeKind, id: string | number) => unwrap(api.manage.api.purge({ kind })({ id: String(id) }).get());
+/**
+ * Removes it for good: every page under it with its files, then its chapters, volumes and series as far as it reaches.
+ * `scope` is the confirmed preview's: the server refuses (409) once what it would remove is anything else.
+ */
+export const purgeLibrary = (target: { kind: PurgeKind; id: string | number; scope: string }) =>
+  unwrap(api.manage.api.purge({ kind: target.kind })({ id: String(target.id) }).delete(undefined, { query: { scope: target.scope } }));
 
 export const updateSeries = (id: number, body: {
   title?: string;

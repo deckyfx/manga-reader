@@ -16,6 +16,7 @@ import { SeriesNotesStore } from "@/stores/series-notes-store";
 import type { StoredArea, TextStyle } from "@/shared/typeset";
 import { bakeStyle, lookOf, type StyleLook } from "@/shared/text-styles";
 import type { PageTuning } from "@/shared/page-tuning";
+import type { SentNotes } from "@/shared/sent-notes";
 
 const log = childLogger("page-store");
 
@@ -332,9 +333,10 @@ export class PageStore {
    * they say, so its transcript is made again from them: the pages after it would otherwise go on reading the old one.
    */
   static async copyStagesAndBlocks(fromId: string, toId: string): Promise<void> {
-    const [stages, blocks] = await Promise.all([
+    const [stages, blocks, [source]] = await Promise.all([
       db.select().from(pageStages).where(eq(pageStages.pageId, fromId)),
       db.select().from(pageBlocks).where(eq(pageBlocks.pageId, fromId)),
+      db.select({ translationNotesJson: pages.translationNotesJson }).from(pages).where(eq(pages.id, fromId)),
     ]);
     db.transaction((tx) => {
       tx.delete(pageStages).where(eq(pageStages.pageId, toId)).run();
@@ -346,6 +348,8 @@ export class PageStore {
         // Revisions are the target page's own: what a reader of it saw at some revision is not this text
         tx.insert(pageBlocks).values({ ...block, pageId: toId, textRev: nextTextRev(tx, toId) }).run();
       }
+      // What went with the copied translation goes with it; none clears what the target had from its own
+      tx.update(pages).set({ translationNotesJson: source?.translationNotesJson ?? null }).where(eq(pages.id, toId)).run();
       const finalized = tx.select({ at: pages.finalizedAt }).from(pages).where(eq(pages.id, toId)).get()?.at != null;
       if (finalized) tx.update(pages).set({ transcriptJson: JSON.stringify(transcriptOf(blocks.map((r) => blockOfRow(r)))) }).where(eq(pages.id, toId)).run();
     });
@@ -930,7 +934,24 @@ export class PageStore {
         const seriesId = await SeriesNotesStore.seriesOfPage(pageId);
         return seriesId === null ? null : SeriesNotesStore.read(seriesId);
       },
+      recordSent: (sent) => PageStore.setSentNotes(pageId, sent),
     };
+  }
+
+  /** Keeps what went with the page's latest translation besides its lines; null forgets it (see `translationNotesJson`). */
+  static async setSentNotes(pageId: string, sent: SentNotes | null): Promise<void> {
+    await db.update(pages).set({ translationNotesJson: sent ? JSON.stringify(sent) : null }).where(eq(pages.id, pageId));
+  }
+
+  /** What went with the latest translation of a page already read, or null; one kept in another shape reads as none. */
+  static sentNotesOf(page: Pick<Page, "translationNotesJson">): SentNotes | null {
+    if (!page.translationNotesJson) return null;
+    try {
+      const sent = JSON.parse(page.translationNotesJson) as Partial<SentNotes> | null;
+      return sent && Array.isArray(sent.glossary) && Array.isArray(sent.dictionary) ? { glossary: sent.glossary, dictionary: sent.dictionary } : null;
+    } catch {
+      return null;
+    }
   }
 
   /** The page's threshold overrides; empty (every default) for a page nobody tuned, or one that doesn't exist. */

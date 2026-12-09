@@ -246,6 +246,20 @@
       "when": 1796695478384,
       "tag": "0034_bubble_search",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "6",
+      "when": 1796800207196,
+      "tag": "0035_hesitant_vin_gonzales",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "6",
+      "when": 1796800722148,
+      "tag": "0036_wet_bloodscream",
+      "breakpoints": true
     }
   ]
 }

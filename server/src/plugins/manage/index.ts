@@ -3,6 +3,7 @@
  * `/read/api`, so this whole area can later be put behind a sign-in without touching the reader.
  *
  * POST   /manage/api/series                     create a series (title, synopsis, author, status, direction, tags)
+ * POST   /manage/api/series/oneshot             a one-shot: a series tagged `oneshot` and its one chapter, "Oneshot", together
  * PUT    /manage/api/series/:id                 edit it; `tags` replaces the whole set
  * POST   /manage/api/series/:id/covers          add a cover image (multipart); the newest is what shows
  * PUT    /manage/api/series/:id/covers/:coverId/pin  show this one instead of the newest
@@ -41,6 +42,8 @@
  * POST   /manage/api/users                      add an account (admin)
  * PUT    /manage/api/users/:id                  change a role, suspend, rename or reset a password (admin)
  * DELETE /manage/api/users/:id                  delete an account (admin)
+ * GET    /manage/api/purge/:kind/:id            what "Delete and purge" would remove: pages, chapters, volumes (admin)
+ * DELETE /manage/api/purge/:kind/:id            remove a page, chapter, volume or series for good, with every page under it (admin)
  * GET    /manage/api/inbox                      pages not filed into a chapter yet
  * PUT    /manage/api/pages/:id                  move a page between chapters / the Inbox, rename, reorder
  * DELETE /manage/api/pages/:id                  take a page out of its chapter (back to the Inbox)
@@ -48,7 +51,7 @@
 import Elysia, { t } from "elysia";
 import { childLogger } from "@/lib/logger";
 import { ErrBody, optionalEnum, requiredEnum } from "@/lib/schemas";
-import { MAX_SERIES_TAGS, MAX_TAG_LENGTH } from "@/shared/tags";
+import { MAX_SERIES_TAGS, MAX_TAG_LENGTH, withOneshotTag } from "@/shared/tags";
 import { chapterRun, pagesToRun, startChapterRun } from "@/services/chapter-batch";
 import { exportChapter } from "@/services/chapter-export";
 import { importIntoChapter, type ImportSource } from "@/services/chapter-import";
@@ -60,7 +63,7 @@ import { withPageLock } from "@/queue/page-queue";
 import { CoverTooLargeError, deleteCover, saveCover } from "@/services/library-covers";
 import { CoverStore } from "@/stores/cover-store";
 import { copyPageIntoChapter } from "@/services/page-copy";
-import { ChapterStore, SeriesStore, SERIES_STATUSES, VolumeStore } from "@/stores/library-store";
+import { ChapterStore, normaliseTags, SeriesStore, SERIES_STATUSES, VolumeStore } from "@/stores/library-store";
 import { SeriesNotesStore } from "@/stores/series-notes-store";
 import { holdsHandEdits } from "@/services/hand-edits";
 import { SessionStore, UserStore } from "@/stores/user-store";
@@ -72,6 +75,7 @@ import { ScanStore } from "@/stores/scan-store";
 import { backfillPublishes, backfillRanAt, pagesBlockedFromPublish, pagesNeedingPublish } from "@/services/publish-backfill";
 import { authContext, SessionSchema, toUser, UserSchema } from "@/plugins/auth/index";
 import { REVIEW_TARGETS, USER_ROLES } from "@/db/schema";
+import { purge, PURGE_KINDS, purgeScope } from "@/services/library-purge";
 import { briefTooLong, CHARACTER_PRONOUNS, type SeriesNotes } from "@/shared/series-brief";
 import { PageStore } from "@/stores/page-store";
 import {
@@ -92,6 +96,9 @@ import {
 import { requestedSfxLevel, SfxRequest } from "@/lib/sfx-request";
 
 const log = childLogger("manage");
+
+/** What the one chapter of a one-shot is called. */
+export const ONESHOT_CHAPTER = "Oneshot";
 
 const Title = t.String({ minLength: 1, maxLength: 200 });
 const Tags = t.Array(t.String({ maxLength: MAX_TAG_LENGTH }), { maxItems: MAX_SERIES_TAGS });
@@ -200,6 +207,51 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
         tags: t.Optional(Tags),
       }),
       response: { 200: SeriesDetail, 404: ErrBody },
+    },
+  )
+
+  // A series and its one chapter in one transaction, for filing pages straight into it: the File dialog's "Create as
+  // one-shot". The pages go in through the same route as any chapter's, so what becomes of them is the same
+  .post(
+    "/series/oneshot",
+    async ({ body, status }) => {
+      const tagged = withOneshotTag(normaliseTags(body.tags ?? []));
+      const { series, chapterId } = SeriesStore.insertWithChapter(
+        {
+          title: body.title,
+          synopsis: body.synopsis ?? null,
+          author: body.author ?? null,
+          // As the dialog's "Create series" makes it, so the one-shot ends as that path would with a chapter "Oneshot"
+          status: "ongoing",
+          readingDirection: body.reading_direction ?? "rtl",
+          adult: body.adult ?? false,
+        },
+        tagged.tags,
+        { title: ONESHOT_CHAPTER, number: "1" },
+      );
+      const detail = await seriesDetail(series.id);
+      return detail ? { ...detail, chapter_id: chapterId, oneshot_tag: tagged.added } : status(404, { error: "series not found" });
+    },
+    {
+      body: t.Object({
+        title: Title,
+        synopsis: t.Optional(t.Nullable(t.String({ maxLength: 4000 }))),
+        author: t.Optional(t.Nullable(t.String({ maxLength: 200 }))),
+        reading_direction: optionalEnum(READING_DIRECTIONS),
+        adult: t.Optional(t.Boolean()),
+        tags: t.Optional(Tags),
+      }),
+      response: {
+        200: t.Composite([
+          SeriesDetail,
+          t.Object({
+            chapter_id: t.Integer(),
+            /** Whether `oneshot` was added to the tags, was there already, or found no room among the most a series may carry. */
+            oneshot_tag: t.UnionEnum(["added", "present", "full"]),
+          }),
+        ]),
+        404: ErrBody,
+      },
     },
   )
 
@@ -905,7 +957,9 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
 
   .put(
     "/pages/:id",
-    async ({ params, body, status }) => {
+    // Under the page's lock, read again there: a purge holds it from reading its scope to deleting, and a page moved in
+    // between would be purged from where it went, or left in the Inbox by a chapter purged from under it
+    ({ params, body, status }) => withPageLock(params.id, async () => {
       const page = await PageStore.findById(params.id);
       if (!page) return status(404, { error: "page not found" });
       if (body.chapter_id !== undefined && body.chapter_id !== null && !(await ChapterStore.findById(body.chapter_id))) {
@@ -923,7 +977,7 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
       });
       const updated = await PageStore.findById(params.id);
       return updated ? toPage(updated) : status(404, { error: "page not found" });
-    },
+    }),
     {
       params: t.Object({ id: PageIdParam }),
       body: t.Object({
@@ -938,15 +992,79 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
 
   .delete(
     "/pages/:id",
-    async ({ params, status }) => {
+    // Under the page's lock, as a move is
+    ({ params, status }) => withPageLock(params.id, async () => {
       const page = await PageStore.findById(params.id);
       if (!page) return status(404, { error: "page not found" });
       // Only unfiles it: deleting the page and its images is the Studio's "Discard page"
       await PageStore.filePage(params.id, { chapterId: null, sortOrder: 0 });
       const updated = await PageStore.findById(params.id);
       return updated ? toPage(updated) : status(404, { error: "page not found" });
-    },
+    }),
     { params: t.Object({ id: PageIdParam }), response: { 200: ReadPageSchema, 404: ErrBody } },
+  )
+
+  // ── Delete and purge (admin, in a browser) ─────────────────────────────────
+  // The plain deletes above return pages to the Inbox; these remove them, and their folders, for good
+
+  .get(
+    "/purge/:kind/:id",
+    async ({ params, status }) => {
+      const scope = purgeScope(params.kind, params.id);
+      if (!scope) return status(404, { error: `${params.kind} not found` });
+      return {
+        kind: scope.kind,
+        name: scope.name,
+        pages: scope.pageIds.length,
+        chapters: scope.chapterIds.length,
+        volumes: scope.volumeIds.length,
+        blocked: scope.blocked,
+        scope: scope.fingerprint,
+      };
+    },
+    {
+      params: t.Object({ kind: requiredEnum(PURGE_KINDS), id: t.String({ pattern: "^[A-Za-z0-9-]+$", maxLength: 64 }) }),
+      response: {
+        200: t.Object({
+          kind: t.UnionEnum([...PURGE_KINDS]),
+          name: t.String(),
+          pages: t.Integer(),
+          chapters: t.Integer(),
+          volumes: t.Integer(),
+          /** Why it can't be purged now (a page being translated, a run going), or null. */
+          blocked: t.Nullable(t.String()),
+          /** Names exactly what this shows: the DELETE sends it back, and is refused once the scope is any other. */
+          scope: t.String(),
+        }),
+        404: ErrBody,
+      },
+    },
+  )
+
+  .delete(
+    "/purge/:kind/:id",
+    async ({ params, query, status }) => {
+      const result = await purge(params.kind, params.id, query.scope);
+      if (!result.ok) return status(result.code, { error: result.error });
+      return { pages: result.pages, chapters: result.chapters, volumes: result.volumes, series: result.series, folders_left: result.foldersLeft };
+    },
+    {
+      params: t.Object({ kind: requiredEnum(PURGE_KINDS), id: t.String({ pattern: "^[A-Za-z0-9-]+$", maxLength: 64 }) }),
+      /** The `scope` of the preview that was confirmed: what is purged is what was shown, or nothing. */
+      query: t.Object({ scope: t.String({ minLength: 1, maxLength: 64 }) }),
+      response: {
+        200: t.Object({
+          pages: t.Integer(),
+          chapters: t.Integer(),
+          volumes: t.Integer(),
+          series: t.Integer(),
+          /** Folders that couldn't be removed now; they go at the next server start. */
+          folders_left: t.Integer(),
+        }),
+        404: ErrBody,
+        409: ErrBody,
+      },
+    },
   )
 
   // ── Reviews (any signed-in account, in a browser) ──────────────────────────

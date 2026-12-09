@@ -1,6 +1,7 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
-import { getMe, setShowAdult } from "../../api";
+import { getMe, setResourceMonitor, setShowAdult } from "../../api";
+import { useAuth } from "../../auth/AuthProvider";
 import { PROGRESS_KEY } from "../../hooks/useReadingProgress";
 import { when } from "../../lib/format";
 import type { Account } from "../../api";
@@ -28,6 +29,7 @@ export function ProfileSection({ account }: { account: Account }) {
   return (
     <div className="max-w-2xl space-y-5">
       <AdultToggle account={account} />
+      <MonitorToggle account={account} />
       <div className="overflow-hidden rounded-xl border border-gray-800 bg-gray-950">
       <dl className="divide-y divide-gray-800">
         <Row label="Username">{account.username}</Row>
@@ -49,6 +51,59 @@ export function ProfileSection({ account }: { account: Account }) {
 
 type Me = Awaited<ReturnType<typeof getMe>>;
 
+/**
+ * Sets one switch of the signed-in account in the cache, and nothing else. The account page's switches save
+ * independently, so each writes only its own field: a whole account from one answer, or a snapshot rolled back, would
+ * undo what the other saved in between.
+ */
+function setMeField(qc: QueryClient, field: "show_adult" | "resource_monitor", value: boolean): void {
+  qc.setQueryData<Me>(["me"], (me) => (me?.user ? { ...me, user: { ...me.user, [field]: value } } : me));
+}
+
+/**
+ * Whether the monitor of what the server's machine is doing is on this account's pages. Offered only to an account the
+ * server lets read it (`/api/resources`, contributors and admins): a reader would get a monitor that is refused.
+ */
+function MonitorToggle({ account }: { account: Account }) {
+  const qc = useQueryClient();
+  const { can } = useAuth();
+  // Optimistic, as the adult switch is: the box follows the click, and a refused save puts it back
+  const save = useMutation({
+    mutationFn: (show: boolean) => setResourceMonitor(show),
+    onMutate: async (show: boolean) => {
+      await qc.cancelQueries({ queryKey: ["me"], exact: true });
+      const before = qc.getQueryData<Me>(["me"])?.user?.resource_monitor;
+      setMeField(qc, "resource_monitor", show);
+      return { before };
+    },
+    onError: (_error, _show, context) => {
+      if (context?.before !== undefined) setMeField(qc, "resource_monitor", context.before);
+    },
+    onSuccess: (answer) => setMeField(qc, "resource_monitor", answer.user.resource_monitor),
+  });
+  if (!can("contributor")) return null;
+
+  return (
+    <section className="rounded-xl border border-gray-800 bg-gray-900 p-5">
+      <h3 className="text-sm font-semibold text-gray-100">Server resource monitor</h3>
+      <Toggle
+        checked={account.resource_monitor}
+        onChange={(show) => save.mutate(show)}
+        disabled={save.isPending}
+        className="mt-3 text-sm text-gray-300"
+      >
+        Show the monitor on every page
+        {save.isPending && <Loader2 size={13} className="animate-spin text-gray-500" />}
+      </Toggle>
+      <p className="mt-1 text-xs text-gray-500">
+        A button in the bottom-right corner that opens what the server's machine is doing: processor, memory and GPU. It
+        reads only while it is open. Off, there is no button and nothing is read.
+      </p>
+      {save.error && <p className="mt-2 text-sm text-red-400">{save.error.message}</p>}
+    </section>
+  );
+}
+
 /** What this account sees in the reader. Off until somebody turns it on, and never on for a guest. */
 function AdultToggle({ account }: { account: Account }) {
   const qc = useQueryClient();
@@ -59,13 +114,16 @@ function AdultToggle({ account }: { account: Account }) {
     mutationFn: (show: boolean) => setShowAdult(show),
     onMutate: async (show: boolean) => {
       await qc.cancelQueries({ queryKey: ["me"], exact: true });
-      const before = qc.getQueryData<Me>(["me"]);
-      qc.setQueryData<Me>(["me"], (me) => (me?.user ? { ...me, user: { ...me.user, show_adult: show } } : me));
+      const before = qc.getQueryData<Me>(["me"])?.user?.show_adult;
+      setMeField(qc, "show_adult", show);
       return { before };
     },
-    onError: (_error, _show, context) => qc.setQueryData(["me"], context?.before),
+    // Only this switch's own field, back or forward: the other switch may have saved meanwhile
+    onError: (_error, _show, context) => {
+      if (context?.before !== undefined) setMeField(qc, "show_adult", context.before);
+    },
     onSuccess: (answer) => {
-      qc.setQueryData<Me>(["me"], (me) => (me ? { ...me, user: answer.user } : me));
+      setMeField(qc, "show_adult", answer.user.show_adult);
       // The library and every series page filter on this, so they all have to be asked again
       void qc.invalidateQueries({ queryKey: ["series"] });
       void qc.invalidateQueries({ queryKey: ["chapter"] });

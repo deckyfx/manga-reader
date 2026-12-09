@@ -15,6 +15,7 @@ import { readsAsNothing } from "@/services/block-filter";
 import type { PageBlock } from "@/services/page-pipeline";
 import type { SeriesNotes } from "@/stores/series-notes-store";
 import type { DictionaryNote } from "@/services/translation-notes";
+import type { GlossaryEntry } from "@/shared/glossary";
 
 /** The language pages are written in: the server's text readers are both Japanese ones. */
 export const PAGE_LANGUAGE = "ja";
@@ -72,6 +73,8 @@ export interface TranslationContext {
    * translator for the language model, the one engine told it (services/translator.ts), not by the page.
    */
   dictionary?: DictionaryNote[];
+  /** The server glossary's entries for words of the texts being translated; put in by the translator, like `dictionary`. */
+  glossary?: GlossaryEntry[];
 }
 
 /**

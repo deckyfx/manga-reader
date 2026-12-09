@@ -1,4 +1,6 @@
 import { Activity, X } from "lucide-react";
+import { useLocation } from "react-router";
+import { useAuth } from "../auth/AuthProvider";
 import { useResourceStream } from "../hooks/useResourceStream";
 import { readHudOpen, saveHudOpen } from "../lib/editor-prefs";
 import { useState } from "react";
@@ -34,11 +36,13 @@ function Meter({ label, value, detail, values, tint }: { label: string; value: s
 }
 
 /**
- * What the machine is doing, over the Studio page, while a page is being worked on.
+ * What the machine is doing, in the bottom-right corner of every page for an account that asked for it (see
+ * {@link ResourceMonitor}). `lifted` raises it above a page's own bottom bar, the reader's.
  *
  * Closed by default and closed means closed: no stream, and the server stops sampling once nobody is watching.
  */
-export function ResourceHud() {
+export function ResourceHud({ lifted = false }: { lifted?: boolean }) {
+  const corner = lifted ? "bottom-14 right-4" : "bottom-4 right-4";
   const [open, setOpen] = useState(readHudOpen);
   const show = (next: boolean): void => {
     setOpen(next);
@@ -52,7 +56,8 @@ export function ResourceHud() {
         type="button"
         onClick={() => show(true)}
         title="Show what the machine is doing"
-        className="fixed bottom-4 right-4 z-40 rounded-full bg-gray-800/90 p-2.5 text-gray-400 shadow-lg ring-1 ring-gray-700 hover:text-gray-200"
+        aria-label="Show the server resource monitor"
+        className={`fixed ${corner} z-40 rounded-full bg-gray-800/90 p-2.5 text-gray-400 shadow-lg ring-1 ring-gray-700 hover:text-gray-200`}
       >
         <Activity size={16} />
       </button>
@@ -68,7 +73,7 @@ export function ResourceHud() {
   const gpu = samples.map((s: ResourceSample) => (s.gpu ?? 0) / 100);
 
   return (
-    <div className="fixed bottom-4 right-4 z-40 w-72 rounded-xl bg-gray-900/95 p-3 shadow-xl ring-1 ring-gray-700 backdrop-blur">
+    <div className={`fixed ${corner} z-40 w-72 rounded-xl bg-gray-900/95 p-3 shadow-xl ring-1 ring-gray-700 backdrop-blur`}>
       <div className="mb-2 flex items-center justify-between">
         <span className="flex items-center gap-1.5 text-xs font-medium text-gray-300">
           <Activity size={13} className={connected ? "text-emerald-400" : "text-gray-600"} />
@@ -103,4 +108,19 @@ export function ResourceHud() {
       </div>
     </div>
   );
+}
+
+/** The reader's own pages, whose bar of controls runs along the bottom. */
+const READER_PAGE = /^\/read\/chapters\/[^/]+\/pages\//;
+
+/**
+ * The monitor where the account wants it: mounted once by the layout, so it is on every page. Nothing at all — no
+ * button, no stream — for an account that turned it off, or one the server won't let read it (`/api/resources` is a
+ * contributor's, in a browser: plugins/auth/guard.ts).
+ */
+export function ResourceMonitor() {
+  const { account, can } = useAuth();
+  const { pathname } = useLocation();
+  if (!account || !can("contributor") || !account.resource_monitor) return null;
+  return <ResourceHud lifted={READER_PAGE.test(pathname)} />;
 }

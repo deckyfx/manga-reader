@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, BookOpen, Loader2, Plus, Search } from "lucide-react";
-import { copyPageIntoChapter, createChapter, createSeries, fileWorkspace, getSeries, listSeries, seriesCoverUrl } from "../api";
-import { MAX_SERIES_TAGS, splitTags, tagProblem } from "../../src/shared/tags";
+import { copyPageIntoChapter, createChapter, createOneshot, createSeries, fileWorkspace, getSeries, listSeries, seriesCoverUrl } from "../api";
+import { MAX_SERIES_TAGS, ONESHOT_TAG, splitTags, tagProblem } from "../../src/shared/tags";
 import { Modal } from "./Modal";
+import { SplitButton } from "./SplitButton";
+import { useToast } from "./Toast";
 import { Toggle } from "./Toggle";
 
 interface ChapterPickerProps {
@@ -41,7 +43,10 @@ export function ChapterPicker({
   onFiled,
 }: ChapterPickerProps) {
   const qc = useQueryClient();
+  const toast = useToast();
   const [search, setSearch] = useState("");
+  // A one-shot made here whose pages haven't gone in yet: if filing fails, the dialog says what was made
+  const [madeOneshot, setMadeOneshot] = useState<string | null>(null);
   const [seriesId, setSeriesId] = useState<number | null>(null);
   const [keepDraft, setKeepDraft] = useState(true);
   // The new-series and new-chapter forms, null while closed
@@ -74,6 +79,7 @@ export function ChapterPicker({
       }
       void qc.invalidateQueries({ queryKey: ["chapter", chapterId] });
       void qc.invalidateQueries({ queryKey: ["series"], refetchType: "none" });
+      setMadeOneshot(null);
       onFiled(chapterId, skipped);
     },
   });
@@ -88,6 +94,22 @@ export function ChapterPicker({
       setSeriesId(series.series.id);
       // A brand-new series has no chapters: go straight to making the first
       setNewChapter({ number: "1", title: pageLabel ?? "" });
+    },
+  });
+
+  // "Create as one-shot": the series and its chapter "Oneshot" in one request, then the pages filed in as into any
+  // chapter. Filing is the same call the chapter list makes, so the pages end as they would by naming a chapter Oneshot
+  const oneshotM = useMutation({
+    mutationFn: (form: { title: string; tags: string; adult: boolean }) =>
+      createOneshot({ title: form.title.trim(), adult: form.adult, tags: splitTags(form.tags) }),
+    onSuccess: ({ chapter_id: chapterId, oneshot_tag: tagged, ...detail }) => {
+      qc.setQueryData(["series", detail.series.id, "library"], detail);
+      void qc.invalidateQueries({ queryKey: ["series"], refetchType: "none" });
+      setNewSeries(null);
+      setSeriesId(detail.series.id);
+      setMadeOneshot(detail.series.title);
+      if (tagged === "full") toast.info(`“${ONESHOT_TAG}” wasn't added: the series has the most tags it may carry (${MAX_SERIES_TAGS}), and yours were kept`);
+      fileM.mutate(chapterId);
     },
   });
 
@@ -108,10 +130,10 @@ export function ChapterPicker({
   });
 
   const chapters = detailQ.data ? [...detailQ.data.volumes.flatMap((volume) => volume.chapters), ...detailQ.data.unsorted] : [];
-  const busy = fileM.isPending || seriesM.isPending || chapterM.isPending;
+  const busy = fileM.isPending || seriesM.isPending || chapterM.isPending || oneshotM.isPending;
   // The server's own tag limits, checked as the field is typed in so the form says what's wrong before sending
   const seriesTagProblem = newSeries ? tagProblem(splitTags(newSeries.tags)) : null;
-  const error = fileM.error ?? seriesM.error ?? chapterM.error;
+  const error = fileM.error ?? seriesM.error ?? chapterM.error ?? oneshotM.error;
 
   return (
     <Modal
@@ -196,13 +218,24 @@ export function ChapterPicker({
                 <button type="button" onClick={() => setNewSeries(null)} className="ml-auto rounded-lg px-3 py-1 text-sm text-gray-400 hover:bg-gray-800">
                   Cancel
                 </button>
-                <button
-                  type="submit"
+                <SplitButton
+                  label="More ways to create it"
                   disabled={!newSeries.title.trim() || seriesTagProblem !== null || busy}
-                  className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1 text-sm font-medium hover:bg-indigo-500 disabled:opacity-40"
+                  actions={[{
+                    key: "oneshot",
+                    label: "Create as one-shot",
+                    hint: `One chapter, “Oneshot”, with the pages filed into it; tagged “${ONESHOT_TAG}”`,
+                    onSelect: () => oneshotM.mutate(newSeries),
+                  }]}
                 >
-                  {seriesM.isPending && <Loader2 size={13} className="animate-spin" />} Create series
-                </button>
+                  <button
+                    type="submit"
+                    disabled={!newSeries.title.trim() || seriesTagProblem !== null || busy}
+                    className="flex items-center gap-1.5 rounded-l-lg bg-indigo-600 px-3 py-1 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
+                  >
+                    {(seriesM.isPending || oneshotM.isPending) && <Loader2 size={13} className="animate-spin" />} Create series
+                  </button>
+                </SplitButton>
               </div>
             </form>
           )}
@@ -243,10 +276,22 @@ export function ChapterPicker({
         </div>
       ) : (
         <div className="space-y-3">
+          {madeOneshot && fileM.isError && (
+            <p className="rounded-lg border border-amber-800/60 bg-amber-950/40 px-3 py-2 text-xs text-amber-200">
+              The series “{madeOneshot}” and its chapter “Oneshot” were made, but{" "}
+              {workspaceId === undefined ? "the page couldn't be filed into it" : "the pages couldn't be filed into it"}: {fileM.error.message}.{" "}
+              {workspaceId === undefined
+                ? // A copy is made before it is published, so a failure after that leaves the copy in the chapter
+                  "The page may be in “Oneshot” already: open that chapter in Manage to check before choosing it again, or a second copy is made."
+                : "Choose “Oneshot” below to try again: pages already moved are not moved twice."}{" "}
+              Or delete the series from Manage.
+            </p>
+          )}
           <button
             onClick={() => {
               setSeriesId(null);
               setNewChapter(null);
+              setMadeOneshot(null);
             }}
             className="flex items-center gap-1 text-xs text-indigo-300 hover:text-indigo-200"
           >
@@ -304,7 +349,7 @@ export function ChapterPicker({
                     <button
                       type="submit"
                       disabled={!newChapter.title.trim() || busy}
-                      className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1 text-sm font-medium hover:bg-indigo-500 disabled:opacity-40"
+                      className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
                     >
                       {(chapterM.isPending || fileM.isPending) && <Loader2 size={13} className="animate-spin" />} Create and file here
                     </button>

@@ -52,7 +52,6 @@ import { usePageJobEvents } from "../hooks/usePageJobEvents";
 import { isTyping } from "../studio/canvas/config";
 import { pageTurner } from "../studio/canvas/page-turner";
 import { PageCanvas, type PageCanvasHandle } from "../studio/canvas/PageCanvas";
-import { ResourceHud } from "../studio/ResourceHud";
 import { buildLettering, relayoutBlock, useInstalledFonts, useTypesetter } from "../studio/text/typesetter";
 import { placementOf } from "../../src/shared/text-styles";
 import { LetteringContext, type LetteringContextValue } from "../studio/editor/lettering-context";
@@ -64,6 +63,7 @@ import { BlockEditor, SfxBlockRow } from "../studio/editor/BlockRows";
 import { LetteringPanel } from "../studio/editor/StyleEditor";
 import { HistoryPanel } from "../studio/editor/HistoryPanel";
 import { TuningPanel } from "../studio/editor/TuningPanel";
+import { SentNotesPanel } from "../studio/editor/SentNotesPanel";
 import { BlockSaveContext, saveBlockNow, type SaveBlock } from "../studio/editor/block-save";
 import { FindReplaceDialog } from "../studio/editor/FindReplaceDialog";
 import { ChecksPanel, GroupChecks, publishWarning, type CheckScope } from "../studio/editor/ChecksPanel";
@@ -1077,6 +1077,7 @@ export function StudioPageEditor() {
               ))}
             </div>
           )}
+          <SentNotesPanel sent={detail.translation_notes} />
           <StylesPanel pageId={page.id} selectedBlock={selectedBlock} disabled={busy} trackSave={trackSave} />
           {/* Not while an action waits for saves: an edit made then would miss the wait already under way */}
           <TuningPanel pageId={page.id} tuning={detail.tuning} disabled={busy || queued.size > 0} onChanged={setDetail} trackSave={trackSave} registerFlush={registerFlush} />
@@ -1153,7 +1154,6 @@ export function StudioPageEditor() {
           onClose={() => setFindOpen(false)}
         />
       )}
-      <ResourceHud />
     </div>
     </BlockSaveContext.Provider>
     </LetteringContext.Provider>

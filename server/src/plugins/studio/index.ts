@@ -256,11 +256,24 @@ const TuningSchema = t.Object({
   detect_confidence: t.Optional(t.Number()),
 });
 
+/** What went with the page's latest translation by the language model besides its lines (shared/sent-notes.ts). */
+const SentNotesSchema = t.Object({
+  glossary: t.Array(t.Object({ ja: t.String(), en: t.String(), note: t.Nullable(t.String()) })),
+  dictionary: t.Array(t.Object({
+    word: t.String(),
+    reading: t.String(),
+    marked: t.Array(t.Object({ labels: t.Array(t.String()), gloss: t.String() })),
+    plain: t.Array(t.String()),
+  })),
+});
+
 const PageDetail = t.Object({
   page: PageSummary,
   stages: t.Array(StageSchema),
   blocks: t.Array(BlockSchema),
   tuning: TuningSchema,
+  /** Null when its latest translation sent none: by an engine that takes none, or with nothing to tell. */
+  translation_notes: t.Nullable(SentNotesSchema),
   /**
    * The named styles this page can use — its workspace's — and any its blocks use from elsewhere (a page copied from
    * another workspace keeps that one's). Empty for a loose page with none.
@@ -355,6 +368,7 @@ async function pageDetail(id: string) {
     stages: stages.map(toStage),
     blocks: job ? job.blocks.map((block) => toBlock(block, job)) : [],
     tuning: PageStore.tuningOf(page),
+    translation_notes: PageStore.sentNotesOf(page),
     styles: await stylesFor(page.workspaceId, job?.blocks ?? []),
   };
 }

@@ -25,6 +25,7 @@ import {
 } from "../api";
 import { AddPageUrlsDialog } from "../components/AddPageUrlsDialog";
 import { useConfirm } from "../components/ConfirmDialog";
+import { DeleteWithPurge } from "../components/DeleteWithPurge";
 import { publishWarning } from "../studio/editor/ChecksPanel";
 import { SfxLevelSelect } from "../components/SfxLevelSelect";
 import { pageStatus, StatusBadge } from "../components/StatusBadge";
@@ -169,6 +170,13 @@ export function ManageChapterPage() {
     reorderM.mutate(ids);
   };
 
+  /** After a page was purged: gone from the chapter, and from the Studio's lists. */
+  const afterPurge = () => {
+    reload();
+    void qc.invalidateQueries({ queryKey: ["studio-pages"] });
+    void qc.invalidateQueries({ queryKey: ["series"] });
+  };
+
   const removePage = async (page: ReadPage) => {
     const confirmed = await confirm({
       title: "Take this page out of the chapter?",
@@ -261,7 +269,7 @@ export function ManageChapterPage() {
             onClick={() => runM.mutate(false)}
             disabled={running || runM.isPending || pages.length === 0}
             title="Translate the pages that still need it, keeping edits made to them"
-            className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium transition-colors hover:bg-indigo-500 disabled:opacity-50"
+            className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-indigo-500 disabled:opacity-50"
           >
             {running || runM.isPending ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
             Translate chapter{pending ? ` (${pending})` : ""}
@@ -467,15 +475,19 @@ export function ManageChapterPage() {
                   >
                     <RefreshCw size={13} />
                   </button>
-                  <button
-                    onClick={() => void removePage(page)}
-                    disabled={unfileM.isPending}
-                    title="Remove from this chapter"
-                    aria-label="Remove from this chapter"
-                    className="rounded bg-gray-900/90 p-1 text-gray-300 hover:text-red-300 disabled:opacity-40"
-                  >
-                    <X size={13} />
-                  </button>
+                  <span className="flex items-center rounded bg-gray-900/90">
+                    <DeleteWithPurge kind="page" id={page.id} name={page.name ?? `page ${index + 1}`} onPurged={afterPurge}>
+                      <button
+                        onClick={() => void removePage(page)}
+                        disabled={unfileM.isPending}
+                        title="Remove from this chapter"
+                        aria-label="Remove from this chapter"
+                        className="rounded p-1 text-gray-300 hover:text-red-300 disabled:opacity-40"
+                      >
+                        <X size={13} />
+                      </button>
+                    </DeleteWithPurge>
+                  </span>
                 </div>
               </div>
             ))}

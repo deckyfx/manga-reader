@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, Loader2 } from "lucide-react";
+import { AlertCircle, BookA, Loader2 } from "lucide-react";
+import { Link } from "react-router";
 import { getSettings, patchDictionaryNotes, patchEngine, patchSfxLevel } from "../../api";
 import { useAuth } from "../../auth/AuthProvider";
 import { fieldClass } from "../../lib/styles";
@@ -143,24 +144,31 @@ export function TranslationSection() {
           </Toggle>
         </div>
         {notes.enabled && (
-          <div className="flex flex-wrap gap-x-4 gap-y-1">
+          // One category a line, with what it covers under its name: side by side, they wrapped into a ragged block
+          <ul className="flex flex-col gap-1.5">
             {NOTE_CATEGORIES.map((category) => (
-              <Toggle
-                key={category}
-                size="sm"
-                checked={notes.categories.includes(category)}
-                onChange={(on) =>
-                  notesM.mutate({ categories: on ? [...notes.categories, category] : notes.categories.filter((c) => c !== category) })
-                }
-                disabled={saving}
-                title={NOTE_CATEGORY_LABELS[category].hint}
-                className="text-xs text-gray-400"
-              >
-                {NOTE_CATEGORY_LABELS[category].label}
-              </Toggle>
+              <li key={category}>
+                <Toggle
+                  size="sm"
+                  checked={notes.categories.includes(category)}
+                  onChange={(on) =>
+                    notesM.mutate({ categories: on ? [...notes.categories, category] : notes.categories.filter((c) => c !== category) })
+                  }
+                  disabled={saving}
+                  className="items-start text-sm text-gray-300"
+                >
+                  <span className="flex flex-col">
+                    {NOTE_CATEGORY_LABELS[category].label}
+                    <span className="text-xs text-gray-500">{NOTE_CATEGORY_LABELS[category].hint}</span>
+                  </span>
+                </Toggle>
+              </li>
             ))}
-          </div>
+          </ul>
         )}
+        <Link to="/settings/glossary" className="flex items-center gap-1.5 self-start text-xs text-indigo-300 hover:text-indigo-200">
+          <BookA size={13} /> Your own terms: Glossary
+        </Link>
       </div>
       {!mayChange && <p className="text-xs text-gray-500">Only an admin can change which engine this server uses.</p>}
       {error && <p className="text-sm text-red-400">{error.message}</p>}

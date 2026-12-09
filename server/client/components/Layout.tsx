@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Navigate, NavLink, Outlet, useLocation, useNavigate } from "react-router";
+import { ResourceMonitor } from "../studio/ResourceHud";
 import { BookOpen, FolderCog, Layers, LogIn, LogOut, PanelLeftClose, PanelLeftOpen, Settings, ShieldCheck, UserRound } from "lucide-react";
 import { useAuth } from "../auth/AuthProvider";
 import { ThemeToggle } from "./ThemeToggle";
@@ -108,6 +109,7 @@ export function Layout() {
       <div className="flex-1 min-w-0 overflow-hidden">
         <Outlet />
       </div>
+      <ResourceMonitor />
     </div>
   );
 }

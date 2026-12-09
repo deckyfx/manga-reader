@@ -28,6 +28,7 @@ import { joinedShare, levelTakes } from "@/services/sfx-choice";
 import type { SfxLevel } from "@/shared/sfx-level";
 import { pageContext, type TranslatedLine, type TranslationContext } from "@/services/translation-context";
 import type { SeriesNotes } from "@/stores/series-notes-store";
+import { mergeSent, sentAnything, type SentNotes } from "@/shared/sent-notes";
 import { installedFontsIn, rectArea, shiftArea, storedArea, typesetPage, type StoredArea, type TextStyle, type TypesetEntry } from "@/shared/typeset";
 import { resolveStyle, type StyleLook } from "@/shared/text-styles";
 import { cleanPatch, latestCleaned, RETOUCH_FILE, withRetouch, type CleanPatch } from "@/services/retouch";
@@ -151,7 +152,7 @@ const log = childLogger("pipeline");
 export interface PipelineEngines {
   ocr(image: Buffer): Promise<string>;
   /** Translates several texts at once, answering in the same order; `context` is for engines that can use it. */
-  translate(texts: string[], context: TranslationContext): Promise<{ texts: string[]; engine: string; notes?: number }>;
+  translate(texts: string[], context: TranslationContext): Promise<{ texts: string[]; engine: string; notes?: number; told?: SentNotes }>;
   /** How many texts the engine takes in one request: a page is sent in pieces of this size. */
   batchSize(): number;
 }
@@ -273,6 +274,11 @@ export interface JobRepository {
   earlierLines?(): Promise<TranslatedLine[][]>;
   /** What is written down about the page's series for its translator; without it, or for a page with no series, nothing. */
   seriesNotes?(): Promise<SeriesNotes | null>;
+  /**
+   * Keeps what went with the page's latest translation besides its lines (glossary entries, dictionary notes), replacing
+   * what the one before kept; null when nothing did. Without it, nothing is kept.
+   */
+  recordSent?(sent: SentNotes | null): Promise<void>;
 }
 
 /** Stores the job as blocks.json inside the job directory. */
@@ -445,8 +451,9 @@ export class PagePipeline {
     const targets = job.blocks.filter((b) => (blockIds ? translatable(b) && blockIds.includes(b.id) : translatesWithPage(b)));
     this.report({ stage: "translating", message: `Translating ${targets.length} text blocks…`, fraction: 0 });
     let engine: string | null = null;
-    // How many dictionary notes went along, for the log: a translation that reads oddly may be one a note led astray
-    let notes = 0;
+    // What went along besides the lines, for the stage's message and the page's record: a translation that reads oddly
+    // may be one a note led astray
+    let sent: SentNotes = { glossary: [], dictionary: [] };
     // The whole page whatever is being translated: one bubble done again needs its neighbours as much as the first time
     const contextOf = pageContext(job.blocks, {
       previous: (await this.repository.previousLines?.()) ?? [],
@@ -478,10 +485,14 @@ export class PagePipeline {
         b.translation_edited = false;
       }
       engine = out.engine;
-      notes += out.notes ?? 0;
+      if (out.told) sent = mergeSent(sent, out.told);
     }
     await this.writeJob(job);
-    const told = notes > 0 ? `, ${notes} dictionary note${notes === 1 ? "" : "s"}` : "";
+    // Replaced by every translation that translated something, so what is kept is what went with the latest: nothing,
+    // after an engine that takes none
+    if (engine) await this.repository.recordSent?.(sentAnything(sent) ? sent : null);
+    const counted = (n: number, one: string, many: string): string => (n > 0 ? `, ${n} ${n === 1 ? one : many}` : "");
+    const told = counted(sent.glossary.length, "glossary entry", "glossary entries") + counted(sent.dictionary.length, "dictionary note", "dictionary notes");
     this.report({ stage: "translating", message: `Translated ${targets.length} text blocks${engine ? ` (${engine}${told})` : ""}`, fraction: 1 });
     return engine;
   }
