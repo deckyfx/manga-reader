@@ -1,5 +1,8 @@
-import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { TriangleAlert } from "lucide-react";
+import { ChoiceRequests, isConfirmed, type Choice } from "../lib/choice-requests";
+
+export type { Choice } from "../lib/choice-requests";
 
 export interface ConfirmOptions {
   title: string;
@@ -10,65 +13,81 @@ export interface ConfirmOptions {
   danger?: boolean;
 }
 
-type Confirm = (options: ConfirmOptions) => Promise<boolean>;
-
-const ConfirmContext = createContext<Confirm | null>(null);
-
-interface OpenDialog extends ConfirmOptions {
-  resolve: (confirmed: boolean) => void;
+/** A second thing the dialog can do, beside its main action: "Delete and purge…" beside "Delete". */
+export interface ChoiceAlternative {
+  label: string;
+  /** Destroys something: drawn in red. */
+  danger?: boolean;
 }
 
-/** Provides `useConfirm`: one styled dialog for the whole app instead of the browser's native confirm. */
+export interface ChoiceOptions extends ConfirmOptions {
+  /** Offered between Cancel and the main action. Left out, the dialog is a plain confirmation. */
+  alternative?: ChoiceAlternative;
+}
+
+type Confirm = (options: ConfirmOptions) => Promise<boolean>;
+type Choose = (options: ChoiceOptions) => Promise<Choice>;
+
+const ChoiceContext = createContext<ChoiceRequests<ChoiceOptions> | null>(null);
+
+/** Provides `useConfirm` and `useChoice`: one styled dialog for the whole app instead of the browser's native confirm. */
 export function ConfirmProvider({ children }: { children: ReactNode }) {
-  const [dialog, setDialog] = useState<OpenDialog | null>(null);
-
-  const confirm = useCallback<Confirm>((options) => new Promise<boolean>((resolve) => {
-    setDialog((previous) => {
-      // A new request replaces an unanswered one, which counts as cancelled
-      previous?.resolve(false);
-      return { ...options, resolve };
-    });
-  }), []);
-
-  const close = useCallback((confirmed: boolean) => {
-    setDialog((current) => {
-      current?.resolve(confirmed);
-      return null;
-    });
-  }, []);
+  const [requests] = useState(() => new ChoiceRequests<ChoiceOptions>());
+  const dialog = useSyncExternalStore(requests.subscribe, () => requests.current);
 
   return (
-    <ConfirmContext.Provider value={confirm}>
+    <ChoiceContext.Provider value={requests}>
       {children}
-      {dialog && <ConfirmDialogView dialog={dialog} onClose={close} />}
-    </ConfirmContext.Provider>
+      {dialog && <ConfirmDialogView dialog={dialog} onClose={(choice) => requests.answer(choice)} />}
+    </ChoiceContext.Provider>
   );
+}
+
+function useRequests(hook: string): ChoiceRequests<ChoiceOptions> {
+  const requests = useContext(ChoiceContext);
+  if (!requests) throw new Error(`${hook} must be used inside ConfirmProvider`);
+  return requests;
 }
 
 /** Returns `confirm(options)`, resolving to true when the user confirms. Must be used inside `ConfirmProvider`. */
 export function useConfirm(): Confirm {
-  const confirm = useContext(ConfirmContext);
-  if (!confirm) throw new Error("useConfirm must be used inside ConfirmProvider");
-  return confirm;
+  const requests = useRequests("useConfirm");
+  // Stable for as long as the provider is: effects may list it
+  return useCallback<Confirm>((options) => requests.ask(options).then(isConfirmed), [requests]);
 }
 
-function ConfirmDialogView({ dialog, onClose }: { dialog: OpenDialog; onClose: (confirmed: boolean) => void }) {
+/**
+ * Returns `choose(options)`, the same dialog with a second action when `options.alternative` is given: resolves to
+ * `"confirm"`, `"alternative"`, or false when cancelled. Must be used inside `ConfirmProvider`.
+ */
+export function useChoice(): Choose {
+  const requests = useRequests("useChoice");
+  return useCallback<Choose>((options) => requests.ask(options), [requests]);
+}
+
+function ConfirmDialogView({ dialog, onClose }: { dialog: ChoiceOptions; onClose: (choice: Choice) => void }) {
   const titleId = useId();
   const messageId = useId();
   const confirmRef = useRef<HTMLButtonElement>(null);
+  const alternativeRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
+  // Read by the key handler without making it a dependency, so focus isn't reset on every render
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  // A destructive second action makes the dialog a dangerous one too: focus starts on Cancel
+  const safeStart = dialog.danger || dialog.alternative?.danger;
 
   // Focus the safe choice, trap Tab inside the dialog, cancel on Escape, and hand focus back afterwards
   useEffect(() => {
     const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    (dialog.danger ? cancelRef : confirmRef).current?.focus();
+    (safeStart ? cancelRef : confirmRef).current?.focus();
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        onClose(false);
+        closeRef.current(false);
       } else if (e.key === "Tab") {
-        const buttons = [cancelRef.current, confirmRef.current].filter((b): b is HTMLButtonElement => b !== null);
+        const buttons = [cancelRef.current, alternativeRef.current, confirmRef.current].filter((b): b is HTMLButtonElement => b !== null);
         const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
         e.preventDefault();
         buttons[(index + (e.shiftKey ? buttons.length - 1 : 1)) % buttons.length]?.focus();
@@ -80,7 +99,7 @@ function ConfirmDialogView({ dialog, onClose }: { dialog: OpenDialog; onClose: (
       window.removeEventListener("keydown", onKeyDown, true);
       previouslyFocused?.focus();
     };
-  }, [dialog, onClose]);
+  }, [dialog, safeStart]);
 
   return (
     <div
@@ -105,7 +124,7 @@ function ConfirmDialogView({ dialog, onClose }: { dialog: OpenDialog; onClose: (
             {dialog.message && <div id={messageId} className="text-sm text-gray-400">{dialog.message}</div>}
           </div>
         </div>
-        <div className="flex justify-end gap-2 border-t border-gray-800 px-5 py-3">
+        <div className="flex flex-wrap justify-end gap-2 border-t border-gray-800 px-5 py-3">
           <button
             ref={cancelRef}
             onClick={() => onClose(false)}
@@ -113,9 +132,23 @@ function ConfirmDialogView({ dialog, onClose }: { dialog: OpenDialog; onClose: (
           >
             {dialog.cancelLabel ?? "Cancel"}
           </button>
+          {dialog.alternative && (
+            // Outlined rather than solid, so the main action stays the obvious one
+            <button
+              ref={alternativeRef}
+              onClick={() => onClose("alternative")}
+              className={`rounded-lg border px-3 py-1.5 text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-gray-900 ${
+                dialog.alternative.danger
+                  ? "border-red-500/60 text-red-300 hover:bg-red-900/40 focus-visible:ring-red-500"
+                  : "border-gray-700 text-gray-200 hover:bg-gray-800 focus-visible:ring-indigo-500"
+              }`}
+            >
+              {dialog.alternative.label}
+            </button>
+          )}
           <button
             ref={confirmRef}
-            onClick={() => onClose(true)}
+            onClick={() => onClose("confirm")}
             className={`rounded-lg px-3 py-1.5 text-sm font-medium text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-gray-900 ${
               dialog.danger ? "bg-red-600 hover:bg-red-500 focus-visible:ring-red-500" : "bg-indigo-600 hover:bg-indigo-500 focus-visible:ring-indigo-500"
             }`}

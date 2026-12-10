@@ -68,7 +68,9 @@ export function ProcessingView({ pageId, status, version, job, onTurnPage }: {
           <Loader2 className="mt-8 animate-spin text-gray-600" />
         )}
       </section>
-      <aside className="lg:w-96 shrink-0 border-t lg:border-t-0 lg:border-l border-gray-800 overflow-y-auto p-4 space-y-3">
+      {/* Stacked below lg, its height follows its progress log up to 40% of the window, and takes no room for the
+          resource monitor there: the image above it would pay for that room, for a log nobody needs to click */}
+      <aside className="max-h-[40vh] lg:max-h-none lg:w-96 shrink-0 border-t lg:border-t-0 lg:border-l border-gray-800 overflow-y-auto lg:hud-clear p-4 space-y-3">
         <div className="flex items-center gap-2 text-sm">
           <Loader2 size={14} className="animate-spin text-indigo-400" />
           <span className="font-medium">{status === "queued" ? "Waiting in the queue…" : "Translating this page…"}</span>

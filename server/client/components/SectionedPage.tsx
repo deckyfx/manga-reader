@@ -64,7 +64,7 @@ export function SectionedPage({
         </ul>
       </nav>
 
-      <div className="flex-1 overflow-y-auto">
+      <div className="flex-1 overflow-y-auto hud-clear">
         <div className="space-y-5 p-6">
           <header>
             <h2 className="text-lg font-semibold text-gray-100">{current.title ?? current.label}</h2>

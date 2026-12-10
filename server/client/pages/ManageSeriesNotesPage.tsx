@@ -172,7 +172,7 @@ export function ManageSeriesNotesPage() {
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto hud-clear">
         <div className="mx-auto max-w-6xl space-y-6 p-4">
           <p className="text-sm text-gray-400">
             Given to the language model with every page of this series, before the pages that came earlier, so it knows who
