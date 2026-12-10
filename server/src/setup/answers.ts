@@ -66,8 +66,6 @@ export type ModelSwitch = (typeof MODEL_SWITCHES)[number]["part"];
 
 export const DEFAULT_PORT = "3579";
 
-/** The settings the listening answers decide, so an environment that already sets one can be pointed out. */
-export const ANSWERED_SETTINGS = ["PORT", "HOST"] as const;
 export const DEFAULT_SUGOI_URL = "http://127.0.0.1:14366";
 export { DEFAULT_LLM_MODEL, DEFAULT_OCR_ENGINE, DEFAULT_SFX_LEVEL };
 

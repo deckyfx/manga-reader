@@ -1,6 +1,7 @@
 import * as ort from "onnxruntime-node";
 import { readFileSync, existsSync } from "fs";
 import { join } from "path";
+import { bootState } from "@/boot-state";
 import { env } from "@/env";
 import { runtime } from "@/runtime-config";
 import { createSessions, releasedOnFailure } from "@/lib/onnx-options";
@@ -188,7 +189,8 @@ async function runTranslate(input: unknown, signal?: AbortSignal): Promise<Trans
   if (resolved === "sugoi") return one(await runSugoi(texts, signal));
   if (resolved === "deepl") return one(await runDeepL(texts, { sourceLang, targetLang, context }, signal));
 
-  if (!localPresent) {
+  // Switched off in Settings since it was found: its files are still there, but it isn't to be used
+  if (!localPresent || !bootState.translateReady) {
     throw new Error("No translator available: the built-in model isn't loaded, and no DeepL key or Sugoi server is set");
   }
   const localStart = Date.now();
