@@ -21,6 +21,8 @@ interface Sent {
 }
 
 let sent: Sent[] = [];
+/** The redirect mode each request was made with, as the transport passed it. */
+let sentRedirects: (RequestRedirect | undefined)[] = [];
 /** What the stand-in network answers; a test replaces it to say something else. */
 let answer: (url: string) => Response = () => Response.json({});
 let manifestVersion = "0.2.1";
@@ -57,12 +59,14 @@ function area(values: Record<string, unknown>) {
 
 beforeEach(() => {
   sent = [];
+  sentRedirects = [];
   answer = () => Response.json({});
   manifestVersion = "0.2.1";
   const recorder = Object.assign(
     async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(input, init);
       sent.push({ url: request.url, headers: request.headers });
+      sentRedirects.push(init?.redirect);
       return answer(request.url);
     },
     { preconnect: realFetch.preconnect },
@@ -149,6 +153,12 @@ describe("requests to the user's server carry X-Client", () => {
     manifestVersion = "7.8.9";
     await serverFetch(`${SERVER}/health`);
     expect(clientOf(sent[0])).toBe("extension/7.8.9");
+  });
+
+  test("a redirect is refused for every Eden call, whatever the call asks, so the key can't follow one", async () => {
+    await serverApi(SERVER, "wo_test").api.whoami.get({ fetch: { redirect: "follow" } });
+    expect(sent[0]?.headers.get("x-api-key")).toBe("wo_test");
+    expect(sentRedirects[0]).toBe("error");
   });
 
   test("a caller's own X-Client can't stand in for the extension's", async () => {
