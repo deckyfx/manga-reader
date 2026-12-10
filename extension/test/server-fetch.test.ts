@@ -278,10 +278,8 @@ describe("chapter import's translation run", () => {
     expect(again.runRefused).toBeUndefined();
   });
 
-  test("a run already going (409) is no refusal", async () => {
+  test("a run already going (409) is no failure at all", async () => {
     answer = () => Response.json({ error: "already running" }, { status: 409 });
-    const going = job();
-    await keepRunGoing(going, access);
-    expect(going.runRefused).toBeUndefined();
+    await expect(startWorkspaceRun(SERVER, "wo_test", 7)).resolves.toBeUndefined();
   });
 });
