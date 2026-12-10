@@ -33,7 +33,17 @@ export function SetupPage() {
   // address cleaned so it isn't left in the history
   const [setupKey, setSetupKey] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("key") ?? "");
   useEffect(() => {
-    if (window.location.hash) window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+    /** Takes a key from the address and cleans it off; the other fields are left as they are. */
+    const fromLink = (): void => {
+      if (!window.location.hash) return;
+      const key = new URLSearchParams(window.location.hash.slice(1)).get("key");
+      if (key) setSetupKey(key);
+      window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+    };
+    fromLink();
+    // A newer link (the server restarted) opened in this tab changes only the fragment, which remounts nothing
+    window.addEventListener("hashchange", fromLink);
+    return () => window.removeEventListener("hashchange", fromLink);
   }, []);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");

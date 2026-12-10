@@ -74,50 +74,42 @@ export function parseSettings(text: string): Settings {
     // follows a space, so "KEY= # none" is empty, while "KEY=#abc" is "#abc"; the comment goes before the trimming,
     // which would otherwise take the space that marks it
     const quoted = /^(["'])(.*?)\1(?:\s+#.*)?$/.exec(rest.trim());
-    settings[name] = quoted ? (quoted[2] ?? "") : rest.replace(/\s+#.*$/, "").trim();
+    // In double quotes, Bun reads \$ as a $ (and expands a bare one, which quoteSetting never writes)
+    const inQuotes = quoted?.[1] === '"' ? (quoted[2] ?? "").replaceAll("\\$", "$") : quoted?.[2];
+    settings[name] = quoted ? (inQuotes ?? "") : rest.replace(/\s+#.*$/, "").trim();
   }
   return settings;
 }
 
 /**
- * The environment this process was started with, as the kernel recorded it at exec (`/proc/self/environ` on Linux):
- * before Bun read `.env` into the process. Null where there is no such record.
+ * The environment as far as `.env` is concerned: what is set anywhere but in `.env` itself, which decides which setup
+ * questions are already answered and which settings are pinned over that file. Bun has read `.env` (and `.env.local`,
+ * `.env.<NODE_ENV>`, which win over it) into the process by the time any code runs, and `bun run` passes them on to
+ * the process it starts, so they can't be told apart by where they came from. A name whose value is `.env`'s is
+ * taken to be the file's; the others win over it, the environment's and the other files' alike. At worst a question
+ * the environment answered with the very value the file has is asked again.
  */
-export function initialEnvironment(path = "/proc/self/environ"): Environment | null {
-  try {
-    const initial: Environment = {};
-    for (const pair of readFileSync(path, "utf8").split("\0")) {
-      const at = pair.indexOf("=");
-      if (at > 0) initial[pair.slice(0, at)] = pair.slice(at + 1);
-    }
-    return initial;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The environment the server was started with, without what Bun read from `.env` by itself before any code ran (it
- * puts those into the same place): what decides which setup questions the environment has already answered, and
- * which settings it pins.
- *
- * Two steps. The start's own record (`initial`), where there is one, leaves out what this process read from any
- * `.env*` file. Then a name whose value is `.env`'s is taken to be the file's, which also covers `bun run dev` and
- * `bun run start`: there `bun run` read `.env` into the environment it started this process with. At worst, a question
- * the environment answered with the very value the file has is asked anyway.
- */
-export function startingEnvironment(
-  environment: Environment = Bun.env,
-  cwd = process.cwd(),
-  initial: Environment | null = initialEnvironment(),
-): Environment {
-  const starting: Environment = { ...(initial ?? environment) };
+export function startingEnvironment(environment: Environment = Bun.env, cwd = process.cwd()): Environment {
+  const starting: Environment = { ...environment };
   const path = envFilePath(cwd);
   if (!existsSync(path)) return starting;
   for (const [name, value] of Object.entries(parseSettings(readFileSync(path, "utf8")))) {
     if (starting[name] === value) delete starting[name];
   }
   return starting;
+}
+
+/**
+ * A value as a settings file line must hold it, so Bun reads back exactly this. Plain when nothing in it means
+ * anything to the reader; else in single quotes, which keep a `#` and a backslash; else, for a `$` (which Bun expands
+ * even in single quotes), in double quotes with `\$`. A value that needs both forms can't be written safely and is
+ * refused rather than written as something else.
+ */
+export function quoteSetting(value: string): string {
+  if (/^[^\s#"'$\\`]*$/.test(value)) return value;
+  if (!value.includes("$") && !value.includes("'")) return `'${value}'`;
+  if (!value.includes('"') && !value.includes("\\")) return `"${value.replaceAll("$", "\\$")}"`;
+  throw new Error(`a setting can't hold ${JSON.stringify(value)} safely: it has both a $ and a quote or backslash`);
 }
 
 /**

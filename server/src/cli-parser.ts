@@ -50,8 +50,12 @@ ${BOLD}Examples:${RESET}
   ${gray}# First run: it asks a few questions (here, or in a browser with a setup key), writes .env, then starts${RESET}
   ./app
 
-  ${gray}# Somewhere unattended: no questions, defaults and the environment decide${RESET}
-  PORT=8080 DATA_DIR=/var/lib/manga-reader ./app
+  ${gray}# Without a terminal, a first run serves the setup page and prints its link and setup key${RESET}
+  PORT=8080 DATA_DIR=/var/lib/manga-reader ./app </dev/null
+
+  ${gray}# Scripted: skip the setup, start on the defaults and the environment, and make the admin at /setup${RESET}
+  ${gray}# with the setup key the log prints${RESET}
+  MANGA_READER_SETUP=skip PORT=8080 DATA_DIR=/var/lib/manga-reader ./app
 
   ${gray}# Before asking why it won't work${RESET}
   ./app --doctor

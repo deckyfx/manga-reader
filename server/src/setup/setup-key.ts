@@ -61,9 +61,19 @@ export async function issueSetupKey(dataDir: string): Promise<{ key: string; pat
 /** This process's key, while setup is pending. */
 export const currentSetupKey = (): string | null => current;
 
-/** Setup is done: the key is forgotten and its file removed. Safe to call when there is neither. */
-export function retireSetupKey(dataDir: string): void {
+/**
+ * Setup is done: the key is forgotten and its file removed. Safe to call when there is neither. A file that can't be
+ * removed (a folder that isn't writable) is reported, never thrown: the account it guarded exists by now, and the key
+ * is no use anyway, since this process has forgotten it and the next start won't issue one while an account exists.
+ * Answers whether the file is gone.
+ */
+export function retireSetupKey(dataDir: string): boolean {
   current = null;
   const path = setupKeyPath(dataDir);
-  if (existsSync(path)) rmSync(path, { force: true });
+  try {
+    if (existsSync(path)) rmSync(path, { force: true });
+    return true;
+  } catch {
+    return false;
+  }
 }

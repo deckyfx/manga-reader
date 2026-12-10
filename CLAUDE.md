@@ -70,7 +70,7 @@ loads the shared libraries the embedded addons need, reads `<DATA_DIR>/settings.
 
 **Setup mode** (`src/setup/`): nothing in it imports the database or the logger, since it runs
 before them. A start with no settings file (`.env` or `<DATA_DIR>/settings.env`), no database file and no
-`DATABASE_URL` (`first-run.ts`) is set up before the server is imported: with a terminal, the first question is
+`DATABASE_URL` (`first-run.ts`), and no `MANGA_READER_SETUP=skip`, is set up before the server is imported: with a terminal, the first question is
 whether to answer there (`commands/setup.ts`) or in a browser; without one, the browser wizard starts directly
 (`first-run-flow.ts`). The wizard (`wizard-server.ts`) is a `Bun.serve` on the configured HOST/PORT (or `SOCKET_PATH`) serving one page
 embedded as a string (`wizard-page.ts`); every POST carries the setup key (`setup-key.ts`: random, printed, written to

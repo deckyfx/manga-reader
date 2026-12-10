@@ -84,14 +84,10 @@ describe("the file the answers write", () => {
 
 describe("using the answers", () => {
   test("this run takes them, so nobody starts the server twice", () => {
-    const before = Bun.env.PORT;
-    try {
-      applySettings({ PORT: "4321" });
-      expect(Bun.env.PORT).toBe("4321");
-    } finally {
-      if (before === undefined) delete Bun.env.PORT;
-      else Bun.env.PORT = before;
-    }
+    // An environment of its own, so a PORT exported in the shell running the tests changes nothing
+    const environment: Record<string, string | undefined> = {};
+    applySettings({ PORT: "4321" }, environment);
+    expect(environment.PORT).toBe("4321");
   });
 
   test("the file it reads is the one beside where you started it", () => {

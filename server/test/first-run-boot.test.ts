@@ -243,3 +243,18 @@ describe("a first start on a socket", () => {
     expect((await over("/auth/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: credentials })).status).toBe(200);
   }, 60_000);
 });
+
+describe("a first start told to skip the setup", () => {
+  test("starts on its defaults straight away, and offers the keyed /setup for the admin", async () => {
+    const cwd = join(scratch, "skipped");
+    mkdirSync(cwd);
+    const started = boot(cwd, await freePort(), { MANGA_READER_SETUP: "skip" });
+    await serverUp(started.base);
+    expect(started.output()).not.toContain("isn't set up yet");
+    expect(existsSync(join(cwd, ".env"))).toBe(false);
+    const [, key] = await started.waitFor(/Setup key: (\S+) \(also in [^)]+\)(?:\x1b\[[0-9;]*m)*\n/);
+    const account = { username: "scripted", password: "the scripted admin's password" };
+    expect((await json(started.base, "/auth/api/setup", { ...account, setup_key: key! })).status).toBe(200);
+    expect((await signIn(started.base, account.username, account.password)).status).toBe(200);
+  }, 60_000);
+});

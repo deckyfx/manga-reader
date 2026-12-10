@@ -12,8 +12,8 @@ import {
   layerUnder,
   loadDataDirSettings,
   parseSettings,
+  quoteSetting,
   settingsTarget,
-  initialEnvironment,
   startingEnvironment,
   type Environment,
 } from "@/setup/settings-file";
@@ -33,10 +33,19 @@ const fresh = (): string => {
 };
 
 describe("when the first-run setup runs", () => {
-  const nothing: FirstRunFacts = { envFile: false, dataDirSettings: false, database: false, databaseUrl: false };
+  const nothing: FirstRunFacts = { envFile: false, dataDirSettings: false, database: false, databaseUrl: false, skipped: false };
 
   test("only when there is nothing at all", () => {
     expect(needsFirstRunSetup(nothing)).toBe(true);
+  });
+
+  test("a scripted install can skip it on purpose, and starts on its defaults", () => {
+    expect(needsFirstRunSetup({ ...nothing, skipped: true })).toBe(false);
+    const cwd = fresh();
+    for (const value of ["skip", "SKIP", " skip "]) {
+      expect(firstRunFacts({ DATA_DIR: join(cwd, "data"), MANGA_READER_SETUP: value }, cwd).skipped).toBe(true);
+    }
+    expect(firstRunFacts({ DATA_DIR: join(cwd, "data"), MANGA_READER_SETUP: "yes" }, cwd).skipped).toBe(false);
   });
 
   test("any one thing means it is set up already", () => {
@@ -109,15 +118,16 @@ describe("where the settings go, and which win", () => {
   test("what Bun read from .env is told apart from what the server was started with", () => {
     const cwd = fresh();
     writeFileSync(join(cwd, ".env"), "PORT=3579\nHOST=127.0.0.1\n");
-    expect(startingEnvironment({ PORT: "3579", HOST: "0.0.0.0", PATH: "/bin" }, cwd, null)).toEqual({ HOST: "0.0.0.0", PATH: "/bin" });
+    expect(startingEnvironment({ PORT: "3579", HOST: "0.0.0.0", PATH: "/bin" }, cwd)).toEqual({ HOST: "0.0.0.0", PATH: "/bin" });
   });
 
-  test("where the start's own record can be read, it is what the server was started with", () => {
+  test("what .env.local or the environment sets wins over .env, so it is already answered", () => {
+    // Bun reads .env.local over .env: a PORT there is where the server will listen, whatever .env says
     const cwd = fresh();
     writeFileSync(join(cwd, ".env"), "PORT=3579\n");
-    // Bun put PORT and SUGOI_URL (from a .env.local, say) into the process; only PATH and HOST were there at the start
-    const process = { PORT: "3579", SUGOI_URL: "http://x", PATH: "/bin", HOST: "0.0.0.0" };
-    expect(startingEnvironment(process, cwd, { PATH: "/bin", HOST: "0.0.0.0" })).toEqual({ PATH: "/bin", HOST: "0.0.0.0" });
+    expect(fixedListening(startingEnvironment({ PORT: "4000", PATH: "/bin" }, cwd))).toEqual(["PORT"]);
+    // With no .env at all (a first start), everything the process has is a pin
+    expect(fixedListening(startingEnvironment({ PORT: "4000", HOST: "0.0.0.0" }, fresh()))).toEqual(["PORT", "HOST"]);
   });
 
   test("--setup run again over a .env keeps its PORT and HOST as settings, not comments", async () => {
@@ -126,8 +136,8 @@ describe("where the settings go, and which win", () => {
     // As the process sees it once Bun has read .env: the same values, whether the start's record has them (bun run
     // passed them on) or not (started directly), or there is no record at all
     const loaded = { PATH: "/bin", PORT: "4000", HOST: "0.0.0.0" };
-    for (const initial of [{ PATH: "/bin" }, { ...loaded }, null]) {
-      const starting = startingEnvironment(loaded, cwd, initial);
+    {
+      const starting = startingEnvironment(loaded, cwd);
       expect(fixedListening(starting)).toEqual([]);
       await saveSettings({ PORT: "4000", HOST: "0.0.0.0", OCR_ENGINE: "hayai" }, settingsTarget(starting, cwd), starting);
       const written = readFileSync(join(cwd, ".env"), "utf8");
@@ -135,14 +145,35 @@ describe("where the settings go, and which win", () => {
       expect(written).not.toContain("is set by the environment");
     }
     // A port the environment really pinned is left out of the questions, and out of the file
-    expect(fixedListening(startingEnvironment(loaded, cwd, { PATH: "/bin", PORT: "8080" }))).toEqual(["PORT"]);
+    expect(fixedListening(startingEnvironment({ ...loaded, PORT: "8080" }, cwd))).toEqual(["PORT"]);
   });
 
-  test("the start's record reads as the kernel writes it", () => {
-    const file = join(fresh(), "environ");
-    writeFileSync(file, "PATH=/bin\0EMPTY=\0WITH_EQUALS=a=b\0");
-    expect(initialEnvironment(file)).toEqual({ PATH: "/bin", EMPTY: "", WITH_EQUALS: "a=b" });
-    expect(initialEnvironment(join(fresh(), "missing"))).toBeNull();
+  test("a value is written so that Bun reads back exactly it", async () => {
+    const values = ["/srv/manga/data", "/srv/manga #1/data", "/srv/it's here", "C:\\manga\\data", "pa$$word:fx", "it's $5", "with space"];
+    const cwd = fresh();
+    const lines = values.map((value, index) => `V${index}=${quoteSetting(value)}`).join("\n");
+    writeFileSync(join(cwd, ".env"), `${lines}\n`);
+    // Our own reader agrees
+    expect(Object.values(parseSettings(lines))).toEqual(values);
+    // And so does Bun's, which is what reads .env at the next start
+    const read = Bun.spawnSync(["bun", "-e", "console.log(JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([k]) => /^V[0-9]$/.test(k)))))"], {
+      cwd,
+      env: { PATH: Bun.env.PATH ?? "", HOME: "/nonexistent" },
+    });
+    const fromBun = JSON.parse(read.stdout.toString()) as Record<string, string>;
+    expect(values.map((_, index) => fromBun[`V${index}`])).toEqual(values);
+    // A plain value stays plain, so a file people read stays readable
+    expect(quoteSetting("/srv/manga/data")).toBe("/srv/manga/data");
+    // One that needs both kinds of quoting can't be written safely, and isn't
+    expect(() => quoteSetting('say "$5"')).toThrow();
+    expect(() => quoteSetting("C:\\$x")).toThrow();
+  });
+
+  test("DATA_DIR with a # in it survives the trip through .env", async () => {
+    const cwd = fresh();
+    const target = settingsTarget({}, cwd);
+    await saveSettings({ OCR_ENGINE: "hayai" }, target, { DATA_DIR: "/srv/manga #1" });
+    expect(parseSettings(readFileSync(target.path, "utf8")).DATA_DIR).toBe("/srv/manga #1");
   });
 
   test("a settings file reads as people write them", () => {
@@ -244,11 +275,23 @@ describe("the setup key", () => {
     expect(readFileSync(second.path, "utf8").trim()).toBe(second.key);
     expect(statSync(second.path).mode & 0o777).toBe(0o600);
 
-    retireSetupKey(dataDir);
+    expect(retireSetupKey(dataDir)).toBe(true);
     expect(currentSetupKey()).toBeNull();
     expect(() => statSync(second.path)).toThrow();
     // Done twice is no harm
-    retireSetupKey(dataDir);
+    expect(retireSetupKey(dataDir)).toBe(true);
+  });
+
+  test("a key file that can't be removed is reported, not thrown: the account it guarded exists by then", async () => {
+    const dataDir = fresh();
+    await issueSetupKey(dataDir);
+    // Something there that a plain removal refuses: a folder with a file in it
+    rmSync(setupKeyPath(dataDir));
+    mkdirSync(setupKeyPath(dataDir));
+    writeFileSync(join(setupKeyPath(dataDir), "x"), "");
+    expect(retireSetupKey(dataDir)).toBe(false);
+    // Forgotten all the same
+    expect(currentSetupKey()).toBeNull();
   });
 });
 

@@ -23,7 +23,7 @@ import {
   type SetupAnswers,
 } from "@/setup/answers";
 import type { HeldAdmin } from "@/setup/pending-admin";
-import { envFilePath, settingsTarget, writeSettingsFile, type Environment, type Settings, type SettingsTarget } from "@/setup/settings-file";
+import { envFilePath, quoteSetting, settingsTarget, writeSettingsFile, type Environment, type Settings, type SettingsTarget } from "@/setup/settings-file";
 
 export { applySettings, type Settings } from "@/setup/settings-file";
 
@@ -53,7 +53,7 @@ export function renderEnv(settings: Settings, options: RenderOptions = {}): stri
   const line = (name: string, fallback: string): string =>
     settings[name] === undefined && fixed.includes(name)
       ? `# ${name} is set by the environment, which wins over this file`
-      : `${name}=${settings[name] ?? fallback}`;
+      : `${name}=${quoteSetting(settings[name] ?? fallback)}`;
   const lines = [
     "# manga-reader settings, written by the setup questions. Anything here can be edited by hand;",
     kind === "env"
@@ -66,24 +66,24 @@ export function renderEnv(settings: Settings, options: RenderOptions = {}): stri
     line("HOST", "127.0.0.1"),
   ];
   // The data folder's own file is inside it, so it can't say where it is
-  if (kind === "env") lines.push("", "# Everything the server keeps: database, models, pages, logs.", `DATA_DIR=${settings.DATA_DIR ?? "./data"}`);
+  if (kind === "env") lines.push("", "# Everything the server keeps: database, models, pages, logs.", line("DATA_DIR", "./data"));
   lines.push(
     "",
     "# Which reader turns pictures into Japanese.",
-    `OCR_ENGINE=${settings.OCR_ENGINE ?? DEFAULT_OCR_ENGINE}`,
+    line("OCR_ENGINE", DEFAULT_OCR_ENGINE),
     "",
     "# Which translator turns it into English: auto | local | deepl | sugoi | llm.",
-    `PREFERRED_TRANSLATION_ENGINE=${settings.PREFERRED_TRANSLATION_ENGINE ?? "auto"}`,
+    line("PREFERRED_TRANSLATION_ENGINE", "auto"),
   );
-  if (settings.DEEPL_API_KEY) lines.push(`DEEPL_API_KEY=${settings.DEEPL_API_KEY}`);
-  if (settings.SUGOI_URL) lines.push(`SUGOI_URL=${settings.SUGOI_URL}`);
+  if (settings.DEEPL_API_KEY) lines.push(line("DEEPL_API_KEY", ""));
+  if (settings.SUGOI_URL) lines.push(line("SUGOI_URL", ""));
   lines.push(
     "",
     "# Whole-page translation needs all three: finding the text, cleaning it off, and reading bubbles.",
     "# They are the largest downloads, and a server that only reads regions does not need them.",
-    `TEXT_SEG_MODEL_ENABLED=${settings.TEXT_SEG_MODEL_ENABLED ?? "false"}`,
-    `INPAINT_MODEL_ENABLED=${settings.INPAINT_MODEL_ENABLED ?? "false"}`,
-    `BUBBLE_MODEL_ENABLED=${settings.BUBBLE_MODEL_ENABLED ?? "false"}`,
+    line("TEXT_SEG_MODEL_ENABLED", "false"),
+    line("INPAINT_MODEL_ENABLED", "false"),
+    line("BUBBLE_MODEL_ENABLED", "false"),
     "",
   );
   return lines.join("\n");

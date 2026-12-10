@@ -228,6 +228,8 @@ export function setupState(): Check[] {
   ];
   if (needsFirstRunSetup(facts)) {
     checks.push({ area: "set up", state: "warn", detail: "not yet — the next start runs the first-run setup (in the terminal, or a browser page with a setup key)" });
+  } else if (needsFirstRunSetup({ ...facts, skipped: false })) {
+    checks.push({ area: "set up", state: "ok", detail: "skipped (MANGA_READER_SETUP=skip): it starts on its defaults and environment; make the admin at /setup with the setup key the log prints" });
   } else {
     checks.push({ area: "set up", state: "ok", detail: "yes; the first-run setup won't run" });
   }

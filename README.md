@@ -46,7 +46,9 @@ To set it up from another device, start it with `HOST=0.0.0.0`: it then prints a
 addresses, each carrying the key. With `SOCKET_PATH` set, the page is on that socket, as the server will be: open it
 through the proxy that serves the socket.
 Started without a terminal (by systemd, say), it goes straight to the browser page and prints the link and key to its
-output.
+output, and waits there until somebody answers. For a scripted or headless install that should start straight away,
+set `MANGA_READER_SETUP=skip`: it then starts on its defaults and whatever the environment sets, and the admin account
+is made at `/setup`, with the setup key it prints to its log (and writes to `data/setup-key`).
 
 **Docker.** From a clone of this repository:
 
@@ -222,7 +224,8 @@ parts need into `server/dist/lib/`, which the binary loads itself at startup —
 On a first start (no settings file, no database, no `DATABASE_URL`) it asks a few questions — port, whether the
 network may reach it, which reader and translator, whether to translate whole pages, and the admin account — in the
 terminal or on a browser page guarded by a setup key, writes the settings, and carries on. Unattended it opens the
-browser page straight away and prints its link and key, so a service manager can start it. An install that has
+browser page straight away and prints its link and key, so a service manager can start it; `MANGA_READER_SETUP=skip`
+skips the setup instead, for a scripted install. An install that has
 anything already starts as it always did. Questions the environment already answers (`PORT`, `HOST`) are left out.
 
 Settings are read from the environment first, then the `.env` in the directory it was started from, then

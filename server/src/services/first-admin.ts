@@ -11,11 +11,18 @@ import { env } from "@/env";
 import { takeFirstAdmin } from "@/setup/pending-admin";
 import { setupLinks } from "@/setup/links";
 import { inContainer } from "@/setup/settings-file";
-import { issueSetupKey, retireSetupKey } from "@/setup/setup-key";
+import { issueSetupKey, retireSetupKey, setupKeyPath } from "@/setup/setup-key";
 import { UserStore } from "@/stores/user-store";
 import type { User } from "@/db/schema";
 
 const log = childLogger("setup");
+
+/** Forgets the setup key and removes its file, saying so when the file can't be removed rather than failing. */
+function retire(): void {
+  if (!retireSetupKey(env.DATA_DIR)) {
+    log.warn(`Couldn't remove ${setupKeyPath(env.DATA_DIR)}; the key in it no longer works, but delete the file yourself`);
+  }
+}
 
 /** The first admin, or null when the server already has an account. */
 export async function createFirstAdmin(account: { username: string; passwordHash: string; displayName?: string | null }): Promise<User | null> {
@@ -26,7 +33,7 @@ export async function createFirstAdmin(account: { username: string; passwordHash
     role: "admin",
   });
   // Setup is done: the key that guarded it is no use to anyone now
-  if (user) retireSetupKey(env.DATA_DIR);
+  if (user) retire();
   return user;
 }
 
@@ -49,7 +56,7 @@ export async function settleFirstAdmin(): Promise<void> {
     }
   }
   if ((await UserStore.count()) > 0) {
-    retireSetupKey(env.DATA_DIR);
+    retire();
     return;
   }
   const { key, path } = await issueSetupKey(env.DATA_DIR);

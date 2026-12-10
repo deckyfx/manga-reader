@@ -19,11 +19,22 @@ export interface FirstRunFacts {
   database: boolean;
   /** `DATABASE_URL` set in the environment: somebody chose a database on purpose. */
   databaseUrl: boolean;
+  /**
+   * `MANGA_READER_SETUP=skip`: a scripted or headless install that starts on its defaults and environment, and makes
+   * its admin at the keyed `/setup` page (whose setup key the boot logs) rather than wait for the setup.
+   */
+  skipped: boolean;
 }
 
-/** Not set up means none of them: no settings file of either kind, no database file, and no database named. */
+/** The setting that skips the first-run setup, and the value that does it. */
+export const SKIP_SETUP = { name: "MANGA_READER_SETUP", value: "skip" } as const;
+
+/**
+ * Not set up means none of them: no settings file of either kind, no database file, and no database named. And the
+ * setup runs only when it wasn't skipped on purpose.
+ */
 export const needsFirstRunSetup = (facts: FirstRunFacts): boolean =>
-  !facts.envFile && !facts.dataDirSettings && !facts.database && !facts.databaseUrl;
+  !facts.skipped && !facts.envFile && !facts.dataDirSettings && !facts.database && !facts.databaseUrl;
 
 /** The database file env.ts would open (`DATABASE_URL`, else `<DATA_DIR>/ocr.db`), without its `file:` prefix. */
 export const databasePath = (environment: Environment = Bun.env): string =>
@@ -36,5 +47,6 @@ export function firstRunFacts(environment: Environment = Bun.env, cwd = process.
     dataDirSettings: existsSync(dataDirSettingsPath(dataDirOf(environment))),
     database: existsSync(databasePath(environment)),
     databaseUrl: Boolean(environment.DATABASE_URL?.trim()),
+    skipped: environment[SKIP_SETUP.name]?.trim().toLowerCase() === SKIP_SETUP.value,
   };
 }
