@@ -239,10 +239,14 @@ docker compose down
 
 # 2. Is the new volume empty? No output means empty (or not there yet)
 docker run --rm -v manga-reader_manga-reader-data:/d alpine ls -A /d
-#    Anything listed was written by the new stack. Back it up, then remove the volume, so step 3 starts it empty
-#    (or stop here and keep using the old name instead)
-docker run --rm -v manga-reader_manga-reader-data:/d:ro -v "$PWD":/backup alpine tar -czf /backup/manga-reader-data-backup.tgz -C /d .
-docker volume rm manga-reader_manga-reader-data
+#    Anything listed was written by the new stack. Back it up, and only once that has worked, remove the volume so
+#    step 3 starts it empty (or stop here and keep using the old name instead). The archive holds the database and
+#    secret.key, so it is written by you, readable by you alone; tar reads the volume as root, since its files are
+#    uid 1000's. If any part fails (a full disk, a folder you can't write), nothing is removed: stop and find out why
+( umask 077 && docker run --rm -v manga-reader_manga-reader-data:/d:ro alpine tar -czf - -C /d . > manga-reader-data-backup.tgz ) \
+  && chmod 600 manga-reader-data-backup.tgz \
+  && tar -tzf manga-reader-data-backup.tgz > /dev/null \
+  && docker volume rm manga-reader_manga-reader-data
 
 # 3. Only then copy, into a fresh, empty volume
 docker volume create manga-reader_manga-reader-data
