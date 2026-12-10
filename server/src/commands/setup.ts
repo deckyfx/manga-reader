@@ -89,11 +89,22 @@ export function renderEnv(settings: Settings, options: RenderOptions = {}): stri
   return lines.join("\n");
 }
 
-/** Writes the settings where this install keeps them, saying so if the file couldn't be made the owner's alone. */
-export async function saveSettings(settings: Settings, target: SettingsTarget, environment: Environment = Bun.env): Promise<void> {
-  // A data folder the environment named is written down as it is, not as the default: the database is in it, and a
-  // later start without that variable must still find it
-  const written = target.kind === "env" && environment.DATA_DIR !== undefined ? { ...settings, DATA_DIR: environment.DATA_DIR } : settings;
+/**
+ * Writes the settings where this install keeps them, saying so if the file couldn't be made the owner's alone.
+ *
+ * Two environments, for two questions. `environment` is the one without `.env`'s own values (`startingEnvironment`):
+ * what it sets is pinned over the file, so PORT and HOST it sets are written as comments. `effective` is the process as
+ * the server runs it, `.env` included and its references expanded: the data folder is taken from there, because the
+ * database is in it and the rewritten `.env` must still lead there — whether it came from the environment, from `.env`
+ * itself, or from a `${ROOT}/library` Bun expanded, which is written as the path it became.
+ */
+export async function saveSettings(
+  settings: Settings,
+  target: SettingsTarget,
+  environment: Environment = Bun.env,
+  effective: Environment = Bun.env,
+): Promise<void> {
+  const written = target.kind === "env" && effective.DATA_DIR !== undefined ? { ...settings, DATA_DIR: effective.DATA_DIR } : settings;
   const narrowed = await writeSettingsFile(target.path, renderEnv(written, { kind: target.kind, fixed: fixedListening(environment) }));
   if (!narrowed) console.warn(`Could not restrict ${target.path} to your account — check its permissions if it holds a key.`);
 }

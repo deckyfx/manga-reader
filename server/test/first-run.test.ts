@@ -153,6 +153,26 @@ describe("where the settings go, and which win", () => {
     expect(fixedListening(startingEnvironment(read({ PORT: "5000" }), cwd))).toEqual(["PORT"]);
   });
 
+  test("--setup run again keeps the data folder the server uses, however .env named it", async () => {
+    // Literal, or a reference Bun expanded: the rewritten file still leads to the same folder
+    for (const line of ["DATA_DIR=${ROOT}/library", "DATA_DIR=/srv/manga/library"]) {
+      const cwd = fresh();
+      writeFileSync(join(cwd, ".env"), `${line}\nPORT=4000\n`);
+      const result = Bun.spawnSync(["bun", "-e", "console.log(JSON.stringify(process.env))"], {
+        cwd,
+        env: { PATH: Bun.env.PATH ?? "", ROOT: "/srv/manga" },
+      });
+      const effective = JSON.parse(result.stdout.toString()) as Environment;
+      expect(effective.DATA_DIR).toBe("/srv/manga/library");
+      const starting = startingEnvironment(effective, cwd);
+      // The file's own values, the data folder among them, aren't the environment's: PORT is still asked
+      expect(starting.DATA_DIR).toBeUndefined();
+      expect(fixedListening(starting)).toEqual([]);
+      await saveSettings({ PORT: "4000", OCR_ENGINE: "hayai" }, settingsTarget(starting, cwd), starting, effective);
+      expect(parseSettings(readFileSync(join(cwd, ".env"), "utf8"))).toMatchObject({ DATA_DIR: "/srv/manga/library", PORT: "4000" });
+    }
+  });
+
   test("--setup run again over a .env keeps its PORT and HOST as settings, not comments", async () => {
     const cwd = fresh();
     writeFileSync(join(cwd, ".env"), "PORT=4000\nHOST=0.0.0.0\n");
@@ -197,7 +217,7 @@ describe("where the settings go, and which win", () => {
   test("DATA_DIR with a # in it survives the trip through .env", async () => {
     const cwd = fresh();
     const target = settingsTarget({}, cwd);
-    await saveSettings({ OCR_ENGINE: "hayai" }, target, { DATA_DIR: "/srv/manga #1" });
+    await saveSettings({ OCR_ENGINE: "hayai" }, target, { DATA_DIR: "/srv/manga #1" }, { DATA_DIR: "/srv/manga #1" });
     expect(parseSettings(readFileSync(target.path, "utf8")).DATA_DIR).toBe("/srv/manga #1");
   });
 
@@ -260,7 +280,7 @@ describe("where the settings go, and which win", () => {
   test("a data folder the environment named is written into .env as it is, and the file is the owner's alone", async () => {
     const cwd = fresh();
     const target = settingsTarget({}, cwd);
-    await saveSettings({ OCR_ENGINE: "hayai" }, target, { DATA_DIR: "/srv/manga/data" });
+    await saveSettings({ OCR_ENGINE: "hayai" }, target, { DATA_DIR: "/srv/manga/data" }, { DATA_DIR: "/srv/manga/data" });
     expect(parseSettings(readFileSync(target.path, "utf8")).DATA_DIR).toBe("/srv/manga/data");
     expect(statSync(target.path).mode & 0o777).toBe(0o600);
   });
