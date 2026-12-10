@@ -115,13 +115,15 @@ async function askSettings(environment: Environment): Promise<Settings> {
   if (fixed.includes("PORT")) {
     p.log.info(`Listening on port ${environment.PORT}, as the environment says.`);
   } else {
-    answers.port = keep(await p.text({ message: "Which port should it listen on?", initialValue: DEFAULT_PORT, validate: portProblem }));
+    // What it listens on now (from .env, when this asks again) is the answer most likely wanted
+    answers.port = keep(await p.text({ message: "Which port should it listen on?", initialValue: Bun.env.PORT ?? DEFAULT_PORT, validate: portProblem }));
   }
 
   if (fixed.includes("HOST")) {
     p.log.info(`Listening on ${environment.HOST}, as the environment says.`);
   } else {
-    answers.reachable = keep(await p.confirm({ message: "Reach it from other devices on your network?", initialValue: false }));
+    const everyInterface = Bun.env.HOST === "0.0.0.0" || Bun.env.HOST === "::";
+    answers.reachable = keep(await p.confirm({ message: "Reach it from other devices on your network?", initialValue: everyInterface }));
     if (answers.reachable) {
       p.log.warn("Over plain http anyone on that network can read the passwords, session cookies and API keys that cross it. Put TLS in front of it before it matters.");
     }

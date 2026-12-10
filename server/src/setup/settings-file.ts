@@ -56,12 +56,18 @@ export function settingsTarget(environment: Environment = Bun.env, cwd = process
     : { path: envFilePath(cwd), kind: "env" };
 }
 
+/** A `$NAME` or `${NAME}` reference, or a `\$` that stands for a plain `$`. */
+const REFERENCE = /\\\$|\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g;
+
 /**
  * Reads a settings file: `NAME=value` lines, `#` comments and blank lines, an optional `export `, and values in single
- * or double quotes (whose quotes are dropped). Enough for what the setup writes and for what people write by hand;
- * no expansion of `${…}`, which the setup never writes.
+ * or double quotes (whose quotes are dropped).
+ *
+ * With `lookup`, `$NAME` and `${NAME}` are expanded as Bun expands them when it reads `.env` (probed on 1.4.5): in
+ * every kind of value, quoted or not, from the names it finds (a missing one is empty), while `\$` in double quotes is a
+ * plain `$`. Without it they are left as written, which is what the setup itself reads (it never writes a reference).
  */
-export function parseSettings(text: string): Settings {
+export function parseSettings(text: string, lookup?: (name: string) => string | undefined): Settings {
   const settings: Settings = {};
   for (const fileLine of text.split(/\r?\n/)) {
     const line = fileLine.trim();
@@ -74,9 +80,12 @@ export function parseSettings(text: string): Settings {
     // follows a space, so "KEY= # none" is empty, while "KEY=#abc" is "#abc"; the comment goes before the trimming,
     // which would otherwise take the space that marks it
     const quoted = /^(["'])(.*?)\1(?:\s+#.*)?$/.exec(rest.trim());
-    // In double quotes, Bun reads \$ as a $ (and expands a bare one, which quoteSetting never writes)
-    const inQuotes = quoted?.[1] === '"' ? (quoted[2] ?? "").replaceAll("\\$", "$") : quoted?.[2];
-    settings[name] = quoted ? (inQuotes ?? "") : rest.replace(/\s+#.*$/, "").trim();
+    const raw = quoted ? (quoted[2] ?? "") : rest.replace(/\s+#.*$/, "").trim();
+    const doubleQuoted = quoted?.[1] === '"';
+    settings[name] = raw.replace(REFERENCE, (found: string, braced?: string, bare?: string) => {
+      if (found === "\\$") return doubleQuoted ? "$" : found;
+      return lookup ? (lookup(braced ?? bare ?? "") ?? "") : found;
+    });
   }
   return settings;
 }
@@ -93,7 +102,8 @@ export function startingEnvironment(environment: Environment = Bun.env, cwd = pr
   const starting: Environment = { ...environment };
   const path = envFilePath(cwd);
   if (!existsSync(path)) return starting;
-  for (const [name, value] of Object.entries(parseSettings(readFileSync(path, "utf8")))) {
+  // Read as Bun read it, references expanded, or a PORT=${BASE_PORT} in .env would look like the environment's
+  for (const [name, value] of Object.entries(parseSettings(readFileSync(path, "utf8"), (other) => environment[other]))) {
     if (starting[name] === value) delete starting[name];
   }
   return starting;

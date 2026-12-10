@@ -130,6 +130,29 @@ describe("where the settings go, and which win", () => {
     expect(fixedListening(startingEnvironment({ PORT: "4000", HOST: "0.0.0.0" }, fresh()))).toEqual(["PORT", "HOST"]);
   });
 
+  test("a .env value Bun expanded from a reference is still the file's, and a real override still wins", () => {
+    const cwd = fresh();
+    writeFileSync(join(cwd, ".env"), ['PORT=${BASE_PORT}', "HOST=$BIND", 'NOTE="a\\$B"', "LATE=${FIRST}-x", "FIRST=one", "GONE=${MISSING}x"].join("\n") + "\n");
+    // What Bun itself makes of that file, with BASE_PORT and BIND in the environment
+    const read = (extra: Record<string, string>): Environment => {
+      const result = Bun.spawnSync(["bun", "-e", "console.log(JSON.stringify(process.env))"], {
+        cwd,
+        env: { PATH: Bun.env.PATH ?? "", BASE_PORT: "4000", BIND: "0.0.0.0", ...extra },
+      });
+      return JSON.parse(result.stdout.toString()) as Environment;
+    };
+    const fromFile = read({});
+    // A name that is nowhere reads as empty
+    expect(fromFile).toMatchObject({ PORT: "4000", HOST: "0.0.0.0", NOTE: "a$B", LATE: "one-x", GONE: "x" });
+    const starting = startingEnvironment(fromFile, cwd);
+    for (const name of ["PORT", "HOST", "NOTE", "LATE", "FIRST", "GONE"]) expect(starting[name]).toBeUndefined();
+    // The variables the references named are the environment's own
+    expect(starting).toMatchObject({ BASE_PORT: "4000", BIND: "0.0.0.0" });
+    expect(fixedListening(starting)).toEqual([]);
+    // A PORT set outside, which Bun keeps over the file's, is pinned
+    expect(fixedListening(startingEnvironment(read({ PORT: "5000" }), cwd))).toEqual(["PORT"]);
+  });
+
   test("--setup run again over a .env keeps its PORT and HOST as settings, not comments", async () => {
     const cwd = fresh();
     writeFileSync(join(cwd, ".env"), "PORT=4000\nHOST=0.0.0.0\n");

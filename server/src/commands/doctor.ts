@@ -235,7 +235,13 @@ export function setupState(): Check[] {
   }
   const keyFile = setupKeyPath(dataDirOf());
   if (existsSync(keyFile)) {
-    checks.push({ area: "setup key", state: "warn", detail: `waiting in ${keyFile}: there was no admin account at the last start — make one at /setup with it` });
+    // The file outlives the server that wrote it, and a server that isn't running isn't waiting for anybody: whether
+    // the key still works is the running server's to say, not the file's
+    checks.push({
+      area: "setup key",
+      state: "warn",
+      detail: `${keyFile} is there: a server started with no admin account wrote it. It works only while that server runs and is still being set up (each start makes a new one, and setup removes it); otherwise it is stale and can be deleted`,
+    });
   }
   return checks;
 }
