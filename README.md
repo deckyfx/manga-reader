@@ -24,6 +24,50 @@ A browser extension (MV3) that lets you select any region on screen and extract 
 - **Accounts**: reading is open to everyone; managing the library, the Studio and OCR need an account, with an authenticator app or a passkey on top of the password if you want one
 - Manifest V3 — works on Chrome, Edge, and Firefox
 
+## Getting started
+
+The server is the part that does the work: OCR, translation, the library, the Studio and the reader. Run it one of two
+ways; the first start asks a few questions, then downloads the models it needs.
+
+**The binary** (x86-64 Linux). Download `manga-reader-ubuntu64.tar.gz` from the
+[latest release](https://github.com/deckyfx/manga-reader/releases), unpack it and start it from the folder you want
+it to keep its settings in:
+
+```bash
+tar -xzf manga-reader-ubuntu64.tar.gz
+./app
+```
+
+In a terminal, its first question is where to answer the rest: **here**, or **in a browser**. Here, it asks the
+settings and the admin account in the terminal. In a browser, it prints a link and a **setup key**; open the link
+(on the same machine, `http://localhost:3579`), and the page takes the key, the admin account and the settings.
+Started without a terminal (by systemd, say), it goes straight to the browser page and prints the link and key to its
+output.
+
+**Docker.** From a clone of this repository:
+
+```bash
+docker compose up -d
+docker compose logs -f server      # the setup key and link, then the model downloads
+```
+
+Open `http://localhost:3579` and paste the setup key from the log (the link it prints carries it). The answers are
+kept in the data volume (`data/settings.env`); the port and who can reach it stay compose's to decide
+(`MANGA_READER_PORT`, `MANGA_READER_BIND`).
+
+**After the setup** the server starts by itself, and the page moves on to the sign-in page once it answers, which on the
+first start is after the models have downloaded (several minutes; the log shows them). Sign in with the admin account
+you just made. Then **Settings** (`/admin`) chooses the translator; a DeepL key goes in the settings file
+(`DEEPL_API_KEY`), or into the setup's answers. Your account page (`/user`) makes the API key the extension and the
+desktop app need.
+
+**Keep the setup key to yourself.** Until the setup is done, it is the only thing between whoever can reach the server
+and its admin account. It is printed at start and written to `setup-key` in the data folder (`data/setup-key`,
+readable by the server's account alone) for when the log has rotated; every start makes a new one while the setup is
+pending, and the file is removed once the admin exists. A server reachable from the network (`HOST=0.0.0.0`, or
+`MANGA_READER_BIND=0.0.0.0`) is exposed for as long as it waits there, so finish the setup promptly, or set it up on
+loopback first.
+
 ## Project Structure
 
 ```
@@ -72,7 +116,11 @@ bun run dev
 Default address: `http://localhost:3579` — reader at `/read`, library management at `/manage`, Studio at `/studio`, your account at `/user`, server settings at `/admin`.
 Put settings such as `DEEPL_API_KEY` in `server/.env`.
 
-**First run**: open the server in a browser and it asks for one admin account at `/setup`; that page closes itself as soon as an account exists. Reading stays open to anyone. Everything else — the library, the Studio, OCR, translation, the dictionary — needs an account, and an admin decides from `/admin` whether other people may register themselves.
+**First run**: with no settings file, no database and no `DATABASE_URL`, the server sets itself up before it starts
+(see [Getting started](#getting-started)): the settings and one admin account, in the terminal or in a browser with
+the setup key it prints. A server that has settings but no account yet (an older install) offers `/setup` instead,
+which asks for the setup key it logged at start (also in `data/setup-key`); that page closes itself as soon as an
+account exists. Reading stays open to anyone. Everything else — the library, the Studio, OCR, translation, the dictionary — needs an account, and an admin decides from `/admin` whether other people may register themselves.
 
 The server binds to `127.0.0.1` by default. Set `HOST=0.0.0.0` to reach it from other devices. Plain http is fine for development, but it sends passwords and session cookies across the network in clear, so put TLS in front of any real deployment (and set `TRUST_PROXY`). Passkeys only work on `localhost` or over https.
 
@@ -147,9 +195,16 @@ parts need into `server/dist/lib/`, which the binary loads itself at startup —
 `lib/` kept beside it. It reads the `.env` of whatever directory you start it from, so `bun run start` from
 `server/` behaves like the dev server, models and database included.
 
-Started with no `.env` and someone there to answer, it asks a few questions — port, whether the network may reach
-it, which reader and translator, whether to translate whole pages — writes them, and carries on. Unattended it
-skips the questions and takes the defaults, so it can be started by a service manager. `--setup` asks again,
+On a first start (no settings file, no database, no `DATABASE_URL`) it asks a few questions — port, whether the
+network may reach it, which reader and translator, whether to translate whole pages, and the admin account — in the
+terminal or on a browser page guarded by a setup key, writes the settings, and carries on. Unattended it opens the
+browser page straight away and prints its link and key, so a service manager can start it. An install that has
+anything already starts as it always did. Questions the environment already answers (`PORT`, `HOST`) are left out.
+
+Settings are read from the environment first, then the `.env` in the directory it was started from, then
+`DATA_DIR/settings.env` (where the setup writes in the container, whose `/app` isn't kept): a setting in a stronger
+place wins over the same one in a weaker. The environment wins because it is what was set for this run or pinned by a
+deployment; `.env` over `settings.env` because it is the file people edit by hand. `--setup` asks again,
 `--doctor` reports what this machine can and cannot run (libraries, models, fonts, folders) and exits non-zero if
 something would stop the server. `--licenses` prints the licence of the symbol font inside the executable.
 

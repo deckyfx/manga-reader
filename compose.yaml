@@ -12,7 +12,9 @@
 #
 # Settings come from server/.env, the same file a run from source reads, so one file describes both. Anything that
 # should differ only in the container goes in .env.docker beside this file, which is read second and wins.
-# Neither file has to exist: without them the server starts on its defaults. The .env beside this file is a third,
+# Neither file has to exist: without them, and without a database in the volume, the first start serves a setup page
+# (its link and setup key are in `docker compose logs server`) and keeps the answers in the volume, as
+# data/settings.env, which the environment and these files win over. The .env beside this file is a third,
 # and different: compose reads it for the ${…} below (MANGA_READER_*), and the server never sees it.
 #
 # A Sugoi translator can run beside the server too: it is among the services below, commented out.

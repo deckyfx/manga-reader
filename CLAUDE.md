@@ -33,7 +33,7 @@ bun run build --target=macos-arm64   # ubuntu64 (default), linux-arm64, macos-ar
 bun run build --version=1.2.3        # stamp that version (--version, --doctor, /health) instead of package.json's
 bun run start            # runs the built binary; it loads dist/lib itself, so no LD_LIBRARY_PATH is needed
 ./dist/app --doctor      # what this machine can and cannot run: libraries, models, fonts, folders
-./dist/app --setup       # ask the settings questions again and write .env
+./dist/app --setup       # ask the settings questions again and write .env (data/settings.env in the container)
 docker compose up -d           # from the repo root: the published image (deckyfx/manga-reader), reading server/.env
 docker compose up -d --build   # …built here from ./server instead (tagged with the published name)
 docker compose up -d --pull never  # …that local build, never replaced by the published image
@@ -64,10 +64,24 @@ dotnet run
 ## Server architecture
 
 **Entry** (`src/boot.ts`): the one entry for source runs and the executable alike. Before the server is imported it
-loads the shared libraries the embedded addons need, and answers `--help`, `--version`, `--licenses`, `--doctor` and `--setup` —
-importing the server *does* things (the database module creates its file, the logger its folder), so a question
-about the machine must be answered first. A first run with no `.env` and somebody watching is offered the setup
-questions, and this run uses the answers.
+loads the shared libraries the embedded addons need, reads `<DATA_DIR>/settings.env` beneath the environment and
+`.env`, and answers `--help`, `--version`, `--licenses`, `--doctor` and `--setup` — importing the server *does* things
+(the database module creates its file, the logger its folder), so a question about the machine must be answered first.
+
+**Setup mode** (`src/setup/`): nothing in it imports the database or the logger, since it runs
+before them. A start with no settings file (`.env` or `<DATA_DIR>/settings.env`), no database file and no
+`DATABASE_URL` (`first-run.ts`) is set up before the server is imported: with a terminal, the first question is
+whether to answer there (`commands/setup.ts`) or in a browser; without one, the browser wizard starts directly
+(`first-run-flow.ts`). The wizard (`wizard-server.ts`) is a `Bun.serve` on the configured HOST/PORT serving one page
+embedded as a string (`wizard-page.ts`); every POST carries the setup key (`setup-key.ts`: random, printed, written to
+`<DATA_DIR>/setup-key` 0600, compared in constant time). Both askers check answers through `answers.ts` and
+`shared/account-rules.ts` (which the auth routes' schemas are built from). On submit the settings are written (`.env`,
+or `settings.env` in the container, marked by `MANGA_READER_IN_CONTAINER=1`), applied beneath the environment, and the
+admin held in memory with its password hashed (`pending-admin.ts`, never written to a file); the wizard stops, the boot
+imports `@/index`, and after migrations `services/first-admin.ts` makes the admin through `UserStore.insertFirstAdmin`
+and removes the key file. With no account at all, it makes a fresh key at every start and logs it for the fallback
+`/setup` page (`POST /auth/api/setup` needs `setup_key`). Precedence: environment > `.env` > `settings.env`. A later
+choice of database belongs here, before migrations.
 
 **Boot** (`src/index.ts`): run embedded Drizzle migrations, fail page jobs interrupted by the last shutdown and sweep leftover deleted-page folders, download and check the model files (`bootState` tracks readiness; `/health` reports it), then listen. Nothing is loaded into memory at boot: see *Models in memory*. `env.ts` is the typed config (port, `DATABASE_URL`, model repos/dirs/enabled flags, `DEEPL_API_KEY`, …).
 
