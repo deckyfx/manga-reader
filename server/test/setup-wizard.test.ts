@@ -138,6 +138,34 @@ describe("the setup wizard", () => {
     expect(saved).toHaveLength(1);
   });
 
+  test("one whose answers were still arriving when another finished is refused", async () => {
+    const w = start();
+    // The slow one is let in (its key is right, nothing is finished yet), then its body is held back until the other
+    // has finished: the check made before the body was read no longer holds by the time it has been
+    let release: () => void = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slowBody = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        await released;
+        controller.enqueue(new TextEncoder().encode(JSON.stringify({ ...good, admin: { username: "slow", password: "another long password" } })));
+        controller.close();
+      },
+    });
+    const slow = fetch(new URL("/api/setup", w.url), {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-setup-key": KEY },
+      body: slowBody,
+    });
+    await Bun.sleep(100);
+    expect((await post(w, "/api/setup", good, KEY)).status).toBe(200);
+    release();
+    expect((await slow).status).toBe(409);
+    expect(saved).toHaveLength(1);
+    expect((await w.finished).admin.username).toBe("admin");
+  });
+
   test("a setting that couldn't be saved leaves it open to try again", async () => {
     let fail = true;
     const w = start({
