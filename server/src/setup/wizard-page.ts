@@ -164,11 +164,19 @@ export const WIZARD_PAGE = String.raw`<!doctype html>
   }
 
   // A key in the link's fragment never reaches a server or a log; it is taken from there and the address cleaned
-  var fromLink = new URLSearchParams(location.hash.slice(1)).get("key");
-  if (fromLink) {
-    $("key").value = fromLink;
-    history.replaceState(null, "", location.pathname);
+  function keyFromLink() {
+    var found = new URLSearchParams(location.hash.slice(1)).get("key");
+    if (found) {
+      $("key").value = found;
+      history.replaceState(null, "", location.pathname);
+    }
+    return found;
   }
+  var fromLink = keyFromLink();
+  // The link opened in a tab already on this page changes only the fragment, which reloads nothing
+  window.addEventListener("hashchange", function () {
+    if (!info && keyFromLink()) checkKey();
+  });
 
   $("key-form").addEventListener("submit", function (event) {
     event.preventDefault();
