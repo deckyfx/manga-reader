@@ -322,9 +322,11 @@ async function testConnection(): Promise<void> {
   const url = serverUrlInput.value.trim();
   if (!url) { showStatus("Please enter a server URL first.", "error"); return; }
   const key = serverApiKeyInput.value.trim();
-  // An address or key changed while this test ran has cleared its result and its verification: what this test
-  // found is about the old ones, so it must neither be shown nor mark the new ones verified
-  const stillTested = (): boolean => serverUrlInput.value.trim() === url && serverApiKeyInput.value.trim() === key;
+  const insecure = allowInsecureInput.checked;
+  // An address, key or plain-http choice changed while this test ran has cleared its result and its verification:
+  // what this test found is about the old ones, so it must neither be shown nor mark the new ones verified
+  const stillTested = (): boolean =>
+    serverUrlInput.value.trim() === url && serverApiKeyInput.value.trim() === key && allowInsecureInput.checked === insecure;
 
   testBtn.disabled = true;
   testBtn.textContent = "Testing…";
