@@ -13,7 +13,7 @@
  * every page after it (the server gone, the gallery tab closed, the site's image limit) pauses the import instead of
  * failing pages, and Try again carries on from the first page not yet in.
  */
-import { addSeriesCover, createSeries, createWorkspace, findWorkspaceBySource, serverHasWorkspaces, startWorkspaceRun, uploadWorkspacePages, workspacePageSources } from "./api";
+import { ExtensionRefused, addSeriesCover, createSeries, createWorkspace, findWorkspaceBySource, serverHasWorkspaces, startWorkspaceRun, uploadWorkspacePages, workspacePageSources } from "./api";
 import { isPrivateHost } from "../../server/src/shared/private-host";
 import { ensureContentScript } from "./inject";
 import { loadServerAccess } from "./settings-store";
@@ -47,6 +47,11 @@ export interface ImportJob {
   finishedAt?: number;
   /** Why the import stopped early; a per-page failure lives on the page instead. */
   error?: string;
+  /**
+   * Why the translation run after the pages couldn't be started: set only when the server refused this extension as
+   * too old (426), which no retry will change. The pages themselves are in.
+   */
+  runRefused?: string;
 }
 
 /** What the popup shows while an import runs. */
@@ -296,11 +301,16 @@ async function uploadOne(job: ImportJob, page: ImportPage, file: File, access: {
  * one already going answers 409 and picks the page up itself, and one that ran out of pages before this one landed is
  * started again. Never awaited by the pipeline — translating is the server's pace, not this one's.
  */
-async function keepRunGoing(job: ImportJob, access: { serverUrl: string; apiKey: string }): Promise<void> {
+export async function keepRunGoing(job: ImportJob, access: { serverUrl: string; apiKey: string }): Promise<void> {
   if (!job.runAfter) return;
-  await startWorkspaceRun(access.serverUrl, access.apiKey, job.workspaceId).catch(() => {
-    // A run that won't start doesn't undo an import that did: the Studio's own button is still there
-  });
+  try {
+    await startWorkspaceRun(access.serverUrl, access.apiKey, job.workspaceId);
+    delete job.runRefused;
+  } catch (err) {
+    // A run that won't start doesn't undo an import that did: the Studio's own button is still there. Only a
+    // refusal of this extension is worth telling, since it says what to do about it
+    if (err instanceof ExtensionRefused) job.runRefused = err.message;
+  }
 }
 
 /**

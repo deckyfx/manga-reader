@@ -39,6 +39,20 @@ export function errorMessage(error: { status: unknown; value: unknown }): string
   return `Server error ${String(error.status)}`;
 }
 
+/**
+ * A server call refused because this extension is too old for the server (426). Its message is the server's reason
+ * and how to update, so a caller that otherwise shrugs off a failure can still tell this one apart and say it.
+ */
+export class ExtensionRefused extends Error {
+  override name = "ExtensionRefused";
+}
+
+/** The error to throw for a failed Eden call: {@link ExtensionRefused} for a 426, a plain Error otherwise. */
+export function serverError(error: { status: unknown; value: unknown }): Error {
+  const refused = refusalMessage(error.status, error.value);
+  return refused ? new ExtensionRefused(refused) : new Error(errorMessage(error));
+}
+
 // ── Chapter import: the P3 workspace routes ──────────────────────────────────
 
 /**
@@ -127,7 +141,7 @@ export async function workspacePageSources(serverUrl: string, apiKey: string, wo
 /** Starts "Run all" on the workspace; a run already going answers 409, which is not a failure worth reporting. */
 export async function startWorkspaceRun(serverUrl: string, apiKey: string, workspaceId: number): Promise<void> {
   const { error } = await studioApi(serverUrl, apiKey).studio.api.workspaces({ id: workspaceId }).run.post({});
-  if (error && error.status !== 409) throw new Error(errorMessage(error));
+  if (error && error.status !== 409) throw serverError(error);
 }
 
 // ── New series from a page: the /manage/api library routes ───────────────────

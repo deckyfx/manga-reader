@@ -4,7 +4,8 @@
  * caller actually hands to `fetch`.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { serverApi } from "../src/api";
+import { ExtensionRefused, serverApi, startWorkspaceRun } from "../src/api";
+import { keepRunGoing, type ImportJob } from "../src/import-queue";
 import { downloadBaberu } from "../src/baberu-store";
 import { UPDATE_HINT } from "../src/server-compat";
 import { serverFetch } from "../src/server-fetch";
@@ -239,5 +240,48 @@ describe("a 426 on the raw requests", () => {
   test("Translate image's upload says it too", async () => {
     answer = () => Response.json(refusal, { status: 426 });
     expect(await submitPageTranslation("data:image/png;base64,AA==")).toEqual({ ok: false, error: `${refusal.error} ${UPDATE_HINT}` });
+  });
+});
+
+describe("chapter import's translation run", () => {
+  const refusal = { error: "This extension (0.2.1) is too old for this server; update it to 0.3.0 or later.", client: "extension", version: "0.2.1", min_version: "0.3.0" };
+  const access = { serverUrl: SERVER, apiKey: "wo_test" };
+  const job = (): ImportJob => ({
+    workspaceId: 7, workspaceName: "Chapter 1", sourceUrl: "https://reader.example/c1", provider: "generic",
+    minIntervalMs: 0, runAfter: true, resolves: false, tabId: 1, pages: [], startedAt: 0,
+  });
+
+  test("a 426 is a refusal of its own kind, carrying the server's words", async () => {
+    answer = () => Response.json(refusal, { status: 426 });
+    const err = await startWorkspaceRun(SERVER, "wo_test", 7).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ExtensionRefused);
+    expect((err as Error).message).toBe(`${refusal.error} ${UPDATE_HINT}`);
+  });
+
+  test("refused, the import keeps the reason for the popup, beside pages that are in", async () => {
+    answer = () => Response.json(refusal, { status: 426 });
+    const refused = job();
+    await keepRunGoing(refused, access);
+    expect(refused.runRefused).toBe(`${refusal.error} ${UPDATE_HINT}`);
+    expect(sent[0]?.url).toBe(`${SERVER}/studio/api/workspaces/7/run`);
+  });
+
+  test("any other failure is still shrugged off, and a run that starts clears an earlier refusal", async () => {
+    answer = () => new Response("busy", { status: 503 });
+    const busy = job();
+    await keepRunGoing(busy, access);
+    expect(busy.runRefused).toBeUndefined();
+
+    answer = () => Response.json({ ok: true });
+    const again = { ...job(), runRefused: "refused before" };
+    await keepRunGoing(again, access);
+    expect(again.runRefused).toBeUndefined();
+  });
+
+  test("a run already going (409) is no refusal", async () => {
+    answer = () => Response.json({ error: "already running" }, { status: 409 });
+    const going = job();
+    await keepRunGoing(going, access);
+    expect(going.runRefused).toBeUndefined();
   });
 });

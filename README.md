@@ -147,7 +147,8 @@ popup whenever it opens in server mode, read the server's `/health` and make two
 - **The oldest extension the server serves** (`min_client.extension`). An extension below it is told to update, and
   the server answers its every other request with 426. The extension shows the server's reason and how to update
   where the request was made: Test Connection, a region scan's result or its translation, Explain, Translate
-  image's panel (the upload and its progress), and chapter import or a new series in the popup. Two background
+  image's panel (the upload and its progress), and chapter import or a new series in the popup (including an import
+  whose pages went in but whose translation run was refused, which says both). Two background
   requests only log it to the page's console: the watch that swaps in a newer revision of an already translated
   image, and the download of that revision. The watch stops rather than retrying.
 
