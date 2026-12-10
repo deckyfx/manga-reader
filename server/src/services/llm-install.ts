@@ -115,11 +115,12 @@ async function install(): Promise<void> {
     log.info(`Installing the language model: ${formatBytes(needed)} to download`);
   }
   if (!programHere()) await installProgram(build);
+  // Both taken now: another model chosen while this one downloads mustn't be checked in its place
+  const wanted = chosenLlmModel();
   const source = llmModelSource();
   await installModel(source);
   // Held to Hugging Face's published hash by the installer, and to the catalogue's too: a pin that moved under the same
   // revision, or a hub that answered with another file, is caught here rather than run
-  const wanted = chosenLlmModel();
   const sha256 = readRecord(source.dir)[source.origin]?.files[wanted.file]?.sha256;
   if (sha256 && sha256 !== wanted.sha256) {
     // Not kept: a file that is there would be taken for the model the next time anything looked

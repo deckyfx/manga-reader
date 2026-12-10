@@ -57,9 +57,11 @@ async function testDeepl(key: string): Promise<BackendTest> {
   }
   if (response.status === 403) return { ok: false, detail: "DeepL refused the key (403)" };
   if (!response.ok) return { ok: false, detail: `DeepL answered ${response.status}` };
-  const usage = (await response.json().catch(() => ({}))) as { character_count?: number; character_limit?: number };
-  const used = typeof usage.character_count === "number" && typeof usage.character_limit === "number"
-    ? `: ${usage.character_count.toLocaleString("en")} of ${usage.character_limit.toLocaleString("en")} characters used this period`
+  const usage: unknown = await response.json().catch(() => null);
+  if (typeof usage !== "object" || usage === null) return { ok: false, detail: "DeepL answered with something that isn't its usage" };
+  const { character_count: count, character_limit: limit } = usage as { character_count?: unknown; character_limit?: unknown };
+  const used = typeof count === "number" && typeof limit === "number"
+    ? `: ${count.toLocaleString("en")} of ${limit.toLocaleString("en")} characters used this period`
     : "";
   return { ok: true, detail: `DeepL accepts the key${used}` };
 }
@@ -91,8 +93,13 @@ async function testLlm(url: string, model: string, key: string): Promise<Backend
   }
   if (response.status === 401 || response.status === 403) return { ok: false, detail: `The language model at ${url} refused the key (${response.status})` };
   if (!response.ok) return { ok: false, detail: `The language model at ${url} answered ${response.status}` };
-  const listed = (await response.json().catch(() => ({}))) as { data?: { id?: unknown }[] };
-  const ids = (listed.data ?? []).map((entry) => entry.id).filter((id): id is string => typeof id === "string");
+  const listed: unknown = await response.json().catch(() => null);
+  const data = typeof listed === "object" && listed !== null ? (listed as { data?: unknown }).data : undefined;
+  // Not an OpenAI-compatible list of models: what answered isn't the server meant
+  if (!Array.isArray(data)) return { ok: false, detail: `${url} answers, but not with a list of models: is it the address up to /v1?` };
+  const ids = data
+    .map((entry: unknown) => (typeof entry === "object" && entry !== null ? (entry as { id?: unknown }).id : undefined))
+    .filter((id): id is string => typeof id === "string");
   if (model && ids.length > 0 && !ids.includes(model)) {
     return { ok: false, detail: `It answers, but has no model called ${model}; it has ${ids.slice(0, 8).join(", ")}${ids.length > 8 ? ", …" : ""}` };
   }

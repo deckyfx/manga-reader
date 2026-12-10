@@ -26,6 +26,8 @@ import { savedBackendValues, testBackend, type Backend } from "@/services/backen
 import { modelState, readRecord, configuredModels } from "@/services/model-record";
 import { llmProcessInfo } from "@/services/llama-server";
 import type { ModelPart } from "@/boot-state";
+import { authContext } from "@/plugins/auth/index";
+import { hasRole, type Principal } from "@/services/auth";
 import { SFX_LEVELS } from "@/shared/sfx-level";
 import { resolveTranslationEngine } from "@/services/translation-engine";
 import { NOTE_CATEGORIES } from "@/shared/dictionary-notes";
@@ -165,14 +167,22 @@ function llm() {
   };
 }
 
-/** Every runtime setting as Settings shows it; a secret is never sent whole. */
-function values() {
+/**
+ * Every runtime setting as Settings shows it. A secret is never sent whole: whether one is set, and its last four only
+ * to an admin in a browser, who may change it. Anyone else reading the settings (a contributor, a tool's API key) learns
+ * only that there is one.
+ */
+function values(admin: boolean) {
   return Object.fromEntries(RUNTIME_SETTING_NAMES.map((name) => {
     const source = settingSource(name);
     if (!isSecret(name)) return [name, { value: settingText(name), source, secret: false }];
-    return [name, { value: "", source, secret: true, ...secretHint(heldSetting(name) ?? "") }];
+    const hint = secretHint(heldSetting(name) ?? "");
+    return [name, { value: "", source, secret: true, set: hint.set, last4: admin ? hint.last4 : null }];
   }));
 }
+
+/** Whether whoever asks is an admin signed in with a browser: the one who may see a key's last four. */
+const adminInBrowser = (principal: Principal | null): boolean => principal?.via === "session" && hasRole(principal.user, "admin");
 
 /** Whether a reader's files are here, as the record beside them says, or by their names for files put there by hand. */
 function ocrDownloaded(engine: OcrEngineName): boolean {
@@ -229,7 +239,7 @@ function parts() {
   return Object.fromEntries((Object.keys(PART_SWITCHES) as ModelPart[]).map((part) => [part, { enabled: partEnabled(part), ...partActivity(part) }]));
 }
 
-function currentSettings() {
+function currentSettings(admin = false) {
   return {
     ocr: {
       repo: env.OCR_MODEL_REPO,
@@ -277,7 +287,7 @@ function currentSettings() {
       loaded: modelLoaded("text_seg"),
     },
     preferred_translation_engine: runtimeSettings.preferredTranslationEngine,
-    values: values(),
+    values: values(admin),
     translation_engines: translationEngines(),
     ocr_engines: ocrEngines(),
     ocr_engine_serving: ocrEngineServing(),
@@ -310,8 +320,10 @@ function followChanges(changed: readonly RuntimeSettingName[]): void {
 }
 
 export const routeSettings = new Elysia({ prefix: "/api/settings" })
+  // For `principal`: the guard decides who may read and change; this only decides how much of a key to show
+  .use(authContext)
   .use(routeGlossary)
-  .get("/", () => currentSettings(), { response: { 200: SettingsSchema } })
+  .get("/", ({ principal }) => currentSettings(adminInBrowser(principal)), { response: { 200: SettingsSchema } })
   .patch(
     "/engine",
     async ({ body, status: error }) => {
@@ -355,7 +367,8 @@ export const routeSettings = new Elysia({ prefix: "/api/settings" })
         throw err;
       }
       followChanges(changed);
-      return currentSettings();
+      // Only an admin in a browser gets this far (plugins/auth/guard.ts)
+      return currentSettings(true);
     },
     {
       body: t.Record(t.String(), t.String()),

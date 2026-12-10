@@ -125,9 +125,9 @@ export function followSwitch(part: ModelPart): Promise<void> {
   return inTurn(part, async () => {
     if (!partEnabled(part)) {
       activity.delete(part);
-      // Never while something uses it: the holder lets it go once that is done
-      await releaseModel(part);
+      // No new work first, then the model: never while something uses it, which the holder lets go once it is done
       markAbsent(part);
+      await releaseModel(part);
       log.info(`${part}: switched off`);
       return;
     }

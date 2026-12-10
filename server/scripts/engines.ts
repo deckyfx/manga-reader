@@ -31,11 +31,14 @@ export async function ocrEngine(): Promise<PipelineEngines["ocr"]> {
 
 export async function translateEngine(): Promise<Pick<PipelineEngines, "translate" | "batchSize">> {
   await settings();
-  const { loadTranslateModel, translationBatchSize } = await import("@/services/translate-service");
+  const { loadTranslateModel, registerTranslateHandler, translationBatchSize } = await import("@/services/translate-service");
   const { resolveTranslationEngine } = await import("@/services/translation-engine");
   const { translateTexts } = await import("@/services/translator");
   // The language model runs in a process of its own, with nothing of this server's to load for it
-  if (resolveTranslationEngine() !== "llm") await loadTranslateModel();
+  // Only the built-in model needs its files here; DeepL and Sugoi only need the handler that reaches them
+  const engine = resolveTranslationEngine();
+  if (engine === "local") await loadTranslateModel();
+  else if (engine !== "llm") registerTranslateHandler();
   return {
     // The way the server translates a page, so the language model goes its own way rather than through the queue
     translate: async (texts, context) => {

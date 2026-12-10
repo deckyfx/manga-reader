@@ -118,7 +118,7 @@ describe("keeping them", () => {
 describe("Settings' routes", () => {
   test("show every setting with where it comes from, and a secret only as set and its last four", async () => {
     await saveRuntimeSettings({ DEEPL_API_KEY: "0123456789abcdef:fx", SUGOI_URL: "http://sugoi.lan" });
-    const { cookie } = await signedIn("contributor");
+    const { cookie } = await signedIn("admin");
     const res = await call("GET", "/api/settings", undefined, { cookie });
     expect(res.status).toBe(200);
     expect(res.body.values.DEEPL_API_KEY).toEqual({ value: "", source: "settings", secret: true, set: true, last4: "f:fx" });
@@ -131,8 +131,21 @@ describe("Settings' routes", () => {
 
   test("a short secret isn't given away by its last four", async () => {
     await saveRuntimeSettings({ LLM_API_KEY: "short-key" });
-    const { cookie } = await signedIn("contributor");
+    const { cookie } = await signedIn("admin");
     expect((await call("GET", "/api/settings", undefined, { cookie })).body.values.LLM_API_KEY).toMatchObject({ set: true, last4: null });
+  });
+
+  test("anyone but an admin in a browser learns only that a key is set, not its last four", async () => {
+    await saveRuntimeSettings({ DEEPL_API_KEY: "0123456789abcdef:fx" });
+    const contributor = await signedIn("contributor");
+    expect((await call("GET", "/api/settings", undefined, { cookie: contributor.cookie })).body.values.DEEPL_API_KEY).toMatchObject({ set: true, last4: null });
+    // An admin's API key is a tool's, not the admin at a browser
+    const admin = await signedIn("admin");
+    const { body: key } = await call<{ key: string }>("POST", "/auth/api/keys", { name: "a tool" }, { cookie: admin.cookie });
+    const viaKey = await call("GET", "/api/settings", undefined, { key: key.key });
+    expect(viaKey.status).toBe(200);
+    expect(viaKey.body.values.DEEPL_API_KEY).toMatchObject({ set: true, last4: null });
+    expect(JSON.stringify(viaKey.body)).not.toContain("f:fx");
   });
 
   test("are an admin's to change, in a browser; a contributor and an admin's API key are refused", async () => {
@@ -225,6 +238,8 @@ describe("testing a server", () => {
       const { pathname } = new URL(request.url);
       seen.push({ path: pathname, authorization: request.headers.get("authorization") });
       if (pathname === "/health") return Response.json({ status: "ok" });
+      if (pathname === "/odd/v1/models") return Response.json({ data: {} });
+      if (pathname === "/null/v1/models") return Response.json(null);
       if (pathname === "/v1/models") {
         if (request.headers.get("authorization") !== "Bearer right-key") return new Response("no", { status: 401 });
         return Response.json({ data: [{ id: "qwen3" }, { id: "gemma" }] });
@@ -269,6 +284,15 @@ describe("testing a server", () => {
     expect(wrongKey.body).toMatchObject({ ok: false, detail: expect.stringContaining("refused the key (401)") });
     // The key itself is never said back
     expect(JSON.stringify(wrongKey.body)).not.toContain("wrong");
+  });
+
+  test("something that answers, but not with a list of models, isn't taken for one", async () => {
+    const { cookie } = await signedIn("admin");
+    for (const prefix of ["odd", "null"]) {
+      const res = await call("POST", "/api/settings/runtime/test", { backend: "llm", values: { LLM_URL: `${base}/${prefix}/v1` } }, { cookie });
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ ok: false, detail: expect.stringContaining("not with a list of models") });
+    }
   });
 
   test("one nobody is listening at is said so, not thrown", async () => {

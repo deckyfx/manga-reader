@@ -66,7 +66,13 @@ export function SettingField({
   const dirty = draft !== null && draft !== shown;
   const editing = !value.secret || replacing || !value.set;
 
-  const commit = (next: string) => save.mutate({ [name]: next }, { onSuccess: () => { setDraft(null); setReplacing(false); } });
+  // What was typed after a save was sent is kept: only the draft that was saved is cleared
+  const commit = (next: string) => save.mutate({ [name]: next }, {
+    onSuccess: () => {
+      setDraft((now) => (now === null || now === next ? null : now));
+      setReplacing(false);
+    },
+  });
   const clear = async () => {
     const confirmed = await confirm({
       title: value.secret ? "Remove this key?" : "Clear this setting?",

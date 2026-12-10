@@ -609,6 +609,16 @@ export const WIZARD_PAGE = String.raw`<!doctype html>
       go(current + 1);
       return;
     }
+    // Each step again: one gone back to from the row on top and changed (a password, say) wasn't checked on the way
+    for (var step = 1; step < STEPS.length; step++) {
+      var problems = stepProblems(step);
+      if (Object.keys(problems).length > 0) {
+        go(step);
+        var place = $(sayProblems(problems));
+        if (place && place.scrollIntoView) place.scrollIntoView({ block: "center" });
+        return;
+      }
+    }
     var button = $("submit");
     button.disabled = true;
     post("/api/setup", answers(), key).then(function (res) {
