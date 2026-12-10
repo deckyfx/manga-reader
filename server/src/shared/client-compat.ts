@@ -41,8 +41,13 @@ interface Version {
   pre: string[];
 }
 
-// x.y.z, an optional -prerelease, and an optional +build, which semver says is ignored when comparing
-const VERSION = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+// x.y.z, an optional -prerelease, and an optional +build, which semver says is ignored when comparing. As semver has
+// it, a number has no leading zero (`01`), in the three or in a prerelease identifier; `01a` is a word, so it may
+const NUMBER = "(?:0|[1-9]\\d*)";
+const IDENTIFIER = `(?:${NUMBER}|\\d*[A-Za-z-][0-9A-Za-z-]*)`;
+const VERSION = new RegExp(
+  `^(${NUMBER})\\.(${NUMBER})\\.(${NUMBER})(?:-(${IDENTIFIER}(?:\\.${IDENTIFIER})*))?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$`,
+);
 
 function parseVersion(value: string): Version | null {
   const match = VERSION.exec(value);
@@ -55,11 +60,14 @@ function parseVersion(value: string): Version | null {
 /** Whether a string is a version `compareVersions` can order. */
 export const isVersion = (value: string): boolean => parseVersion(value) !== null;
 
-/** Semver's order for two prerelease identifiers: numbers by value, below any word; words by their characters. */
+/**
+ * Semver's order for two prerelease identifiers: numbers by value, below any word; words by their characters. A number
+ * may be longer than a double holds exactly, so with no leading zeros it is ordered by length, then by its digits.
+ */
 function compareIdentifier(a: string, b: string): number {
   const aNumeric = /^\d+$/.test(a);
   const bNumeric = /^\d+$/.test(b);
-  if (aNumeric && bNumeric) return Math.sign(Number(a) - Number(b));
+  if (aNumeric && bNumeric) return a.length !== b.length ? Math.sign(a.length - b.length) : a < b ? -1 : a > b ? 1 : 0;
   if (aNumeric !== bNumeric) return aNumeric ? -1 : 1;
   return a < b ? -1 : a > b ? 1 : 0;
 }
