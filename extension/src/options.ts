@@ -321,6 +321,10 @@ testBtn.addEventListener("click", () => { void testConnection(); });
 async function testConnection(): Promise<void> {
   const url = serverUrlInput.value.trim();
   if (!url) { showStatus("Please enter a server URL first.", "error"); return; }
+  const key = serverApiKeyInput.value.trim();
+  // An address or key changed while this test ran has cleared its result and its verification: what this test
+  // found is about the old ones, so it must neither be shown nor mark the new ones verified
+  const stillTested = (): boolean => serverUrlInput.value.trim() === url && serverApiKeyInput.value.trim() === key;
 
   testBtn.disabled = true;
   testBtn.textContent = "Testing…";
@@ -329,18 +333,20 @@ async function testConnection(): Promise<void> {
 
   try {
     const { data, error } = await serverApi(url).health.get({ fetch: { signal: AbortSignal.timeout(5000) } });
+    if (!error && serverUrlInput.value.trim() === url) {
+      // Whether this server and this extension agree, beside the result: a note, not a reason to refuse the test.
+      // Only while the address is still the one tested: one typed meanwhile cleared the banner, and this verdict
+      // isn't about it (typed back to the same address, it is again)
+      showCompatFor(compatBanner, data);
+    }
+    if (!stillTested()) return;
     if (error) {
       serverVerified = false;
       setInlineStatus(testBtnStatus, `❌ ${errorMessage(error)}`, "err");
     } else {
-      // Whether this server and this extension agree, beside the result: a note, not a reason to refuse the test.
-      // Only while the address is still the one tested: one typed meanwhile cleared the banner, and this verdict
-      // isn't about it (typed back to the same address, it is again)
-      if (serverUrlInput.value.trim() === url) showCompatFor(compatBanner, data);
       const mark = (ready: boolean | "disabled"): string => (ready === true ? "✓" : ready === "disabled" ? "off" : "✗");
       const models = `OCR ${mark(data.ocr)} · Translate ${mark(data.translate)} · Dictionary ${mark(data.dictionary)} · Text detection ${mark(data.text_seg)} · Inpaint ${mark(data.inpaint)}`;
       const connected = data.status === "starting" ? "⏳ Connected, models still loading" : "✅ Connected";
-      const key = serverApiKeyInput.value.trim();
 
       // Decided before anything is sent: testing the key would be the first thing to leak it
       if (key !== "" && isPlainHttpOverNetwork(url) && !allowInsecureInput.checked) {
@@ -357,6 +363,7 @@ async function testConnection(): Promise<void> {
       const keyCheck = key
         ? await serverApi(url, key).api.whoami.get({ fetch: { signal: AbortSignal.timeout(5000) } })
         : null;
+      if (!stillTested()) return;
       // Too old for this server (426) is no verdict on the key: the server's own words say what is wrong
       const refused = keyCheck?.error ? refusalMessage(keyCheck.error.status, keyCheck.error.value) : null;
       const keyNote = !key
@@ -371,7 +378,7 @@ async function testConnection(): Promise<void> {
     }
   } catch (e) {
     serverVerified = false;
-    setInlineStatus(testBtnStatus, `❌ ${e instanceof Error ? e.message : String(e)}`, "err");
+    if (stillTested()) setInlineStatus(testBtnStatus, `❌ ${e instanceof Error ? e.message : String(e)}`, "err");
   } finally {
     testBtn.disabled = false;
     testBtn.textContent = "Test Connection";
