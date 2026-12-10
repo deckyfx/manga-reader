@@ -26,7 +26,7 @@ const AREAS = [
 /** Landing page: `/` redirects here so browsers pick an area instead of hitting a bare route. */
 export function HomePage() {
   return (
-    <div className="h-full overflow-y-auto">
+    <div className="h-full overflow-y-auto hud-clear">
       <div className="max-w-3xl mx-auto px-4 py-12">
         <h1 className="text-2xl font-semibold">Manga Reader</h1>
         <p className="mt-1 text-sm text-gray-400">Where do you want to go?</p>

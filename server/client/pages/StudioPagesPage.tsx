@@ -150,7 +150,7 @@ export function StudioPagesPage() {
         />
       )}
 
-      <div className="flex-1 overflow-y-auto p-4">
+      <div className="flex-1 overflow-y-auto hud-clear p-4">
         {workspacesQ.isError && (
           <p className="mb-4 text-sm text-red-400">
             The workspaces couldn't be loaded: {workspacesQ.error.message}{" "}

@@ -121,7 +121,7 @@ export function DialogueSearchPage() {
         </label>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-4 py-3">
+      <div className="flex-1 overflow-y-auto hud-clear px-4 py-3">
         {q.trim() === "" ? (
           <p className="text-sm text-gray-500">Type a word or a line, in Japanese or English. Only published pages are searched.</p>
         ) : whoError ? (

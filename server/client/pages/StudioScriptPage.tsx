@@ -455,7 +455,7 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
         </dl>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+      <div className="min-h-0 flex-1 overflow-y-auto hud-clear px-4 py-3">
         {orphans.length > 0 && (
           <section aria-label="Unsaved text from lines no longer on the page" className="mb-4 rounded-lg border border-amber-700/60 bg-amber-950/20 p-3 text-xs">
             <h2 className="mb-2 font-semibold text-amber-300">Unsaved text from lines no longer on the page</h2>
