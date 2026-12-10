@@ -19,11 +19,15 @@ describe("the X-Client header", () => {
     expect(parseClientHeader("desktop/1.2.3")).toEqual({ kind: "desktop", version: "1.2.3" });
     expect(parseClientHeader(" Extension/0.2.1-rc.1 ")).toEqual({ kind: "extension", version: "0.2.1-rc.1" });
     expect(parseClientHeader("desktop/1.2.3+abc")).toEqual({ kind: "desktop", version: "1.2.3+abc" });
+    // A word may start with a zero, and a number may be 0
+    expect(parseClientHeader("extension/0.0.0-01a.0")).toEqual({ kind: "extension", version: "0.0.0-01a.0" });
   });
 
   test("anything else is no client at all", () => {
     for (const junk of [null, undefined, "", "extension", "extension/", "extension/1.2", "extension/v1.2.3",
-      "extension/1.2.3/4", "phone/1.2.3", "/1.2.3", "extension 1.2.3", `extension/1.2.3-${"x".repeat(80)}`]) {
+      "extension/1.2.3/4", "phone/1.2.3", "/1.2.3", "extension 1.2.3", `extension/1.2.3-${"x".repeat(80)}`,
+      // Leading zeros aren't semver, in the three numbers or in a numeric prerelease identifier
+      "extension/01.2.3", "extension/1.02.3", "extension/1.2.03", "extension/0.0.0-01", "extension/1.0.0-rc.01"]) {
       expect(parseClientHeader(junk)).toBeNull();
     }
   });
@@ -47,6 +51,14 @@ describe("comparing versions", () => {
       expect(compareVersions(order[i + 1]!, order[i]!)).toBe(1);
     }
     expect(compareVersions("0.2.0-rc.1", "0.1.9")).toBe(1);
+    expect(compareVersions("1.0.0-rc.10", "1.0.0-rc.9")).toBe(1);
+  });
+
+  test("a numeric prerelease identifier too long for a double still orders exactly", () => {
+    // Both are the same Number: 2^53 + 1 rounds to 2^53
+    expect(compareVersions("1.0.0-9007199254740992", "1.0.0-9007199254740993")).toBe(-1);
+    expect(clientRefusal({ kind: "extension", version: "1.0.0-9007199254740992" },
+      { extension: "1.0.0-9007199254740993", desktop: "0.0.0" })?.min_version).toBe("1.0.0-9007199254740993");
   });
 
   test("something that isn't a version is an error, not a pass", () => {

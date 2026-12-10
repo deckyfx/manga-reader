@@ -198,7 +198,8 @@ which engine.
 
 `server/src/shared/client-compat.ts` (browser-safe; the extension imports it) is the contract between the server and
 its clients:
-- **Clients name themselves** in every request: `X-Client: extension/0.2.1` or `desktop/1.2.3`.
+- **A client may name itself** in a request: `X-Client: extension/0.2.1` or `desktop/1.2.3`. Neither sends it yet
+  (the extension starts in its 0.2.1; the desktop has no plan for it), and a request without it passes unchecked.
   `src/plugins/plugin-client-compat.ts` (in `src/app.ts`, after `cors`, before the auth guard) answers a known client
   below its minimum with `426 { error, client, version, min_version }` on every route but `/health`. No header, an
   unknown kind or an unreadable version is served as before (the SPA, browsers, older clients). Each kind and version
