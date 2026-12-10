@@ -14,6 +14,8 @@ import { installLlm, llmNotReady, llmStatus } from "@/services/llm-install";
 import { installLlmIfChosen } from "@/services/translator";
 import { runtimeSettings } from "@/stores/settings-store";
 import { call, signedIn } from "./harness";
+import { heldSetting, holdSetting } from "@/runtime-config";
+import { readValue, writeValue } from "./settings-values";
 
 const work = mkdtempSync(join(tmpdir(), "llm-install-"));
 const sha256 = (data: string | Uint8Array): string => new Bun.CryptoHasher("sha256").update(data).digest("hex");
@@ -51,17 +53,17 @@ const server = Bun.serve({
 
 const here = `${process.platform}-${process.arch}`;
 const NAMES = ["HF_ENDPOINT", "LLM_MODELS_DIR", "LLAMA_DIR", "LLM_URL", "SUGOI_URL", "DEEPL_API_KEY"] as const;
-const before = { env: NAMES.map((name) => [name, Bun.env[name]] as const), url: LLAMA_CPP.url, bytes: LLM_MODEL.bytes, pinned: LLAMA_CPP.archives[here]!, preferred: runtimeSettings.preferredTranslationEngine };
+const before = { env: NAMES.map((name) => [name, readValue(name)] as const), url: LLAMA_CPP.url, bytes: LLM_MODEL.bytes, sha256: LLM_MODEL.sha256, pinned: LLAMA_CPP.archives[here]!, preferred: runtimeSettings.preferredTranslationEngine };
 Object.assign(LLAMA_CPP, { url: `http://127.0.0.1:${server.port}/release` });
 Object.assign(LLAMA_CPP.archives, { [here]: { name: "llama.tar.gz", sha256: sha256(archive), bytes: archive.length } });
 afterAll(async () => {
   Object.assign(LLAMA_CPP, { url: before.url });
-  Object.assign(LLM_MODEL, { bytes: before.bytes });
+  Object.assign(LLM_MODEL, { bytes: before.bytes, sha256: before.sha256 });
   Object.assign(LLAMA_CPP.archives, { [here]: before.pinned });
   runtimeSettings.preferredTranslationEngine = before.preferred;
   for (const [name, value] of before.env) {
-    if (value === undefined) delete Bun.env[name];
-    else Bun.env[name] = value;
+    if (value === undefined) writeValue(name, undefined);
+    else writeValue(name, value);
   }
   await server.stop(true);
   rmSync(work, { recursive: true, force: true });
@@ -70,13 +72,14 @@ afterAll(async () => {
 let home = "";
 beforeEach(() => {
   home = mkdtempSync(join(work, "data-"));
-  for (const name of NAMES) delete Bun.env[name];
+  for (const name of NAMES) writeValue(name, undefined);
   Bun.env.HF_ENDPOINT = `http://127.0.0.1:${server.port}`;
   Bun.env.LLM_MODELS_DIR = join(home, "models");
   Bun.env.LLAMA_DIR = join(home, "llama");
   runtimeSettings.preferredTranslationEngine = "auto";
   // The room for it is asked of the disk, and a temporary folder needn't have gigabytes
-  Object.assign(LLM_MODEL, { bytes: 1_000_000 });
+  // The catalogue holds the real model's hash; the stand-in's is this
+  Object.assign(LLM_MODEL, { bytes: 1_000_000, sha256: sha256(WEIGHTS) });
   Object.assign(hub, { asked: [], archive, weights: WEIGHTS });
 });
 const asked = (part: string): number => hub.asked.filter((path) => path.includes(part)).length;
@@ -126,6 +129,14 @@ describe("installing the language model", () => {
     expect(asked("/release/")).toBe(1);
   });
 
+  test("refuses a model the hub vouches for but the catalogue doesn't: its file is not kept", async () => {
+    // Hugging Face's hash and the file agree, but neither is the one this server was checked with
+    Object.assign(LLM_MODEL, { sha256: sha256("other weights") });
+    await expect(installLlm()).rejects.toThrow(/not the file this server was checked with/);
+    expect(existsSync(llmModelPath())).toBe(false);
+    expect(llmStatus().ready).toBe(false);
+  });
+
   test("says so before it starts when the disk has no room for it", async () => {
     Object.assign(LLM_MODEL, { bytes: 1e18 });
     await expect(installLlm()).rejects.toThrow(/to download and only .* free/);
@@ -173,7 +184,7 @@ describe("when it is fetched", () => {
   test("not by a start of a server that translates with something else, or with a model elsewhere", async () => {
     installLlmIfChosen();
     runtimeSettings.preferredTranslationEngine = "llm";
-    Bun.env.LLM_URL = "http://127.0.0.1:1/v1";
+    holdSetting("LLM_URL", "http://127.0.0.1:1/v1");
     installLlmIfChosen();
     await Bun.sleep(30);
     expect(hub.asked).toEqual([]);

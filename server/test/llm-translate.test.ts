@@ -27,6 +27,8 @@ import { SeriesNotesStore, type SeriesNotes } from "@/stores/series-notes-store"
 import { WorkspaceStore } from "@/stores/workspace-store";
 import { runtimeSettings } from "@/stores/settings-store";
 import { call, signedIn } from "./harness";
+import { heldSetting, holdSetting } from "@/runtime-config";
+import { readValue, writeValue } from "./settings-values";
 
 // ── The model ────────────────────────────────────────────────────────────────
 
@@ -64,15 +66,15 @@ const model = Bun.serve({
 const NAMES = ["LLM_URL", "LLM_MODEL", "LLM_API_KEY", "LLM_TIMEOUT_MS", "LLM_MODELS_DIR", "LLAMA_DIR", "SUGOI_URL", "DEEPL_API_KEY"] as const;
 // Nothing installed, whatever this machine has in its own data folder: without LLM_URL, that is where the model is looked for
 const empty = mkdtempSync(join(tmpdir(), "llm-translate-"));
-const before = { env: NAMES.map((name) => [name, Bun.env[name]] as const), preferred: runtimeSettings.preferredTranslationEngine, ocr: bootState.ocrReady, handler: inferenceHandlers.ocr };
+const before = { env: NAMES.map((name) => [name, readValue(name)] as const), preferred: runtimeSettings.preferredTranslationEngine, ocr: bootState.ocrReady, handler: inferenceHandlers.ocr };
 const reset = (): void => {
-  for (const name of NAMES) delete Bun.env[name];
+  for (const name of NAMES) writeValue(name, undefined);
 };
 beforeEach(() => {
   reset();
   asked = [];
   script = [];
-  Bun.env.LLM_URL = `http://127.0.0.1:${model.port}/v1/`;
+  holdSetting("LLM_URL", `http://127.0.0.1:${model.port}/v1/`);
   Bun.env.LLM_MODELS_DIR = join(empty, "models");
   Bun.env.LLAMA_DIR = join(empty, "llama");
   runtimeSettings.preferredTranslationEngine = "llm";
@@ -83,7 +85,7 @@ afterEach(() => {
 });
 afterAll(async () => {
   reset();
-  for (const [name, value] of before.env) if (value !== undefined) Bun.env[name] = value;
+  for (const [name, value] of before.env) if (value !== undefined) writeValue(name, value);
   runtimeSettings.preferredTranslationEngine = before.preferred;
   await model.stop(true);
   rmSync(empty, { recursive: true, force: true });
@@ -152,8 +154,8 @@ describe("a page", () => {
     await translate(await loosePage([block(1, "一")]));
     expect(asked[0]!.body.model).toBeUndefined();
     expect(asked[0]!.authorization).toBeNull();
-    Bun.env.LLM_MODEL = "some-model";
-    Bun.env.LLM_API_KEY = "a-key";
+    holdSetting("LLM_MODEL", "some-model");
+    holdSetting("LLM_API_KEY", "a-key");
     await translate(await loosePage([block(1, "一")]));
     expect(asked[1]!.body.model).toBe("some-model");
     expect(asked[1]!.authorization).toBe("Bearer a-key");
@@ -474,9 +476,9 @@ describe("a model having a bad moment", () => {
   });
 
   test("that says nothing is given up on once, after the time it has", async () => {
-    Bun.env.LLM_TIMEOUT_MS = "60";
+    holdSetting("LLM_TIMEOUT_MS", "60");
     script = [() => new Promise<Response>(() => {})];
-    await expect(translate(await loosePage([block(1, "一")]))).rejects.toThrow(/LLM_TIMEOUT_MS/);
+    await expect(translate(await loosePage([block(1, "一")]))).rejects.toThrow(/took longer than 0s \(Settings → Translation, Time limits\)/);
     expect(asked).toHaveLength(1);
   });
 
@@ -502,7 +504,7 @@ describe("choosing it", () => {
     runtimeSettings.preferredTranslationEngine = "auto";
     expect(resolveTranslationEngine()).toBe("local");
     expect(resolveTranslationEngine("llm")).toBe("local");
-    Bun.env.DEEPL_API_KEY = "key:fx";
+    holdSetting("DEEPL_API_KEY", "key:fx");
     expect(resolveTranslationEngine("llm")).toBe("deepl");
     // The request says nothing then, so it is the setting's engine and not whatever auto would have made of it
     runtimeSettings.preferredTranslationEngine = "local";
@@ -515,8 +517,8 @@ describe("choosing it", () => {
   });
 
   test("before it is installed means pages wait for it, and are not translated by something else", async () => {
-    delete Bun.env.LLM_URL;
-    Bun.env.DEEPL_API_KEY = "key:fx";
+    holdSetting("LLM_URL", undefined);
+    holdSetting("DEEPL_API_KEY", "key:fx");
     bootState.ocrReady = true;
     expect(resolveTranslationEngine()).toBe("llm");
     expect(enginesNotReady()).toMatch(/isn't installed.*Settings/);
@@ -537,7 +539,7 @@ describe("another engine chosen", () => {
     const first = translateTexts({ texts: ["長い"] });
     while (asked.length === 0) await Bun.sleep(1);
     const waiting = translateTexts({ texts: ["次"] });
-    Bun.env.DEEPL_API_KEY = "key:fx";
+    holdSetting("DEEPL_API_KEY", "key:fx");
     runtimeSettings.preferredTranslationEngine = "deepl";
     finish(answer([["01 長い", "Long"]]));
     expect((await first).translations).toEqual(["Long"]);
@@ -563,7 +565,7 @@ describe("any engine", () => {
   test("answering with more or fewer translations than texts is an error, so a route never takes the wrong one", async () => {
     const was = inferenceHandlers.translate;
     runtimeSettings.preferredTranslationEngine = "deepl";
-    Bun.env.DEEPL_API_KEY = "key:fx";
+    holdSetting("DEEPL_API_KEY", "key:fx");
     try {
       for (const translations of [[], ["one", "two"]]) {
         inferenceHandlers.translate = async () => ({ translations, engine: "deepl", processingTimeMs: 0 });

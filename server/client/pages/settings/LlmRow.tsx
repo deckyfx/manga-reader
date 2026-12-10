@@ -1,49 +1,70 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Download } from "lucide-react";
+import { Cpu, Download } from "lucide-react";
 import { useId } from "react";
 import { downloadLlm, type getSettings } from "../../api";
 import { useConfirm } from "../../components/ConfirmDialog";
 import { bytes } from "../../lib/format";
+import { fieldClass } from "../../lib/styles";
 import { ReadyIcon } from "./ReadyIcon";
+import { SettingField, useSaveRuntime } from "./SettingField";
 
-type Llm = Awaited<ReturnType<typeof getSettings>>["llm"];
+type Settings = Awaited<ReturnType<typeof getSettings>>;
+type Llm = Settings["llm"];
 
 /**
- * The language model of the "language model" engine: whether it is there, and for the server's own, the way to have it.
- * Choosing the engine doesn't download it. It is gigabytes, so it is asked for here, with the size said first.
+ * The language model of the "language model" engine: the server's own, picked from its catalogue and downloaded here,
+ * or one a server of its own runs, at an address. Choosing the engine doesn't download anything. The model is
+ * gigabytes, so it is asked for here, with the size said first.
  */
-export function LlmRow({ llm, mayChange }: { llm: Llm; mayChange: boolean }) {
+export function LlmRow({ llm, values, mayChange }: { llm: Llm; values: Settings["values"]; mayChange: boolean }) {
   const qc = useQueryClient();
   const confirm = useConfirm();
   const labelId = useId();
+  const pickId = useId();
+  const save = useSaveRuntime();
   // Settled, not succeeded: a request that failed after the server took it may still have started the download
   const downloadM = useMutation({ mutationFn: downloadLlm, onSettled: () => void qc.invalidateQueries({ queryKey: ["settings"] }) });
   const size = bytes(llm.download_bytes);
   const missing = !llm.ready && !llm.installing;
+  const remote = llm.url !== "";
+  const chosen = llm.catalogue.find((model) => model.id === llm.local_model);
 
   const download = async () => {
     const confirmed = await confirm({
       title: `Download ${size}?`,
-      message: "The server fetches llama.cpp and the Index-Translate model, and goes on working meanwhile. Translating with it then takes about 7 GB of memory while it works.",
+      message: `The server fetches llama.cpp and ${chosen?.name ?? "the model"}, and goes on working meanwhile. ${chosen?.description ?? ""}`,
       confirmLabel: "Download",
     });
     if (confirmed) downloadM.mutate();
   };
+  const pick = async (id: string) => {
+    const next = llm.catalogue.find((model) => model.id === id);
+    if (!next) return;
+    const confirmed = await confirm({
+      title: `Run ${next.name}?`,
+      message: next.downloaded
+        ? "The model running now is let go, and the next page starts this one."
+        : `It isn't downloaded yet (${bytes(next.bytes)}): download it below once chosen. Until then the language model can't translate.`,
+      confirmLabel: "Choose it",
+    });
+    if (confirmed) save.mutate({ LLM_LOCAL_MODEL: id });
+  };
 
   /** What there is to say beyond ready or not. Announced politely, since a download ends minutes after it was asked for. */
   const status = llm.installing ? `Downloading… ${llm.progress ?? 0}%`
+    : remote ? null
     : llm.ready ? null
-    : !llm.supported ? "There is no build for this kind of machine; set LLM_URL to use one running elsewhere."
-    : `Not downloaded yet (${size}). Once it is, choose it above.`;
-  const error = downloadM.error?.message ?? (missing ? llm.error : null);
+    : !llm.supported ? "There is no llama.cpp build for this kind of machine; give the address of a language-model server below."
+    : `Not downloaded yet (${size}). Once it is, choose the language model above.`;
+  const error = downloadM.error?.message ?? save.error?.message ?? (missing ? llm.error : null);
 
   return (
-    <div className="rounded-lg bg-gray-800 px-3 py-2">
+    <div className="flex flex-col gap-2 rounded-lg bg-gray-800 px-3 py-2">
       <div className="flex items-center justify-between gap-3">
-        <span id={labelId} className="text-gray-400" title="Runs on this machine, or at LLM_URL. It goes on from the pages before, with the translations you corrected">
-          Language model <span className="font-mono text-xs text-gray-500">{llm.url || llm.model}</span>
+        <span id={labelId} className="text-gray-400" title="It goes on from the pages before, with the translations you corrected">
+          Language model <span className="font-mono text-xs text-gray-500">{remote ? `${llm.url}${llm.model ? `, ${llm.model}` : ""}` : chosen?.name}</span>
         </span>
-        {missing && llm.supported && mayChange ? (
+        {missing && !remote && llm.supported && mayChange ? (
           <button
             type="button"
             onClick={() => void download()}
@@ -56,17 +77,56 @@ export function LlmRow({ llm, mayChange }: { llm: Llm; mayChange: boolean }) {
           !llm.installing && <ReadyIcon ready={llm.ready} />
         )}
       </div>
+      {!remote && (
+        <div className="flex flex-col gap-1">
+          <label htmlFor={pickId} className="text-xs text-gray-500">On this machine</label>
+          <select
+            id={pickId}
+            value={llm.local_model}
+            onChange={(e) => void pick(e.target.value)}
+            disabled={!mayChange || save.isPending || llm.installing}
+            className={fieldClass}
+          >
+            {llm.catalogue.map((model) => (
+              <option key={model.id} value={model.id}>
+                {model.name} · {bytes(model.bytes)} · {model.downloaded ? "downloaded" : "not downloaded"}
+              </option>
+            ))}
+          </select>
+          {chosen && <span className="text-xs text-gray-500">{chosen.description} {chosen.licence}.</span>}
+        </div>
+      )}
+      {llm.device && !remote && (
+        <p className="flex items-center gap-1.5 text-xs text-gray-500">
+          <Cpu size={13} />
+          {llm.device.gpu
+            ? `Last start ran on ${llm.device.gpu}${llm.device.offloaded ? `, ${llm.device.offloaded} layers on the GPU` : ""}`
+            : "Last start ran on the processor: no GPU was visible to it"}
+        </p>
+      )}
       {llm.installing && (
         // Drawn by hand: Tailwind's reset takes the browser's own look away, and each engine names the filled part differently
         <progress
           aria-labelledby={labelId}
           max={100}
           value={llm.progress ?? 0}
-          className="mt-2 block h-1.5 w-full appearance-none overflow-clip rounded-full bg-gray-700 [&::-moz-progress-bar]:bg-indigo-500 [&::-webkit-progress-bar]:bg-transparent [&::-webkit-progress-value]:bg-indigo-500"
+          className="block h-1.5 w-full appearance-none overflow-clip rounded-full bg-gray-700 [&::-moz-progress-bar]:bg-indigo-500 [&::-webkit-progress-bar]:bg-transparent [&::-webkit-progress-value]:bg-indigo-500"
         />
       )}
-      <p role="status" className={status ? "mt-1 text-xs text-gray-500" : "sr-only"}>{status ?? "The language model is ready."}</p>
-      {error && <p className="mt-1 text-xs text-red-400">{error}</p>}
+      <p role="status" className={status ? "text-xs text-gray-500" : "sr-only"}>{status ?? "The language model is ready."}</p>
+      {error && <p className="text-xs text-red-400">{error}</p>}
+      <details className="rounded-lg bg-gray-900/40 px-2 py-1.5" open={remote}>
+        <summary className="cursor-pointer text-xs text-gray-400">A language-model server of its own instead</summary>
+        <div className="mt-2 flex flex-col gap-2">
+          <p className="text-xs text-gray-500">
+            Any OpenAI-compatible address (Ollama's is http://127.0.0.1:11434/v1). Given one, nothing is downloaded or run
+            here. What a page says is sent there, and free hosted services often keep it.
+          </p>
+          <SettingField name="LLM_URL" label="Address, up to /v1" value={values.LLM_URL!} mayChange={mayChange} placeholder="http://127.0.0.1:11434/v1" test="llm" />
+          <SettingField name="LLM_MODEL" label="Model to ask for" description="Most servers need it; one with a single model doesn't" value={values.LLM_MODEL!} mayChange={mayChange} />
+          <SettingField name="LLM_API_KEY" label="API key" value={values.LLM_API_KEY!} mayChange={mayChange} />
+        </div>
+      </details>
     </div>
   );
 }

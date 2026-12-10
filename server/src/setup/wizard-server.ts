@@ -6,8 +6,9 @@
  *
  * - `POST /api/setup/session`: is this the key? Answers what the page shows (where the database will be, which
  *   questions the environment has already answered).
- * - `POST /api/setup`: the answers. Checked with the same rules as the terminal's questions and the auth routes;
- *   once they pass, the settings are saved, the password hashed (and held in memory only), and `finished` resolves.
+ * - `POST /api/setup`: the answers. Checked with the same rules as the terminal's questions, Settings and the auth
+ *   routes; once they pass, where to listen is saved to the settings file, the password hashed, and `finished` resolves
+ *   with the rest, held in memory for the boot to keep in Settings once the database exists.
  *
  * `GET /health` answers `{"status":"setup"}` with 503, so the page and a container's health check can tell the
  * wizard from the server. Every other path is the page, which asks for the key when the link didn't carry it.
@@ -15,7 +16,19 @@
 import type { Server } from "bun";
 import { passwordProblem, usernameProblem } from "@/shared/account-rules";
 import { hashPassword } from "@/lib/password-hash";
-import { OCR_CHOICES, settingsFromAnswers, TRANSLATOR_CHOICES, type Choice, type SetupAnswers } from "@/setup/answers";
+import {
+  ANSWER_STEPS,
+  LLM_MODEL_CHOICES,
+  MODEL_SWITCHES,
+  OCR_CHOICES,
+  settingsFromAnswers,
+  SFX_CHOICES,
+  TRANSLATOR_CHOICES,
+  type Choice,
+  type ModelSwitch,
+  type SetupAnswers,
+} from "@/setup/answers";
+import type { SettingChanges } from "@/runtime-config";
 import type { HeldAdmin } from "@/setup/pending-admin";
 import { SETUP_KEY_HEADER, setupKeyMatches } from "@/setup/setup-key";
 import type { Settings } from "@/setup/settings-file";
@@ -31,16 +44,21 @@ export interface WizardInfo {
   asks: { port: boolean; reachable: boolean };
   /** The listening settings the environment fixes, by name (`PORT`, `HOST`). */
   fixedListen: string[];
-  /** Other answers the environment overrides, by setting name, so the page can say so. */
-  environmentWins: string[];
-  defaults: { port: string; ocr: string; sugoiUrl: string };
+  defaults: { port: string; ocr: string; sugoiUrl: string; llmLocalModel: string; sfxLevel: string };
   translators: readonly Choice<string>[];
   ocrs: readonly Choice<string>[];
+  llmModels: readonly Choice<string>[];
+  sfxLevels: readonly Choice<string>[];
+  models: readonly { part: string; label: string; hint: string; on: boolean }[];
+  /** Which step asks each answer, so a problem the server finds is shown on its step. */
+  steps: Record<string, number>;
 }
 
 /** What a finished wizard hands to the boot. */
 export interface WizardResult {
   settings: Settings;
+  /** The runtime settings the answers chose, for Settings. */
+  choices: SettingChanges;
   admin: HeldAdmin;
 }
 
@@ -52,7 +70,7 @@ export interface WizardOptions {
   unix?: string;
   /** The setup key every request must carry. */
   setupKey: string;
-  info: Omit<WizardInfo, "translators" | "ocrs">;
+  info: Omit<WizardInfo, "translators" | "ocrs" | "llmModels" | "sfxLevels" | "models" | "steps">;
   /** Saves the settings the answers made; the wizard has finished only once this has. */
   save: (settings: Settings) => Promise<void>;
 }
@@ -81,6 +99,9 @@ const text = (value: unknown): string | undefined => (typeof value === "string" 
 export function readWizardBody(body: unknown, asks: WizardInfo["asks"]): { answers: SetupAnswers; username: string; password: string } {
   const record = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
   const admin = typeof record.admin === "object" && record.admin !== null ? (record.admin as Record<string, unknown>) : {};
+  const switches = typeof record.models === "object" && record.models !== null ? (record.models as Record<string, unknown>) : {};
+  const models: Partial<Record<ModelSwitch, boolean>> = {};
+  for (const { part } of MODEL_SWITCHES) if (typeof switches[part] === "boolean") models[part] = switches[part];
   return {
     username: (text(admin.username) ?? "").trim(),
     password: text(admin.password) ?? "",
@@ -92,14 +113,27 @@ export function readWizardBody(body: unknown, asks: WizardInfo["asks"]): { answe
       translator: text(record.translator) ?? "",
       deeplKey: text(record.deeplKey),
       sugoiUrl: text(record.sugoiUrl),
-      wholePages: record.wholePages === true,
+      llmUrl: text(record.llmUrl),
+      llmModel: text(record.llmModel),
+      llmKey: text(record.llmKey),
+      llmLocalModel: text(record.llmLocalModel),
+      sfxLevel: text(record.sfxLevel),
+      models,
     },
   };
 }
 
 /** Starts the wizard. It stops only when asked: the boot stops it once `finished` resolves. */
 export function startSetupWizard(options: WizardOptions): SetupWizard {
-  const info: WizardInfo = { ...options.info, translators: TRANSLATOR_CHOICES, ocrs: OCR_CHOICES };
+  const info: WizardInfo = {
+    ...options.info,
+    translators: TRANSLATOR_CHOICES,
+    ocrs: OCR_CHOICES,
+    llmModels: LLM_MODEL_CHOICES,
+    sfxLevels: SFX_CHOICES,
+    models: MODEL_SWITCHES.map(({ part, label, hint, on }) => ({ part, label, hint, on })),
+    steps: ANSWER_STEPS,
+  };
   /** `open` until a valid answer arrives; `claimed` while it is saved, so a second can't slip in; then `done`. */
   let state: "open" | "claimed" | "done" = "open";
   let finish: (result: WizardResult) => void = () => {};
@@ -131,7 +165,7 @@ export function startSetupWizard(options: WizardOptions): SetupWizard {
       return json({ error: "the answers weren't JSON" }, 400);
     }
     const { answers, username, password } = readWizardBody(body, info.asks);
-    const { settings, problems } = settingsFromAnswers(answers);
+    const { settings, choices, problems } = settingsFromAnswers(answers);
     const nameProblem = usernameProblem(username);
     const secretProblem = passwordProblem(password);
     if (nameProblem) problems.username = nameProblem;
@@ -146,7 +180,7 @@ export function startSetupWizard(options: WizardOptions): SetupWizard {
       await options.save(settings);
       destination = info.asks.port && settings.PORT !== undefined && settings.PORT !== info.defaults.port ? Number(settings.PORT) : null;
       state = "done";
-      finish({ settings, admin: { username, passwordHash } });
+      finish({ settings, choices, admin: { username, passwordHash } });
     } catch (err) {
       state = "open";
       return json({ error: `the settings couldn't be saved: ${err instanceof Error ? err.message : String(err)}` }, 500);

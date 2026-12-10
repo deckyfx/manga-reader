@@ -11,7 +11,8 @@
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { env } from "@/env";
-import { defaultRevision, LLM_MODEL, PINNED_MODELS, TEXT_SEG_RELEASE } from "@/shared/model-pins";
+import { runtime } from "@/runtime-config";
+import { llmModelPin, PINNED_MODELS, TEXT_SEG_RELEASE } from "@/shared/model-pins";
 
 /** A model the server may download, and where its files go. */
 export interface ModelSource {
@@ -49,20 +50,23 @@ function hubModel(label: string, repo: string, revision: string, dir: string, fi
  * The language model of the `llm` translator. Not among {@link configuredModels}: those a start-up waits for, and this one
  * is gigabytes that only arrive when somebody asks for them (services/llm-install.ts).
  */
-export const llmModelSource = (): ModelSource =>
-  hubModel("LLM", LLM_MODEL.repo, defaultRevision(LLM_MODEL.repo), env.LLM_MODELS_DIR, [LLM_MODEL.file]);
+export const llmModelSource = (): ModelSource => {
+  // The one chosen in Settings, from the catalogue; its revision is its pin
+  const model = llmModelPin(runtime.LLM_LOCAL_MODEL);
+  return hubModel("LLM", model.repo, model.revision, env.LLM_MODELS_DIR, [model.file]);
+};
 
 /** Every model the settings name, switched on or not. */
 export function configuredModels(): ConfiguredModel[] {
   const ours = env.TEXT_SEG_MODEL_URL === TEXT_SEG_RELEASE.url;
   return [
-    { area: `ocr (${env.OCR_ENGINE})`, enabled: env.OCR_MODEL_ENABLED, source: hubModel("OCR", env.OCR_MODEL_REPO, env.OCR_MODEL_REVISION, env.OCR_MODELS_DIR, env.OCR_MODEL_FILES) },
-    { area: "translate", enabled: env.TRANSLATE_MODEL_ENABLED, source: hubModel("Translate", env.TRANSLATE_MODEL_REPO, env.TRANSLATE_MODEL_REVISION, env.TRANSLATE_MODELS_DIR, env.TRANSLATE_MODEL_FILES) },
-    { area: "inpaint", enabled: env.INPAINT_MODEL_ENABLED, source: hubModel("Inpaint", env.INPAINT_MODEL_REPO, env.INPAINT_MODEL_REVISION, env.INPAINT_MODELS_DIR, env.INPAINT_MODEL_FILES) },
-    { area: "bubble", enabled: env.BUBBLE_MODEL_ENABLED, source: hubModel("Bubble", env.BUBBLE_MODEL_REPO, env.BUBBLE_MODEL_REVISION, env.BUBBLE_MODELS_DIR, env.BUBBLE_MODEL_FILES) },
+    { area: `ocr (${runtime.OCR_ENGINE})`, enabled: runtime.OCR_MODEL_ENABLED, source: hubModel("OCR", env.OCR_MODEL_REPO, env.OCR_MODEL_REVISION, env.OCR_MODELS_DIR, env.OCR_MODEL_FILES) },
+    { area: "translate", enabled: runtime.TRANSLATE_MODEL_ENABLED, source: hubModel("Translate", env.TRANSLATE_MODEL_REPO, env.TRANSLATE_MODEL_REVISION, env.TRANSLATE_MODELS_DIR, env.TRANSLATE_MODEL_FILES) },
+    { area: "inpaint", enabled: runtime.INPAINT_MODEL_ENABLED, source: hubModel("Inpaint", env.INPAINT_MODEL_REPO, env.INPAINT_MODEL_REVISION, env.INPAINT_MODELS_DIR, env.INPAINT_MODEL_FILES) },
+    { area: "bubble", enabled: runtime.BUBBLE_MODEL_ENABLED, source: hubModel("Bubble", env.BUBBLE_MODEL_REPO, env.BUBBLE_MODEL_REVISION, env.BUBBLE_MODELS_DIR, env.BUBBLE_MODEL_FILES) },
     {
       area: "text_seg",
-      enabled: env.TEXT_SEG_MODEL_ENABLED,
+      enabled: runtime.TEXT_SEG_MODEL_ENABLED,
       source: {
         label: "TextSeg",
         origin: env.TEXT_SEG_MODEL_URL,

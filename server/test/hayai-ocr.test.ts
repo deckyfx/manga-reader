@@ -16,6 +16,8 @@ import { inferenceHandlers } from "@/queue/inference-queue";
 import { gridPositions, HayaiOcr, parsePositions, patchGrid, patchTier, type PositionTable } from "@/services/hayai-ocr-service";
 import { configuredModels } from "@/services/model-record";
 import { loadOcrEngine } from "@/services/ocr-engine";
+import { holdSetting, runtime } from "@/runtime-config";
+import { readValue, writeValue } from "./settings-values";
 
 describe("how large a crop is shown to the model", () => {
   test("is what the author's code chooses", () => {
@@ -182,13 +184,13 @@ describe("running the two graphs", () => {
 
 describe("choosing the engine", () => {
   const NAMES = ["OCR_ENGINE", "OCR_MODELS_DIR", "OCR_MODEL_REPO", "OCR_MODEL_FILES"];
-  const before = Object.fromEntries(NAMES.map((name) => [name, Bun.env[name]]));
+  const before = Object.fromEntries(NAMES.map((name) => [name, readValue(name)]));
   const state = { ready: bootState.ocrReady, handler: inferenceHandlers.ocr };
   afterEach(() => {
     for (const name of NAMES) {
       const value = before[name];
-      if (value === undefined) delete Bun.env[name];
-      else Bun.env[name] = value;
+      if (value === undefined) writeValue(name, undefined);
+      else writeValue(name, value);
     }
     bootState.ocrReady = state.ready;
     inferenceHandlers.ocr = state.handler;
@@ -196,30 +198,32 @@ describe("choosing the engine", () => {
   const ocrModel = () => configuredModels()[0];
 
   test("hayai is the default, whatever isn't an engine", () => {
-    for (const name of NAMES) delete Bun.env[name];
-    expect(env.OCR_ENGINE).toBe("hayai");
+    for (const name of NAMES) writeValue(name, undefined);
+    expect(runtime.OCR_ENGINE).toBe("hayai");
     expect(env.OCR_MODELS_DIR).toEndWith("/models/hayai");
     for (const name of ["", "tesseract", "toString"]) {
-      Bun.env.OCR_ENGINE = name;
-      expect(env.OCR_ENGINE).toBe("hayai");
+      holdSetting("OCR_ENGINE", name);
+      expect(runtime.OCR_ENGINE).toBe("hayai");
     }
   });
 
-  test("settings that name an engine's repo and no engine mean that engine, not the default", () => {
-    for (const name of NAMES) delete Bun.env[name];
-    for (const [repo, engine] of [["genshiai-daichi/baberu-ocr", "baberu"], ["mayocream/manga-ocr-onnx", "manga-ocr"], ["somebody/else", "hayai"]] as const) {
-      Bun.env.OCR_MODEL_REPO = repo;
-      expect(env.OCR_ENGINE).toBe(engine);
-    }
-    // Saying which still wins
-    Bun.env.OCR_MODEL_REPO = "genshiai-daichi/baberu-ocr";
-    Bun.env.OCR_ENGINE = "hayai";
-    expect(env.OCR_ENGINE).toBe("hayai");
+  test("the engine is Settings' choice; an expert's repo replaces that engine's files, never the engine", () => {
+    for (const name of NAMES) writeValue(name, undefined);
+    holdSetting("OCR_ENGINE", "baberu");
+    expect(env.OCR_MODELS_DIR).toEndWith("/models/baberu");
+    expect(env.OCR_MODEL_REPO).toBe("genshiai-daichi/baberu-ocr");
+    // The environment's OCR_ENGINE is not read any more
+    Bun.env.OCR_ENGINE = "manga-ocr";
+    expect(runtime.OCR_ENGINE).toBe("baberu");
+    delete Bun.env.OCR_ENGINE;
+    Bun.env.OCR_MODEL_REPO = "somebody/their-baberu";
+    expect(runtime.OCR_ENGINE).toBe("baberu");
+    expect(env.OCR_MODEL_REPO).toBe("somebody/their-baberu");
   });
 
   test("hayai brings its own repo, folder and files", () => {
-    for (const name of NAMES) delete Bun.env[name];
-    Bun.env.OCR_ENGINE = "hayai";
+    for (const name of NAMES) writeValue(name, undefined);
+    holdSetting("OCR_ENGINE", "hayai");
     expect(ocrModel().area).toBe("ocr (hayai)");
     expect(ocrModel().source).toMatchObject({
       origin: "artsaraiva/hayai-ocr-v2.7-onnx",
@@ -233,7 +237,7 @@ describe("choosing the engine", () => {
     try {
       bootState.ocrReady = false;
       for (const [engine, says] of [["hayai", /Hayai OCR model files missing/], ["baberu", /Baberu OCR model files missing/], ["manga-ocr", /OCR model files not found/]] as const) {
-        Bun.env.OCR_ENGINE = engine;
+        holdSetting("OCR_ENGINE", engine);
         await expect(loadOcrEngine(dir)).rejects.toThrow(says);
       }
       // Nothing loaded, so /health mustn't say it can read

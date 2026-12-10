@@ -10,10 +10,11 @@ import { openSync, closeSync, mkdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { env } from "@/env";
+import { runtime } from "@/runtime-config";
 import { childLogger } from "@/lib/logger";
 import { Transient } from "@/lib/retry";
 import { watchCompanion } from "@/lib/resource-probe";
-import { llamaServerPath, llmModelPath } from "@/services/llm-files";
+import { devicesFrom, llamaServerPath, llmModelPath, type LlamaListedDevice } from "@/services/llm-files";
 
 const log = childLogger("llama-server");
 
@@ -39,10 +40,47 @@ export interface LlamaServerOptions {
   command: () => string[];
   /** What it prints goes here, from scratch each time. */
   logFile: () => string;
+  /** The devices it can use, asked before each start; none when not asked. */
+  devices?: () => Promise<LlamaListedDevice[]>;
   idleMs: () => number;
   startTimeoutMs?: number;
   /** How long it gets to end by itself before it is ended. */
   stopGraceMs?: number;
+}
+
+/** What llama.cpp said about the hardware when it last loaded the model. */
+export interface LlamaDevice {
+  /** The GPU it used, as it names it; null when it ran on the processor alone. */
+  gpu: string | null;
+  /** How many of the model's layers went to the GPU, as `offloaded/total`; null when it didn't say. */
+  offloaded: string | null;
+  checkedAt: string;
+}
+
+/**
+ * What a start ran on: the device llama.cpp says it used (`using device Vulkan0 (AMD Radeon …)`) or, as this build says
+ * nothing of it at its usual verbosity, the first it listed, where `--gpu-layers 99` puts every layer it can; and how
+ * many it offloaded, when it says (`offloaded 41/41 layers to GPU`). With no device listed — no GPU, or a container
+ * without /dev/dri — it ran on the processor alone.
+ */
+export function deviceFrom(log: string, devices: readonly LlamaListedDevice[], at = new Date()): LlamaDevice {
+  const offloaded = /offloaded (\d+\/\d+) layers to GPU/.exec(log)?.[1] ?? null;
+  const named = /using device \S+ \(([^)]+)\)/.exec(log)?.[1] ?? devices[0]?.name ?? null;
+  const used = offloaded === null ? named !== null : !offloaded.startsWith("0/");
+  return { gpu: used ? named : null, offloaded, checkedAt: at.toISOString() };
+}
+
+/** The devices this llama.cpp can use, asked of it; none when it can't say (it isn't there, or it failed). */
+export async function listDevices(program: string): Promise<LlamaListedDevice[]> {
+  try {
+    const child = Bun.spawn([program, "--list-devices"], { stdout: "pipe", stderr: "pipe", stdin: "ignore", env: harmless(process.env) });
+    const timer = setTimeout(() => child.kill("SIGKILL"), 15_000);
+    const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    clearTimeout(timer);
+    return devicesFrom(`${out}\n${err}`);
+  } catch {
+    return [];
+  }
 }
 
 /** One start of the program. */
@@ -63,6 +101,7 @@ export class LlamaServer {
   private generation = 0;
   private idle: ReturnType<typeof setTimeout> | undefined;
   private readonly atExit = (): void => this.kill();
+  private lastDevice: LlamaDevice | null = null;
 
   constructor(private readonly options: LlamaServerOptions) {}
 
@@ -75,6 +114,11 @@ export class LlamaServer {
   get pid(): number | null {
     for (const child of this.alive) if (child.exitCode === null && child.signalCode === null) return child.pid;
     return null;
+  }
+
+  /** What it said about the hardware at its last start; null before it has started. */
+  get device(): LlamaDevice | null {
+    return this.lastDevice;
   }
 
   /**
@@ -157,6 +201,7 @@ export class LlamaServer {
 
   private async launch(wanted: () => boolean, inUse: () => boolean): Promise<Run> {
     const began = Date.now();
+    const devices = (await this.options.devices?.()) ?? [];
     const port = await freePort();
     // Stopped while a port was being found: there is nothing to end yet, so it is this start's to not begin
     if (!wanted()) throw new Error("The language model was stopped before it started");
@@ -200,7 +245,11 @@ export class LlamaServer {
       throw err;
     }
     loaded = true;
-    log.info({ pid: child.pid, port }, `The language model is loaded (${((Date.now() - began) / 1000).toFixed(1)}s)`);
+    this.lastDevice = deviceFrom(readLog(logFile), devices);
+    log.info(
+      { pid: child.pid, port, gpu: this.lastDevice.gpu, offloaded: this.lastDevice.offloaded },
+      `The language model is loaded (${((Date.now() - began) / 1000).toFixed(1)}s) ${this.lastDevice.gpu ? `on ${this.lastDevice.gpu}` : "on the processor"}`,
+    );
     return { process: child, address };
   }
 
@@ -238,6 +287,15 @@ function freePort(): Promise<number> {
   });
 }
 
+/** What it has written to its log, or nothing when that can't be read. */
+function readLog(logFile: string): string {
+  try {
+    return readFileSync(logFile, "utf8");
+  } catch {
+    return "";
+  }
+}
+
 /** The last thing it said that looks like a reason. */
 function tail(logFile: string): string {
   try {
@@ -260,8 +318,11 @@ const command = (): string[] => [
   // The model can reason before it answers, which takes far longer and didn't translate better
   "--jinja", "--chat-template-kwargs", '{"enable_thinking":false}',
   // For the one case nothing here can see to, this server being killed outright: left behind, it still lets go of the model
-  "--sleep-idle-seconds", String(Math.ceil(env.LLM_IDLE_MINUTES * 60) + 60),
+  "--sleep-idle-seconds", String(Math.ceil(runtime.LLM_IDLE_MINUTES * 60) + 60),
 ];
+
+/** What the server's own language model said about the hardware at its last start, for Settings and the monitor. */
+export const llmProcessInfo = (): LlamaDevice | null => llamaServer.device;
 
 /** `bun --hot` runs every module again in the same process, where the one before is still holding its child. */
 const holder = globalThis as typeof globalThis & { __mangaReaderLlamaServer?: LlamaServer };
@@ -271,7 +332,8 @@ holder.__mangaReaderLlamaServer?.kill();
 export const llamaServer = new LlamaServer({
   command,
   logFile: () => join(env.DATA_DIR, "logs", "llama-server.log"),
-  idleMs: () => env.LLM_IDLE_MINUTES * 60_000,
+  devices: () => listDevices(llamaServerPath()),
+  idleMs: () => runtime.LLM_IDLE_MINUTES * 60_000,
 });
 holder.__mangaReaderLlamaServer = llamaServer;
 // The resource monitor and the stage logs count its process beside the server's own

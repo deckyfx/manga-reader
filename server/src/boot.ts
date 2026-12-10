@@ -57,7 +57,11 @@ if (command.type === "doctor") {
 
 if (command.type === "setup") {
   const { runSetup } = await import("@/commands/setup");
-  await runSetup(process.cwd(), false, starting);
+  const { choices } = await runSetup(process.cwd(), false, starting);
+  // The answers that are runtime settings go to Settings, as a first run's do: this is an install step, so the
+  // database is opened (and migrated) here, where a question like --doctor never opens it
+  const { keepSetupChoices } = await import("@/setup/keep-choices");
+  await keepSetupChoices(choices);
   process.exit(0);
 }
 
@@ -67,10 +71,11 @@ const { firstRunFacts, needsFirstRunSetup } = await import("@/setup/first-run");
 if (needsFirstRunSetup(firstRunFacts())) {
   const { runFirstRun } = await import("@/setup/first-run-flow");
   const { applySettings } = await import("@/setup/settings-file");
-  const { holdFirstAdmin } = await import("@/setup/pending-admin");
-  const { settings, admin } = await runFirstRun(starting);
+  const { holdFirstAdmin, holdSetupChoices } = await import("@/setup/pending-admin");
+  const { settings, choices, admin } = await runFirstRun(starting);
   applySettings(settings);
   holdFirstAdmin(admin);
+  holdSetupChoices(choices);
 }
 
 await import("@/index");

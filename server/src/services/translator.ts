@@ -5,6 +5,7 @@
  */
 import { bootState } from "@/boot-state";
 import { env } from "@/env";
+import { runtime } from "@/runtime-config";
 import { inferenceQueue } from "@/queue/inference-queue";
 import { installLlm, llmNotReady } from "@/services/llm-install";
 import { withDictionaryForNotes } from "@/services/dictionary-memory";
@@ -87,7 +88,7 @@ export function translatorNotReady(engine: TranslationEngine): string | null {
 
 /** Installs the language model in the background when it is what this server translates with, so a start doesn't wait for gigabytes. */
 export function installLlmIfChosen(): void {
-  if (env.LLM_URL || resolveTranslationEngine() !== "llm") return;
+  if (runtime.LLM_URL || resolveTranslationEngine() !== "llm") return;
   // What goes wrong is said by installLlm itself, in the log and in Settings
   installLlm().catch(() => {});
 }

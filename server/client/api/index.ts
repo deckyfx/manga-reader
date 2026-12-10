@@ -58,6 +58,14 @@ export const patchSfxLevel = (level: SfxLevel) => unwrap(api.api.settings["sfx-l
 /** Turns dictionary notes for translation on or off, or changes which kinds of sense they are for. Admin only. */
 export const patchDictionaryNotes = (change: { enabled?: boolean; categories?: NoteCategory[] }) =>
   unwrap(api.api.settings["dictionary-notes"].patch(change));
+/**
+ * Changes runtime settings (engines, keys, addresses, timeouts, which models are switched on), by name; "" clears one.
+ * Answers the settings as they are after it. Admin only.
+ */
+export const patchRuntime = (changes: Record<string, string>) => unwrap(api.api.settings.runtime.patch(changes));
+/** Whether a translation server answers, with what Settings holds or with the values given. Admin only. */
+export const testBackend = (backend: "deepl" | "sugoi" | "llm", values?: Record<string, string>) =>
+  unwrap(api.api.settings.runtime.test.post({ backend, ...(values ? { values } : {}) }));
 /** Has the server fetch its language model; how that goes is in {@link getSettings}. */
 export const downloadLlm = () => unwrap(api.api.settings.llm.download.post());
 

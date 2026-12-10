@@ -19,6 +19,7 @@
 import { existsSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { env } from "@/env";
+import { runtime } from "@/runtime-config";
 import { PagePipeline, type PageJob } from "@/services/page-pipeline";
 import { isSfxLevel, SFX_LEVELS } from "@/shared/sfx-level";
 import { ocrEngine, translateEngine } from "./engines";
@@ -104,7 +105,7 @@ async function ocr([name]: string[]): Promise<void> {
   const job = await readJob(pipeline, name);
   await pipeline.ocr(job, await ocrEngine());
   for (const b of job.blocks.filter((block) => block.kind === "text")) console.log(`${String(b.id).padStart(3)}  ${b.source_text}`);
-  console.log(`\nocr (${env.OCR_ENGINE}) done → ${pipeline.path("crops")}/, blocks.json\nnext: bun run page translate ${name}`);
+  console.log(`\nocr (${runtime.OCR_ENGINE}) done → ${pipeline.path("crops")}/, blocks.json\nnext: bun run page translate ${name}`);
 }
 
 async function translate([name]: string[]): Promise<void> {

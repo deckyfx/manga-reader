@@ -202,7 +202,7 @@ export async function runStoredPage(id: string, options: SubmitPageOptions): Pro
   if (notReady) return { ok: false, code: 503, error: notReady };
   const missing = missingPipelineModels();
   if (missing.length > 0) {
-    return { ok: false, code: 503, error: `Page translation models missing (${missing.join(", ")}) — set TEXT_SEG_MODEL_ENABLED and INPAINT_MODEL_ENABLED so they download at boot` };
+    return { ok: false, code: 503, error: `Page translation models missing (${missing.join(", ")}) — an admin switches on the text detector and the cleaner in Settings → Models, which downloads them` };
   }
   const row = await PageStore.findById(id);
   if (!row) return { ok: false, code: 404, error: "page not found" };
@@ -248,7 +248,7 @@ export async function submitPageJob(load: () => Promise<Buffer>, options: Submit
   if (notReady) return { ok: false, code: 503, error: notReady };
   const missing = missingPipelineModels();
   if (missing.length > 0) {
-    return { ok: false, code: 503, error: `Page translation models missing (${missing.join(", ")}) — set TEXT_SEG_MODEL_ENABLED and INPAINT_MODEL_ENABLED so they download at boot` };
+    return { ok: false, code: 503, error: `Page translation models missing (${missing.join(", ")}) — an admin switches on the text detector and the cleaner in Settings → Models, which downloads them` };
   }
 
   // Reserve capacity before loading so queued jobs can't pile up decoded pages in memory

@@ -47,38 +47,25 @@ describe("what the arguments ask for", () => {
 });
 
 describe("the file the answers write", () => {
-  test("says what was chosen, and explains itself", () => {
-    const env = renderEnv({ PORT: "8080", HOST: "0.0.0.0", OCR_ENGINE: "manga-ocr", PREFERRED_TRANSLATION_ENGINE: "sugoi", SUGOI_URL: "http://127.0.0.1:14366" });
+  test("says where it listens, and explains itself", () => {
+    const env = renderEnv({ PORT: "8080", HOST: "0.0.0.0" });
     expect(env).toContain("PORT=8080");
     expect(env).toContain("HOST=0.0.0.0");
-    expect(env).toContain("OCR_ENGINE=manga-ocr");
-    expect(env).toContain("SUGOI_URL=http://127.0.0.1:14366");
     // A file someone opens months later should explain what the lines are for
     expect(env).toContain("# Where to listen");
     expect(env.startsWith("# manga-reader settings")).toBe(true);
+    // …and where the rest went
+    expect(env).toContain("an admin changes them in Settings");
   });
 
-  test("leaves out a secret nobody gave", () => {
-    const env = renderEnv({ PREFERRED_TRANSLATION_ENGINE: "local" });
-    expect(env).not.toContain("DEEPL_API_KEY");
-    expect(env).not.toContain("SUGOI_URL");
+  test("holds only boot settings: the reader, translator, keys and switches are Settings'", () => {
+    // Given them anyway, it doesn't write them: they would be read by nothing
+    const env = renderEnv({ OCR_ENGINE: "manga-ocr", PREFERRED_TRANSLATION_ENGINE: "sugoi", SUGOI_URL: "http://127.0.0.1:14366", DEEPL_API_KEY: "abc:fx", BUBBLE_MODEL_ENABLED: "true" });
+    for (const name of ["OCR_ENGINE=", "PREFERRED_TRANSLATION_ENGINE=", "SUGOI_URL=", "DEEPL_API_KEY=", "abc:fx", "BUBBLE_MODEL_ENABLED="]) expect(env).not.toContain(name);
     // …and still answers the questions that have defaults
     expect(env).toContain("PORT=3579");
     expect(env).toContain("HOST=127.0.0.1");
     expect(env).toContain("DATA_DIR=./data");
-  });
-
-  test("keeps a key when one was given", () => {
-    expect(renderEnv({ DEEPL_API_KEY: "abc:fx" })).toContain("DEEPL_API_KEY=abc:fx");
-  });
-
-  test("whole-page translation is three switches, moved together", () => {
-    const on = renderEnv({ TEXT_SEG_MODEL_ENABLED: "true", INPAINT_MODEL_ENABLED: "true", BUBBLE_MODEL_ENABLED: "true" });
-    for (const flag of ["TEXT_SEG_MODEL_ENABLED=true", "INPAINT_MODEL_ENABLED=true", "BUBBLE_MODEL_ENABLED=true"]) {
-      expect(on).toContain(flag);
-    }
-    // Off by default: they are the largest downloads, and not every server wants them
-    expect(renderEnv({})).toContain("BUBBLE_MODEL_ENABLED=false");
   });
 });
 

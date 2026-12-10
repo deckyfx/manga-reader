@@ -1,11 +1,31 @@
 import Elysia, { t } from "elysia";
 import { env } from "@/env";
+import { runtime } from "@/runtime-config";
 import { bootState } from "@/boot-state";
 import { ErrBody, ModelInfoSchema, requiredEnum } from "@/lib/schemas";
 import { llamaServer } from "@/services/llama-server";
 import { modelLoaded } from "@/services/model-memory";
 import { installLlm, llmStatus } from "@/services/llm-install";
-import { runtimeSettings, setDictionaryNotes, setRuntimeEngine, setSfxLevel, TRANSLATION_ENGINES } from "@/stores/settings-store";
+import { runtimeSettings, saveRuntimeSettings, setDictionaryNotes, setRuntimeEngine, setSfxLevel, SettingsRefused, TRANSLATION_ENGINES } from "@/stores/settings-store";
+import {
+  heldSetting,
+  isSecret,
+  RUNTIME_SETTING_NAMES,
+  secretHint,
+  settingProblem,
+  settingSource,
+  settingText,
+  normalisedSetting,
+  type RuntimeSettingName,
+} from "@/runtime-config";
+import { LLM_MODELS, OCR_ENGINES, type OcrEngineName } from "@/shared/model-pins";
+import { followSwitch, partActivity, partEnabled, PART_SWITCHES } from "@/services/model-parts";
+import { ocrEngineServing } from "@/services/ocr-engine";
+import { llmModelFileHere } from "@/services/llm-files";
+import { savedBackendValues, testBackend, type Backend } from "@/services/backend-test";
+import { modelState, readRecord, configuredModels } from "@/services/model-record";
+import { llmProcessInfo } from "@/services/llama-server";
+import type { ModelPart } from "@/boot-state";
 import { SFX_LEVELS } from "@/shared/sfx-level";
 import { resolveTranslationEngine } from "@/services/translation-engine";
 import { NOTE_CATEGORIES } from "@/shared/dictionary-notes";
@@ -16,9 +36,18 @@ import { API_VERSION } from "@/shared/client-compat";
 const LlmSchema = t.Object({
   /** Whether pages can be translated with it. */
   ready: t.Boolean(),
-  /** The address it is at when somebody else runs it (LLM_URL); empty for the server's own. */
+  /** The address it is at when somebody else runs it (LLM_URL in Settings); empty for the server's own. */
   url: t.String(),
   model: t.String(),
+  /** The catalogue entry chosen for the server's own. */
+  local_model: t.String(),
+  /** The models the server can run itself, from its catalogue, and whether each one's file is here. */
+  catalogue: t.Array(t.Object({ id: t.String(), name: t.String(), description: t.String(), bytes: t.Number(), licence: t.String(), downloaded: t.Boolean() })),
+  /**
+   * What the server's own llama.cpp said about the hardware at its last start: the GPU it used, if any, and how many of the
+   * model's layers it put there. Null until it has started once.
+   */
+  device: t.Nullable(t.Object({ gpu: t.Nullable(t.String()), offloaded: t.Nullable(t.String()), checked_at: t.String() })),
   /** Whether the server's own can run on this kind of machine at all. */
   supported: t.Boolean(),
   /** Bytes still to download before it can be used. */
@@ -27,6 +56,39 @@ const LlmSchema = t.Object({
   /** 0–100 while it downloads, null otherwise. */
   progress: t.Nullable(t.Integer()),
   /** Why the last attempt to install it failed. */
+  error: t.Nullable(t.String()),
+});
+
+const ValueSchema = t.Object({
+  value: t.String(),
+  source: t.UnionEnum(["settings", "default"]),
+  secret: t.Boolean(),
+  /** For a secret: whether one is set, and its last four characters when it is long enough to spare them. */
+  set: t.Optional(t.Boolean()),
+  last4: t.Optional(t.Nullable(t.String())),
+});
+
+const EngineStateSchema = t.Object({
+  value: t.UnionEnum(TRANSLATION_ENGINES),
+  /** Whether it can be chosen now. */
+  available: t.Boolean(),
+  /** What it is, and when it can't be chosen, why not and what would make it so. */
+  detail: t.String(),
+});
+
+const OcrEngineSchema = t.Object({
+  id: t.String(),
+  name: t.String(),
+  hint: t.String(),
+  repo: t.String(),
+  bytes: t.Number(),
+  downloaded: t.Boolean(),
+});
+
+const PartSchema = t.Object({
+  enabled: t.Boolean(),
+  busy: t.Nullable(t.UnionEnum(["downloading", "readying"])),
+  progress: t.Nullable(t.Integer()),
   error: t.Nullable(t.String()),
 });
 
@@ -74,11 +136,97 @@ const SettingsSchema = t.Object({
   capabilities: t.Object({ workspaces: t.Boolean() }),
   /** The API version (shared/client-compat.ts), as /health reports it; a new feature goes in `capabilities` instead. */
   api: t.Integer(),
+  /**
+   * Every runtime setting (runtime-config.ts) as Settings holds it, by name: its value and whether it is Settings' own or
+   * the default. A secret's value is never sent: only whether one is set and its last four characters.
+   */
+  values: t.Record(t.String(), ValueSchema),
+  /** Each translation engine: whether it can be chosen now, and why not. */
+  translation_engines: t.Array(EngineStateSchema),
+  /** The OCR readers there are: the one chosen, the one reading now, and whether each is downloaded. */
+  ocr_engines: t.Array(OcrEngineSchema),
+  /** The reader that answers now: the one before, while a newly chosen one downloads. */
+  ocr_engine_serving: t.Nullable(t.String()),
+  /** What each model that can be switched on and off is doing about its files. */
+  parts: t.Record(t.String(), PartSchema),
 });
 
 function llm() {
-  const { downloadBytes, ...status } = llmStatus();
-  return { ...status, download_bytes: downloadBytes };
+  const { downloadBytes, localModel, ...status } = llmStatus();
+  const device = llmProcessInfo();
+  return {
+    ...status,
+    download_bytes: downloadBytes,
+    local_model: localModel,
+    catalogue: Object.entries(LLM_MODELS).map(([id, model]) => ({
+      id, name: model.name, description: model.description, bytes: model.bytes, licence: model.licence, downloaded: llmModelFileHere(model),
+    })),
+    device: device && { gpu: device.gpu, offloaded: device.offloaded, checked_at: device.checkedAt },
+  };
+}
+
+/** Every runtime setting as Settings shows it; a secret is never sent whole. */
+function values() {
+  return Object.fromEntries(RUNTIME_SETTING_NAMES.map((name) => {
+    const source = settingSource(name);
+    if (!isSecret(name)) return [name, { value: settingText(name), source, secret: false }];
+    return [name, { value: "", source, secret: true, ...secretHint(heldSetting(name) ?? "") }];
+  }));
+}
+
+/** Whether a reader's files are here, as the record beside them says, or by their names for files put there by hand. */
+function ocrDownloaded(engine: OcrEngineName): boolean {
+  // The chosen one's folder may be an expert's own (OCR_MODELS_DIR); the others are where they would go
+  const dir = engine === runtime.OCR_ENGINE ? env.OCR_MODELS_DIR : `${env.DATA_DIR}/models/${OCR_ENGINES[engine].folder}`;
+  const source = { label: "OCR", origin: OCR_ENGINES[engine].repo, revision: "", direct: false, dir, files: [...OCR_ENGINES[engine].files] };
+  if (modelState(source, readRecord(dir)[source.origin]) !== "missing") return true;
+  return OCR_ENGINES[engine].files.every((file) => Bun.file(`${dir}/${file.split("/").pop()}`).size > 0);
+}
+
+function ocrEngines() {
+  return (Object.keys(OCR_ENGINES) as OcrEngineName[]).map((id) => ({
+    id, name: OCR_ENGINES[id].name, hint: OCR_ENGINES[id].hint, repo: OCR_ENGINES[id].repo, bytes: OCR_ENGINES[id].bytes, downloaded: ocrDownloaded(id),
+  }));
+}
+
+/** Whether each translation engine can be chosen now, and why not. */
+function translationEngines() {
+  const llmNow = llmStatus();
+  const localOn = partEnabled("translate");
+  const localPresent = bootState.translateReady;
+  const inUse = resolveTranslationEngine();
+  const names = { local: "the built-in model", deepl: "DeepL", sugoi: "Sugoi", llm: "the language model" } as const;
+  return [
+    { value: "auto" as const, available: true, detail: `Sugoi when it is set, else DeepL when it is, else the built-in model — now ${names[inUse === "llm" ? "local" : inUse]}` },
+    {
+      value: "sugoi" as const,
+      available: !!runtime.SUGOI_URL,
+      detail: runtime.SUGOI_URL ? `Your Sugoi server at ${runtime.SUGOI_URL}` : "Needs a Sugoi server's address (below; tools/sugoi/ sets one up)",
+    },
+    { value: "deepl" as const, available: !!runtime.DEEPL_API_KEY, detail: runtime.DEEPL_API_KEY ? "DeepL, with the key below" : "Needs a DeepL API key (below)" },
+    {
+      value: "local" as const,
+      available: localOn && localPresent,
+      detail: !localOn ? "Switched off in Models"
+        : !localPresent ? "Its files aren't here yet (switch it on in Models to download them)"
+        : bootState.reportedReady("translate") ? "Runs on this machine; a small model, nothing leaves it"
+        : "Its last load failed; the next text tries again",
+    },
+    {
+      value: "llm" as const,
+      available: llmNow.ready,
+      detail: llmNow.url ? `The language model at ${llmNow.url}`
+        : llmNow.ready ? "The language model on this machine"
+        : llmNow.installing ? `Downloading (${llmNow.progress ?? 0}%)`
+        : !llmNow.supported ? "No llama.cpp build for this machine: needs a language-model server's address (below)"
+        : "Not downloaded yet (below), or set a language-model server's address",
+    },
+  ];
+}
+
+/** What each switchable model is doing. */
+function parts() {
+  return Object.fromEntries((Object.keys(PART_SWITCHES) as ModelPart[]).map((part) => [part, { enabled: partEnabled(part), ...partActivity(part) }]));
 }
 
 function currentSettings() {
@@ -86,7 +234,7 @@ function currentSettings() {
     ocr: {
       repo: env.OCR_MODEL_REPO,
       dir: env.OCR_MODELS_DIR,
-      enabled: env.OCR_MODEL_ENABLED,
+      enabled: runtime.OCR_MODEL_ENABLED,
       files: env.OCR_MODEL_FILES,
       ready: bootState.reportedReady("ocr"),
       present: bootState.ocrReady,
@@ -95,7 +243,7 @@ function currentSettings() {
     translate: {
       repo: env.TRANSLATE_MODEL_REPO,
       dir: env.TRANSLATE_MODELS_DIR,
-      enabled: env.TRANSLATE_MODEL_ENABLED,
+      enabled: runtime.TRANSLATE_MODEL_ENABLED,
       files: env.TRANSLATE_MODEL_FILES,
       ready: bootState.reportedReady("translate"),
       present: bootState.translateReady,
@@ -104,7 +252,7 @@ function currentSettings() {
     inpaint: {
       repo: env.INPAINT_MODEL_REPO,
       dir: env.INPAINT_MODELS_DIR,
-      enabled: env.INPAINT_MODEL_ENABLED,
+      enabled: runtime.INPAINT_MODEL_ENABLED,
       files: env.INPAINT_MODEL_FILES,
       ready: bootState.reportedReady("inpaint"),
       present: bootState.inpaintReady,
@@ -113,7 +261,7 @@ function currentSettings() {
     bubble: {
       repo: env.BUBBLE_MODEL_REPO,
       dir: env.BUBBLE_MODELS_DIR,
-      enabled: env.BUBBLE_MODEL_ENABLED,
+      enabled: runtime.BUBBLE_MODEL_ENABLED,
       files: env.BUBBLE_MODEL_FILES,
       ready: bootState.reportedReady("bubble"),
       present: bootState.bubbleReady,
@@ -122,25 +270,43 @@ function currentSettings() {
     text_seg: {
       repo: env.TEXT_SEG_MODEL_REPO,
       dir: env.TEXT_SEG_MODELS_DIR,
-      enabled: env.TEXT_SEG_MODEL_ENABLED,
+      enabled: runtime.TEXT_SEG_MODEL_ENABLED,
       files: env.TEXT_SEG_MODEL_FILES,
       ready: bootState.reportedReady("text_seg"),
       present: bootState.textSegReady,
       loaded: modelLoaded("text_seg"),
     },
     preferred_translation_engine: runtimeSettings.preferredTranslationEngine,
+    values: values(),
+    translation_engines: translationEngines(),
+    ocr_engines: ocrEngines(),
+    ocr_engine_serving: ocrEngineServing(),
+    parts: parts(),
     translation_engine_in_use: resolveTranslationEngine(),
-    ocr_engine: env.OCR_ENGINE,
+    ocr_engine: runtime.OCR_ENGINE,
     sfx_level: runtimeSettings.sfxLevel,
     dictionary_notes: dictionaryNotes(),
-    deepl_configured: !!env.DEEPL_API_KEY,
-    /** A self-hosted Sugoi server is configured (SUGOI_URL); its address, for the settings page to show. */
-    sugoi_configured: !!env.SUGOI_URL,
-    sugoi_url: env.SUGOI_URL,
+    deepl_configured: !!runtime.DEEPL_API_KEY,
+    /** A self-hosted Sugoi server is configured (SUGOI_URL in Settings); its address, for the settings page to show. */
+    sugoi_configured: !!runtime.SUGOI_URL,
+    sugoi_url: runtime.SUGOI_URL,
     llm: llm(),
     capabilities: { workspaces: true },
     api: API_VERSION,
   };
+}
+
+/**
+ * What a change of settings sets going, beyond being used from now on: a model switched on is downloaded and readied,
+ * one switched off let go, a new OCR reader fetched while the old one goes on reading, and the language model's process
+ * ended when what it would run changed (it starts again with the new one at the next page).
+ */
+function followChanges(changed: readonly RuntimeSettingName[]): void {
+  for (const [part, name] of Object.entries(PART_SWITCHES) as [ModelPart, RuntimeSettingName][]) {
+    if (changed.includes(name) || (part === "ocr" && changed.includes("OCR_ENGINE") && partEnabled("ocr"))) void followSwitch(part);
+  }
+  if (changed.includes("LLM_URL") || changed.includes("LLM_LOCAL_MODEL") || changed.includes("LLM_IDLE_MINUTES")) llamaServer.release();
+  if (changed.includes("PREFERRED_TRANSLATION_ENGINE") && runtimeSettings.preferredTranslationEngine !== "llm") llamaServer.release();
 }
 
 export const routeSettings = new Elysia({ prefix: "/api/settings" })
@@ -178,13 +344,55 @@ export const routeSettings = new Elysia({ prefix: "/api/settings" })
       response: { 200: DictionaryNotesSchema },
     },
   )
+  .patch(
+    "/runtime",
+    async ({ body, status: error }) => {
+      let changed: RuntimeSettingName[];
+      try {
+        changed = await saveRuntimeSettings(body);
+      } catch (err) {
+        if (err instanceof SettingsRefused) return error(400, { error: err.message, problems: err.problems as Record<string, string> });
+        throw err;
+      }
+      followChanges(changed);
+      return currentSettings();
+    },
+    {
+      body: t.Record(t.String(), t.String()),
+      response: { 200: SettingsSchema, 400: t.Object({ error: t.String(), problems: t.Record(t.String(), t.String()) }) },
+    },
+  )
+  // Whether a server somebody else runs answers, with what Settings holds or with what an admin typed and hasn't saved
+  .post(
+    "/runtime/test",
+    async ({ body, status: error }) => {
+      const draft: Record<string, string> = body.values ?? {};
+      for (const [name, value] of Object.entries(draft)) {
+        const problem = (RUNTIME_SETTING_NAMES as string[]).includes(name) ? settingProblem(name as RuntimeSettingName, normalisedSetting(name as RuntimeSettingName, value)) : `${name} is not a setting`;
+        if (problem) return error(400, { error: problem });
+      }
+      const saved = savedBackendValues();
+      const typed = (name: RuntimeSettingName, fallback: string): string => (draft[name] === undefined ? fallback : normalisedSetting(name, draft[name]));
+      return testBackend(body.backend as Backend, {
+        deeplKey: typed("DEEPL_API_KEY", saved.deeplKey),
+        sugoiUrl: typed("SUGOI_URL", saved.sugoiUrl),
+        llmUrl: typed("LLM_URL", saved.llmUrl),
+        llmModel: typed("LLM_MODEL", saved.llmModel),
+        llmKey: typed("LLM_API_KEY", saved.llmKey),
+      });
+    },
+    {
+      body: t.Object({ backend: t.UnionEnum(["deepl", "sugoi", "llm"] as const), values: t.Optional(t.Record(t.String(), t.String())) }),
+      response: { 200: t.Object({ ok: t.Boolean(), detail: t.String() }), 400: ErrBody },
+    },
+  )
   // Starts the download and answers at once: it takes minutes, and GET /api/settings says how it goes
   .post(
     "/llm/download",
     ({ status: error }) => {
       const before = llmStatus();
-      if (before.url) return error(409, { error: "LLM_URL names a language model somewhere else, so there is none to download" });
-      if (!before.supported) return error(409, { error: `There is no llama.cpp build for ${process.platform} ${process.arch}; set LLM_URL instead` });
+      if (before.url) return error(409, { error: "A language-model server is set in Settings, so there is none to download" });
+      if (!before.supported) return error(409, { error: `There is no llama.cpp build for ${process.platform} ${process.arch}; set a language-model server's address instead` });
       // What goes wrong is in the log, and in the settings this answers with from then on
       if (!before.ready) installLlm().catch(() => {});
       return llm();

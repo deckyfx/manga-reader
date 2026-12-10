@@ -12,6 +12,7 @@
  */
 import { bootState, type ModelPart } from "@/boot-state";
 import { env } from "@/env";
+import { runtime } from "@/runtime-config";
 import { trimHeap, trimHeapSoon } from "@/lib/heap-trim";
 import { LazyModel, type IdleClock } from "@/lib/lazy-model";
 
@@ -48,7 +49,7 @@ export function holdModel<T>(part: ModelPart, options: HoldOptions<T>): LazyMode
   if (before) void before.release();
   const holder = new LazyModel<T>({
     ...options,
-    idleMs: () => env.MODEL_IDLE_MINUTES * 60_000,
+    idleMs: () => runtime.MODEL_IDLE_MINUTES * 60_000,
     onLoad: (outcome) => {
       if (outcome.ok) bootState.loadFailures.delete(part);
       else bootState.loadFailures.set(part, outcome.error.message);
@@ -64,6 +65,12 @@ export function holdModel<T>(part: ModelPart, options: HoldOptions<T>): LazyMode
 /** Says a part is ready to load on use: its files are where they should be. Nothing is loaded. */
 export function markPresent(part: ModelPart): void {
   PRESENT[part](true);
+  bootState.loadFailures.delete(part);
+}
+
+/** Says a part's files are no longer to be used (it was switched off): routes stop sending it work. */
+export function markAbsent(part: ModelPart): void {
+  PRESENT[part](false);
   bootState.loadFailures.delete(part);
 }
 

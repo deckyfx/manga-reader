@@ -3,24 +3,25 @@
  * 6 GB, so they are only ever fetched on purpose — by an admin in Settings, or at a start of a server whose translator is
  * already set to it — and never because a page happened to need them.
  *
- * With LLM_URL set the model is somebody else's to run, and nothing here is needed.
+ * With a language-model server set in Settings the model is somebody else's to run, and nothing here is needed.
  */
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statfsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { bootState } from "@/boot-state";
 import { env } from "@/env";
+import { runtime } from "@/runtime-config";
 import { childLogger } from "@/lib/logger";
-import { LLAMA_CPP, LLM_MODEL, type LlamaArchive } from "@/shared/model-pins";
-import { archive, LLAMA_SERVER, llamaHome, missingBytes, modelHere, programHere } from "@/services/llm-files";
+import { LLAMA_CPP, type LlamaArchive } from "@/shared/model-pins";
+import { archive, chosenLlmModel, LLAMA_SERVER, llamaHome, missingBytes, modelHere, programHere } from "@/services/llm-files";
 import { fetchFile, formatBytes } from "@/services/model-downloader";
 import { installModel } from "@/services/model-installer";
-import { llmModelSource } from "@/services/model-record";
+import { llmModelSource, readRecord } from "@/services/model-record";
 
 const log = childLogger("llm");
 
 /** What the downloads are called in the log and in /health. */
 const PROGRAM_LABEL = "LLM/llama.cpp";
-const MODEL_LABEL = `LLM/${LLM_MODEL.file}`;
+const modelLabel = (): string => `LLM/${chosenLlmModel().file}`;
 
 /** Room to leave on the disk besides the files themselves. */
 const SPARE_BYTES = 1024 ** 3;
@@ -32,6 +33,8 @@ export interface LlmStatus {
   /** The address it is at when somebody else runs it; empty for the server's own. */
   url: string;
   model: string;
+  /** The catalogue entry chosen for the server's own (shared/model-pins.ts LLM_MODELS). */
+  localModel: string;
   /** Whether the server's own can run on this kind of machine at all. */
   supported: boolean;
   /** What is left to download, in bytes; 0 when it is all here, or isn't the server's to have. */
@@ -49,15 +52,16 @@ let lastError: string | null = null;
 /** The model is all but the last hundredth of it, so its progress is the progress. */
 function progress(): number | null {
   if (!installation) return null;
-  return Math.max(0, bootState.downloadProgress.get(MODEL_LABEL) ?? 0);
+  return Math.max(0, bootState.downloadProgress.get(modelLabel()) ?? 0);
 }
 
 export function llmStatus(): LlmStatus {
-  const remote = env.LLM_URL !== "";
+  const remote = runtime.LLM_URL !== "";
   return {
     ready: remote || (programHere() && modelHere()),
-    url: env.LLM_URL,
-    model: remote ? env.LLM_MODEL : LLM_MODEL.repo,
+    url: runtime.LLM_URL,
+    model: remote ? runtime.LLM_MODEL : chosenLlmModel().repo,
+    localModel: runtime.LLM_LOCAL_MODEL,
     supported: remote || archive() !== undefined,
     downloadBytes: remote ? 0 : missingBytes(),
     installing: installation !== null,
@@ -71,7 +75,7 @@ export function llmNotReady(): string | null {
   const status = llmStatus();
   if (status.ready) return null;
   if (status.installing) return `The language model is still downloading (${status.progress ?? 0}%)`;
-  if (!status.supported) return `There is no llama.cpp build for ${process.platform} ${process.arch}; set LLM_URL, or choose another translator in Settings`;
+  if (!status.supported) return `There is no llama.cpp build for ${process.platform} ${process.arch}; set a language-model server's address in Settings, or choose another translator`;
   return `The language model isn't installed${status.error ? ` (${status.error})` : ""} — an admin can download it in Settings, or choose another translator`;
 }
 
@@ -97,7 +101,7 @@ export function installLlm(): Promise<void> {
 }
 
 async function install(): Promise<void> {
-  if (env.LLM_URL) throw new Error("LLM_URL names a language model somewhere else, so there is none to install here");
+  if (runtime.LLM_URL) throw new Error("A language-model server is set in Settings, so there is none to install here");
   const build = archive();
   if (!build) throw new Error(`there is no llama.cpp build for ${process.platform} ${process.arch}`);
   const needed = missingBytes();
@@ -111,7 +115,17 @@ async function install(): Promise<void> {
     log.info(`Installing the language model: ${formatBytes(needed)} to download`);
   }
   if (!programHere()) await installProgram(build);
-  await installModel(llmModelSource());
+  const source = llmModelSource();
+  await installModel(source);
+  // Held to Hugging Face's published hash by the installer, and to the catalogue's too: a pin that moved under the same
+  // revision, or a hub that answered with another file, is caught here rather than run
+  const wanted = chosenLlmModel();
+  const sha256 = readRecord(source.dir)[source.origin]?.files[wanted.file]?.sha256;
+  if (sha256 && sha256 !== wanted.sha256) {
+    // Not kept: a file that is there would be taken for the model the next time anything looked
+    rmSync(join(source.dir, wanted.file), { force: true });
+    throw new Error(`${wanted.file} is not the file this server was checked with (its sha256 differs)`);
+  }
   if (needed > 0) log.info("The language model is installed");
 }
 

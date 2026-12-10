@@ -217,7 +217,7 @@ describe("where the settings go, and which win", () => {
   test("DATA_DIR with a # in it survives the trip through .env", async () => {
     const cwd = fresh();
     const target = settingsTarget({}, cwd);
-    await saveSettings({ OCR_ENGINE: "hayai" }, target, { DATA_DIR: "/srv/manga #1" }, { DATA_DIR: "/srv/manga #1" });
+    await saveSettings({ PORT: "4000" }, target, { DATA_DIR: "/srv/manga #1" }, { DATA_DIR: "/srv/manga #1" });
     expect(parseSettings(readFileSync(target.path, "utf8")).DATA_DIR).toBe("/srv/manga #1");
   });
 
@@ -270,17 +270,17 @@ describe("where the settings go, and which win", () => {
   });
 
   test("the data folder's file doesn't name the folder, nor default what the environment fixes", () => {
-    const file = renderEnv({ OCR_ENGINE: "baberu" }, { kind: "data-dir", fixed: ["PORT", "HOST"] });
+    const file = renderEnv({ HOST: "0.0.0.0" }, { kind: "data-dir", fixed: ["PORT"] });
     expect(file).not.toContain("DATA_DIR=");
     expect(file).not.toMatch(/^PORT=/m);
     expect(file).toContain("# PORT is set by the environment");
-    expect(parseSettings(file)).toMatchObject({ OCR_ENGINE: "baberu" });
+    expect(parseSettings(file)).toEqual({ HOST: "0.0.0.0" });
   });
 
   test("a data folder the environment named is written into .env as it is, and the file is the owner's alone", async () => {
     const cwd = fresh();
     const target = settingsTarget({}, cwd);
-    await saveSettings({ OCR_ENGINE: "hayai" }, target, { DATA_DIR: "/srv/manga/data" }, { DATA_DIR: "/srv/manga/data" });
+    await saveSettings({ PORT: "4000" }, target, { DATA_DIR: "/srv/manga/data" }, { DATA_DIR: "/srv/manga/data" });
     expect(parseSettings(readFileSync(target.path, "utf8")).DATA_DIR).toBe("/srv/manga/data");
     expect(statSync(target.path).mode & 0o777).toBe(0o600);
   });
@@ -341,43 +341,70 @@ describe("the setup key", () => {
 });
 
 describe("the answers", () => {
-  test("become the settings the terminal's questions always wrote", () => {
-    expect(settingsFromAnswers({ port: "8080", reachable: true, ocr: "baberu", translator: "sugoi", sugoiUrl: " http://127.0.0.1:14366 ", wholePages: true })).toEqual({
+  test("where it listens goes to the file; everything else to Settings, as Settings keeps it", () => {
+    expect(settingsFromAnswers({
+      port: "8080",
+      reachable: true,
+      ocr: "baberu",
+      translator: "sugoi",
+      sugoiUrl: " http://127.0.0.1:14366/ ",
+      llmUrl: "",
+      models: { bubble: false },
+      sfxLevel: "mild",
+    })).toEqual({
       problems: {},
-      settings: {
-        PORT: "8080",
-        HOST: "0.0.0.0",
+      settings: { PORT: "8080", HOST: "0.0.0.0" },
+      choices: {
         OCR_ENGINE: "baberu",
         PREFERRED_TRANSLATION_ENGINE: "sugoi",
+        // Trimmed and without its trailing slash, as Settings would keep it
         SUGOI_URL: "http://127.0.0.1:14366",
+        SFX_LEVEL: "mild",
+        OCR_MODEL_ENABLED: "true",
+        TRANSLATE_MODEL_ENABLED: "true",
+        DICT_MODEL_ENABLED: "true",
         TEXT_SEG_MODEL_ENABLED: "true",
         INPAINT_MODEL_ENABLED: "true",
-        BUBBLE_MODEL_ENABLED: "true",
+        BUBBLE_MODEL_ENABLED: "false",
       },
     });
   });
 
+  test("the optional servers are kept when given, whichever translator is chosen", () => {
+    const { choices, problems } = settingsFromAnswers({
+      ocr: "hayai", translator: "llm", deeplKey: "abc:fx", llmUrl: "http://127.0.0.1:11434/v1/", llmModel: " qwen ", llmKey: "k", llmLocalModel: "index-translate-9b",
+    });
+    expect(problems).toEqual({});
+    expect(choices).toMatchObject({ DEEPL_API_KEY: "abc:fx", LLM_URL: "http://127.0.0.1:11434/v1", LLM_MODEL: "qwen", LLM_API_KEY: "k", LLM_LOCAL_MODEL: "index-translate-9b" });
+    // Left empty, they are left out rather than stored empty
+    expect(settingsFromAnswers({ ocr: "hayai", translator: "local", deeplKey: " ", sugoiUrl: "" }).choices).not.toContainKeys(["DEEPL_API_KEY", "SUGOI_URL"]);
+  });
+
   test("an unasked question writes nothing", () => {
-    const { settings } = settingsFromAnswers({ ocr: "hayai", translator: "local", wholePages: false });
+    const { settings } = settingsFromAnswers({ ocr: "hayai", translator: "local" });
     expect(settings.PORT).toBeUndefined();
     expect(settings.HOST).toBeUndefined();
   });
 
-  test("each wrong answer is named", () => {
-    expect(settingsFromAnswers({ port: "99999", ocr: "tesseract", translator: "deepl", deeplKey: " ", wholePages: false }).problems)
+  test("each wrong answer is named, by Settings' own rules", () => {
+    expect(settingsFromAnswers({ port: "99999", ocr: "tesseract", translator: "deepl", deeplKey: " " }).problems)
       .toEqual({ port: expect.any(String), ocr: expect.any(String), deeplKey: expect.any(String) });
-    expect(settingsFromAnswers({ ocr: "hayai", translator: "sugoi", sugoiUrl: "not an address", wholePages: false }).problems)
+    expect(settingsFromAnswers({ ocr: "hayai", translator: "sugoi", sugoiUrl: "not an address" }).problems)
       .toEqual({ sugoiUrl: expect.any(String) });
-    expect(settingsFromAnswers({ ocr: "hayai", translator: "google", wholePages: false }).problems).toEqual({ translator: expect.any(String) });
+    expect(settingsFromAnswers({ ocr: "hayai", translator: "sugoi" }).problems).toEqual({ sugoiUrl: expect.any(String) });
+    expect(settingsFromAnswers({ ocr: "hayai", translator: "google" }).problems).toEqual({ translator: expect.any(String) });
     // A host and port without a scheme parses as a URL, but no request could reach it
-    expect(settingsFromAnswers({ ocr: "hayai", translator: "sugoi", sugoiUrl: "localhost:14366", wholePages: false }).problems)
+    expect(settingsFromAnswers({ ocr: "hayai", translator: "sugoi", sugoiUrl: "localhost:14366" }).problems)
       .toEqual({ sugoiUrl: expect.any(String) });
-    expect(settingsFromAnswers({ ocr: "hayai", translator: "sugoi", sugoiUrl: "https://sugoi.lan", wholePages: false }).problems).toEqual({});
+    expect(settingsFromAnswers({ ocr: "hayai", translator: "sugoi", sugoiUrl: "https://sugoi.lan" }).problems).toEqual({});
     // A line break or tab, which the URL parser would quietly drop, and a key over two lines
-    expect(settingsFromAnswers({ ocr: "hayai", translator: "sugoi", sugoiUrl: "http://x.test/\nHOST=0.0.0.0", wholePages: false }).problems)
+    expect(settingsFromAnswers({ ocr: "hayai", translator: "sugoi", sugoiUrl: "http://x.test/\nHOST=0.0.0.0" }).problems)
       .toEqual({ sugoiUrl: expect.any(String) });
-    expect(settingsFromAnswers({ ocr: "hayai", translator: "deepl", deeplKey: "abc:fx\nHOST=0.0.0.0", wholePages: false }).problems)
+    expect(settingsFromAnswers({ ocr: "hayai", translator: "deepl", deeplKey: "abc:fx\nHOST=0.0.0.0" }).problems)
       .toEqual({ deeplKey: expect.any(String) });
+    // Optional ones too, when given
+    expect(settingsFromAnswers({ ocr: "hayai", translator: "local", llmUrl: "ftp://x", llmKey: "a\tb", llmLocalModel: "gpt-9", sfxLevel: "some" }).problems)
+      .toEqual({ llmUrl: expect.any(String), llmKey: expect.any(String), llmLocalModel: expect.any(String), sfxLevel: expect.any(String) });
   });
 
   test("an account follows the auth routes' rules", () => {

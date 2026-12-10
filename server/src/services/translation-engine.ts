@@ -6,6 +6,7 @@
  * last of those needs the runtime loaded.
  */
 import { env } from "@/env";
+import { runtime } from "@/runtime-config";
 import { runtimeSettings } from "@/stores/settings-store";
 
 /** The engines that can actually translate something. `auto` reaches for Sugoi, then DeepL, then the built-in model. */
@@ -22,7 +23,7 @@ export type TranslationEngine = "sugoi" | "deepl" | "local" | "llm";
  * it can work yet is `llmNotReady`'s to say.
  */
 export function resolveTranslationEngine(requested?: string): TranslationEngine {
-  const available = { sugoi: !!env.SUGOI_URL, deepl: !!env.DEEPL_API_KEY, local: true } as const;
+  const available = { sugoi: !!runtime.SUGOI_URL, deepl: !!runtime.DEEPL_API_KEY, local: true } as const;
   const setting = runtimeSettings.preferredTranslationEngine;
   const asked = requested?.toLowerCase();
   const wanted = asked && asked !== "auto" && asked !== "llm" ? asked : setting;

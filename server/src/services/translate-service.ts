@@ -2,6 +2,7 @@ import * as ort from "onnxruntime-node";
 import { readFileSync, existsSync } from "fs";
 import { join } from "path";
 import { env } from "@/env";
+import { runtime } from "@/runtime-config";
 import { createSessions, releasedOnFailure } from "@/lib/onnx-options";
 import { holdModel, markPresent } from "@/services/model-memory";
 import { inferenceHandlers } from "@/queue/inference-queue";
@@ -11,6 +12,7 @@ import { contextAround, type TranslationContext } from "@/services/translation-c
 import { childLogger } from "@/lib/logger";
 import type { SentNotes } from "@/shared/sent-notes";
 import { retryAfterMs, Transient, withRetry } from "@/lib/retry";
+import { deeplBase } from "@/services/backend-test";
 
 const log = childLogger("translate");
 
@@ -270,20 +272,20 @@ async function runSugoi(texts: string[], signal?: AbortSignal): Promise<Translat
     const got = await withRetry(async () => {
       let response: Response;
       try {
-        response = await fetch(env.SUGOI_URL, {
+        response = await fetch(runtime.SUGOI_URL, {
           method: "POST",
           headers: { "content-type": "application/json" },
           // One text goes as a string, as every Sugoi client has always sent it: a server that only understands
           // that form keeps working, and the list form is used only when there is something to gain by it
           body: JSON.stringify({ content: batch.length === 1 ? batch[0] : batch, message: "translate sentences" }),
-          signal: until(env.SUGOI_TIMEOUT_MS, signal),
+          signal: until(runtime.SUGOI_TIMEOUT_MS, signal),
         });
       } catch (err) {
         // The caller giving up is not the server's failure, and must not be tried again
         if (signal?.aborted) throw err;
         // A refused connection or a request that ran out of time: a container still loading its model looks
         // exactly like this, and looks nothing like it a moment later
-        throw new Transient(`Sugoi server unreachable at ${env.SUGOI_URL}: ${err instanceof Error ? err.message : String(err)}`);
+        throw new Transient(`Sugoi server unreachable at ${runtime.SUGOI_URL}: ${err instanceof Error ? err.message : String(err)}`);
       }
       if (response.status === 429 || response.status >= 500) {
         const status = response.status;
@@ -385,9 +387,7 @@ function deepLRequest(texts: string[], options: DeepLOptions): DeepLRequest {
 
 async function runDeepL(texts: string[], options: DeepLOptions, signal?: AbortSignal): Promise<TranslateManyOutput> {
   const start = Date.now();
-  const key = env.DEEPL_API_KEY ?? "";
-  // Free-tier keys end with :fx; paid keys use api.deepl.com
-  const host = key.endsWith(":fx") ? "api-free.deepl.com" : "api.deepl.com";
+  const key = runtime.DEEPL_API_KEY;
   // The better model may take longer, and giving up on an answer that was coming means asking for it all over again.
   // Three attempts this long, and the waits between them, still end inside the queue's own two minutes
   const patienceMs = options.context ? 30_000 : 15_000;
@@ -399,7 +399,7 @@ async function runDeepL(texts: string[], options: DeepLOptions, signal?: AbortSi
     const got = await withRetry(async () => {
       let res: Response;
       try {
-        res = await fetch(`https://${host}/v2/translate`, {
+        res = await fetch(`${deeplBase(key)}/v2/translate`, {
           method: "POST",
           signal: until(patienceMs, signal),
           headers: {

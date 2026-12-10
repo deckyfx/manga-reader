@@ -7,7 +7,8 @@
 import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { env } from "@/env";
-import { LLAMA_CPP, LLM_MODEL, type LlamaArchive } from "@/shared/model-pins";
+import { runtime } from "@/runtime-config";
+import { LLAMA_CPP, llmModelPin, type LlamaArchive, type LlmModelPin } from "@/shared/model-pins";
 import { llmModelSource, modelState, readRecord } from "@/services/model-record";
 
 /** The build of llama.cpp for this machine, or undefined when its release has none. */
@@ -25,7 +26,10 @@ export const llamaHome = (): string => join(env.LLAMA_DIR, `${LLAMA_CPP.build}-$
 /** Where this build's llama-server is, or would be. */
 export const llamaServerPath = (): string => join(llamaHome(), LLAMA_SERVER);
 
-export const llmModelPath = (): string => join(env.LLM_MODELS_DIR, LLM_MODEL.file);
+/** The catalogue entry chosen in Settings for the server's own model. */
+export const chosenLlmModel = (): LlmModelPin => llmModelPin(runtime.LLM_LOCAL_MODEL);
+
+export const llmModelPath = (): string => join(env.LLM_MODELS_DIR, chosenLlmModel().file);
 
 /** The folder only gets its name once the whole archive is unpacked in it, so finding the program means finding all of it. */
 export const programHere = (): boolean => existsSync(llamaServerPath());
@@ -43,9 +47,32 @@ export function modelHere(): boolean {
     case "missing":
       return false;
     default:
-      return statSync(llmModelPath(), { throwIfNoEntry: false })?.size === LLM_MODEL.bytes;
+      return statSync(llmModelPath(), { throwIfNoEntry: false })?.size === chosenLlmModel().bytes;
   }
 }
 
+/** Whether a catalogue entry's file is here, by its size: what Settings says beside each one it offers. */
+export const llmModelFileHere = (model: LlmModelPin): boolean =>
+  statSync(join(env.LLM_MODELS_DIR, model.file), { throwIfNoEntry: false })?.size === model.bytes;
+
 /** The bytes still to be downloaded. */
-export const missingBytes = (): number => (programHere() ? 0 : (archive()?.bytes ?? 0)) + (modelHere() ? 0 : LLM_MODEL.bytes);
+export const missingBytes = (): number => (programHere() ? 0 : (archive()?.bytes ?? 0)) + (modelHere() ? 0 : chosenLlmModel().bytes);
+
+/** A device llama.cpp can put the model's layers on, as `--list-devices` names it. */
+export interface LlamaListedDevice {
+  /** Its backend's name for it: `Vulkan0`, `CUDA0`, `Metal`. */
+  id: string;
+  /** What it is: `AMD Radeon Graphics (RADV PHOENIX)`. */
+  name: string;
+}
+
+/**
+ * The devices in what `llama-server --list-devices` printed: one line each, `  Vulkan0: AMD Radeon … (18012 MiB, 17660
+ * MiB free)`. None is a machine (or a container without /dev/dri) where it runs on the processor alone.
+ */
+export function devicesFrom(output: string): LlamaListedDevice[] {
+  return output.split("\n")
+    .map((line) => /^\s+(\S+): (.+?) \(\d+ MiB, \d+ MiB free\)\s*$/.exec(line))
+    .filter((match): match is RegExpExecArray => match !== null)
+    .map((match) => ({ id: match[1] ?? "", name: match[2] ?? "" }));
+}

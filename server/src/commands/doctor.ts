@@ -9,15 +9,19 @@
  * It exits 0 when the server could run, and 1 when something would stop it — so a machine, not just a person, can
  * read the answer.
  */
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { arch, cpus, freemem, platform, release, totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import { env } from "@/env";
-import { archive, llamaServerPath, missingBytes } from "@/services/llm-files";
+import { runtime } from "@/runtime-config";
+import { archive, devicesFrom, llamaServerPath, missingBytes } from "@/services/llm-files";
 import { configuredModels, fileNames, modelState, readRecord, type ModelSource } from "@/services/model-record";
 import { databasePath, firstRunFacts, needsFirstRunSetup } from "@/setup/first-run";
 import { setupKeyPath } from "@/setup/setup-key";
-import { dataDirOf, dataDirSettingsPath, envFilePath } from "@/setup/settings-file";
+import { dataDirOf, dataDirSettingsPath, envFilePath, parseSettings } from "@/setup/settings-file";
+import { holdSetting, isSecret, RUNTIME_SETTING_NAMES, RUNTIME_SETTINGS, settingSource, settingText, type RuntimeSettingName } from "@/runtime-config";
+import { engineOfRepo, OCR_ENGINES } from "@/shared/model-pins";
 
 type State = "ok" | "warn" | "bad";
 
@@ -133,7 +137,7 @@ function revisionOf(source: ModelSource): { state: State; detail: string } {
 function models(): Check[] {
   const wanted: { area: string; on: boolean; dir: string; files: string[]; source?: ModelSource }[] = [
     ...configuredModels().map(({ area, enabled, source }) => ({ area, on: enabled, dir: source.dir, files: source.files, source })),
-    { area: "dictionary", on: env.DICT_MODEL_ENABLED, dir: env.DICT_DIR, files: [] },
+    { area: "dictionary", on: runtime.DICT_MODEL_ENABLED, dir: env.DICT_DIR, files: [] },
   ];
   return wanted.map(({ area, on, dir, files, source }) => {
     if (!on) return { area, state: "ok" as State, detail: "switched off" };
@@ -147,14 +151,14 @@ function models(): Check[] {
 }
 
 /**
- * The language model, when it is what this server translates with. Going by the settings file: a choice made in Settings is
- * in the database, which a question about the machine doesn't open.
+ * The language model, when it is what this server translates with. Going by Settings, read from the database without
+ * changing it (runtimeSettings below).
  */
 function languageModel(): Check[] {
   const area = "language model";
-  const chosen = env.PREFERRED_TRANSLATION_ENGINE === "llm";
-  if (env.LLM_URL) return [{ area, state: "ok", detail: `at ${env.LLM_URL}${env.LLM_MODEL ? `, ${env.LLM_MODEL}` : ""}` }];
-  if (!archive()) return [{ area, state: chosen ? "warn" : "ok", detail: `no llama.cpp build for ${platform()} ${arch()}; LLM_URL can name one elsewhere` }];
+  const chosen = runtime.PREFERRED_TRANSLATION_ENGINE === "llm";
+  if (runtime.LLM_URL) return [{ area, state: "ok", detail: `at ${runtime.LLM_URL}${runtime.LLM_MODEL ? `, ${runtime.LLM_MODEL}` : ""} (Settings)` }];
+  if (!archive()) return [{ area, state: chosen ? "warn" : "ok", detail: `no llama.cpp build for ${platform()} ${arch()}; a language-model server's address can be set in Settings` }];
   const missing = missingBytes();
   if (missing > 0) {
     return [chosen
@@ -164,14 +168,79 @@ function languageModel(): Check[] {
   // It brings its own libraries and needs a few of the system's, and a missing one only shows when it is run
   let program: ReturnType<typeof Bun.spawnSync>;
   try {
-    program = Bun.spawnSync([llamaServerPath(), "--version"], { stdout: "ignore", stderr: "pipe" });
+    program = Bun.spawnSync([llamaServerPath(), "--list-devices"], { stdout: "pipe", stderr: "pipe" });
   } catch (err) {
     // One that can't be launched at all (not executable, built for another machine) throws rather than failing
     return [{ area, state: "warn", detail: `llama.cpp can't be run here: ${err instanceof Error ? err.message : String(err)}` }];
   }
-  return [program.success
-    ? { area, state: "ok", detail: `${mb(sizeOf(env.LLM_MODELS_DIR))} in ${env.LLM_MODELS_DIR}, and llama.cpp runs here` }
-    : { area, state: "warn", detail: `llama.cpp doesn't run here: ${program.stderr?.toString().trim().split("\n")[0] || "it said nothing"}` }];
+  if (!program.success) {
+    return [{ area, state: "warn", detail: `llama.cpp doesn't run here: ${program.stderr?.toString().trim().split("\n").at(-1) || "it said nothing"}` }];
+  }
+  const devices = devicesFrom(`${program.stdout?.toString() ?? ""}\n${program.stderr?.toString() ?? ""}`);
+  return [
+    { area, state: "ok", detail: `${mb(sizeOf(env.LLM_MODELS_DIR))} in ${env.LLM_MODELS_DIR}, and llama.cpp runs here` },
+    devices.length > 0
+      ? { area: "llm device", state: "ok", detail: `${devices.map((device) => `${device.id} ${device.name}`).join("; ")} — the model's layers go to the first` }
+      : { area: "llm device", state: "ok", detail: "no GPU visible to llama.cpp: it runs on the processor (in Docker, pass /dev/dri: see README)" },
+  ];
+}
+
+/**
+ * The runtime settings, read from the database as it is, without migrating or creating it: Settings is where they
+ * live, so this is where each one's value comes from. Nothing secret is shown, only whether it is set.
+ */
+function runtimeSettings(): Check[] {
+  const path = databasePath();
+  if (!existsSync(path)) return [{ area: "settings", state: "ok", detail: "no database yet: everything is at its default until the first start" }];
+  let rows: { key: string; value: string }[] = [];
+  try {
+    const db = new Database(path, { readonly: true });
+    try {
+      rows = db.query("SELECT key, value FROM server_settings").all() as { key: string; value: string }[];
+    } finally {
+      db.close();
+    }
+  } catch (err) {
+    return [{ area: "settings", state: "warn", detail: `couldn't read them from ${path}: ${err instanceof Error ? err.message : String(err)}` }];
+  }
+  const byKey = new Map(rows.map((row) => [row.key, row.value]));
+  // A secret is held sealed: here it only has to say whether there is one
+  for (const name of RUNTIME_SETTING_NAMES) holdSetting(name, byKey.get(RUNTIME_SETTINGS[name].key));
+  return RUNTIME_SETTING_NAMES.map((name) => {
+    const source = settingSource(name);
+    const value = isSecret(name) ? (byKey.get(RUNTIME_SETTINGS[name].key) ? "set" : "none") : settingText(name) || "none";
+    return { area: "setting", state: "ok" as State, detail: `${name} = ${value} (${source === "settings" ? "from Settings" : "the default"})` };
+  });
+}
+
+/**
+ * Lines for runtime settings still in a settings file or the environment, from before they moved to Settings. Not read
+ * any more: said here, so a value that seems to be ignored isn't a mystery.
+ */
+export function leftovers(files: { path: string; text: string }[], environment: Record<string, string | undefined> = Bun.env): Check[] {
+  const checks: Check[] = [];
+  const named = new Set<string>(RUNTIME_SETTING_NAMES);
+  const fromFiles = new Set<string>();
+  for (const { path, text } of files) {
+    const stale = Object.keys(parseSettings(text)).filter((name) => named.has(name));
+    for (const name of stale) fromFiles.add(name);
+    if (stale.length > 0) checks.push({ area: "leftover", state: "warn", detail: `${stale.join(", ")} in ${path}: no longer read; set ${stale.length === 1 ? "it" : "them"} in Settings` });
+  }
+  // Bun puts .env into the environment, so a name only counts as the environment's when no file had it
+  const fromEnvironment = [...named].filter((name) => environment[name] !== undefined && !fromFiles.has(name));
+  if (fromEnvironment.length > 0) checks.push({ area: "leftover", state: "warn", detail: `${fromEnvironment.join(", ")} in the environment: no longer read; set ${fromEnvironment.length === 1 ? "it" : "them"} in Settings` });
+  // An expert's repo for one reader set while Settings chooses another: the files wouldn't fit the reader
+  const repoEngine = engineOfRepo(environment.OCR_MODEL_REPO);
+  if (repoEngine && repoEngine !== runtime.OCR_ENGINE) {
+    checks.push({ area: "ocr repo", state: "warn", detail: `OCR_MODEL_REPO is ${OCR_ENGINES[repoEngine].name}'s, but Settings chooses ${OCR_ENGINES[runtime.OCR_ENGINE].name}` });
+  }
+  return checks;
+}
+
+function settingsFiles(): { path: string; text: string }[] {
+  return [envFilePath(), dataDirSettingsPath(dataDirOf())]
+    .filter((path) => existsSync(path))
+    .map((path) => ({ path, text: readFileSync(path, "utf8") }));
 }
 
 /** Where everything is kept, and whether it can be written to. */
@@ -221,7 +290,7 @@ export function setupState(): Check[] {
   const checks: Check[] = [
     found.length > 0
       ? { area: "settings", state: "ok", detail: `read from ${found.join(", then ")} (the environment wins over both)` }
-      : { area: "settings", state: "ok", detail: `no settings file (looked for ${envFile} and ${dataDirFile}); the environment and defaults decide` },
+      : { area: "settings", state: "ok", detail: `no settings file (looked for ${envFile} and ${dataDirFile}); the environment and defaults decide where it listens` },
     facts.database
       ? { area: "database", state: "ok", detail: `${databasePath()} is there` }
       : { area: "database", state: "ok", detail: `${databasePath()} isn't there yet${facts.databaseUrl ? " (DATABASE_URL names it)" : ""}` },
@@ -253,10 +322,13 @@ export async function runDoctor(): Promise<never> {
   const { SERVER_VERSION } = await import("@/lib/server-version");
   console.log(`manga-reader ${SERVER_VERSION} — checking this machine\n`);
 
+  const settingsChecks = runtimeSettings();
   const groups: [string, Check[]][] = [
     ["Machine", environment()],
     ["Native parts", await natives()],
     ["Fonts", await fonts()],
+    // First: the models switched on, the reader and the language model are Settings' to say
+    ["Settings", [...settingsChecks, ...leftovers(settingsFiles())]],
     ["Models", [...models(), ...languageModel()]],
     ["Storage", await storage()],
     ["Setup", setupState()],

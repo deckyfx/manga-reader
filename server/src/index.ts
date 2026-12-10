@@ -1,4 +1,5 @@
 import { env } from "@/env";
+import { runtime } from "@/runtime-config";
 import { app } from "@/app";
 import { bootState } from "@/boot-state";
 import { logger, childLogger } from "@/lib/logger";
@@ -63,9 +64,17 @@ async function migrateDb(): Promise<void> {
   const bubblePages = await backfillBubblesOnce();
   if (bubblePages) bootLog.info(`Recorded the bubbles of ${bubblePages} page(s) published before they were kept`);
 
-  // Engine choices an admin made last time
-  const { loadRuntimeSettings } = await import("@/stores/settings-store");
+  // What an admin chose in Settings: engines, keys, addresses, which models are switched on
+  const { loadRuntimeSettings, saveRuntimeSettings } = await import("@/stores/settings-store");
   await loadRuntimeSettings();
+  // …and what a first-run setup just chose, kept the way Settings keeps it
+  const { takeSetupChoices } = await import("@/setup/pending-admin");
+  const choices = takeSetupChoices();
+  if (choices) {
+    await saveRuntimeSettings(choices)
+      .then(() => bootLog.info("The setup's choices are saved in Settings"))
+      .catch((err: unknown) => bootLog.error({ err }, "The setup's choices couldn't be saved; set them in Settings"));
+  }
 
   // The scan log keeps only what the admin's retention allows, swept now and once a day after that
   const { ScanStore } = await import("@/stores/scan-store");
@@ -82,84 +91,46 @@ async function migrateDb(): Promise<void> {
 }
 
 async function loadModels(): Promise<void> {
-  bootState.inpaintEnabled = env.INPAINT_MODEL_ENABLED;
-  bootState.bubbleEnabled = env.BUBBLE_MODEL_ENABLED;
-  bootState.textSegEnabled = env.TEXT_SEG_MODEL_ENABLED;
-
-  const { downloadFile } = await import("@/services/model-downloader");
-  const { installModel, printDownloadPlan } = await import("@/services/model-installer");
+  // Which models are switched on, and the OCR engine, are chosen in Settings (read by migrateDb above); switching one in
+  // Settings later goes through the same functions (services/model-parts.ts)
+  const { installPart, notePartError, noteSwitches, partEnabled, readyPart } = await import("@/services/model-parts");
+  const { printDownloadPlan } = await import("@/services/model-installer");
   const { configuredModels } = await import("@/services/model-record");
   const { KUROMOJI_DICT_FILES } = await import("@/services/analyze-service");
+  noteSwitches();
 
-  const models = configuredModels().filter((model) => model.enabled).map((model) => model.source);
-  printDownloadPlan(models);
-
-  if (env.DICT_MODEL_ENABLED) {
+  printDownloadPlan(configuredModels().filter((model) => model.enabled).map((model) => model.source));
+  if (partEnabled("dictionary")) {
     const { join } = await import("node:path");
     const { existsSync } = await import("node:fs");
-    if (!existsSync(join(env.DICT_DIR, "jitendex-yomitan.zip"))) {
-      bootLog.info("  ↓ Dict/jitendex-yomitan.zip");
-    }
+    if (!existsSync(join(env.DICT_DIR, "jitendex-yomitan.zip"))) bootLog.info("  ↓ Dict/jitendex-yomitan.zip");
     for (const file of KUROMOJI_DICT_FILES) {
       if (!existsSync(join(env.KUROMOJI_DICT_DIR, file))) bootLog.info(`  ↓ Kuromoji/${file}`);
     }
   }
 
   // One at a time, and one failing is no reason not to have the others
-  for (const model of models) {
-    await installModel(model).catch((err: Error) => bootLog.error({ err }, `${model.label} download failed`));
-  }
-
-  if (env.DICT_MODEL_ENABLED) {
-    const { join } = await import("node:path");
-    const zipDest = join(env.DICT_DIR, "jitendex-yomitan.zip");
-    await downloadFile(env.JITENDEX_ZIP_URL, zipDest, "Dict/jitendex-yomitan.zip")
-      .catch((err: Error) => bootLog.warn({ err }, "Jitendex download failed — dictionary lookups will be unavailable"));
-    try {
-      for (const file of KUROMOJI_DICT_FILES) {
-        await downloadFile(`${env.KUROMOJI_DICT_URL}/${file}`, join(env.KUROMOJI_DICT_DIR, file), `Kuromoji/${file}`);
-      }
-    } catch (err) {
-      bootLog.warn({ err }, "Kuromoji dictionary download failed — /analyze will be unavailable");
-    }
+  const parts = (["ocr", "translate", "inpaint", "bubble", "text_seg", "dictionary"] as const).filter(partEnabled);
+  for (const part of parts) {
+    await installPart(part).catch((err: Error) =>
+      part === "dictionary"
+        ? bootLog.warn({ err }, "Dictionary download failed — dictionary lookups and /analyze will be unavailable")
+        : bootLog.error({ err }, `${part} download failed`));
   }
 
   // Each model is made ready here — its files checked and its handler registered — but loaded into memory only by its
   // first use, and given back when idle (services/model-memory.ts). A missing file is said now, as a failed load was
   const loadErrors: string[] = [];
-
-  if (env.OCR_MODEL_ENABLED) {
-    const { loadOcrEngine } = await import("@/services/ocr-engine");
-    await loadOcrEngine().catch((err: Error) => { loadErrors.push(`OCR (${env.OCR_ENGINE}): ${err.message}`); });
-  }
-  {
-    // The handler is registered either way: DeepL and Sugoi don't need the local model
-    const { loadTranslateModel, registerTranslateHandler } = await import("@/services/translate-service");
-    registerTranslateHandler();
-    if (env.TRANSLATE_MODEL_ENABLED) {
-      await loadTranslateModel().catch((err: Error) => { loadErrors.push(`Translate: ${err.message}`); });
-    }
-  }
-  if (env.TEXT_SEG_MODEL_ENABLED) {
-    const { loadTextSegModel } = await import("@/services/text-seg-service");
-    await loadTextSegModel().catch((err: Error) => { loadErrors.push(`TextSeg: ${err.message}`); });
-  }
-
-  if (env.INPAINT_MODEL_ENABLED) {
-    const { loadInpaintModel } = await import("@/services/inpaint-service");
-    await loadInpaintModel().catch((err: Error) => bootLog.warn({ err }, "Inpaint model unavailable"));
-  }
-
-  if (env.BUBBLE_MODEL_ENABLED) {
-    // Optional too: without it, blocks are grouped by the text detector alone
-    const { loadBubbleModel } = await import("@/services/bubble-service");
-    await loadBubbleModel().catch((err: Error) => bootLog.warn({ err }, "Bubble detector unavailable"));
-  }
-
-  // Dictionary is non-fatal (health reports "degraded"); /analyze needs both tokenizer and index.
-  if (env.DICT_MODEL_ENABLED) {
-    const { loadDictionary } = await import("@/services/dictionary-memory");
-    await loadDictionary().catch((err: Error) => bootLog.warn({ err }, "Dictionary unavailable — /analyze will return 503"));
+  // The handler is registered either way: DeepL and Sugoi don't need the local model
+  (await import("@/services/translate-service")).registerTranslateHandler();
+  for (const part of parts) {
+    await readyPart(part).catch((err: Error) => {
+      // Said in Settings beside the model, as a failure after switching it on there would be
+      notePartError(part, err);
+      // Optional: without the cleaner, bubble detector or dictionary the rest still works
+      if (part === "inpaint" || part === "bubble" || part === "dictionary") bootLog.warn({ err }, `${part} unavailable`);
+      else loadErrors.push(`${part}${part === "ocr" ? ` (${runtime.OCR_ENGINE})` : ""}: ${err.message}`);
+    });
   }
 
   // Not waited for, and not one of the things that make the server ready: it is gigabytes, and only pages need it
@@ -171,8 +142,8 @@ async function loadModels(): Promise<void> {
   }
 
   bootState.isReady = true;
-  bootLog.info(env.MODEL_IDLE_MINUTES > 0
-    ? `Boot complete — server ready. Models load on first use and are let go after ${env.MODEL_IDLE_MINUTES} idle minute(s).`
+  bootLog.info(runtime.MODEL_IDLE_MINUTES > 0
+    ? `Boot complete — server ready. Models load on first use and are let go after ${runtime.MODEL_IDLE_MINUTES} idle minute(s).`
     : "Boot complete — server ready. Models load on first use and are kept.");
 }
 

@@ -1,8 +1,9 @@
 /**
  * The setup questions in a terminal, and the settings file they write.
  *
- * Only what someone must decide is asked; everything else has a default that works and can be edited in the file
- * afterwards. The questions are skipped entirely when nobody is watching — a service that starts at boot must come
+ * Only what someone must decide is asked, in the browser wizard's five steps, and everything has a default that works.
+ * Where to listen goes to the settings file; the rest — reader, translator, keys, models, sound effects — is kept in
+ * Settings (`server_settings`), where an admin changes it later. The questions are skipped entirely when nobody is watching — a service that starts at boot must come
  * up on its own, not wait at a prompt nobody will ever see (the browser wizard, `setup/wizard-server.ts`, is for that).
  * What is asked, and what makes an answer acceptable, is `setup/answers.ts`, shared with the wizard.
  */
@@ -11,17 +12,25 @@ import { existsSync } from "node:fs";
 import { passwordProblem, usernameProblem } from "@/shared/account-rules";
 import { hashPassword } from "@/lib/password-hash";
 import {
+  DEFAULT_LLM_MODEL,
   DEFAULT_OCR_ENGINE,
   DEFAULT_PORT,
+  DEFAULT_SFX_LEVEL,
   DEFAULT_SUGOI_URL,
   deeplKeyProblem,
+  LLM_MODEL_CHOICES,
+  MODEL_SWITCHES,
   OCR_CHOICES,
+  optionalProblem,
   portProblem,
   settingsFromAnswers,
+  SFX_CHOICES,
   sugoiUrlProblem,
   TRANSLATOR_CHOICES,
+  type ModelSwitch,
   type SetupAnswers,
 } from "@/setup/answers";
+import type { SettingChanges } from "@/runtime-config";
 import type { HeldAdmin } from "@/setup/pending-admin";
 import { envFilePath, quoteSetting, settingsTarget, writeSettingsFile, type Environment, type Settings, type SettingsTarget } from "@/setup/settings-file";
 
@@ -69,21 +78,8 @@ export function renderEnv(settings: Settings, options: RenderOptions = {}): stri
   if (kind === "env") lines.push("", "# Everything the server keeps: database, models, pages, logs.", line("DATA_DIR", "./data"));
   lines.push(
     "",
-    "# Which reader turns pictures into Japanese.",
-    line("OCR_ENGINE", DEFAULT_OCR_ENGINE),
-    "",
-    "# Which translator turns it into English: auto | local | deepl | sugoi | llm.",
-    line("PREFERRED_TRANSLATION_ENGINE", "auto"),
-  );
-  if (settings.DEEPL_API_KEY) lines.push(line("DEEPL_API_KEY", ""));
-  if (settings.SUGOI_URL) lines.push(line("SUGOI_URL", ""));
-  lines.push(
-    "",
-    "# Whole-page translation needs all three: finding the text, cleaning it off, and reading bubbles.",
-    "# They are the largest downloads, and a server that only reads regions does not need them.",
-    line("TEXT_SEG_MODEL_ENABLED", "false"),
-    line("INPAINT_MODEL_ENABLED", "false"),
-    line("BUBBLE_MODEL_ENABLED", "false"),
+    "# The reader, the translator and its keys, which models are switched on and how sound effects are cleaned",
+    "# are not set here: they are kept in the database, and an admin changes them in Settings.",
     "",
   );
   return lines.join("\n");
@@ -118,11 +114,16 @@ function keep<T>(value: T): Exclude<T, symbol> {
   return value as Exclude<T, symbol>;
 }
 
-/** The settings questions, one after another. Listening questions the environment already answers are skipped. */
-async function askSettings(environment: Environment): Promise<Settings> {
-  const fixed = fixedListening(environment);
-  const answers: SetupAnswers = { ocr: DEFAULT_OCR_ENGINE, translator: "local", wholePages: true };
+/** The steps, as the browser wizard numbers them, so the two feel the same. */
+const STEPS = ["Admin account", "Reading", "Translation", "Models and cleaning", "Review"] as const;
+const step = (n: number, title: string = STEPS[n - 1] ?? ""): void => p.log.step(`Step ${n} of ${STEPS.length}: ${title}`);
 
+/** An optional answer: empty is fine, anything else must pass Settings' own check. */
+const optional = (name: Parameters<typeof optionalProblem>[0]) => (value: string | undefined): string | undefined => optionalProblem(name, value);
+
+/** Where to listen. The questions the environment already answers are skipped. */
+async function askListening(environment: Environment, answers: SetupAnswers): Promise<void> {
+  const fixed = fixedListening(environment);
   if (fixed.includes("PORT")) {
     p.log.info(`Listening on port ${environment.PORT}, as the environment says.`);
   } else {
@@ -139,27 +140,90 @@ async function askSettings(environment: Environment): Promise<Settings> {
       p.log.warn("Over plain http anyone on that network can read the passwords, session cookies and API keys that cross it. Put TLS in front of it before it matters.");
     }
   }
+}
 
+/** Steps 2 to 4: the reader, the translator and what it needs, the models and the sound effects. */
+async function askChoices(answers: SetupAnswers): Promise<void> {
+  step(2);
   answers.ocr = keep(await p.select({ message: "Which OCR reader?", initialValue: DEFAULT_OCR_ENGINE, options: [...OCR_CHOICES] }));
+
+  step(3);
   answers.translator = keep(await p.select({ message: "Which translator?", initialValue: "local", options: [...TRANSLATOR_CHOICES] }));
   if (answers.translator === "deepl") {
-    answers.deeplKey = keep(await p.text({ message: "DeepL API key", placeholder: "…:fx for a free key", validate: deeplKeyProblem }));
+    answers.deeplKey = keep(await p.password({ message: "DeepL API key (…:fx for a free key)", validate: deeplKeyProblem }));
   } else if (answers.translator === "sugoi") {
     answers.sugoiUrl = keep(await p.text({ message: "Where is the Sugoi server?", initialValue: DEFAULT_SUGOI_URL, validate: sugoiUrlProblem }));
+  } else if (answers.translator === "llm") {
+    const where = keep(await p.select({
+      message: "Where does the language model run?",
+      initialValue: "here",
+      options: [
+        { value: "here", label: "On this machine", hint: "downloaded when it is first needed, or from Settings" },
+        { value: "elsewhere", label: "On a server of its own", hint: "any OpenAI-compatible address, such as Ollama's" },
+      ],
+    }));
+    if (where === "here") {
+      answers.llmLocalModel = keep(await p.select({ message: "Which model?", initialValue: DEFAULT_LLM_MODEL, options: [...LLM_MODEL_CHOICES] }));
+    } else {
+      answers.llmUrl = keep(await p.text({
+        message: "Its address, up to /v1",
+        placeholder: "http://127.0.0.1:11434/v1",
+        validate: (value) => (value?.trim() ? optionalProblem("LLM_URL", value) : "An address is needed for a server of its own."),
+      }));
+      answers.llmModel = keep(await p.text({ message: "The model to ask for there (empty for its default)", defaultValue: "", validate: optional("LLM_MODEL") }));
+      answers.llmKey = keep(await p.password({ message: "Its API key (empty for none)", validate: optional("LLM_API_KEY") }));
+    }
   }
+  // The others can be set up later in Settings; asking for all of them here would make the setup long for nothing
+  p.log.info("The other translators can be set up later, in Settings → Translation.");
 
-  answers.wholePages = keep(await p.confirm({
-    message: "Translate whole pages, not just selected regions? (about 700 MB more to download)",
-    initialValue: true,
-  }));
+  step(4);
+  const switched = keep(await p.multiselect({
+    message: "Which models to download and switch on? (space to toggle)",
+    initialValues: MODEL_SWITCHES.filter((model) => model.on).map((model) => model.part),
+    options: MODEL_SWITCHES.map((model) => ({ value: model.part, label: model.label, hint: model.hint })),
+    required: false,
+  })) as ModelSwitch[];
+  answers.models = Object.fromEntries(MODEL_SWITCHES.map((model) => [model.part, switched.includes(model.part)]));
+  answers.sfxLevel = keep(await p.select({ message: "Sound effects to clean off a page", initialValue: DEFAULT_SFX_LEVEL, options: [...SFX_CHOICES] }));
+}
 
-  // Each answer was checked as it was given; this is where they become settings, as the wizard's do
-  return settingsFromAnswers(answers).settings;
+/** Step 5: what was chosen, with keys hidden, and the chance to go back no further than starting again. */
+async function review(answers: SetupAnswers, admin: string | null): Promise<void> {
+  step(5);
+  const hidden = (value: string | undefined): string => (value?.trim() ? "set (hidden)" : "none");
+  const label = (choices: readonly { value: string; label: string }[], value: string | undefined): string =>
+    choices.find((choice) => choice.value === value)?.label ?? value ?? "—";
+  const lines = [
+    ...(admin ? [`Admin account   ${admin}`] : []),
+    ...(answers.port !== undefined ? [`Port            ${answers.port}`] : []),
+    ...(answers.reachable !== undefined ? [`Reachable from  ${answers.reachable ? "the network" : "this machine only"}`] : []),
+    `OCR reader      ${label(OCR_CHOICES, answers.ocr)}`,
+    `Translator      ${label(TRANSLATOR_CHOICES, answers.translator)}`,
+    ...(answers.deeplKey ? [`DeepL key       ${hidden(answers.deeplKey)}`] : []),
+    ...(answers.sugoiUrl ? [`Sugoi           ${answers.sugoiUrl}`] : []),
+    ...(answers.llmUrl ? [`Language model  ${answers.llmUrl}${answers.llmModel ? `, ${answers.llmModel}` : ""}, key ${hidden(answers.llmKey)}`] : []),
+    ...(answers.llmLocalModel ? [`Language model  ${label(LLM_MODEL_CHOICES, answers.llmLocalModel)}, on this machine`] : []),
+    `Models          ${MODEL_SWITCHES.filter((model) => answers.models?.[model.part]).map((model) => model.label).join(", ") || "none"}`,
+    `Sound effects   ${label(SFX_CHOICES, answers.sfxLevel)}`,
+  ];
+  p.note(lines.join("\n"), "Your choices");
+  const right = keep(await p.confirm({ message: "Save these?", initialValue: true }));
+  if (!right) {
+    p.cancel("Nothing was written. Run it again to answer differently.");
+    process.exit(0);
+  }
+}
+
+/** The answers, checked as they were given, become settings here, as the wizard's do. */
+function settled(answers: SetupAnswers): { settings: Settings; choices: SettingChanges } {
+  const { settings, choices } = settingsFromAnswers(answers);
+  return { settings, choices };
 }
 
 /** The first admin's name and password, checked by the same rules as the auth routes. */
 async function askAdmin(): Promise<{ username: string; password: string }> {
-  p.log.step("The admin account: it manages the library and everyone else. Reading stays open to anyone.");
+  p.log.info("The admin account manages the library and everyone else. Reading stays open to anyone.");
   const username = keep(await p.text({
     message: "Admin user name",
     validate: (value) => usernameProblem((value ?? "").trim()) ?? undefined,
@@ -179,10 +243,11 @@ export function address(settings: Settings, environment: Environment): string {
 }
 
 /**
- * `--setup`: asks, writes, and hands back what was chosen. The admin account is not asked here: an install that runs
- * this again has one, and one that doesn't makes it at `/setup` with the setup key the server prints.
+ * `--setup`: asks, writes where to listen, and hands back what was chosen; boot.ts keeps the rest in Settings. The admin
+ * account is not asked here: an install that runs this again has one, and one that doesn't makes it at `/setup` with
+ * the setup key the server prints.
  */
-export async function runSetup(dir = process.cwd(), thenStarting = true, environment: Environment = Bun.env): Promise<Settings> {
+export async function runSetup(dir = process.cwd(), thenStarting = true, environment: Environment = Bun.env): Promise<{ settings: Settings; choices: SettingChanges }> {
   p.intro("manga-reader — setting up");
   const target = settingsTarget(environment, dir);
   if (existsSync(target.path)) {
@@ -192,33 +257,44 @@ export async function runSetup(dir = process.cwd(), thenStarting = true, environ
       process.exit(0);
     }
   }
-  const settings = await askSettings(environment);
-  await saveSettings(settings, target, environment);
+  const answers: SetupAnswers = { ocr: DEFAULT_OCR_ENGINE, translator: "local" };
+  step(1, "Where it listens");
+  await askListening(environment, answers);
+  await askChoices(answers);
+  await review(answers, null);
+  const result = settled(answers);
+  await saveSettings(result.settings, target, environment);
   p.note(
     [
       `Written to ${target.path}`,
       "",
-      "The models download on the first start, which takes a few minutes.",
-      `Then open ${address(settings, environment)} and sign in.`,
+      "The models download on the next start, which takes a few minutes.",
+      `Then open ${address(result.settings, environment)} and sign in.`,
     ].join("\n"),
     "Ready",
   );
   p.outro(thenStarting ? "Starting." : "Run ./app to start.");
-  return settings;
+  return result;
 }
 
 /**
- * A first run answered in the terminal: the settings, then the admin account. The settings are written now; the
- * account is handed back with its password already hashed, to be made once the database exists.
+ * A first run answered in the terminal: the admin account and where to listen, then the reader, the translator, the
+ * models and a review. Where to listen is written now; the account (its password already hashed) and the runtime
+ * choices are handed back, to be kept once the database exists.
  */
-export async function runTerminalFirstRun(target: SettingsTarget, environment: Environment = Bun.env): Promise<{ settings: Settings; admin: HeldAdmin }> {
-  const settings = await askSettings(environment);
+export async function runTerminalFirstRun(target: SettingsTarget, environment: Environment = Bun.env): Promise<{ settings: Settings; choices: SettingChanges; admin: HeldAdmin }> {
+  step(1);
   const { username, password } = await askAdmin();
+  const answers: SetupAnswers = { ocr: DEFAULT_OCR_ENGINE, translator: "local" };
+  await askListening(environment, answers);
+  await askChoices(answers);
+  await review(answers, username);
   const passwordHash = await hashPassword(password);
+  const { settings, choices } = settled(answers);
   await saveSettings(settings, target, environment);
   p.note(
     [
-      `Settings written to ${target.path}`,
+      `Settings written to ${target.path}; your choices go to Settings once the server starts.`,
       "",
       "The models download now, which takes a few minutes.",
       `Then open ${address(settings, environment)} and sign in as ${username}.`,
@@ -226,5 +302,5 @@ export async function runTerminalFirstRun(target: SettingsTarget, environment: E
     "Ready",
   );
   p.outro("Starting.");
-  return { settings, admin: { username, passwordHash } };
+  return { settings, choices, admin: { username, passwordHash } };
 }
