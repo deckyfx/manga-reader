@@ -87,7 +87,7 @@ export function StudioReportsPage() {
         )}
       </div>
 
-      <div className="flex-1 overflow-y-auto px-4 py-3">
+      <div className="flex-1 overflow-y-auto hud-clear px-4 py-3">
         {reportsQ.isLoading ? (
           <Loader2 className="animate-spin text-gray-500" />
         ) : reportsQ.error ? (

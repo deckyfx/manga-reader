@@ -3,7 +3,7 @@ import { useLocation } from "react-router";
 import { useAuth } from "../auth/AuthProvider";
 import { useResourceStream } from "../hooks/useResourceStream";
 import { readHudOpen, saveHudOpen } from "../lib/editor-prefs";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { ResourceSample } from "../../src/services/resource-monitor";
 
 /** The graph's height in its own coordinates; the path is drawn in these and scaled by CSS. */
@@ -35,6 +35,35 @@ function Meter({ label, value, detail, values, tint }: { label: string; value: s
   );
 }
 
+/** Space left between the monitor and the last thing a page scrolls up past it. */
+const CLEARANCE_GAP = 12;
+
+/**
+ * Keeps `--hud-clearance` on the document at the height the monitor takes from the bottom of the window — the button,
+ * or the open panel — plus a gap. A page's scrolling area ends with that much room (`.hud-clear` in index.css), so its
+ * last row can always be scrolled clear of the monitor. Gone with the monitor, which leaves the room at nothing.
+ */
+function useHudClearance(element: RefObject<HTMLElement | null>, open: boolean, lifted: boolean): void {
+  useLayoutEffect(() => {
+    const target = element.current;
+    if (!target) return;
+    const root = document.documentElement;
+    const measure = () => {
+      const covered = Math.max(0, window.innerHeight - target.getBoundingClientRect().top);
+      root.style.setProperty("--hud-clearance", `${Math.ceil(covered) + CLEARANCE_GAP}px`);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(target);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+      root.style.removeProperty("--hud-clearance");
+    };
+  }, [element, open, lifted]);
+}
+
 /**
  * What the machine is doing, in the bottom-right corner of every page for an account that asked for it (see
  * {@link ResourceMonitor}). `lifted` raises it above a page's own bottom bar, the reader's.
@@ -49,10 +78,15 @@ export function ResourceHud({ lifted = false }: { lifted?: boolean }) {
     saveHudOpen(next);
   };
   const { samples, latest, connected } = useResourceStream(open);
+  const box = useRef<HTMLElement>(null);
+  useHudClearance(box, open, lifted);
 
   if (!open) {
     return (
       <button
+        ref={(el) => {
+          box.current = el;
+        }}
         type="button"
         onClick={() => show(true)}
         title="Show what the machine is doing"
@@ -73,7 +107,11 @@ export function ResourceHud({ lifted = false }: { lifted?: boolean }) {
   const gpu = samples.map((s: ResourceSample) => (s.gpu ?? 0) / 100);
 
   return (
-    <div className={`fixed ${corner} z-40 w-72 rounded-xl bg-gray-900/95 p-3 shadow-xl ring-1 ring-gray-700 backdrop-blur`}>
+    <div
+      ref={(el) => {
+        box.current = el;
+      }}
+      className={`fixed ${corner} z-40 w-72 rounded-xl bg-gray-900/95 p-3 shadow-xl ring-1 ring-gray-700 backdrop-blur`}>
       <div className="mb-2 flex items-center justify-between">
         <span className="flex items-center gap-1.5 text-xs font-medium text-gray-300">
           <Activity size={13} className={connected ? "text-emerald-400" : "text-gray-600"} />
