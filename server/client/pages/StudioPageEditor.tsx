@@ -1032,7 +1032,9 @@ export function StudioPageEditor() {
           <span className="text-[11px] text-gray-500 lg:[writing-mode:vertical-rl]">{blocks.length} regions</span>
         </aside>
         ) : (
-        <aside className="lg:w-96 shrink-0 border-t lg:border-t-0 lg:border-l border-gray-800 overflow-y-auto hud-clear p-3 space-y-3">
+        // Stacked below lg, at most 40% of the window, so the canvas keeps the rest and the resource monitor's room is
+        // room to scroll inside the panel rather than height taken from the canvas
+        <aside className="max-h-[40vh] lg:max-h-none lg:w-96 shrink-0 border-t lg:border-t-0 lg:border-l border-gray-800 overflow-y-auto hud-clear p-3 space-y-3">
           {/* Stays in view while the list scrolls, so the panel can be collapsed from anywhere */}
           <div className="sticky -top-3 z-10 -mx-3 -mt-3 px-3 pt-3 pb-2 flex items-center gap-2 text-xs text-gray-500 bg-gray-950/95 backdrop-blur border-b border-gray-800/60">
             {textBlocks.length} text block{textBlocks.length === 1 ? "" : "s"} · {sfxBlocks.length} sound effect{sfxBlocks.length === 1 ? "" : "s"}

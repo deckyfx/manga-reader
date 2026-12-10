@@ -4,7 +4,7 @@
  * the title and counts below). What differs per page comes in as slots: where a series opens, which cover address,
  * what its tags do, and the page's own actions.
  */
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { BookOpen, Grid3x3, LayoutGrid, List, Star } from "lucide-react";
 import type { SeriesSummary } from "../api";
@@ -28,29 +28,32 @@ export function useViewMode(page: ViewModePage, fallback: ViewMode): [ViewMode, 
   return [mode, choose];
 }
 
-/** List, grid or covers: three buttons acting as one choice. */
+/**
+ * List, grid or covers: one choice, made of native radio buttons drawn as icons, so the keyboard works as a radio
+ * group's does — one Tab stop, the arrow keys moving the choice and wrapping at the ends.
+ */
 export function ViewModeToggle({ mode, onChange }: { mode: ViewMode; onChange: (mode: ViewMode) => void }) {
+  const name = useId();
   return (
     <div role="radiogroup" aria-label="Layout" className="flex items-center rounded-lg border border-gray-700 bg-gray-900 p-0.5">
-      {VIEW_MODES.map((option) => {
-        const active = option === mode;
-        return (
-          <button
-            key={option}
-            type="button"
-            role="radio"
-            aria-checked={active}
+      {VIEW_MODES.map((option) => (
+        <label
+          key={option}
+          title={MODE_LABEL[option]}
+          className="rounded-md p-1.5 text-gray-500 transition-colors hover:text-gray-200 has-checked:bg-gray-800 has-checked:text-gray-100 has-focus-visible:ring-2 has-focus-visible:ring-indigo-500"
+        >
+          <input
+            type="radio"
+            name={name}
+            value={option}
+            checked={option === mode}
+            onChange={() => onChange(option)}
             aria-label={MODE_LABEL[option]}
-            title={MODE_LABEL[option]}
-            onClick={() => onChange(option)}
-            className={`rounded-md p-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
-              active ? "bg-gray-800 text-gray-100" : "text-gray-500 hover:text-gray-200"
-            }`}
-          >
-            {MODE_ICON[option]}
-          </button>
-        );
-      })}
+            className="sr-only"
+          />
+          {MODE_ICON[option]}
+        </label>
+      ))}
     </div>
   );
 }

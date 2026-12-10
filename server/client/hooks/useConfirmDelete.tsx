@@ -3,6 +3,7 @@
  * Inbox, the purge removes them and their files for good (services/library-purge.ts). Anybody else gets the plain
  * question alone, exactly as `useConfirm` asks it.
  */
+import { useRef } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { purgeLibrary, purgePreview, type PurgeKind } from "../api";
 import { useAuth } from "../auth/AuthProvider";
@@ -37,6 +38,9 @@ export function useConfirmDelete(): { confirmDelete: (options: ConfirmOptions, p
   const choose = useChoice();
   const confirm = useConfirm();
   const qc = useQueryClient();
+  // Whether a purge from here runs, known at once: `isPending` reaches a callback only with the next render, and a
+  // dialog opened before the purge started is answered after it. One at a time, so a row can't be purged twice
+  const running = useRef(false);
   // The target is the mutation's variables, captured when its preview was confirmed: never read from the page, which
   // may by then show another series. What follows a purge is here, with the mutation, rather than in `mutate`'s own
   // callbacks: those are dropped once the component is gone — the page left while the purge runs — and these run
@@ -51,10 +55,20 @@ export function useConfirmDelete(): { confirmDelete: (options: ConfirmOptions, p
       target.onPurged();
     },
     onError: (err, target) => toast.error(`Couldn't purge “${target.name}”: ${err.message}`),
+    onSettled: () => {
+      running.current = false;
+    },
   });
+
+  /** Says so, and is true, while a purge runs. */
+  const refusedWhileRunning = (): boolean => {
+    if (running.current) toast.info("A purge is still running; try again once it has finished");
+    return running.current;
+  };
 
   /** The purge's preview, its refusal or its own confirmation, then the purge. */
   const askPurge = async ({ kind, id, onPurged }: PurgeOffer) => {
+    if (refusedWhileRunning()) return;
     let scope;
     try {
       scope = await purgePreview(kind, id);
@@ -85,7 +99,8 @@ export function useConfirmDelete(): { confirmDelete: (options: ConfirmOptions, p
       confirmLabel: "Delete and purge",
       danger: true,
     });
-    if (!confirmed) return;
+    if (!confirmed || refusedWhileRunning()) return;
+    running.current = true;
     purgeM.mutate({ kind, id, onPurged, scope: scope.scope, name: scope.name });
   };
 

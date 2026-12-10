@@ -227,6 +227,7 @@ export function ManageSeriesPage() {
                   onAddChapter={(title, number) => addChapterM.mutate({ volume_id: volume.id, title, number })}
                   onEditChapter={(chapter, fields) => editChapterM.mutate({ id: chapter.id, ...fields })}
                   onDeleteChapter={(chapter) => void removeChapter(chapter)}
+                  purging={purging}
                 />
               ))}
 
@@ -240,6 +241,7 @@ export function ManageSeriesPage() {
                   volumeOptions={volumeOptions}
                   onEditChapter={(chapter, fields) => editChapterM.mutate({ id: chapter.id, ...fields })}
                   onDeleteChapter={(chapter) => void removeChapter(chapter)}
+                  purging={purging}
                 />
               </section>
             </div>
@@ -271,10 +273,12 @@ interface VolumeSectionProps {
   onAddChapter: (title: string, number: string | null) => void;
   onEditChapter: (chapter: ChapterSummary, fields: { title?: string; number?: string | null; volume_id?: number | null }) => void;
   onDeleteChapter: (chapter: ChapterSummary) => void;
+  /** A purge runs: its deletes wait, so the same row can't be purged twice. */
+  purging: boolean;
 }
 
 /** A volume with its chapters, renameable in place. */
-function VolumeSection({ volume, volumeOptions, onRename, onDelete, onAddChapter, onEditChapter, onDeleteChapter }: VolumeSectionProps) {
+function VolumeSection({ volume, volumeOptions, onRename, onDelete, onAddChapter, onEditChapter, onDeleteChapter, purging }: VolumeSectionProps) {
   const [renaming, setRenaming] = useState(false);
 
   return (
@@ -300,13 +304,13 @@ function VolumeSection({ volume, volumeOptions, onRename, onDelete, onAddChapter
             <button onClick={() => setRenaming(true)} aria-label={`Rename ${volume.title}`} title="Rename" className="rounded p-1 text-gray-500 hover:bg-gray-800 hover:text-gray-50">
               <SquarePen size={13} />
             </button>
-            <button onClick={onDelete} aria-label={`Delete ${volume.title}`} title="Delete volume" className="rounded p-1 text-gray-500 hover:bg-gray-800 hover:text-red-300">
+            <button onClick={onDelete} disabled={purging} aria-label={`Delete ${volume.title}`} title="Delete volume" className="rounded p-1 text-gray-500 hover:bg-gray-800 hover:text-red-300 disabled:opacity-40">
               <Trash2 size={13} />
             </button>
           </>
         )}
       </div>
-      <ChapterRows chapters={volume.chapters} volumeOptions={volumeOptions} onEditChapter={onEditChapter} onDeleteChapter={onDeleteChapter} />
+      <ChapterRows chapters={volume.chapters} volumeOptions={volumeOptions} onEditChapter={onEditChapter} onDeleteChapter={onDeleteChapter} purging={purging} />
       <AddRow label="Add chapter" titlePlaceholder="Chapter title" onAdd={onAddChapter} />
     </section>
   );
@@ -317,9 +321,10 @@ interface ChapterRowsProps {
   volumeOptions: { id: number; title: string }[];
   onEditChapter: (chapter: ChapterSummary, fields: { title?: string; number?: string | null; volume_id?: number | null }) => void;
   onDeleteChapter: (chapter: ChapterSummary) => void;
+  purging: boolean;
 }
 
-function ChapterRows({ chapters, volumeOptions, onEditChapter, onDeleteChapter }: ChapterRowsProps) {
+function ChapterRows({ chapters, volumeOptions, onEditChapter, onDeleteChapter, purging }: ChapterRowsProps) {
   const [renaming, setRenaming] = useState<number | null>(null);
 
   if (chapters.length === 0) return <p className="text-xs text-gray-600">No chapters here yet.</p>;
@@ -367,7 +372,7 @@ function ChapterRows({ chapters, volumeOptions, onEditChapter, onDeleteChapter }
                   <BookOpen size={13} />
                 </Link>
               )}
-              <button onClick={() => onDeleteChapter(chapter)} aria-label={`Delete ${chapter.title}`} title="Delete chapter" className="rounded p-1 text-gray-500 hover:bg-gray-800 hover:text-red-300">
+              <button onClick={() => onDeleteChapter(chapter)} disabled={purging} aria-label={`Delete ${chapter.title}`} title="Delete chapter" className="rounded p-1 text-gray-500 hover:bg-gray-800 hover:text-red-300 disabled:opacity-40">
                 <Trash2 size={13} />
               </button>
             </>

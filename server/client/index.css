@@ -180,11 +180,14 @@
  * page's scrolling area ends with as much empty space as the monitor takes from the bottom of the window: the last
  * row can always be scrolled up clear of it. ResourceHud keeps --hud-clearance measured (the button, or the open
  * panel); with the monitor off it is unset and the space is nothing. A spacer after the content rather than padding,
- * so it adds to whatever padding the area has of its own.
+ * so it adds to whatever padding the area has of its own. A utility, so it can be given at a breakpoint (`lg:hud-clear`)
+ * where a panel's height should follow its content below it.
  */
-.hud-clear::after {
-  content: "";
-  display: block;
-  flex-shrink: 0;
-  height: var(--hud-clearance, 0px);
+@utility hud-clear {
+  &::after {
+    content: "";
+    display: block;
+    flex-shrink: 0;
+    height: var(--hud-clearance, 0px);
+  }
 }
