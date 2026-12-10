@@ -21,11 +21,22 @@ export const isEveryInterface = (hostname: string): boolean => hostname === "0.0
 /** A host as it goes in a URL: an IPv6 literal in brackets. */
 const urlHost = (host: string): string => (host.includes(":") && !host.startsWith("[") ? `[${host}]` : host);
 
-/** The hosts a browser can use: `localhost` and each non-loopback IPv4 address for every interface, else the one bound. */
+/**
+ * Interfaces that container runtimes and virtual machines make on the host (Docker's bridges, their veth pairs,
+ * libvirt, Kubernetes networks, LXC, Podman): their addresses lead into those networks, never to another device, and
+ * a machine running Docker can have a dozen of them.
+ */
+const VIRTUAL_BRIDGE = /^(docker\d*|br-|veth|virbr|cni|flannel|podman|lxcbr|lxdbr)/;
+
+/**
+ * The hosts a browser can use: for every interface, `localhost` and each non-loopback IPv4 address of a real network
+ * (a LAN, or a VPN such as Tailscale), else the one bound.
+ */
 export function reachableHosts(hostname: string, interfaces: InterfaceTable = networkInterfaces()): string[] {
   if (!isEveryInterface(hostname)) return [hostname];
-  const addresses = Object.values(interfaces)
-    .flatMap((entries) => entries ?? [])
+  const addresses = Object.entries(interfaces)
+    .filter(([name]) => !VIRTUAL_BRIDGE.test(name))
+    .flatMap(([, entries]) => entries ?? [])
     // Node has reported the family as both "IPv4" and 4
     .filter((entry) => !entry.internal && (entry.family === "IPv4" || (entry.family as string | number) === 4))
     .map((entry) => entry.address);

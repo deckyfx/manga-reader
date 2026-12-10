@@ -11,18 +11,27 @@ function entry(address: string, family: "IPv4" | "IPv6", internal = false): Netw
   return family === "IPv4" ? { ...base, family } : { ...base, family, scopeid: 0 };
 }
 
-/** A laptop: loopback, Wi-Fi with both families, a Docker bridge, and an interface that is down. */
+/** A laptop: loopback, Wi-Fi with both families, a VPN, Docker's and libvirt's bridges, and an interface that is down. */
 const table: InterfaceTable = {
   lo: [entry("127.0.0.1", "IPv4", true), entry("::1", "IPv6", true)],
   wlp2s0: [entry("192.168.1.23", "IPv4"), entry("fe80::1c2b:3a4d", "IPv6")],
+  tailscale0: [entry("100.64.0.2", "IPv4")],
   docker0: [entry("172.17.0.1", "IPv4")],
+  "br-3f2a9c": [entry("172.18.0.1", "IPv4")],
+  veth1a2b: [entry("169.254.3.4", "IPv4")],
+  virbr0: [entry("192.168.122.1", "IPv4")],
   down0: undefined,
 };
 
 describe("the addresses a setup link is printed for", () => {
   test("every interface: localhost, then each network IPv4 address, never loopback or IPv6", () => {
-    expect(reachableHosts("0.0.0.0", table)).toEqual(["localhost", "192.168.1.23", "172.17.0.1"]);
-    expect(reachableHosts("::", table)).toEqual(["localhost", "192.168.1.23", "172.17.0.1"]);
+    expect(reachableHosts("0.0.0.0", table)).toEqual(["localhost", "192.168.1.23", "100.64.0.2"]);
+    expect(reachableHosts("::", table)).toEqual(["localhost", "192.168.1.23", "100.64.0.2"]);
+  });
+
+  test("container and VM bridges on the host lead nowhere another device can use, so they are left out", () => {
+    const listed = reachableHosts("0.0.0.0", table);
+    for (const bridge of ["172.17.0.1", "172.18.0.1", "169.254.3.4", "192.168.122.1"]) expect(listed).not.toContain(bridge);
   });
 
   test("an address that appears twice is listed once", () => {
@@ -42,7 +51,7 @@ describe("the addresses a setup link is printed for", () => {
 describe("the links", () => {
   test("each carries the key in its fragment, on the page's path", () => {
     expect(setupLinks({ hostname: "0.0.0.0", port: 3580, key: "K3y", interfaces: table })).toEqual({
-      links: ["http://localhost:3580/#key=K3y", "http://192.168.1.23:3580/#key=K3y", "http://172.17.0.1:3580/#key=K3y"],
+      links: ["http://localhost:3580/#key=K3y", "http://192.168.1.23:3580/#key=K3y", "http://100.64.0.2:3580/#key=K3y"],
       note: null,
     });
     expect(setupLinks({ hostname: "127.0.0.1", port: 3579, key: "K3y", path: "/setup", interfaces: table }).links)
