@@ -184,6 +184,8 @@ describe("settings but no admin: the fallback /setup", () => {
     await serverUp(second.base);
     const [, key] = await second.waitFor(/Setup key: (\S+) \(/);
     expect(key).not.toBe(firstKey);
+    // With a link to the page that carries it
+    expect(second.output()).toContain(`http://127.0.0.1:${port}/setup#key=${key}`);
     expect(readFileSync(keyFile, "utf8").trim()).toBe(key!);
     expect(statSync(keyFile).mode & 0o777).toBe(0o600);
 

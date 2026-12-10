@@ -9,6 +9,8 @@
 import { childLogger } from "@/lib/logger";
 import { env } from "@/env";
 import { takeFirstAdmin } from "@/setup/pending-admin";
+import { setupLinks } from "@/setup/links";
+import { inContainer } from "@/setup/settings-file";
 import { issueSetupKey, retireSetupKey } from "@/setup/setup-key";
 import { UserStore } from "@/stores/user-store";
 import type { User } from "@/db/schema";
@@ -45,5 +47,16 @@ export async function settleFirstAdmin(): Promise<void> {
     return;
   }
   const { key, path } = await issueSetupKey(env.DATA_DIR);
-  log.warn(`No accounts yet — open /setup in a browser to create the first admin; the API stays closed until then. Setup key: ${key} (also in ${path})`);
+  // A socket has no address to link to; the page is then wherever the proxy in front of it puts it
+  const { links, note } = env.SOCKET_PATH
+    ? { links: [], note: null }
+    : setupLinks({ hostname: env.HOST, port: env.PORT, key, path: "/setup", container: inContainer() });
+  log.warn(
+    [
+      "No accounts yet — open /setup in a browser to create the first admin; the API stays closed until then.",
+      ...links.map((link) => `  ${link}`),
+      `Setup key: ${key} (also in ${path})`,
+      ...(note ? [note] : []),
+    ].join("\n"),
+  );
 }

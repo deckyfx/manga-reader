@@ -1,0 +1,59 @@
+/**
+ * The links a setup prints: one for each address a browser can use, each with the setup key in its fragment.
+ */
+import { describe, expect, test } from "bun:test";
+import type { NetworkInterfaceInfo } from "node:os";
+import { reachableHosts, setupLinks, type InterfaceTable } from "@/setup/links";
+
+/** An interface entry as Node reports one. */
+function entry(address: string, family: "IPv4" | "IPv6", internal = false): NetworkInterfaceInfo {
+  const base = { address, netmask: family === "IPv4" ? "255.255.255.0" : "ffff:ffff:ffff:ffff::", mac: "00:00:00:00:00:00", internal, cidr: null };
+  return family === "IPv4" ? { ...base, family } : { ...base, family, scopeid: 0 };
+}
+
+/** A laptop: loopback, Wi-Fi with both families, a Docker bridge, and an interface that is down. */
+const table: InterfaceTable = {
+  lo: [entry("127.0.0.1", "IPv4", true), entry("::1", "IPv6", true)],
+  wlp2s0: [entry("192.168.1.23", "IPv4"), entry("fe80::1c2b:3a4d", "IPv6")],
+  docker0: [entry("172.17.0.1", "IPv4")],
+  down0: undefined,
+};
+
+describe("the addresses a setup link is printed for", () => {
+  test("every interface: localhost, then each network IPv4 address, never loopback or IPv6", () => {
+    expect(reachableHosts("0.0.0.0", table)).toEqual(["localhost", "192.168.1.23", "172.17.0.1"]);
+    expect(reachableHosts("::", table)).toEqual(["localhost", "192.168.1.23", "172.17.0.1"]);
+  });
+
+  test("an address that appears twice is listed once", () => {
+    expect(reachableHosts("0.0.0.0", { a: [entry("10.0.0.5", "IPv4")], b: [entry("10.0.0.5", "IPv4")] })).toEqual(["localhost", "10.0.0.5"]);
+  });
+
+  test("a machine with no network still has localhost", () => {
+    expect(reachableHosts("0.0.0.0", { lo: [entry("127.0.0.1", "IPv4", true)] })).toEqual(["localhost"]);
+  });
+
+  test("one interface bound: that one alone", () => {
+    expect(reachableHosts("127.0.0.1", table)).toEqual(["127.0.0.1"]);
+    expect(reachableHosts("192.168.1.23", table)).toEqual(["192.168.1.23"]);
+  });
+});
+
+describe("the links", () => {
+  test("each carries the key in its fragment, on the page's path", () => {
+    expect(setupLinks({ hostname: "0.0.0.0", port: 3580, key: "K3y", interfaces: table })).toEqual({
+      links: ["http://localhost:3580/#key=K3y", "http://192.168.1.23:3580/#key=K3y", "http://172.17.0.1:3580/#key=K3y"],
+      note: null,
+    });
+    expect(setupLinks({ hostname: "127.0.0.1", port: 3579, key: "K3y", path: "/setup", interfaces: table }).links)
+      .toEqual(["http://127.0.0.1:3579/setup#key=K3y"]);
+    expect(setupLinks({ hostname: "::1", port: 3579, key: "K3y", interfaces: table }).links).toEqual(["http://[::1]:3579/#key=K3y"]);
+  });
+
+  test("in a container, its own addresses are left out and the host's are pointed to", () => {
+    const { links, note } = setupLinks({ hostname: "0.0.0.0", port: 3579, key: "K3y", container: true, interfaces: table });
+    expect(links).toEqual(["http://localhost:3579/#key=K3y"]);
+    expect(note).toContain("host's address");
+    expect(note).toContain("MANGA_READER_PORT");
+  });
+});

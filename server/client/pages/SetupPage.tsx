@@ -29,7 +29,12 @@ export function SetupPage() {
     if (settled && !error && !needsSetup) toast.info("This server already has an account. Sign in instead.");
   }, [settled, error, needsSetup, toast]);
 
-  const [setupKey, setSetupKey] = useState("");
+  // The link the server logs carries the key in its fragment, which never reaches a server; taken from there, and the
+  // address cleaned so it isn't left in the history
+  const [setupKey, setSetupKey] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("key") ?? "");
+  useEffect(() => {
+    if (window.location.hash) window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+  }, []);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");

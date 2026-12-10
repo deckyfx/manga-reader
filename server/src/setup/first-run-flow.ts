@@ -13,6 +13,7 @@ import { interactive, fixedListening, runTerminalFirstRun, saveSettings } from "
 import { ANSWERED_SETTINGS, DEFAULT_OCR_ENGINE, DEFAULT_PORT, DEFAULT_SUGOI_URL } from "@/setup/answers";
 import { databasePath } from "@/setup/first-run";
 import type { HeldAdmin } from "@/setup/pending-admin";
+import { setupLinks } from "@/setup/links";
 import { issueSetupKey } from "@/setup/setup-key";
 import { dataDirOf, inContainer, settingsTarget, type Environment, type Settings, type SettingsTarget } from "@/setup/settings-file";
 import { startSetupWizard, type SetupWizard } from "@/setup/wizard-server";
@@ -29,25 +30,22 @@ function listening(environment: Environment): { hostname: string; port: number }
   return { hostname: environment.HOST ?? "127.0.0.1", port: Number.isInteger(port) && port > 0 ? port : Number(DEFAULT_PORT) };
 }
 
-/** The wizard's address and key, said so they can't be missed in a terminal or a container's log. */
+/** The wizard's addresses and key, said so they can't be missed in a terminal or a container's log. */
 function announce(wizard: SetupWizard, key: string, keyFile: string, container: boolean, hostname: string): void {
   const rule = "=".repeat(78);
+  const { links, note } = setupLinks({ hostname, port: wizard.port, key, container });
   const lines = [
     "",
     rule,
     "manga-reader isn't set up yet. Set it up in a browser:",
     "",
-    `  ${wizard.url}#key=${key}`,
+    ...links.map((link) => `  ${link}`),
     "",
     `Setup key: ${key}`,
     `(also in ${resolve(keyFile)}, readable by this account alone)`,
     "",
   ];
-  if (container) {
-    lines.push("In Docker, use the port compose publishes: 3579 unless MANGA_READER_PORT says otherwise.");
-  } else if (hostname === "0.0.0.0" || hostname === "::") {
-    lines.push("From another device, use this machine's address instead of localhost.");
-  }
+  if (note) lines.push(note);
   lines.push(
     "Until setup is done, the setup key is all that stands between the network and the admin",
     "account: keep it to yourself. A restart makes a new one.",
