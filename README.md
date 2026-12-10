@@ -145,8 +145,11 @@ popup whenever it opens in server mode, read the server's `/health` and make two
   the extension: update the server for everything it offers. A higher one is newer, and the extension may be missing
   things until it updates.
 - **The oldest extension the server serves** (`min_client.extension`). An extension below it is told to update, and
-  the server answers its every other request with 426; the extension shows the server's reason and how to update
-  wherever the request was made.
+  the server answers its every other request with 426. The extension shows the server's reason and how to update
+  where the request was made: Test Connection, a region scan's result or its translation, Explain, Translate
+  image's panel (the upload and its progress), and chapter import or a new series in the popup. Two background
+  requests only log it to the page's console: the watch that swaps in a newer revision of an already translated
+  image, and the download of that revision. The watch stops rather than retrying.
 
 Region scan never asks the server when both reading and translating are set to "This browser", so it keeps working
 either way. With translation set to the server, the text read in the browser goes there, and a refused extension
