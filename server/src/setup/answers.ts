@@ -65,12 +65,23 @@ export function portProblem(value: string | undefined): string | undefined {
   return undefined;
 }
 
+/**
+ * Whether a value holds a control character (a line break, a tab, NUL): nothing a key or an address has, and a line
+ * break would end its line in the settings file, letting what follows be read as a setting of its own.
+ */
+const hasControl = (value: string): boolean => /[\u0000-\u001f\u007f]/.test(value);
+
 /** What is wrong with a DeepL key, or undefined. */
-export const deeplKeyProblem = (value: string | undefined): string | undefined =>
-  !value?.trim() ? "A key is needed to use DeepL." : undefined;
+export function deeplKeyProblem(value: string | undefined): string | undefined {
+  if (!value?.trim()) return "A key is needed to use DeepL.";
+  if (hasControl(value.trim())) return "A DeepL key is letters, digits and punctuation, on one line.";
+  return undefined;
+}
 
 /** What is wrong with a Sugoi server's address, or undefined. */
 export function sugoiUrlProblem(value: string | undefined): string | undefined {
+  // The URL parser drops tabs and line breaks rather than refusing them, so they are looked for first
+  if (hasControl(value?.trim() ?? "")) return `An address is one line, with no tabs — try something like ${DEFAULT_SUGOI_URL}`;
   try {
     // "localhost:14366" parses too, with "localhost:" as its scheme: only http and https reach a server
     const { protocol } = new URL(value?.trim() ?? "");

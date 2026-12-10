@@ -382,7 +382,7 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
         password: Password,
         display_name: t.Optional(t.Nullable(t.String({ maxLength: 80 }))),
         /** The setup key the server logged at boot while it had no accounts. */
-        setup_key: t.String({ maxLength: 200 }),
+        setup_key: t.String({ minLength: 1, maxLength: 200 }),
       }),
       response: { 200: UserSchema, 403: ErrBody, 409: ErrBody, 429: ErrBody },
     },

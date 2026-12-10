@@ -204,15 +204,20 @@ describe("the setup wizard", () => {
     const held = new Promise<void>((resolve) => {
       release = resolve;
     });
+    // Said by the save itself, however long the password took to hash on this machine
+    let saving: () => void = () => {};
+    const started = new Promise<void>((resolve) => {
+      saving = resolve;
+    });
     const w = start({
       save: async (settings) => {
+        saving();
         await held;
         saved.push(settings);
       },
     });
     const first = post(w, "/api/setup", good, KEY);
-    // Long enough for the password to be hashed and the save to start
-    await Bun.sleep(300);
+    await started;
     const meanwhile = await post(w, "/api/setup/session", {}, KEY);
     expect(meanwhile.status).toBe(409);
     expect(await meanwhile.json()).toMatchObject({ state: "saving" });

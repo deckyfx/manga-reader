@@ -112,10 +112,13 @@ export function startingEnvironment(environment: Environment = Bun.env, cwd = pr
 /**
  * A value as a settings file line must hold it, so Bun reads back exactly this. Plain when nothing in it means
  * anything to the reader; else in single quotes, which keep a `#` and a backslash; else, for a `$` (which Bun expands
- * even in single quotes), in double quotes with `\$`. A value that needs both forms can't be written safely and is
- * refused rather than written as something else.
+ * even in single quotes), in double quotes with `\$`. A value that needs both forms, or holds a line break, can't be
+ * written safely and is refused rather than written as something else.
  */
 export function quoteSetting(value: string): string {
+  // A line break would end the line, and what follows it would be read as a setting of its own (Bun's reader and
+  // parseSettings would not even agree on it); no setting needs one
+  if (/[\r\n\0]/.test(value)) throw new Error("a setting can't hold a line break");
   if (/^[^\s#"'$\\`]*$/.test(value)) return value;
   if (!value.includes("$") && !value.includes("'")) return `'${value}'`;
   if (!value.includes('"') && !value.includes("\\")) return `"${value.replaceAll("$", "\\$")}"`;

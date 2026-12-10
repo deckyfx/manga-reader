@@ -190,6 +190,8 @@ describe("where the settings go, and which win", () => {
     // One that needs both kinds of quoting can't be written safely, and isn't
     expect(() => quoteSetting('say "$5"')).toThrow();
     expect(() => quoteSetting("C:\\$x")).toThrow();
+    // Nor one with a line break, which would end the line and start a setting of its own
+    for (const value of ["x'\nHOST=0.0.0.0\n'", "a\rb", "a\0b"]) expect(() => quoteSetting(value)).toThrow();
   });
 
   test("DATA_DIR with a # in it survives the trip through .env", async () => {
@@ -351,6 +353,11 @@ describe("the answers", () => {
     expect(settingsFromAnswers({ ocr: "hayai", translator: "sugoi", sugoiUrl: "localhost:14366", wholePages: false }).problems)
       .toEqual({ sugoiUrl: expect.any(String) });
     expect(settingsFromAnswers({ ocr: "hayai", translator: "sugoi", sugoiUrl: "https://sugoi.lan", wholePages: false }).problems).toEqual({});
+    // A line break or tab, which the URL parser would quietly drop, and a key over two lines
+    expect(settingsFromAnswers({ ocr: "hayai", translator: "sugoi", sugoiUrl: "http://x.test/\nHOST=0.0.0.0", wholePages: false }).problems)
+      .toEqual({ sugoiUrl: expect.any(String) });
+    expect(settingsFromAnswers({ ocr: "hayai", translator: "deepl", deeplKey: "abc:fx\nHOST=0.0.0.0", wholePages: false }).problems)
+      .toEqual({ deeplKey: expect.any(String) });
   });
 
   test("an account follows the auth routes' rules", () => {
