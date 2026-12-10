@@ -1,3 +1,4 @@
+import { checkServerCompat } from "./compat-banner";
 import { start as startImportPanel } from "./popup-import";
 import { loadSettings } from "./settings-store";
 import type { PopupModeMsg } from "./types";
@@ -23,6 +24,9 @@ if (version) version.textContent = `v${chrome.runtime.getManifest().version}`;
 // In "This browser" mode only Region scan works: Translate image and chapter import are the server's work
 void loadSettings().then((settings) => {
   if (settings.ocrEngine === "server") {
+    // Whether this server and this extension still agree: a note above the actions, never a block
+    const banner = document.getElementById("compat");
+    if (banner) void checkServerCompat(banner, settings.serverUrl);
     // The import panel decides for itself what to show: a running import, what this page holds, or why neither applies
     void startImportPanel();
     return;

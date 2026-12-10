@@ -191,6 +191,45 @@ select {
   line-height: 1.5;
 }
 
+/* ── This extension and the server: a soft note when they don't quite agree (compat-banner.ts) ── */
+
+.compat {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  line-height: 1.45;
+  background: color-mix(in oklch, var(--warn) 10%, transparent);
+  border: 1px solid color-mix(in oklch, var(--warn) 35%, transparent);
+
+  /* Laid out as a row only while it has something to say */
+  &[hidden] { display: none; }
+
+  & svg {
+    flex: none;
+    inline-size: 16px;
+    block-size: 16px;
+    margin-block-start: 1px;
+    fill: none;
+    stroke: var(--warn);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  & strong { display: block; font-weight: 600; color: var(--text); }
+  & p { margin: 2px 0 0; color: var(--muted); }
+}
+
+/* The server refuses this extension: louder than a missing feature */
+.compat-bad {
+  background: color-mix(in oklch, var(--bad) 9%, transparent);
+  border-color: color-mix(in oklch, var(--bad) 35%, transparent);
+
+  & svg { stroke: var(--bad); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     transition-duration: 0.01ms !important;

@@ -21,6 +21,8 @@ interface ImportStatusReply {
     pages: { index: number; url: string; state: string; reason?: string }[];
     finishedAt?: number;
     error?: string;
+    /** The server refused to start translating them (426): the pages are in, the run isn't. */
+    runRefused?: string;
     /** A gallery: its pages are read by the tab, which therefore has to stay open. */
     resolves?: boolean;
   } | null;
@@ -102,6 +104,9 @@ async function renderProgress(status: ImportStatusReply): Promise<void> {
   ];
 
   if (job.error) nodes.push(el("p", "error", job.error));
+  if (job.runRefused) {
+    nodes.push(el("p", "error", `The pages were uploaded, but translating them wasn't started: ${job.runRefused}`));
+  }
   // The popup can close now — the pages are read by the gallery tab, so that is what has to stay
   if (job.resolves && !finished && !job.error) {
     nodes.push(el("p", "muted", "Keep the gallery tab open until every page is read. This popup can close."));

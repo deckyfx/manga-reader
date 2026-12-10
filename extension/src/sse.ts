@@ -10,6 +10,9 @@
  * their own streams with a failure budget, because a token could expire and EventSource would give up for good.
  */
 
+import { refusalFromResponse } from "./server-compat";
+import { serverFetch } from "./server-fetch";
+
 /** The `data` payload of one event, already joined if it arrived over several lines. */
 export type SseData = string;
 
@@ -76,19 +79,28 @@ export interface StreamHandle {
   close(): void;
 }
 
+/** How a stream ended, beyond its reason. */
+export interface StreamEnd {
+  /**
+   * Whether opening it again could help. False when the server refused this extension as too old (426): every
+   * attempt would be refused the same way, so the reason is what the user needs, not another try.
+   */
+  retry: boolean;
+}
+
 export interface StreamHandlers {
   /** The server accepted the request and the first byte is on its way. */
   onOpen?: () => void;
   onMessage: (data: SseData) => void;
   /**
    * The stream is over and was not closed from here: refused, dropped, or ended by the server. Called at most once,
-   * and never after `close()`. Callers decide whether to open another one.
+   * and never after `close()`. Callers decide whether to open another one, unless `end.retry` says none would help.
    */
-  onEnd: (reason: string) => void;
+  onEnd: (reason: string, end: StreamEnd) => void;
 }
 
 /**
- * Opens an event stream and reads it until it ends or is closed.
+ * Opens one of the user's server's event streams and reads it until it ends or is closed.
  *
  * Returns straight away; everything after that arrives through the handlers.
  */
@@ -97,10 +109,10 @@ export function openEventStream(url: string, apiKey: string, handlers: StreamHan
   let finished = false;
 
   /** Reports the end once, and only if the caller has not already closed the stream. */
-  const end = (reason: string): void => {
+  const end = (reason: string, retry = true): void => {
     if (finished || controller.signal.aborted) return;
     finished = true;
-    handlers.onEnd(reason);
+    handlers.onEnd(reason, { retry });
   };
 
   void (async () => {
@@ -108,17 +120,18 @@ export function openEventStream(url: string, apiKey: string, handlers: StreamHan
       const headers: Record<string, string> = { Accept: "text/event-stream" };
       if (apiKey) headers["X-Api-Key"] = apiKey;
 
-      // A redirect is an error rather than something to follow: fetch keeps a custom header across one, even
-      // cross-origin, so following it would hand X-Api-Key to wherever it pointed. Every other call the extension
-      // makes refuses redirects for the same reason (see api.ts).
-      const response = await fetch(url, {
+      // Through the server's transport: it names this extension, and refuses redirects — fetch keeps a custom
+      // header across one, even cross-origin, so following it would hand X-Api-Key to wherever it pointed
+      const response = await serverFetch(url, {
         headers,
         signal: controller.signal,
         cache: "no-store",
-        redirect: "error",
       });
       if (!response.ok) {
-        end(`the server refused the stream (${response.status})`);
+        // Too old for this server: final, and said in the server's words; anything else may pass, so it is retried
+        const refused = await refusalFromResponse(response);
+        if (refused) end(refused, false);
+        else end(`the server refused the stream (${response.status})`);
         return;
       }
       if (!response.body) {

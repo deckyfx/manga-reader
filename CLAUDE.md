@@ -173,7 +173,11 @@ MV3 extension; a region scan is read either in the browser or by the server:
     Permissions-Policy reaches it); without it there, the engine iframe does (`allow="translator"`). Availability is
     per origin, so the options page (the same extension origin) makes the first translator from a click, which
     downloads Chrome's model; a content script, in the site's origin, would never find it ready.
-- **Remote server**: calls the Bun server's routes through a typed Eden client (`src/api.ts`)
+- **Remote server**: calls the Bun server's routes through a typed Eden client (`src/api.ts`). Every request to the
+  user's server goes through `serverFetch` (`src/server-fetch.ts`), which adds `X-Client: extension/<manifest
+  version>` and refuses redirects; nothing else (Hugging Face, tessdata, the sites read) gets the header. The options
+  page's Test Connection and the popup in server mode read `/health` and show a banner from `compatVerdict`
+  (`src/server-compat.ts`); a 426 from any call is worded by `refusalMessage` there, through `errorMessage`.
 
 Key files: `background.ts` (service worker), `content.ts` (overlay + selection), `options.ts` (settings page), `types.ts` (shared types).
 

@@ -45,3 +45,5 @@ extension/manga-reader-chrome.zip
 
 # Python bytecode (tools/sugoi)
 __pycache__/
+
+screenshoots/

@@ -37,6 +37,9 @@ p { margin: 0; }
   font-variant-numeric: tabular-nums;
 }
 
+/* The compatibility note, between the header and the actions */
+.compat { margin: 12px 12px 0; }
+
 /* ── The two ways to read a page ── */
 
 .actions {

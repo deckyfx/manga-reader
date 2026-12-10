@@ -3,36 +3,31 @@
  * emits (`bun run --cwd ../server types:api`), so request and response shapes are checked at build time.
  */
 import { treaty } from "@elysiajs/eden";
+import { refusalMessage } from "./server-compat";
+import { serverFetch } from "./server-fetch";
 import type { Api, ManageApi, PageJobEvent, PageLiveEvent, SettingsApi, StudioApi } from "../../server/types/src/api";
 
 export type { PageJobEvent, PageLiveEvent };
 
 /**
  * The server's routes are closed: OCR, translation, the dictionary and page jobs all want an API key, made on the
- * server's own /user page and pasted into the options here.
+ * server's own /user page and pasted into the options here. Every client here goes through `serverFetch`, which
+ * names this extension in `X-Client` and refuses redirects.
  */
 export function serverApi(serverUrl: string, apiKey = "") {
   return treaty<Api>(serverUrl.replace(/\/$/, ""), {
     headers: apiKey ? { "x-api-key": apiKey } : {},
-    fetcher: keyedFetch,
+    fetcher: serverFetch,
   });
 }
 
 /**
- * The transport every server call goes through, redirects refused.
- *
- * `fetch` follows a redirect by default and keeps custom headers when it does — including a cross-origin one — so a
- * server or proxy answering with a 3xx elsewhere would receive the API key. Nothing this extension talks to has a
- * reason to redirect, so a redirect is an error. It is set here, after whatever the caller passed, so a per-call
- * option can't switch it back on.
+ * Readable message from an Eden error: the server's `{ error }` body, a validation message, or the status. A server
+ * refusing this extension as too old (426) gets its own words plus how to update, wherever the call was made.
  */
-const keyedFetch: typeof fetch = Object.assign(
-  (input: RequestInfo | URL, init?: RequestInit) => fetch(input, { ...init, redirect: "error" }),
-  { preconnect: fetch.preconnect },
-);
-
-/** Readable message from an Eden error: the server's `{ error }` body, a validation message, or the status. */
 export function errorMessage(error: { status: unknown; value: unknown }): string {
+  const refused = refusalMessage(error.status, error.value);
+  if (refused) return refused;
   const value = error.value;
   if (typeof value === "string" && value) return value;
   if (value && typeof value === "object") {
@@ -44,6 +39,20 @@ export function errorMessage(error: { status: unknown; value: unknown }): string
   return `Server error ${String(error.status)}`;
 }
 
+/**
+ * A server call refused because this extension is too old for the server (426). Its message is the server's reason
+ * and how to update, so a caller that otherwise shrugs off a failure can still tell this one apart and say it.
+ */
+export class ExtensionRefused extends Error {
+  override name = "ExtensionRefused";
+}
+
+/** The error to throw for a failed Eden call: {@link ExtensionRefused} for a 426, a plain Error otherwise. */
+export function serverError(error: { status: unknown; value: unknown }): Error {
+  const refused = refusalMessage(error.status, error.value);
+  return refused ? new ExtensionRefused(refused) : new Error(errorMessage(error));
+}
+
 // ── Chapter import: the P3 workspace routes ──────────────────────────────────
 
 /**
@@ -51,10 +60,10 @@ export function errorMessage(error: { status: unknown; value: unknown }): string
  * transport as everything else: the API key, and no redirects.
  */
 const settingsApi = (serverUrl: string, apiKey: string) =>
-  treaty<SettingsApi>(serverUrl.replace(/\/$/, ""), { headers: apiKey ? { "x-api-key": apiKey } : {}, fetcher: keyedFetch });
+  treaty<SettingsApi>(serverUrl.replace(/\/$/, ""), { headers: apiKey ? { "x-api-key": apiKey } : {}, fetcher: serverFetch });
 
 const studioApi = (serverUrl: string, apiKey: string) =>
-  treaty<StudioApi>(serverUrl.replace(/\/$/, ""), { headers: apiKey ? { "x-api-key": apiKey } : {}, fetcher: keyedFetch });
+  treaty<StudioApi>(serverUrl.replace(/\/$/, ""), { headers: apiKey ? { "x-api-key": apiKey } : {}, fetcher: serverFetch });
 
 /** A workspace as the server lists it; only the fields the import needs. */
 export interface WorkspaceRef {
@@ -130,15 +139,17 @@ export async function workspacePageSources(serverUrl: string, apiKey: string, wo
 }
 
 /** Starts "Run all" on the workspace; a run already going answers 409, which is not a failure worth reporting. */
-export async function startWorkspaceRun(serverUrl: string, apiKey: string, workspaceId: number): Promise<void> {
-  const { error } = await studioApi(serverUrl, apiKey).studio.api.workspaces({ id: workspaceId }).run.post({});
-  if (error && error.status !== 409) throw new Error(errorMessage(error));
+export async function startWorkspaceRun(serverUrl: string, apiKey: string, workspaceId: number, signal?: AbortSignal): Promise<void> {
+  const { error } = await studioApi(serverUrl, apiKey)
+    .studio.api.workspaces({ id: workspaceId })
+    .run.post({}, signal ? { fetch: { signal } } : undefined);
+  if (error && error.status !== 409) throw serverError(error);
 }
 
 // ── New series from a page: the /manage/api library routes ───────────────────
 
 const manageApi = (serverUrl: string, apiKey: string) =>
-  treaty<ManageApi>(serverUrl.replace(/\/$/, ""), { headers: apiKey ? { "x-api-key": apiKey } : {}, fetcher: keyedFetch });
+  treaty<ManageApi>(serverUrl.replace(/\/$/, ""), { headers: apiKey ? { "x-api-key": apiKey } : {}, fetcher: serverFetch });
 
 /** Makes the series and answers with its id, so the popup can offer to open it. */
 export async function createSeries(

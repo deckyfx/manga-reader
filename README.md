@@ -136,6 +136,26 @@ Whichever is chosen, the extension and the desktop app use it: they ask whether 
 2. In extension settings, choose the **Remote Server** tab, enter the server URL and paste the key.
 3. Click **Test Connection** — it reports whether the server is up *and* whether the key was accepted, naming the account it belongs to. Then save.
 
+The extension names itself in every request to the server (`X-Client: extension/0.2.1`). Test Connection, and the
+popup whenever it opens in server mode, read the server's `/health` and make two separate checks:
+
+- **The API.** The server publishes the version of its API (`api`), which is raised only for a breaking change, and
+  the extension compares it with the one it speaks. Release versions are not compared: a newer server or extension
+  with the same API gets no notice. A server with no `api` (from before this check) or a lower one is older than
+  the extension: update the server for everything it offers. A higher one is newer, and the extension may be missing
+  things until it updates.
+- **The oldest extension the server serves** (`min_client.extension`). An extension below it is told to update, and
+  the server answers its every other request with 426. The extension shows the server's reason and how to update
+  where the request was made: Test Connection, a region scan's result or its translation, Explain, Translate
+  image's panel (the upload and its progress), and chapter import or a new series in the popup (including an import
+  whose pages went in but whose translation run was refused, which says both). Two background
+  requests only log it to the page's console: the watch that swaps in a newer revision of an already translated
+  image, and the download of that revision. The watch stops rather than retrying.
+
+Region scan never asks the server when both reading and translating are set to "This browser", so it keeps working
+either way. With translation set to the server, the text read in the browser goes there, and a refused extension
+gets the update message instead of a translation.
+
 For a plain-`http` address that isn't on this machine (a LAN server, say), the extension withholds the key, and Test Connection refuses, until you tick **Send the key over plain http anyway**: anyone on that network could read the key.
 
 Without a key the server refuses OCR, translation and page jobs. The desktop app takes the same key in its settings,
