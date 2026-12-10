@@ -8,8 +8,10 @@ import { serverApi } from "../src/api";
 import { downloadBaberu } from "../src/baberu-store";
 import { UPDATE_HINT } from "../src/server-compat";
 import { serverFetch } from "../src/server-fetch";
-import { fetchResultImage, submitPageTranslation } from "../src/server-relay";
-import { openEventStream } from "../src/sse";
+import { STREAM_PORT, fetchResultImage, serveStreams, submitPageTranslation } from "../src/server-relay";
+import { openServerStream } from "../src/server-relay-client";
+import type { RelayStreamToContent } from "../src/types";
+import { openEventStream, type StreamEnd } from "../src/sse";
 
 const SERVER = "http://localhost:3579";
 
@@ -22,6 +24,24 @@ let sent: Sent[] = [];
 /** What the stand-in network answers; a test replaces it to say something else. */
 let answer: (url: string) => Response = () => Response.json({});
 let manifestVersion = "0.2.1";
+/** What the stand-in runtime hands out: the worker's port listener, and the content side's next port. */
+let onConnect: ((port: FakePort) => void) | null = null;
+let nextPort: FakePort | null = null;
+
+/** A runtime.Port's two ends, enough of them for the relay: listeners, posts and disconnects recorded. */
+class FakePort {
+  name = STREAM_PORT;
+  sender = { tab: { id: 1 } };
+  posted: unknown[] = [];
+  disconnected = false;
+  private messageListeners: ((msg: unknown) => void)[] = [];
+  onMessage = { addListener: (fn: (msg: unknown) => void) => void this.messageListeners.push(fn) };
+  onDisconnect = { addListener: (_fn: () => void) => {} };
+  postMessage(msg: unknown): void { this.posted.push(msg); }
+  disconnect(): void { this.disconnected = true; }
+  /** A message arriving from the other end. */
+  receive(msg: unknown): void { for (const fn of this.messageListeners) fn(msg); }
+}
 
 const realFetch = globalThis.fetch;
 const realCaches = (globalThis as { caches?: unknown }).caches;
@@ -49,7 +69,11 @@ beforeEach(() => {
   );
   globalThis.fetch = recorder as typeof fetch;
   (globalThis as { chrome?: unknown }).chrome = {
-    runtime: { getManifest: () => ({ version: manifestVersion }) },
+    runtime: {
+      getManifest: () => ({ version: manifestVersion }),
+      onConnect: { addListener: (fn: (port: FakePort) => void) => { onConnect = fn; } },
+      connect: () => nextPort,
+    },
     storage: {
       sync: area({}),
       local: area({ serverUrl: SERVER, serverApiKey: "wo_test", allowInsecureServer: false }),
@@ -73,9 +97,24 @@ const clientOf = (request: Sent | undefined): string | null => request?.headers.
 
 /** Opens a stream and waits for it to end, answering with what the stand-in network says. */
 function streamEnd(url: string): Promise<string> {
+  return streamEndWith(url).then(([reason]) => reason);
+}
+
+/** The same, with how it ended. */
+function streamEndWith(url: string): Promise<[string, StreamEnd]> {
   return new Promise((resolve) => {
-    openEventStream(url, "wo_test", { onMessage: () => {}, onEnd: resolve });
+    openEventStream(url, "wo_test", { onMessage: () => {}, onEnd: (reason, end) => resolve([reason, end]) });
   });
+}
+
+/** The worker's relay serving one stream to a content script: what it posts back, once the stream ends. */
+async function relayedEnd(path: string): Promise<unknown[]> {
+  serveStreams();
+  const port = new FakePort();
+  onConnect!(port);
+  port.receive({ type: "open", path });
+  for (let i = 0; i < 50 && !port.disconnected; i++) await Bun.sleep(5);
+  return port.posted;
 }
 
 describe("requests to the user's server carry X-Client", () => {
@@ -153,9 +192,38 @@ describe("a 426 on the raw requests", () => {
     });
   });
 
-  test("a stream ends with the server's reason", async () => {
+  test("a stream ends with the server's reason, and as final: reopening would be refused again", async () => {
     answer = () => Response.json(refusal, { status: 426 });
-    expect(await streamEnd(`${SERVER}/api/translate-page/abc/events`)).toBe(`${refusal.error} ${UPDATE_HINT}`);
+    expect(await streamEndWith(`${SERVER}/api/translate-page/abc/events`))
+      .toEqual([`${refusal.error} ${UPDATE_HINT}`, { retry: false }]);
+  });
+
+  test("any other refusal can still be retried", async () => {
+    answer = () => new Response("busy", { status: 503 });
+    expect(await streamEndWith(`${SERVER}/api/translate-page/abc/events`))
+      .toEqual(["the server refused the stream (503)", { retry: true }]);
+  });
+
+  test("the worker's relay passes the final end on to the content script", async () => {
+    answer = () => Response.json(refusal, { status: 426 });
+    expect(await relayedEnd("/api/translate-page/abc/events"))
+      .toEqual([{ type: "end", reason: `${refusal.error} ${UPDATE_HINT}`, retry: false }]);
+  });
+
+  test("the content side hears it as final, and anything that doesn't say so as retryable", () => {
+    const ends: [string, StreamEnd][] = [];
+    for (const msg of [
+      { type: "end", reason: "too old", retry: false },
+      { type: "end", reason: "dropped", retry: true },
+      { type: "end", reason: "from an older worker" },
+    ] satisfies RelayStreamToContent[]) {
+      nextPort = new FakePort();
+      const port = nextPort;
+      const handle = openServerStream("/api/translate-page/abc/live", { onMessage: () => {}, onEnd: (reason, end) => ends.push([reason, end]) });
+      port.receive(msg);
+      handle.close();
+    }
+    expect(ends).toEqual([["too old", { retry: false }], ["dropped", { retry: true }], ["from an older worker", { retry: true }]]);
   });
 
   test("Translate image's upload says it too", async () => {

@@ -38,9 +38,14 @@ export function compatVerdict(health: HealthCompat, version: string, apiVersion:
   return { state: "ok" };
 }
 
-/** How to get a newer extension, said once for the banner and every refusal. */
+/**
+ * How to get a newer extension, said once for the banner and every refusal. Both ways it is installed: Chrome
+ * updates one from the Web Store itself, but never one loaded unpacked, whose Update button only reloads its folder.
+ */
 export const UPDATE_HINT =
-  "Chrome updates extensions by itself within a few hours; to update now, open chrome://extensions, turn on Developer mode and click Update.";
+  "From the Chrome Web Store it updates by itself within a few hours; to update now, open chrome://extensions, turn on"
+  + " Developer mode and click Update. Loaded unpacked, it needs the newer build: rebuild it or download the new dist/"
+  + " folder, put it where the old one was, and reload the extension.";
 
 /** A banner's words: a heading, a line under it, and how loud it is. */
 export interface CompatNotice {
@@ -59,14 +64,15 @@ export function compatNotice(verdict: CompatVerdict, apiVersion: number = API_VE
         tone: "bad",
         title: "Update this extension",
         text: `This server needs version ${verdict.minVersion} or later and this is ${verdict.version}, so it will refuse`
-          + ` the extension's requests until it updates. Region scan in This browser mode still works. ${UPDATE_HINT}`,
+          + ` the extension's requests until it updates. Region scan still works with both reading and translating set to`
+          + ` This browser. ${UPDATE_HINT}`,
       };
     case "server-older":
       return {
         tone: "warn",
         title: "Your server is older than this extension",
-        text: "Update the server to get everything this extension offers. What it can't do yet is greyed out; the rest"
-          + " works as before.",
+        text: "Update the server to get everything this extension offers. Until then, something it can't do yet may"
+          + " say the server needs updating; the rest works as before.",
       };
     case "server-newer":
       return {

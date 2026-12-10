@@ -834,8 +834,14 @@ async function uploadImageForTranslation(img: HTMLImageElement): Promise<void> {
         {
           onOpen: () => { opened = true; },
           onMessage: (payload) => onJobEvent(stream, payload, skip),
-          onEnd: () => {
+          onEnd: (reason, { retry }) => {
             if (activeStream !== stream) return;
+            // Refused as too old: every reopen would be refused too, so say the server's reason now
+            if (!retry) {
+              activeStream = null;
+              if (isCurrent()) hideImageTranslateLoading(false, reason);
+              return;
+            }
             reopenJob(opened ? 1 : failures + 1);
           },
         },
@@ -970,8 +976,14 @@ function watchPageUpdates(jobId: string, failures = 0): void {
     // Nothing reconnects by itself now: a dropped stream, a refusal, or a server that went away all end here, and
     // the reopen below decides whether to try again. A stream opened long enough to say something starts the
     // budget afresh, so an afternoon of publishes doesn't exhaust it.
-    onEnd: () => {
+    onEnd: (reason, { retry }) => {
       if (pageWatchers.get(jobId) !== stream) return;
+      // Refused as too old: no reopen will be served, and a watcher has no panel to say so in
+      if (!retry) {
+        console.warn(`[manga-reader] stopped watching for updates: ${reason}`);
+        stopWatching(jobId);
+        return;
+      }
       // Out of the map while it waits, so the reopen can take its place; the claim stays, so a stop still cancels it
       pageWatchers.delete(jobId);
       reopenWatcher(jobId, opened ? 1 : failures + 1);

@@ -218,7 +218,8 @@ export type RelayStreamFromContent = { type: "open"; path: string } | { type: "p
 export type RelayStreamToContent =
   | { type: "open" }
   | { type: "message"; data: string }
-  | { type: "end"; reason: string };
+  /** `retry: false`: the server refused this extension (426), so reopening would only be refused again. */
+  | { type: "end"; reason: string; retry?: boolean };
 
 export type FromContentMsg =
   | SelectionCompleteMsg

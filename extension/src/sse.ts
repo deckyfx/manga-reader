@@ -79,15 +79,24 @@ export interface StreamHandle {
   close(): void;
 }
 
+/** How a stream ended, beyond its reason. */
+export interface StreamEnd {
+  /**
+   * Whether opening it again could help. False when the server refused this extension as too old (426): every
+   * attempt would be refused the same way, so the reason is what the user needs, not another try.
+   */
+  retry: boolean;
+}
+
 export interface StreamHandlers {
   /** The server accepted the request and the first byte is on its way. */
   onOpen?: () => void;
   onMessage: (data: SseData) => void;
   /**
    * The stream is over and was not closed from here: refused, dropped, or ended by the server. Called at most once,
-   * and never after `close()`. Callers decide whether to open another one.
+   * and never after `close()`. Callers decide whether to open another one, unless `end.retry` says none would help.
    */
-  onEnd: (reason: string) => void;
+  onEnd: (reason: string, end: StreamEnd) => void;
 }
 
 /**
@@ -100,10 +109,10 @@ export function openEventStream(url: string, apiKey: string, handlers: StreamHan
   let finished = false;
 
   /** Reports the end once, and only if the caller has not already closed the stream. */
-  const end = (reason: string): void => {
+  const end = (reason: string, retry = true): void => {
     if (finished || controller.signal.aborted) return;
     finished = true;
-    handlers.onEnd(reason);
+    handlers.onEnd(reason, { retry });
   };
 
   void (async () => {
@@ -119,7 +128,10 @@ export function openEventStream(url: string, apiKey: string, handlers: StreamHan
         cache: "no-store",
       });
       if (!response.ok) {
-        end((await refusalFromResponse(response)) ?? `the server refused the stream (${response.status})`);
+        // Too old for this server: final, and said in the server's words; anything else may pass, so it is retried
+        const refused = await refusalFromResponse(response);
+        if (refused) end(refused, false);
+        else end(`the server refused the stream (${response.status})`);
         return;
       }
       if (!response.body) {

@@ -62,6 +62,23 @@ describe("compatNotice", () => {
     expect(notice?.text).toContain(UPDATE_HINT);
   });
 
+  test("the update line covers both ways the extension is installed", () => {
+    expect(UPDATE_HINT).toContain("Chrome Web Store");
+    expect(UPDATE_HINT).toContain("unpacked");
+    expect(UPDATE_HINT).toContain("reload the extension");
+  });
+
+  test("too old says region scan works only with reading and translating both in the browser", () => {
+    const notice = compatNotice({ state: "extension-too-old", version: "0.2.1", minVersion: "0.3.0" });
+    expect(notice?.text).toContain("both reading and translating set to This browser");
+  });
+
+  test("an older server promises nothing is greyed out, only that it may ask for an update", () => {
+    const notice = compatNotice({ state: "server-older", api: null });
+    expect(notice?.text).not.toContain("greyed out");
+    expect(notice?.text).toContain("say the server needs updating");
+  });
+
   test("an older or newer server is a soft warning", () => {
     expect(compatNotice({ state: "server-older", api: null })).toMatchObject({ tone: "warn", title: "Your server is older than this extension" });
     const newer = compatNotice({ state: "server-newer", api: 2 }, 1);

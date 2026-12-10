@@ -333,8 +333,10 @@ async function testConnection(): Promise<void> {
       serverVerified = false;
       setInlineStatus(testBtnStatus, `❌ ${errorMessage(error)}`, "err");
     } else {
-      // Whether this server and this extension agree, beside the result: a note, not a reason to refuse the test
-      showCompatFor(compatBanner, data);
+      // Whether this server and this extension agree, beside the result: a note, not a reason to refuse the test.
+      // Only while the address is still the one tested: one typed meanwhile cleared the banner, and this verdict
+      // isn't about it (typed back to the same address, it is again)
+      if (serverUrlInput.value.trim() === url) showCompatFor(compatBanner, data);
       const mark = (ready: boolean | "disabled"): string => (ready === true ? "✓" : ready === "disabled" ? "off" : "✗");
       const models = `OCR ${mark(data.ocr)} · Translate ${mark(data.translate)} · Dictionary ${mark(data.dictionary)} · Text detection ${mark(data.text_seg)} · Inpaint ${mark(data.inpaint)}`;
       const connected = data.status === "starting" ? "⏳ Connected, models still loading" : "✅ Connected";

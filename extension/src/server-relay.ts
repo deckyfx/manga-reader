@@ -118,8 +118,8 @@ export function serveStreams(): void {
         stream = openEventStream(`${serverUrl}${msg.path}`, apiKey, {
           onOpen: () => send({ type: "open" }),
           onMessage: (data) => send({ type: "message", data }),
-          onEnd: (reason) => {
-            send({ type: "end", reason });
+          onEnd: (reason, { retry }) => {
+            send({ type: "end", reason, retry });
             closed = true;
             port.disconnect();
           },

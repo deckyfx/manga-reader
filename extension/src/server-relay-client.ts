@@ -39,18 +39,19 @@ export async function resultImage(jobId: string, resultUrl: string): Promise<Res
 export function openServerStream(path: string, handlers: StreamHandlers): StreamHandle {
   const port = chrome.runtime.connect({ name: STREAM_PORT });
   let finished = false;
-  const end = (reason: string): void => {
+  const end = (reason: string, retry = true): void => {
     if (finished) return;
     finished = true;
     clearInterval(ping);
-    handlers.onEnd(reason);
+    handlers.onEnd(reason, { retry });
   };
 
   port.onMessage.addListener((msg: RelayStreamToContent) => {
     if (finished) return;
     if (msg.type === "open") handlers.onOpen?.();
     else if (msg.type === "message") handlers.onMessage(msg.data);
-    else end(msg.reason);
+    // Only an explicit false is final: an older worker's message says nothing, and a stream may always be retried
+    else end(msg.reason, msg.retry !== false);
   });
   // The worker went away mid-stream (it was stopped, or the extension reloaded): the stream is over
   port.onDisconnect.addListener(() => end("the extension's worker stopped"));
