@@ -25,7 +25,7 @@ let sent: Sent[] = [];
 /** The redirect mode each request was made with, as the transport passed it. */
 let sentRedirects: (RequestRedirect | undefined)[] = [];
 /** What the stand-in network answers; a test replaces it to say something else. */
-let answer: (url: string) => Response = () => Response.json({});
+let answer: (url: string, init?: RequestInit) => Response | Promise<Response> = () => Response.json({});
 let manifestVersion = "0.2.1";
 /** What the stand-in runtime hands out: the worker's port listener, and the content side's next port. */
 let onConnect: ((port: FakePort) => void) | null = null;
@@ -68,7 +68,7 @@ beforeEach(() => {
       const request = new Request(input, init);
       sent.push({ url: request.url, headers: request.headers });
       sentRedirects.push(init?.redirect);
-      return answer(request.url);
+      return answer(request.url, init);
     },
     { preconnect: realFetch.preconnect },
   );
@@ -276,6 +276,20 @@ describe("chapter import's translation run", () => {
     const again = { ...job(), runRefused: "refused before" };
     await keepRunGoing(again, access);
     expect(again.runRefused).toBeUndefined();
+  });
+
+  test("a run request that never answers is given up at its deadline, as an ordinary failure", async () => {
+    // A server that never answers: only the request's own signal ends it, as it would a real fetch
+    answer = (_url, init) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+    });
+    const stuck = job();
+    const settled = await Promise.race([
+      keepRunGoing(stuck, access, 20).then(() => "settled"),
+      Bun.sleep(2000).then(() => "still waiting"),
+    ]);
+    expect(settled).toBe("settled");
+    expect(stuck.runRefused).toBeUndefined();
   });
 
   test("a run already going (409) is no failure at all", async () => {

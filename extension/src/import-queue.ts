@@ -72,6 +72,11 @@ const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 const DOWNLOAD_ATTEMPTS = 3;
 /** First backoff between goes; it doubles from there. */
 const RETRY_BACKOFF_MS = 700;
+/**
+ * Longest a run request may take. The job's last save waits for every one, so one left hanging would keep a pause
+ * from being saved and the import from ever being resumed; past this it is given up, like any failed run request.
+ */
+const RUN_TIMEOUT_MS = 30_000;
 
 /** True while this worker is inside the loop, so a second call doesn't run the same job twice. */
 let working = false;
@@ -300,12 +305,16 @@ async function uploadOne(job: ImportJob, page: ImportPage, file: File, access: {
  * Makes sure a translation run is going. Asked after every upload rather than once: a run follows the workspace, so
  * one already going answers 409 and picks the page up itself, and one that ran out of pages before this one landed is
  * started again. No page waits for it — translating is the server's pace, not this one's — but the job's last save
- * does, so what it met is written down.
+ * does, so what it met is written down; the deadline is what keeps that wait short. Never throws.
  */
-export async function keepRunGoing(job: ImportJob, access: { serverUrl: string; apiKey: string }): Promise<void> {
+export async function keepRunGoing(
+  job: ImportJob,
+  access: { serverUrl: string; apiKey: string },
+  timeoutMs: number = RUN_TIMEOUT_MS,
+): Promise<void> {
   if (!job.runAfter) return;
   try {
-    await startWorkspaceRun(access.serverUrl, access.apiKey, job.workspaceId);
+    await startWorkspaceRun(access.serverUrl, access.apiKey, job.workspaceId, AbortSignal.timeout(timeoutMs));
     delete job.runRefused;
   } catch (err) {
     // A run that won't start doesn't undo an import that did: the Studio's own button is still there. Only a

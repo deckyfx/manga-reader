@@ -139,8 +139,10 @@ export async function workspacePageSources(serverUrl: string, apiKey: string, wo
 }
 
 /** Starts "Run all" on the workspace; a run already going answers 409, which is not a failure worth reporting. */
-export async function startWorkspaceRun(serverUrl: string, apiKey: string, workspaceId: number): Promise<void> {
-  const { error } = await studioApi(serverUrl, apiKey).studio.api.workspaces({ id: workspaceId }).run.post({});
+export async function startWorkspaceRun(serverUrl: string, apiKey: string, workspaceId: number, signal?: AbortSignal): Promise<void> {
+  const { error } = await studioApi(serverUrl, apiKey)
+    .studio.api.workspaces({ id: workspaceId })
+    .run.post({}, signal ? { fetch: { signal } } : undefined);
   if (error && error.status !== 409) throw serverError(error);
 }
 
