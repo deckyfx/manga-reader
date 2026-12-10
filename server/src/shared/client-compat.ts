@@ -61,6 +61,12 @@ function parseVersion(value: string): Version | null {
 export const isVersion = (value: string): boolean => parseVersion(value) !== null;
 
 /**
+ * Whether a release may carry this version: a version as above, without `+build`, which a Docker tag can't hold.
+ * build.ts holds `--version` to it, so a tag the client check couldn't read (`server-v01.2.3`) is never published.
+ */
+export const isReleaseVersion = (value: string): boolean => isVersion(value) && !value.includes("+");
+
+/**
  * Semver's order for two prerelease identifiers: numbers by value, below any word; words by their characters. A number
  * may be longer than a double holds exactly, so with no leading zeros it is ordered by length, then by its digits.
  */

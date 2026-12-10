@@ -7,9 +7,9 @@
 #   docker compose up -d db                         PostgreSQL for development, on 127.0.0.1:5433 (profile `db`)
 #   docker compose logs -f server                   the first start downloads the models before it listens
 #
-# MANGA_READER_TAG picks a release (1.2.3) rather than the newest. A local --build is tagged with the published name:
-# a plain `up` keeps using it while it is here, but `docker compose pull` (or `up --pull always`) puts the published
-# image back under that name. `--pull never` says outright that the local one is wanted.
+# MANGA_READER_TAG picks a release (1.2.3) rather than the newest. A local --build is tagged with the published name,
+# and a plain `up` may pull the published `latest` over it (that depends on the Compose version), as `docker compose
+# pull` always does: after a local build, run it with `up -d --pull never`.
 #
 # Settings come from server/.env, the same file a run from source reads, so one file describes both. Anything that
 # should differ only in the container goes in .env.docker beside this file, which is read second and wins.

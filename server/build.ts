@@ -2,6 +2,7 @@ import { mkdir, readdir, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import tailwind from "bun-plugin-tailwind";
 import pkg from "./package.json" with { type: "json" };
+import { isReleaseVersion } from "./src/shared/client-compat";
 
 /**
  * Fullstack build: the server entry bundles its HTML import → React client + Tailwind inline, and the whole thing
@@ -67,12 +68,12 @@ const archive = Bun.argv.includes("--archive");
 /**
  * The version the binary reports (`--version`, `--doctor`, `/health`): the one asked for, else package.json's. A
  * release passes the tag's, so `server-v1.2.3` reports 1.2.3 whatever package.json last said; package.json is not
- * rewritten, so a release leaves the working tree as it found it. Held to what a Docker tag can also carry (no `+`),
- * since the image is published under the same name.
+ * rewritten, so a release leaves the working tree as it found it. Held to semver as the client check reads it (no
+ * leading zeros) and to what a Docker tag can also carry (no `+`), since the image is published under the same name.
  */
 const givenVersion = argument("version");
-if (givenVersion !== undefined && !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(givenVersion)) {
-  console.error(`--version=${givenVersion} won't do: it should look like 1.2.3 or 1.2.3-rc.1`);
+if (givenVersion !== undefined && !isReleaseVersion(givenVersion)) {
+  console.error(`--version=${givenVersion} won't do: it should look like 1.2.3 or 1.2.3-rc.1, with no leading zeros`);
   process.exit(1);
 }
 const version = givenVersion ?? pkg.version;

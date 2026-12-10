@@ -188,8 +188,9 @@ docker compose up -d --pull never   # the build made last, never the published i
 ```
 
 `MANGA_READER_TAG=1.2.3` keeps it at a release rather than the newest. A `--build` is tagged with the published name.
-A plain `docker compose up -d` keeps using it while it is here, but `docker compose pull` (or `up --pull always`)
-puts the published image back under that name, so use `--pull never` when the local build is what you mean to run.
+Whether a plain `docker compose up -d` then keeps it or pulls the published `latest` over it depends on the Compose
+version, and `docker compose pull` (or `up --pull always`) always replaces it: after a local build, run it with
+`docker compose up -d --pull never`.
 Until the first release is out, the pull finds nothing, and `docker compose up -d` builds it here.
 
 It reads `server/.env`, the file a run from source uses, so one set of settings describes both; whatever should
@@ -242,10 +243,14 @@ docker run --rm -v manga-reader_manga-reader-data:/d alpine ls -A /d
 #    Anything listed was written by the new stack. Back it up, and only once that has worked, remove the volume so
 #    step 3 starts it empty (or stop here and keep using the old name instead). The archive holds the database and
 #    secret.key, so it is written by you, readable by you alone; tar reads the volume as root, since its files are
-#    uid 1000's. If any part fails (a full disk, a folder you can't write), nothing is removed: stop and find out why
-( umask 077 && docker run --rm -v manga-reader_manga-reader-data:/d:ro alpine tar -czf - -C /d . > manga-reader-data-backup.tgz ) \
-  && chmod 600 manga-reader-data-backup.tgz \
-  && tar -tzf manga-reader-data-backup.tgz > /dev/null \
+#    uid 1000's. It goes to a .partial file first and gets its own dated name only once it reads back, so an earlier
+#    backup is never overwritten. If any part fails (a full disk, a folder you can't write), nothing is removed and
+#    no backup is replaced: delete the .partial, stop and find out why
+backup="manga-reader-data-backup-$(date +%Y%m%d-%H%M%S).tgz"
+( umask 077 && docker run --rm -v manga-reader_manga-reader-data:/d:ro alpine tar -czf - -C /d . > "$backup.partial" ) \
+  && chmod 600 "$backup.partial" \
+  && tar -tzf "$backup.partial" > /dev/null \
+  && mv "$backup.partial" "$backup" \
   && docker volume rm manga-reader_manga-reader-data
 
 # 3. Only then copy, into a fresh, empty volume
@@ -290,10 +295,11 @@ they pass:
 
 Both are stamped with the tag's version (`bun run build --version=1.2.3`, `--build-arg SERVER_VERSION=1.2.3`), so
 they report `1.2.3` whatever `server/package.json` holds. Each job asks its artefact's `--version` and fails unless it
-says the tag's version, and fails if `--doctor` reports a problem. `/health` isn't asked, since the server only listens
+says the tag's version, and fails if `--doctor` finds an error, something that would stop the server. Its warnings
+(models not downloaded yet, on a fresh build machine) are printed and don't stop the job. `/health` isn't asked, since the server only listens
 once its models are downloaded; its `version.server` and `--doctor`'s header read the same value as `--version`
-(`src/lib/server-version.ts`), which `test/server-version.test.ts` pins. A tag that isn't `server-v` and a version (`1.2.3`, or `1.2.3-rc.1`) fails before anything is
-published. The image also carries OCI labels for its source, version and commit.
+(`src/lib/server-version.ts`), which `test/server-version.test.ts` pins. A tag that isn't `server-v` and a semver version (`1.2.3`, or `1.2.3-rc.1`, with no leading
+zeros, so not `01.2.3`) fails before anything is published. The image also carries OCI labels for its source, version and commit.
 
 The image needs two repository secrets, which nothing else uses:
 
