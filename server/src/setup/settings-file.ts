@@ -14,7 +14,7 @@
  *
  * Nothing here imports the database or the logger: it runs before the server does.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { chmod } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
@@ -165,13 +165,20 @@ export async function writeSettingsFile(path: string, text: string): Promise<boo
   // readable by others, or a half-written one after a crash, and an older file's wider mode goes with it
   // A name nobody else has, made here or not at all ("wx"), so it is never a file somebody prepared with wider rights
   const temporary = join(dirname(path), `.${basename(path)}.${crypto.randomUUID()}.tmp`);
-  writeFileSync(temporary, text, { mode: 0o600, flag: "wx" });
+  // Opened first and written after, so a write that fails halfway (a full disk) still leaves a file known to be ours,
+  // which is removed; a name somebody else had already is never opened, so never removed either
+  const descriptor = openSync(temporary, "wx", 0o600);
   try {
+    try {
+      writeFileSync(descriptor, text);
+    } finally {
+      closeSync(descriptor);
+    }
     const narrowed = await chmod(temporary, 0o600).then(() => true, () => false);
     renameSync(temporary, path);
     return narrowed;
   } finally {
-    // Ours alone to remove; gone already once renamed
+    // Gone already once renamed
     rmSync(temporary, { force: true });
   }
 }

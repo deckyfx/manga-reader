@@ -175,6 +175,16 @@ describe("where the settings go, and which win", () => {
     expect(readdirSync(dir)).toEqual([".env"]);
   });
 
+  test("a settings file that can't be written leaves nothing of itself behind", async () => {
+    const { readdirSync } = await import("node:fs");
+    const { writeSettingsFile } = await import("@/setup/settings-file");
+    const dir = fresh();
+    // A destination that is a folder: the temporary file is written, and then can't be renamed over it
+    mkdirSync(join(dir, ".env"));
+    await expect(writeSettingsFile(join(dir, ".env"), "DEEPL_API_KEY=secret\n")).rejects.toThrow();
+    expect(readdirSync(dir)).toEqual([".env"]);
+  });
+
   test("the closing note names the address it will really answer on", async () => {
     const { address } = await import("@/commands/setup");
     expect(address({ HOST: "192.168.1.10", PORT: "8080" }, {})).toBe("http://192.168.1.10:8080");
