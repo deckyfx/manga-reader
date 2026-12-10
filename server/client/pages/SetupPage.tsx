@@ -29,12 +29,13 @@ export function SetupPage() {
     if (settled && !error && !needsSetup) toast.info("This server already has an account. Sign in instead.");
   }, [settled, error, needsSetup, toast]);
 
+  const [setupKey, setSetupKey] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
 
   const create = useMutation({
-    mutationFn: () => setupFirstAdmin({ username: username.trim(), password }),
+    mutationFn: () => setupFirstAdmin({ username: username.trim(), password, setup_key: setupKey.trim() }),
     onSuccess: async () => {
       await refresh();
       navigate("/home");
@@ -58,7 +59,7 @@ export function SetupPage() {
 
   const tooShort = password.length > 0 && password.length < 8;
   const mismatch = confirm.length > 0 && confirm !== password;
-  const ready = username.trim() !== "" && password.length >= 8 && password === confirm;
+  const ready = setupKey.trim() !== "" && username.trim() !== "" && password.length >= 8 && password === confirm;
 
   return (
     <AuthShell
@@ -74,10 +75,20 @@ export function SetupPage() {
         }}
       >
         <AuthField
+          label="Setup key"
+          type="password"
+          value={setupKey}
+          onChange={(e) => setSetupKey(e.target.value)}
+          autoFocus
+          autoComplete="off"
+          spellCheck={false}
+          note="The server printed it when it started (the terminal, or docker compose logs), and wrote it to the setup-key file in its data folder."
+          tone="hint"
+        />
+        <AuthField
           label="Username"
           value={username}
           onChange={(e) => setUsername(e.target.value)}
-          autoFocus
           autoComplete="username"
           pattern="[A-Za-z0-9._-]+"
           title="Letters, digits, dots, dashes and underscores"

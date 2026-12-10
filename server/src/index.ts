@@ -9,6 +9,10 @@ const bootLog = childLogger("boot");
 async function migrateDb(): Promise<void> {
   const { MigrationManager } = await import("@/db/migration-manager");
   await MigrationManager.init();
+  // The admin a first-run setup collected, now that there is a database to put it in; or, with no account at all, a
+  // setup key for /setup
+  const { settleFirstAdmin } = await import("@/services/first-admin");
+  await settleFirstAdmin();
   // Page jobs run in memory: anything still queued or running belonged to the previous process
   const { PageStore } = await import("@/stores/page-store");
   const interrupted = await PageStore.failInterrupted();
@@ -19,7 +23,7 @@ async function migrateDb(): Promise<void> {
 
   // Sessions and sign-in challenges that ran out while the server was down, then every so often while it runs:
   // nothing else removes a challenge somebody abandoned halfway through signing in
-  const { MfaChallengeStore, SessionStore, TotpDeviceStore, UserStore } = await import("@/stores/user-store");
+  const { MfaChallengeStore, SessionStore, TotpDeviceStore } = await import("@/stores/user-store");
   // Authenticators enrolled before secrets were sealed at rest
   const sealed = await TotpDeviceStore.sealLegacy();
   if (sealed > 0) bootLog.info(`Sealed ${sealed} authenticator secret(s) stored in the clear`);
@@ -75,9 +79,6 @@ async function migrateDb(): Promise<void> {
   setInterval(() => {
     sweepScans().catch((err: unknown) => bootLog.error({ err }, "Sweeping the scan log failed"));
   }, 24 * 60 * 60_000).unref();
-  if ((await UserStore.count()) === 0) {
-    bootLog.warn("No accounts yet — open /setup in a browser to create the first admin; the API stays closed until then");
-  }
 }
 
 async function loadModels(): Promise<void> {

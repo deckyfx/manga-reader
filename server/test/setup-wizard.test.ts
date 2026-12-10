@@ -1,0 +1,178 @@
+/**
+ * The setup wizard's server on its own, on a port of its own: the page, the setup key on every request, the answers,
+ * and that it finishes once and only once.
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+import { readWizardBody, startSetupWizard, type SetupWizard, type WizardOptions } from "@/setup/wizard-server";
+import type { Settings } from "@/setup/settings-file";
+
+const KEY = "the-right-setup-key-0123456789abcdef";
+
+const info: WizardOptions["info"] = {
+  container: false,
+  dataDir: "/srv/manga/data",
+  databasePath: "/srv/manga/data/ocr.db",
+  settingsPath: "/srv/manga/.env",
+  asks: { port: true, reachable: true },
+  fixedListen: [],
+  environmentWins: [],
+  defaults: { port: "3579", ocr: "hayai", sugoiUrl: "http://127.0.0.1:14366" },
+};
+
+const good = {
+  admin: { username: "admin", password: "a long enough password" },
+  port: "4000",
+  reachable: false,
+  ocr: "hayai",
+  translator: "deepl",
+  deeplKey: "abc:fx",
+  wholePages: false,
+};
+
+let wizard: SetupWizard | null = null;
+let saved: Settings[] = [];
+afterEach(async () => {
+  await wizard?.stop();
+  wizard = null;
+  saved = [];
+});
+
+function start(overrides: Partial<WizardOptions> = {}): SetupWizard {
+  wizard = startSetupWizard({
+    hostname: "127.0.0.1",
+    port: 0,
+    setupKey: KEY,
+    info,
+    save: async (settings) => {
+      saved.push(settings);
+    },
+    ...overrides,
+  });
+  return wizard;
+}
+
+const post = (w: SetupWizard, path: string, body: unknown, key?: string): Promise<Response> =>
+  fetch(new URL(path, w.url), {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(key === undefined ? {} : { "x-setup-key": key }) },
+    body: JSON.stringify(body),
+  });
+
+describe("the setup wizard", () => {
+  test("serves its page on any path, embedded, with nothing to fetch beyond itself", async () => {
+    const w = start();
+    expect(w.port).toBeGreaterThan(0);
+    for (const path of ["/", "/login", "/setup"]) {
+      const res = await fetch(new URL(path, w.url));
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toContain("text/html");
+      const page = await res.text();
+      expect(page).toContain("Setup key");
+      expect(page).not.toMatch(/<script[^>]+src=|<link[^>]+href=/);
+      // The page itself never carries the key
+      expect(page).not.toContain(KEY);
+    }
+    expect(w.url).toBe(`http://127.0.0.1:${w.port}/`);
+  });
+
+  test("answers its health as the wizard, not the server", async () => {
+    const res = await fetch(new URL("/health", start().url));
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ status: "setup" });
+  });
+
+  test("a missing or wrong setup key is refused, before anything is read", async () => {
+    const w = start();
+    for (const key of [undefined, "", "wrong", `${KEY}x`]) {
+      expect((await post(w, "/api/setup/session", {}, key)).status).toBe(401);
+      expect((await post(w, "/api/setup", good, key)).status).toBe(401);
+    }
+    expect(saved).toEqual([]);
+  });
+
+  test("the right one opens the questions: where things will live, and what to ask", async () => {
+    const res = await post(start(), "/api/setup/session", {}, KEY);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body).toMatchObject({ databasePath: "/srv/manga/data/ocr.db", asks: { port: true, reachable: true } });
+    expect(body.translators.map((choice: { value: string }) => choice.value)).toEqual(["local", "deepl", "sugoi", "llm"]);
+  });
+
+  test("wrong answers are named, and nothing is saved", async () => {
+    const w = start();
+    const res = await post(w, "/api/setup", { ...good, admin: { username: "a b", password: "short" }, deeplKey: "", port: "0" }, KEY);
+    expect(res.status).toBe(400);
+    expect(Object.keys((await res.json()).problems).sort()).toEqual(["deeplKey", "password", "port", "username"]);
+    expect(saved).toEqual([]);
+  });
+
+  test("right answers save the settings, hold the account with its password hashed, and finish it — once", async () => {
+    const w = start();
+    const res = await post(w, "/api/setup", good, KEY);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, port: 4000 });
+
+    const result = await w.finished;
+    expect(result.settings).toMatchObject({ PORT: "4000", HOST: "127.0.0.1", PREFERRED_TRANSLATION_ENGINE: "deepl", DEEPL_API_KEY: "abc:fx" });
+    expect(result.admin.username).toBe("admin");
+    expect(await Bun.password.verify("a long enough password", result.admin.passwordHash)).toBe(true);
+    // Neither the password nor its hash is a setting
+    expect(saved).toHaveLength(1);
+    const written = JSON.stringify(saved[0]);
+    expect(written).not.toContain("a long enough password");
+    expect(written).not.toContain(result.admin.passwordHash);
+
+    // A second setup, with the right key and good answers, is refused
+    expect((await post(w, "/api/setup", { ...good, admin: { username: "other", password: "another long password" } }, KEY)).status).toBe(409);
+    expect((await post(w, "/api/setup/session", {}, KEY)).status).toBe(409);
+    expect(saved).toHaveLength(1);
+  });
+
+  test("two at once make one admin", async () => {
+    const w = start();
+    const answers = await Promise.all([
+      post(w, "/api/setup", good, KEY),
+      post(w, "/api/setup", { ...good, admin: { username: "second", password: "another long password" } }, KEY),
+    ]);
+    expect(answers.map((res) => res.status).sort()).toEqual([200, 409]);
+    expect(saved).toHaveLength(1);
+  });
+
+  test("a setting that couldn't be saved leaves it open to try again", async () => {
+    let fail = true;
+    const w = start({
+      save: async (settings) => {
+        if (fail) throw new Error("disk full");
+        saved.push(settings);
+      },
+    });
+    const first = await post(w, "/api/setup", good, KEY);
+    expect(first.status).toBe(500);
+    expect((await first.json()).error).toContain("disk full");
+    fail = false;
+    expect((await post(w, "/api/setup", good, KEY)).status).toBe(200);
+    expect(saved).toHaveLength(1);
+  });
+
+  test("questions the environment answered are not taken from the request", () => {
+    const { answers } = readWizardBody({ ...good, port: "1", reachable: true }, { port: false, reachable: false });
+    expect(answers.port).toBeUndefined();
+    expect(answers.reachable).toBeUndefined();
+    // And a body that isn't an object is no answers at all, not a fault
+    expect(readWizardBody(null, { port: true, reachable: true }).username).toBe("");
+  });
+
+  test("stopped, it lets go of the port for the server that follows", async () => {
+    const w = start();
+    const port = w.port;
+    await w.stop();
+    wizard = null;
+    await expect(fetch(`http://127.0.0.1:${port}/health`)).rejects.toThrow();
+    const next = Bun.serve({ hostname: "127.0.0.1", port, fetch: () => new Response("server") });
+    try {
+      expect(await (await fetch(`http://127.0.0.1:${port}/`)).text()).toBe("server");
+    } finally {
+      await next.stop(true);
+    }
+  });
+});

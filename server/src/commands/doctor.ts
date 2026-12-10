@@ -15,6 +15,9 @@ import { dirname, join } from "node:path";
 import { env } from "@/env";
 import { archive, llamaServerPath, missingBytes } from "@/services/llm-files";
 import { configuredModels, fileNames, modelState, readRecord, type ModelSource } from "@/services/model-record";
+import { databasePath, firstRunFacts, needsFirstRunSetup } from "@/setup/first-run";
+import { setupKeyPath } from "@/setup/setup-key";
+import { dataDirOf, dataDirSettingsPath, envFilePath } from "@/setup/settings-file";
 
 type State = "ok" | "warn" | "bad";
 
@@ -205,6 +208,36 @@ async function storage(): Promise<Check[]> {
   return checks;
 }
 
+/**
+ * Whether this server is set up: which settings files it reads, whether its database is there, and whether a setup
+ * key is waiting. Reads only; the accounts themselves are in the database, which a question about the machine
+ * doesn't open.
+ */
+export function setupState(): Check[] {
+  const facts = firstRunFacts();
+  const envFile = envFilePath();
+  const dataDirFile = dataDirSettingsPath(dataDirOf());
+  const found = [facts.envFile ? envFile : null, facts.dataDirSettings ? dataDirFile : null].filter((path) => path !== null);
+  const checks: Check[] = [
+    found.length > 0
+      ? { area: "settings", state: "ok", detail: `read from ${found.join(", then ")} (the environment wins over both)` }
+      : { area: "settings", state: "ok", detail: `no settings file (looked for ${envFile} and ${dataDirFile}); the environment and defaults decide` },
+    facts.database
+      ? { area: "database", state: "ok", detail: `${databasePath()} is there` }
+      : { area: "database", state: "ok", detail: `${databasePath()} isn't there yet${facts.databaseUrl ? " (DATABASE_URL names it)" : ""}` },
+  ];
+  if (needsFirstRunSetup(facts)) {
+    checks.push({ area: "set up", state: "warn", detail: "not yet — the next start runs the first-run setup (in the terminal, or a browser page with a setup key)" });
+  } else {
+    checks.push({ area: "set up", state: "ok", detail: "yes; the first-run setup won't run" });
+  }
+  const keyFile = setupKeyPath(dataDirOf());
+  if (existsSync(keyFile)) {
+    checks.push({ area: "setup key", state: "warn", detail: `waiting in ${keyFile}: there was no admin account at the last start — make one at /setup with it` });
+  }
+  return checks;
+}
+
 const MARK: Record<State, string> = { ok: "ok  ", warn: "warn", bad: "BAD " };
 
 /** Runs every check, prints them, and exits 1 if anything would stop the server. */
@@ -218,6 +251,7 @@ export async function runDoctor(): Promise<never> {
     ["Fonts", await fonts()],
     ["Models", [...models(), ...languageModel()]],
     ["Storage", await storage()],
+    ["Setup", setupState()],
   ];
 
   let bad = 0;

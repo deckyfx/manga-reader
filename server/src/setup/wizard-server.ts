@@ -1,0 +1,180 @@
+/**
+ * The setup wizard: a small server that stands where the real one will, until it is set up.
+ *
+ * Started from boot.ts before the server's imports, on the address the server will use, it serves one page
+ * (`wizard-page.ts`) and two requests, both of which must carry the setup key:
+ *
+ * - `POST /api/setup/session`: is this the key? Answers what the page shows (where the database will be, which
+ *   questions the environment has already answered).
+ * - `POST /api/setup`: the answers. Checked with the same rules as the terminal's questions and the auth routes;
+ *   once they pass, the settings are saved, the password hashed (and held in memory only), and `finished` resolves.
+ *
+ * `GET /health` answers `{"status":"setup"}` with 503, so the page and a container's health check can tell the
+ * wizard from the server. Every other path is the page, which asks for the key when the link didn't carry it.
+ */
+import type { Server } from "bun";
+import { passwordProblem, usernameProblem } from "@/shared/account-rules";
+import { hashPassword } from "@/lib/password-hash";
+import { OCR_CHOICES, settingsFromAnswers, TRANSLATOR_CHOICES, type Choice, type SetupAnswers } from "@/setup/answers";
+import type { HeldAdmin } from "@/setup/pending-admin";
+import { SETUP_KEY_HEADER, setupKeyMatches } from "@/setup/setup-key";
+import type { Settings } from "@/setup/settings-file";
+import { WIZARD_PAGE } from "@/setup/wizard-page";
+
+/** What the page is told once the key is right. Paths and choices, nothing secret. */
+export interface WizardInfo {
+  container: boolean;
+  dataDir: string;
+  databasePath: string;
+  settingsPath: string;
+  /** Which listening questions to ask: one the environment already answers is left out. */
+  asks: { port: boolean; reachable: boolean };
+  /** The listening settings the environment fixes, by name (`PORT`, `HOST`). */
+  fixedListen: string[];
+  /** Other answers the environment overrides, by setting name, so the page can say so. */
+  environmentWins: string[];
+  defaults: { port: string; ocr: string; sugoiUrl: string };
+  translators: readonly Choice<string>[];
+  ocrs: readonly Choice<string>[];
+}
+
+/** What a finished wizard hands to the boot. */
+export interface WizardResult {
+  settings: Settings;
+  admin: HeldAdmin;
+}
+
+export interface WizardOptions {
+  hostname: string;
+  /** 0 asks for any free port (the tests do). */
+  port: number;
+  /** The setup key every request must carry. */
+  setupKey: string;
+  info: Omit<WizardInfo, "translators" | "ocrs">;
+  /** Saves the settings the answers made; the wizard has finished only once this has. */
+  save: (settings: Settings) => Promise<void>;
+}
+
+export interface SetupWizard {
+  /** Where it listens, as a link (without the key). */
+  url: string;
+  port: number;
+  /** Resolves once somebody has set the server up. */
+  finished: Promise<WizardResult>;
+  /** Stops listening, letting a request in progress finish. */
+  stop: () => Promise<void>;
+}
+
+/** The largest request it reads: answers are a few hundred bytes. */
+const MAX_BODY = 64 * 1024;
+
+const json = (body: object, status = 200): Response =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+
+/** A field of a parsed body, if it is a string. */
+const text = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+
+/** The wizard's body, read into the answers it holds; fields of the wrong type are treated as missing. */
+export function readWizardBody(body: unknown, asks: WizardInfo["asks"]): { answers: SetupAnswers; username: string; password: string } {
+  const record = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
+  const admin = typeof record.admin === "object" && record.admin !== null ? (record.admin as Record<string, unknown>) : {};
+  return {
+    username: (text(admin.username) ?? "").trim(),
+    password: text(admin.password) ?? "",
+    answers: {
+      // A question the page wasn't asked is not answered, whatever the request says
+      port: asks.port ? text(record.port) ?? (typeof record.port === "number" ? String(record.port) : "") : undefined,
+      reachable: asks.reachable ? record.reachable === true : undefined,
+      ocr: text(record.ocr) ?? "",
+      translator: text(record.translator) ?? "",
+      deeplKey: text(record.deeplKey),
+      sugoiUrl: text(record.sugoiUrl),
+      wholePages: record.wholePages === true,
+    },
+  };
+}
+
+/** Starts the wizard. It stops only when asked: the boot stops it once `finished` resolves. */
+export function startSetupWizard(options: WizardOptions): SetupWizard {
+  const info: WizardInfo = { ...options.info, translators: TRANSLATOR_CHOICES, ocrs: OCR_CHOICES };
+  /** `open` until a valid answer arrives; `claimed` while it is saved, so a second can't slip in; then `done`. */
+  let state: "open" | "claimed" | "done" = "open";
+  let finish: (result: WizardResult) => void = () => {};
+  const finished = new Promise<WizardResult>((resolve) => {
+    finish = resolve;
+  });
+
+  const keyed = (request: Request): boolean => setupKeyMatches(request.headers.get(SETUP_KEY_HEADER), options.setupKey);
+  const refused = (): Response => json({ error: "the setup key doesn't match" }, 401);
+
+  async function setUp(request: Request): Promise<Response> {
+    if (!keyed(request)) return refused();
+    if (state !== "open") return json({ error: "this server is already set up" }, 409);
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "the answers weren't JSON" }, 400);
+    }
+    const { answers, username, password } = readWizardBody(body, info.asks);
+    const { settings, problems } = settingsFromAnswers(answers);
+    const nameProblem = usernameProblem(username);
+    const secretProblem = passwordProblem(password);
+    if (nameProblem) problems.username = nameProblem;
+    if (secretProblem) problems.password = secretProblem;
+    if (Object.keys(problems).length > 0) return json({ problems }, 400);
+    // Checked again: another request may have claimed it while this body was read
+    if (state !== "open") return json({ error: "this server is already set up" }, 409);
+
+    state = "claimed";
+    try {
+      const passwordHash = await hashPassword(password);
+      await options.save(settings);
+      state = "done";
+      finish({ settings, admin: { username, passwordHash } });
+    } catch (err) {
+      state = "open";
+      return json({ error: `the settings couldn't be saved: ${err instanceof Error ? err.message : String(err)}` }, 500);
+    }
+    return json({ ok: true, port: Number(settings.PORT ?? options.info.defaults.port) });
+  }
+
+  const server: Server<undefined> = Bun.serve({
+    hostname: options.hostname,
+    port: options.port,
+    maxRequestBodySize: MAX_BODY,
+    fetch(request) {
+      const { pathname } = new URL(request.url);
+      if (request.method === "POST" && pathname === "/api/setup/session") {
+        if (!keyed(request)) return refused();
+        return state === "open" ? json(info) : json({ error: "this server is already set up" }, 409);
+      }
+      if (request.method === "POST" && pathname === "/api/setup") return setUp(request);
+      if (pathname === "/health") return json({ status: "setup" }, 503);
+      if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "not found" }, 404);
+      return new Response(WIZARD_PAGE, {
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-store",
+          "referrer-policy": "no-referrer",
+          "x-frame-options": "DENY",
+          "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src *; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
+        },
+      });
+    },
+  });
+
+  const port = server.port ?? options.port;
+  const shown = options.hostname === "0.0.0.0" || options.hostname === "::" ? "localhost" : options.hostname;
+  return {
+    url: `http://${shown.includes(":") ? `[${shown}]` : shown}:${port}/`,
+    port,
+    finished,
+    async stop() {
+      // Gracefully, so the answer to the request that finished it still goes out; then anything lingering is closed,
+      // so the server that follows can listen on the same port
+      await Promise.race([server.stop(), Bun.sleep(2000)]);
+      await server.stop(true);
+    },
+  };
+}

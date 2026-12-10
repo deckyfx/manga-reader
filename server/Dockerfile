@@ -47,7 +47,9 @@ COPY --from=build /src/dist/lib ./lib
 RUN mkdir data && chown app:app data
 USER app
 
-ENV NODE_ENV=production HOST=0.0.0.0 PORT=3579
+# MANGA_READER_IN_CONTAINER tells the first-run setup that only /app/data outlives the container, so it writes its
+# settings to data/settings.env rather than a .env in /app (src/setup/settings-file.ts)
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=3579 MANGA_READER_IN_CONTAINER=1
 EXPOSE 3579
 VOLUME ["/app/data"]
 

@@ -9,12 +9,16 @@
  * And a command that isn't "serve" must be answered before the server's imports run, because those imports *do*
  * things: the database module opens its file on import, creating it, and the logger makes its directory. A
  * question like --doctor is meant to describe the machine, not change it.
+ *
+ * The first-run setup is the same: it runs before migrations, so a choice of database can join it later, as an
+ * install step that comes before anything touches one. An install with no settings file, no database file and no
+ * DATABASE_URL (setup/first-run.ts) is asked, in the terminal or the browser wizard (setup/first-run-flow.ts); the
+ * answers apply to this run, and the admin it collected is made once migrations have run (services/first-admin.ts).
  */
 // First of all, and before anything that might reach the passkey library: @simplewebauthn pulls in @peculiar/x509,
 // which uses tsyringe, which refuses to load unless this polyfill is already there. From source it happens to be
 // loaded in time; in a bundle the order is the bundler's, and tsyringe gets there first.
 import "reflect-metadata";
-import { existsSync } from "node:fs";
 import { preloadNativeLibraries } from "@/lib/native-libs";
 
 preloadNativeLibraries();
@@ -39,6 +43,13 @@ if (command.type === "licenses") {
   process.exit(0);
 }
 
+// The environment as started, before the data folder's settings file fills in beneath it: what decides which setup
+// questions are already answered
+const { loadDataDirSettings, startingEnvironment } = await import("@/setup/settings-file");
+const starting = startingEnvironment();
+// Settings the setup wrote inside a container, read beneath the environment and .env, before anything reads env
+loadDataDirSettings();
+
 if (command.type === "doctor") {
   const { runDoctor } = await import("@/commands/doctor");
   await runDoctor();
@@ -46,13 +57,20 @@ if (command.type === "doctor") {
 
 if (command.type === "setup") {
   const { runSetup } = await import("@/commands/setup");
-  await runSetup(process.cwd(), false);
+  await runSetup(process.cwd(), false, starting);
   process.exit(0);
 }
 
-// A first run with nobody's settings, and somebody watching to answer: offer the questions, and use the answers
-// here rather than asking anyone to start the server a second time
-const { applySettings, envPath, interactive, runSetup } = await import("@/commands/setup");
-if (!existsSync(envPath()) && interactive()) applySettings(await runSetup());
+// A first run: nothing set up yet. Asked here or in the browser, and the answers used by this run rather than
+// asking anyone to start the server a second time
+const { firstRunFacts, needsFirstRunSetup } = await import("@/setup/first-run");
+if (needsFirstRunSetup(firstRunFacts())) {
+  const { runFirstRun } = await import("@/setup/first-run-flow");
+  const { applySettings } = await import("@/setup/settings-file");
+  const { holdFirstAdmin } = await import("@/setup/pending-admin");
+  const { settings, admin } = await runFirstRun(starting);
+  applySettings(settings);
+  holdFirstAdmin(admin);
+}
 
 await import("@/index");

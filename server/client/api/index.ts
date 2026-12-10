@@ -98,8 +98,11 @@ function changingSession<T>(call: () => Promise<T>): Promise<T> {
 /** Who is signed in, what guards the account, and whether the server is still waiting to be set up. */
 export const getMe = () => unwrap(api.auth.api.me.get());
 
-/** Creates the first admin on an empty server; the route closes behind itself. */
-export const setupFirstAdmin = (body: { username: string; password: string; display_name?: string | null }) =>
+/**
+ * Creates the first admin on an empty server, with the setup key the server printed at boot; the route closes behind
+ * itself.
+ */
+export const setupFirstAdmin = (body: { username: string; password: string; display_name?: string | null; setup_key: string }) =>
   changingSession(() => unwrap(api.auth.api.setup.post(body)));
 
 /** Creates your own account, when an admin has switched registration on. */
