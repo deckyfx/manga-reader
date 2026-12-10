@@ -229,19 +229,22 @@ and it has a cost: a stack first started from a folder with another name was nam
 still in `<oldname>_manga-reader-data`, which this one doesn't see. Nothing is lost. Either keep using it, by putting
 `COMPOSE_PROJECT_NAME=<oldname>` in the root `.env` (it overrides `name:`), or copy it across once.
 
-The copy **replaces** whatever the new volume already holds — its database and its secret key included — so make sure
-nothing is in it you want:
+The copy goes into an empty volume only: copied over one that holds anything, the old database and secret key would
+replace the new ones, and files only the new stack wrote would stay among them. So:
 
 ```bash
 # 1. Stop both stacks, so neither is writing: the old one by its name, the new one from the repository root
 docker compose -p <oldname> down
 docker compose down
 
-# 2. Is the new volume empty? No output means empty (or not there yet). Anything listed was written by the new stack:
-#    back it up, or stop here and keep using the old name instead
+# 2. Is the new volume empty? No output means empty (or not there yet)
 docker run --rm -v manga-reader_manga-reader-data:/d alpine ls -A /d
+#    Anything listed was written by the new stack. Back it up, then remove the volume, so step 3 starts it empty
+#    (or stop here and keep using the old name instead)
+docker run --rm -v manga-reader_manga-reader-data:/d:ro -v "$PWD":/backup alpine tar -czf /backup/manga-reader-data-backup.tgz -C /d .
+docker volume rm manga-reader_manga-reader-data
 
-# 3. Only then copy
+# 3. Only then copy, into a fresh, empty volume
 docker volume create manga-reader_manga-reader-data
 docker run --rm -v <oldname>_manga-reader-data:/from:ro -v manga-reader_manga-reader-data:/to alpine cp -a /from/. /to/
 ```
