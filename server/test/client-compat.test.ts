@@ -8,6 +8,7 @@ import {
   MIN_CLIENT_VERSIONS,
   clientRefusal,
   compareVersions,
+  isReleaseVersion,
   parseClientHeader,
   type ClientId,
 } from "@/shared/client-compat";
@@ -64,6 +65,13 @@ describe("comparing versions", () => {
   test("something that isn't a version is an error, not a pass", () => {
     expect(() => compareVersions("0.2", "0.2.0")).toThrow("not a version: 0.2");
     expect(() => compareVersions("0.2.0", "latest")).toThrow("not a version: latest");
+  });
+
+  test("a release's version: semver without leading zeros or +build", () => {
+    for (const good of ["0.1.0", "1.2.3", "10.20.30", "1.2.3-rc.1", "1.0.0-0a.1"]) expect(isReleaseVersion(good)).toBe(true);
+    for (const bad of ["01.2.3", "1.02.3", "1.2.03", "1.2.3-01", "1.2.3-rc.01", "1.2.3+abc", "1.2", "v1.2.3"]) {
+      expect(isReleaseVersion(bad)).toBe(false);
+    }
   });
 
   test("the shipped minimums are versions", () => {

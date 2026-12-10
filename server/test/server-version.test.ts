@@ -31,4 +31,14 @@ describe("the server's version", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  // build.ts refuses before it builds anything, so asking it is quick. A tag the client check couldn't read, or a
+  // Docker tag couldn't hold, is never stamped into a release
+  test("the build refuses a --version that isn't semver without leading zeros or +build", async () => {
+    for (const bad of ["01.2.3", "1.2.3-rc.01", "1.2.3+abc", "1.2"]) {
+      const run = Bun.spawnSync(["bun", "build.ts", `--version=${bad}`], { cwd: join(import.meta.dir, ".."), stderr: "pipe" });
+      expect(run.exitCode).toBe(1);
+      expect(run.stderr.toString()).toContain(`--version=${bad} won't do`);
+    }
+  });
 });

@@ -162,7 +162,13 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           version="${TAG#server-v}"
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+          # Semver without +build, as build.ts's isReleaseVersion holds it: no leading zeros in a number, so
+          # server-v01.2.3 is refused here rather than published as :latest. In a variable, since bash's =~ reads a
+          # pattern written in place with quoting of its own
+          number='(0|[1-9][0-9]*)'
+          identifier="($number|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+          semver="^$number\.$number\.$number(-$identifier(\.$identifier)*)?\$"
+          if [[ ! "$version" =~ $semver ]]; then
             echo "::error::$TAG doesn't name a version: tag server-v1.2.3, or server-v1.2.3-rc.1 for a prerelease"
             exit 1
           fi
