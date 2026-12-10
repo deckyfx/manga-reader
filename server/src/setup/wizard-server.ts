@@ -48,6 +48,8 @@ export interface WizardOptions {
   hostname: string;
   /** 0 asks for any free port (the tests do). */
   port: number;
+  /** A Unix socket to listen on instead of the port, as the server will (`SOCKET_PATH`). */
+  unix?: string;
   /** The setup key every request must carry. */
   setupKey: string;
   info: Omit<WizardInfo, "translators" | "ocrs">;
@@ -56,8 +58,9 @@ export interface WizardOptions {
 }
 
 export interface SetupWizard {
-  /** Where it listens, as a link (without the key). */
+  /** Where it listens, as a link (without the key); `unix:<path>` on a socket. */
   url: string;
+  /** The port, or 0 on a socket. */
   port: number;
   /** Resolves once somebody has set the server up. */
   finished: Promise<WizardResult>;
@@ -104,12 +107,23 @@ export function startSetupWizard(options: WizardOptions): SetupWizard {
     finish = resolve;
   });
 
+  /** Where the page should look for the server afterwards: a port only when it was asked and changed. */
+  let destination: number | null = null;
+
   const keyed = (request: Request): boolean => setupKeyMatches(request.headers.get(SETUP_KEY_HEADER), options.setupKey);
   const refused = (): Response => json({ error: "the setup key doesn't match" }, 401);
+  /**
+   * Not open: a setup in progress (which may yet fail, so the page keeps its form) or a finished one (so the page waits
+   * for the server, where the finished one said it would be).
+   */
+  const taken = (): Response =>
+    state === "claimed"
+      ? json({ error: "another browser is saving the setup right now", state: "saving" }, 409)
+      : json({ error: "this server is already set up", state: "done", port: destination }, 409);
 
   async function setUp(request: Request): Promise<Response> {
     if (!keyed(request)) return refused();
-    if (state !== "open") return json({ error: "this server is already set up" }, 409);
+    if (state !== "open") return taken();
     let body: unknown;
     try {
       body = await request.json();
@@ -124,30 +138,29 @@ export function startSetupWizard(options: WizardOptions): SetupWizard {
     if (secretProblem) problems.password = secretProblem;
     if (Object.keys(problems).length > 0) return json({ problems }, 400);
     // Checked again: another request may have claimed it while this body was read
-    if (state !== "open") return json({ error: "this server is already set up" }, 409);
+    if (state !== "open") return taken();
 
     state = "claimed";
     try {
       const passwordHash = await hashPassword(password);
       await options.save(settings);
+      destination = info.asks.port && settings.PORT !== undefined && settings.PORT !== info.defaults.port ? Number(settings.PORT) : null;
       state = "done";
       finish({ settings, admin: { username, passwordHash } });
     } catch (err) {
       state = "open";
       return json({ error: `the settings couldn't be saved: ${err instanceof Error ? err.message : String(err)}` }, 500);
     }
-    return json({ ok: true, port: Number(settings.PORT ?? options.info.defaults.port) });
+    return json({ ok: true, port: destination });
   }
 
-  const server: Server<undefined> = Bun.serve({
-    hostname: options.hostname,
-    port: options.port,
+  const handler = {
     maxRequestBodySize: MAX_BODY,
-    fetch(request) {
+    fetch(request: Request): Response | Promise<Response> {
       const { pathname } = new URL(request.url);
       if (request.method === "POST" && pathname === "/api/setup/session") {
         if (!keyed(request)) return refused();
-        return state === "open" ? json(info) : json({ error: "this server is already set up" }, 409);
+        return state === "open" ? json(info) : taken();
       }
       if (request.method === "POST" && pathname === "/api/setup") return setUp(request);
       if (pathname === "/health") return json({ status: "setup" }, 503);
@@ -162,12 +175,16 @@ export function startSetupWizard(options: WizardOptions): SetupWizard {
         },
       });
     },
-  });
+  };
+  // On a socket when the server will be on one, so the proxy in front of it reaches the setup the same way
+  const server: Server<undefined> = options.unix
+    ? Bun.serve({ ...handler, unix: options.unix })
+    : Bun.serve({ ...handler, hostname: options.hostname, port: options.port });
 
-  const port = server.port ?? options.port;
+  const port = options.unix ? 0 : server.port ?? options.port;
   const shown = options.hostname === "0.0.0.0" || options.hostname === "::" ? "localhost" : options.hostname;
   return {
-    url: `http://${shown.includes(":") ? `[${shown}]` : shown}:${port}/`,
+    url: options.unix ? `unix:${options.unix}` : `http://${shown.includes(":") ? `[${shown}]` : shown}:${port}/`,
     port,
     finished,
     async stop() {

@@ -72,7 +72,7 @@ loads the shared libraries the embedded addons need, reads `<DATA_DIR>/settings.
 before them. A start with no settings file (`.env` or `<DATA_DIR>/settings.env`), no database file and no
 `DATABASE_URL` (`first-run.ts`) is set up before the server is imported: with a terminal, the first question is
 whether to answer there (`commands/setup.ts`) or in a browser; without one, the browser wizard starts directly
-(`first-run-flow.ts`). The wizard (`wizard-server.ts`) is a `Bun.serve` on the configured HOST/PORT serving one page
+(`first-run-flow.ts`). The wizard (`wizard-server.ts`) is a `Bun.serve` on the configured HOST/PORT (or `SOCKET_PATH`) serving one page
 embedded as a string (`wizard-page.ts`); every POST carries the setup key (`setup-key.ts`: random, printed, written to
 `<DATA_DIR>/setup-key` 0600, compared in constant time). Both askers check answers through `answers.ts` and
 `shared/account-rules.ts` (which the auth routes' schemas are built from). On submit the settings are written (`.env`,

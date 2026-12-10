@@ -13,12 +13,13 @@ import {
   loadDataDirSettings,
   parseSettings,
   settingsTarget,
+  initialEnvironment,
   startingEnvironment,
   type Environment,
 } from "@/setup/settings-file";
 import { currentSetupKey, issueSetupKey, newSetupKey, retireSetupKey, setupKeyMatches, setupKeyPath } from "@/setup/setup-key";
 import { settingsFromAnswers } from "@/setup/answers";
-import { renderEnv, saveSettings } from "@/commands/setup";
+import { fixedListening, renderEnv, saveSettings } from "@/commands/setup";
 import { passwordProblem, usernameProblem } from "@/shared/account-rules";
 
 const scratch = mkdtempSync(join(tmpdir(), "first-run-"));
@@ -108,7 +109,40 @@ describe("where the settings go, and which win", () => {
   test("what Bun read from .env is told apart from what the server was started with", () => {
     const cwd = fresh();
     writeFileSync(join(cwd, ".env"), "PORT=3579\nHOST=127.0.0.1\n");
-    expect(startingEnvironment({ PORT: "3579", HOST: "0.0.0.0", PATH: "/bin" }, cwd)).toEqual({ HOST: "0.0.0.0", PATH: "/bin" });
+    expect(startingEnvironment({ PORT: "3579", HOST: "0.0.0.0", PATH: "/bin" }, cwd, null)).toEqual({ HOST: "0.0.0.0", PATH: "/bin" });
+  });
+
+  test("where the start's own record can be read, it is what the server was started with", () => {
+    const cwd = fresh();
+    writeFileSync(join(cwd, ".env"), "PORT=3579\n");
+    // Bun put PORT and SUGOI_URL (from a .env.local, say) into the process; only PATH and HOST were there at the start
+    const process = { PORT: "3579", SUGOI_URL: "http://x", PATH: "/bin", HOST: "0.0.0.0" };
+    expect(startingEnvironment(process, cwd, { PATH: "/bin", HOST: "0.0.0.0" })).toEqual({ PATH: "/bin", HOST: "0.0.0.0" });
+  });
+
+  test("--setup run again over a .env keeps its PORT and HOST as settings, not comments", async () => {
+    const cwd = fresh();
+    writeFileSync(join(cwd, ".env"), "PORT=4000\nHOST=0.0.0.0\n");
+    // As the process sees it once Bun has read .env: the same values, whether the start's record has them (bun run
+    // passed them on) or not (started directly), or there is no record at all
+    const loaded = { PATH: "/bin", PORT: "4000", HOST: "0.0.0.0" };
+    for (const initial of [{ PATH: "/bin" }, { ...loaded }, null]) {
+      const starting = startingEnvironment(loaded, cwd, initial);
+      expect(fixedListening(starting)).toEqual([]);
+      await saveSettings({ PORT: "4000", HOST: "0.0.0.0", OCR_ENGINE: "hayai" }, settingsTarget(starting, cwd), starting);
+      const written = readFileSync(join(cwd, ".env"), "utf8");
+      expect(parseSettings(written)).toMatchObject({ PORT: "4000", HOST: "0.0.0.0" });
+      expect(written).not.toContain("is set by the environment");
+    }
+    // A port the environment really pinned is left out of the questions, and out of the file
+    expect(fixedListening(startingEnvironment(loaded, cwd, { PATH: "/bin", PORT: "8080" }))).toEqual(["PORT"]);
+  });
+
+  test("the start's record reads as the kernel writes it", () => {
+    const file = join(fresh(), "environ");
+    writeFileSync(file, "PATH=/bin\0EMPTY=\0WITH_EQUALS=a=b\0");
+    expect(initialEnvironment(file)).toEqual({ PATH: "/bin", EMPTY: "", WITH_EQUALS: "a=b" });
+    expect(initialEnvironment(join(fresh(), "missing"))).toBeNull();
   });
 
   test("a settings file reads as people write them", () => {
@@ -121,8 +155,10 @@ describe("where the settings go, and which win", () => {
       "SUGOI_URL='http://x:1' ",
       "OCR_ENGINE=hayai # the default",
       'BUBBLE_MODEL_ENABLED="true" # quoted, then a comment',
+      "SOCKET_PATH= # none",
+      "LLM_API_KEY=#not-a-comment",
       "not a line",
-    ].join("\n"))).toEqual({ PORT: "3579", HOST: "0.0.0.0", DEEPL_API_KEY: "abc:fx", SUGOI_URL: "http://x:1", OCR_ENGINE: "hayai", BUBBLE_MODEL_ENABLED: "true" });
+    ].join("\n"))).toEqual({ PORT: "3579", HOST: "0.0.0.0", DEEPL_API_KEY: "abc:fx", SUGOI_URL: "http://x:1", OCR_ENGINE: "hayai", BUBBLE_MODEL_ENABLED: "true", SOCKET_PATH: "", LLM_API_KEY: "#not-a-comment" });
   });
 
   test("a settings file is replaced whole, the owner's alone, whatever was there before", async () => {

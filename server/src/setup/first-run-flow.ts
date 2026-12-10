@@ -31,9 +31,12 @@ function listening(environment: Environment): { hostname: string; port: number }
 }
 
 /** The wizard's addresses and key, said so they can't be missed in a terminal or a container's log. */
-function announce(wizard: SetupWizard, key: string, keyFile: string, container: boolean, hostname: string): void {
+function announce(wizard: SetupWizard, key: string, keyFile: string, container: boolean, hostname: string, socket: string | null): void {
   const rule = "=".repeat(78);
-  const { links, note } = setupLinks({ hostname, port: wizard.port, key, container });
+  // A socket has no address of its own to link to: the proxy in front of it decides where the page is
+  const { links, note } = socket
+    ? { links: [], note: `It listens on the socket ${socket} (SOCKET_PATH), as the server will: open it at the address your proxy serves, with #key=${key} on the end.` }
+    : setupLinks({ hostname, port: wizard.port, key, container });
   const lines = [
     "",
     rule,
@@ -62,23 +65,27 @@ async function runWebWizard(target: SettingsTarget, starting: Environment): Prom
   const fixed = fixedListening(starting);
   const container = inContainer(starting);
   const { hostname, port } = listening(Bun.env);
+  const socket = Bun.env.SOCKET_PATH?.trim() || null;
+  const fixedListen = socket ? ["SOCKET_PATH"] : fixed;
   const wizard = startSetupWizard({
     hostname,
     port,
+    unix: socket ?? undefined,
     setupKey: key,
     info: {
       container,
       dataDir: resolve(dataDir),
       databasePath: resolve(databasePath(Bun.env)),
       settingsPath: resolve(target.path),
-      asks: { port: !fixed.includes("PORT"), reachable: !fixed.includes("HOST") },
-      fixedListen: fixed,
+      // On a socket, where it listens is the socket's business and the proxy's, not a question
+      asks: { port: !socket && !fixed.includes("PORT"), reachable: !socket && !fixed.includes("HOST") },
+      fixedListen,
       environmentWins: ANSWERED_SETTINGS.filter((name) => starting[name] !== undefined),
       defaults: { port: String(port), ocr: DEFAULT_OCR_ENGINE, sugoiUrl: DEFAULT_SUGOI_URL },
     },
     save: (settings) => saveSettings(settings, target, starting),
   });
-  announce(wizard, key, keyFile, container, hostname);
+  announce(wizard, key, keyFile, container, hostname, socket);
   const result = await wizard.finished;
   await wizard.stop();
   console.log(`Setup is done; settings written to ${resolve(target.path)}. Starting the server.`);

@@ -42,7 +42,7 @@ afterEach(async () => {
 });
 
 /** Starts boot.ts as a service would: no terminal, the data in `cwd/data`, on `port`. */
-function boot(cwd: string, port: number): Started {
+function boot(cwd: string, port: number, extra: Record<string, string> = {}): Started {
   const proc = Bun.spawn(["bun", `--config=${join(SERVER, "bunfig.toml")}`, join(SERVER, "src/boot.ts")], {
     cwd,
     stdin: "ignore",
@@ -59,6 +59,7 @@ function boot(cwd: string, port: number): Started {
       OCR_MODEL_ENABLED: "false",
       TRANSLATE_MODEL_ENABLED: "false",
       DICT_MODEL_ENABLED: "false",
+      ...extra,
     },
   });
   let text = "";
@@ -116,11 +117,12 @@ describe("a first start with no terminal", () => {
     const first = boot(cwd, port);
 
     // The key is printed plainly (a container's log shows it) and written for the owner alone
-    const [, key] = await first.waitFor(/Setup key: (\S+)/);
+    // The whole line: output can arrive in pieces, and half a key is not the key
+    const [, key] = await first.waitFor(/Setup key: (\S+)\n/);
     const keyFile = join(cwd, "data", "setup-key");
     expect(readFileSync(keyFile, "utf8").trim()).toBe(key!);
     expect(statSync(keyFile).mode & 0o777).toBe(0o600);
-    expect(first.output()).toContain(`http://127.0.0.1:${port}/#key=${key}`);
+    await first.waitFor(new RegExp(`http://127\\.0\\.0\\.1:${port}/#key=${key}\\n`));
     // Nothing of the server's yet: no database, no logs
     expect(existsSync(join(cwd, "data", "ocr.db"))).toBe(false);
     expect(existsSync(join(cwd, "data", "logs"))).toBe(false);
@@ -172,7 +174,8 @@ describe("settings but no admin: the fallback /setup", () => {
 
     const first = boot(cwd, port);
     await serverUp(first.base);
-    const [, firstKey] = await first.waitFor(/Setup key: (\S+) \(also in ([^)]+)\)/);
+    // The whole line (pino colours it, so a colour code may close it): half a key is not the key
+    const [, firstKey] = await first.waitFor(/Setup key: (\S+) \(also in [^)]+\)(?:\x1b\[[0-9;]*m)*\n/);
     expect(first.output()).not.toContain("isn't set up yet");
     expect(readFileSync(keyFile, "utf8").trim()).toBe(firstKey!);
     expect(statSync(keyFile).mode & 0o777).toBe(0o600);
@@ -182,10 +185,10 @@ describe("settings but no admin: the fallback /setup", () => {
     // Every start while there is no account makes a new key, and the old one stops working
     const second = boot(cwd, port);
     await serverUp(second.base);
-    const [, key] = await second.waitFor(/Setup key: (\S+) \(/);
+    const [, key] = await second.waitFor(/Setup key: (\S+) \(also in [^)]+\)(?:\x1b\[[0-9;]*m)*\n/);
     expect(key).not.toBe(firstKey);
     // With a link to the page that carries it
-    expect(second.output()).toContain(`http://127.0.0.1:${port}/setup#key=${key}`);
+    await second.waitFor(new RegExp(`http://127\\.0\\.0\\.1:${port}/setup#key=${key}\\n`));
     expect(readFileSync(keyFile, "utf8").trim()).toBe(key!);
     expect(statSync(keyFile).mode & 0o777).toBe(0o600);
 
@@ -203,5 +206,40 @@ describe("settings but no admin: the fallback /setup", () => {
     expect((await signIn(second.base, account.username, account.password)).status).toBe(200);
     // And a second setup is refused, key or no key
     expect((await json(second.base, "/auth/api/setup", { username: "other", password: "another long password", setup_key: key! })).status).toBe(409);
+  }, 60_000);
+});
+
+describe("a first start on a socket", () => {
+  test("the setup is on the socket the server will use, and hands it over", async () => {
+    const cwd = join(scratch, "socket");
+    mkdirSync(cwd);
+    const socket = join(cwd, "server.sock");
+    const started = boot(cwd, await freePort(), { SOCKET_PATH: socket });
+    const [, key] = await started.waitFor(/Setup key: (\S+)\n/);
+    expect(started.output()).toContain(`It listens on the socket ${socket}`);
+    const over = (path: string, init: RequestInit = {}): Promise<Response> => fetch(`http://localhost${path}`, { ...init, unix: socket });
+
+    const session = await over("/api/setup/session", { method: "POST", headers: { "x-setup-key": key! } });
+    expect(session.status).toBe(200);
+    // Where it listens is the socket's business: not a question
+    expect((await session.json()).asks).toEqual({ port: false, reachable: false });
+    const answers = { admin: { username: "sock", password: "the socket admin's password" }, ocr: "hayai", translator: "local", wholePages: false };
+    const json = { "x-setup-key": key!, "content-type": "application/json" };
+    expect((await over("/api/setup", { method: "POST", headers: json, body: JSON.stringify(answers) })).status).toBe(200);
+
+    const until = Date.now() + 20_000;
+    let status = "";
+    while (Date.now() < until) {
+      try {
+        status = (await (await over("/health")).json()).status;
+        if (status !== "setup") break;
+      } catch {
+        // Between the wizard and the server
+      }
+      await Bun.sleep(100);
+    }
+    expect(["ready", "degraded"]).toContain(status);
+    const credentials = JSON.stringify({ username: "sock", password: "the socket admin's password" });
+    expect((await over("/auth/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: credentials })).status).toBe(200);
   }, 60_000);
 });

@@ -148,16 +148,19 @@ export const WIZARD_PAGE = String.raw`<!doctype html>
 (function () {
   "use strict";
   var $ = function (id) { return document.getElementById(id); };
+  /** The key the server last accepted: only it is sent with the answers. */
   var key = "";
   var info = null;
+  /** Each key check is numbered, so an answer to one that has been superseded is ignored. */
+  var attempt = 0;
 
   function show(id, on) { $(id).hidden = !on; }
   function say(id, text) { $(id).textContent = text || ""; }
 
-  function post(path, body) {
+  function post(path, body, withKey) {
     return fetch(path, {
       method: "POST",
-      headers: { "content-type": "application/json", "x-setup-key": key },
+      headers: { "content-type": "application/json", "x-setup-key": withKey },
       body: JSON.stringify(body || {}),
       cache: "no-store",
     });
@@ -173,9 +176,10 @@ export const WIZARD_PAGE = String.raw`<!doctype html>
     return found;
   }
   var fromLink = keyFromLink();
-  // The link opened in a tab already on this page changes only the fragment, which reloads nothing
+  // The link opened in a tab already on this page changes only the fragment, which reloads nothing. Taken while the
+  // key is being asked for (also after a restart made the old one stale), never over a form being filled in
   window.addEventListener("hashchange", function () {
-    if (!info && keyFromLink()) checkKey();
+    if (!$("key-step").hidden && keyFromLink()) checkKey();
   });
 
   $("key-form").addEventListener("submit", function (event) {
@@ -184,15 +188,23 @@ export const WIZARD_PAGE = String.raw`<!doctype html>
   });
 
   function checkKey() {
-    key = $("key").value.trim();
+    var candidate = $("key").value.trim();
+    var mine = ++attempt;
     say("key-problem", "");
-    if (!key) { say("key-problem", "Paste the setup key the server printed."); return; }
-    post("/api/setup/session").then(function (res) {
-      if (res.status === 401) { say("key-problem", "That isn't this server's setup key. A restart makes a new one: use the latest."); return; }
-      if (res.status === 409) { waitForServer(null); return; }
-      if (!res.ok) { say("key-problem", "The server answered " + res.status + "."); return; }
-      return res.json().then(function (body) { info = body; showForm(); });
-    }).catch(function () { say("key-problem", "The server didn't answer. Is it still running?"); });
+    if (!candidate) { say("key-problem", "Paste the setup key the server printed."); return; }
+    post("/api/setup/session", {}, candidate).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (body) {
+        if (mine !== attempt) return;
+        if (res.status === 401) { say("key-problem", "That isn't this server's setup key. A restart makes a new one: use the latest."); return; }
+        if (res.status === 409) { settled(body); return; }
+        if (!res.ok) { say("key-problem", "The server answered " + res.status + "."); return; }
+        key = candidate;
+        info = body;
+        showForm();
+      });
+    }).catch(function () {
+      if (mine === attempt) say("key-problem", "The server didn't answer. Is it still running?");
+    });
   }
 
   function localPage() {
@@ -200,31 +212,14 @@ export const WIZARD_PAGE = String.raw`<!doctype html>
     return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
   }
 
+  /** The lists and listeners, made once: they don't depend on the session. */
   var built = false;
-  function showForm() {
-    show("key-step", false);
-    show("setup-form", true);
-    // Shown again after a new key (the server was restarted): the lists and listeners are there already
-    if (built) { $("username").focus(); return; }
+  function build() {
+    if (built) return;
     built = true;
-    say("db-path", info.databasePath);
-    say("data-dir", info.dataDir);
-    say("settings-path", info.settingsPath);
-
-    show("port-block", info.asks.port);
-    $("port").value = info.defaults.port;
-    show("reach-block", info.asks.reachable);
-    $("reachable").checked = !localPage();
-    if (!info.asks.port || !info.asks.reachable) {
-      show("port-fixed", true);
-      say("port-fixed", info.container
-        ? "In Docker, compose decides where it listens: the published port (MANGA_READER_PORT, 3579 by default) and who can reach it (MANGA_READER_BIND)."
-        : "Set by the environment this server was started with: " + info.fixedListen.join(" and ") + ".");
-    }
     $("reachable").addEventListener("change", function () {
       show("reach-warning", !$("reachable").checked && !localPage());
     });
-
     var group = $("translators");
     info.translators.forEach(function (choice, index) {
       var label = document.createElement("label");
@@ -244,8 +239,6 @@ export const WIZARD_PAGE = String.raw`<!doctype html>
       label.appendChild(text);
       group.appendChild(label);
     });
-    $("sugoi-url").value = info.defaults.sugoiUrl;
-
     info.ocrs.forEach(function (choice) {
       var option = document.createElement("option");
       option.value = choice.value;
@@ -254,12 +247,33 @@ export const WIZARD_PAGE = String.raw`<!doctype html>
       $("ocr").appendChild(option);
     });
     $("ocr").addEventListener("change", ocrChanged);
-    ocrChanged();
+    $("sugoi-url").value = info.defaults.sugoiUrl;
+    $("reachable").checked = !localPage();
+  }
 
-    if (info.environmentWins.length) {
-      show("env-wins", true);
-      say("env-wins", "Set in this server's environment, which wins over these answers: " + info.environmentWins.join(", ") + ".");
-    }
+  /** What depends on the session: paths, which questions are asked, notes. Again after a new key, as it may differ. */
+  function showForm() {
+    build();
+    show("key-step", false);
+    show("setup-form", true);
+    say("db-path", info.databasePath);
+    say("data-dir", info.dataDir);
+    say("settings-path", info.settingsPath);
+
+    show("port-block", info.asks.port);
+    if (info.asks.port && !$("port").value) $("port").value = info.defaults.port;
+    show("reach-block", info.asks.reachable);
+    var fixed = !info.asks.port || !info.asks.reachable;
+    show("port-fixed", fixed);
+    say("port-fixed", !fixed ? "" : info.container
+      ? "In Docker, compose decides where it listens: the published port (MANGA_READER_PORT, 3579 by default) and who can reach it (MANGA_READER_BIND)."
+      : "Set by the environment this server was started with: " + info.fixedListen.join(" and ") + ".");
+    show("env-wins", info.environmentWins.length > 0);
+    say("env-wins", info.environmentWins.length
+      ? "Set in this server's environment, which wins over these answers: " + info.environmentWins.join(", ") + "."
+      : "");
+    ocrChanged();
+    translatorChanged();
     $("username").focus();
   }
 
@@ -286,6 +300,22 @@ export const WIZARD_PAGE = String.raw`<!doctype html>
       "translator-problem", "form-problem"].forEach(function (id) { say(id, ""); });
   }
 
+  /**
+   * A 409: set up already (by this tab or another), so wait for the server where it will be; or another browser is
+   * saving its answers right now, which may yet fail, so this form stays open.
+   */
+  function settled(answer) {
+    if (answer && answer.state === "saving") {
+      $("submit").disabled = false;
+      show("key-step", false);
+      show("setup-form", !!info);
+      if (!info) { show("key-step", true); say("key-problem", "Another browser is saving the setup right now. Try again in a moment."); }
+      else say("form-problem", "Another browser is saving the setup right now. Try again in a moment.");
+      return;
+    }
+    waitForServer(answer && answer.port);
+  }
+
   $("setup-form").addEventListener("submit", function (event) {
     event.preventDefault();
     clearProblems();
@@ -306,9 +336,9 @@ export const WIZARD_PAGE = String.raw`<!doctype html>
     if (info.asks.reachable) body.reachable = $("reachable").checked;
     var button = $("submit");
     button.disabled = true;
-    post("/api/setup", body).then(function (res) {
+    post("/api/setup", body, key).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (answer) {
-        if (res.ok) { waitForServer(answer.port || null); return; }
+        if (res.ok) { waitForServer(answer.port); return; }
         button.disabled = false;
         if (res.status === 401) {
           show("setup-form", false);
@@ -316,7 +346,7 @@ export const WIZARD_PAGE = String.raw`<!doctype html>
           say("key-problem", "The setup key no longer matches. Was the server restarted? Use the latest key.");
           return;
         }
-        if (res.status === 409) { waitForServer(null); return; }
+        if (res.status === 409) { settled(answer); return; }
         var problems = answer.problems || {};
         var first = null;
         Object.keys(problems).forEach(function (name) {
@@ -334,25 +364,27 @@ export const WIZARD_PAGE = String.raw`<!doctype html>
     });
   });
 
+  /**
+   * Waits for the server, then goes to its sign-in page. The port is given only when the port question was asked and
+   * answered with another: otherwise the server takes this address over (behind a published port, say, the one in
+   * this address bar is the right one, whatever it listens on inside).
+   */
   function waitForServer(port) {
     show("key-step", false);
     show("setup-form", false);
     show("wait-step", true);
-    var sameOrigin = !port || String(port) === (location.port || (location.protocol === "https:" ? "443" : "80"));
-    var origin = sameOrigin ? location.origin : location.protocol + "//" + location.hostname + ":" + port;
+    var origin = port ? location.protocol + "//" + location.hostname + ":" + port : location.origin;
     var started = Date.now();
     function tick() {
       var seconds = Math.round((Date.now() - started) / 1000);
       say("wait-elapsed", "Waiting " + seconds + " s…");
-      // On this origin the answer can be read: the wizard's own /health says "setup" until it has stopped. On another
-      // port it can't be read, and any answer at all means the server is there.
-      var asked = sameOrigin
-        ? fetch(origin + "/health", { cache: "no-store" }).then(function (res) {
-            if (!res.ok) return false;
-            return res.json().then(function (body) { return body && body.status !== "setup"; });
-          })
-        : fetch(origin + "/health", { mode: "no-cors", cache: "no-store" }).then(function () { return true; });
-      asked.catch(function () { return false; }).then(function (up) {
+      // Only Manga Reader's own answer counts: the wizard's says "setup", and something else on another port says
+      // nothing with a server version in it. The server answers other origins (CORS), so this reads either way
+      fetch(origin + "/health", { cache: "no-store" }).then(function (res) {
+        return res.json().then(function (body) {
+          return !!body && body.status !== "setup" && !!body.version && typeof body.version.server === "string";
+        });
+      }).catch(function () { return false; }).then(function (up) {
         if (up) location.href = origin + "/login";
         else setTimeout(tick, 2000);
       });

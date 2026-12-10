@@ -26,20 +26,27 @@ const urlHost = (host: string): string => (host.includes(":") && !host.startsWit
  * libvirt, Kubernetes networks, LXC, Podman): their addresses lead into those networks, never to another device, and
  * a machine running Docker can have a dozen of them.
  */
-const VIRTUAL_BRIDGE = /^(docker\d*|br-|veth|virbr|cni|flannel|podman|lxcbr|lxdbr)/;
+const VIRTUAL_BRIDGE = /^(docker\d+|br-[0-9a-f]{12}$|veth|virbr\d|cni\d|flannel\.|podman\d|lxcbr\d|lxdbr\d)/;
+
+/** Node has reported the family as both "IPv4" and 4. */
+const isV4 = (entry: NetworkInterfaceInfo): boolean => entry.family === "IPv4" || (entry.family as string | number) === 4;
+
+/** An IPv6 address a browser elsewhere can use: not link-local (fe80::/10), which needs a zone to mean anything. */
+const usableV6 = (entry: NetworkInterfaceInfo): boolean => !isV4(entry) && !/^fe[89ab]/i.test(entry.address);
 
 /**
  * The hosts a browser can use: for every interface, `localhost` and each non-loopback IPv4 address of a real network
- * (a LAN, or a VPN such as Tailscale), else the one bound.
+ * (a LAN, or a VPN such as Tailscale), else the one bound. IPv6 addresses only for a server bound to `::` on a machine
+ * with no IPv4 network: otherwise they would only repeat, longer, a way in the IPv4 ones already give.
  */
 export function reachableHosts(hostname: string, interfaces: InterfaceTable = networkInterfaces()): string[] {
   if (!isEveryInterface(hostname)) return [hostname];
-  const addresses = Object.entries(interfaces)
+  const entries = Object.entries(interfaces)
     .filter(([name]) => !VIRTUAL_BRIDGE.test(name))
-    .flatMap(([, entries]) => entries ?? [])
-    // Node has reported the family as both "IPv4" and 4
-    .filter((entry) => !entry.internal && (entry.family === "IPv4" || (entry.family as string | number) === 4))
-    .map((entry) => entry.address);
+    .flatMap(([, list]) => list ?? [])
+    .filter((entry) => !entry.internal);
+  let addresses = entries.filter(isV4).map((entry) => entry.address);
+  if (addresses.length === 0 && hostname !== "0.0.0.0") addresses = entries.filter(usableV6).map((entry) => entry.address);
   return ["localhost", ...new Set(addresses)];
 }
 

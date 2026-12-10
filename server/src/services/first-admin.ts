@@ -38,9 +38,15 @@ export async function createFirstAdmin(account: { username: string; passwordHash
 export async function settleFirstAdmin(): Promise<void> {
   const held = takeFirstAdmin();
   if (held) {
-    const user = await createFirstAdmin(held);
-    if (user) log.info({ userId: user.id, username: user.username }, "First admin created from the setup");
-    else log.warn("The setup's admin account wasn't made: this server already has one");
+    try {
+      const user = await createFirstAdmin(held);
+      if (user) log.info({ userId: user.id, username: user.username }, "First admin created from the setup");
+      else log.warn("The setup's admin account wasn't made: this server already has one");
+    } catch (err) {
+      // The settings are saved, so a restart won't ask again: the keyed /setup below is how the admin is made now,
+      // as it is after a setup stopped between saving its settings and making the account
+      log.error({ err }, "The setup's admin account couldn't be made — make it at /setup with the setup key below");
+    }
   }
   if ((await UserStore.count()) > 0) {
     retireSetupKey(env.DATA_DIR);

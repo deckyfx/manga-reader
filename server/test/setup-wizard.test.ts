@@ -182,6 +182,65 @@ describe("the setup wizard", () => {
     expect(saved).toHaveLength(1);
   });
 
+  test("the page is sent to another port only when the port was asked and changed", async () => {
+    // Asked, and left as it was: the page stays where it is (behind a published port, that is the right address)
+    let w = start();
+    expect(await (await post(w, "/api/setup", { ...good, port: info.defaults.port }, KEY)).json()).toEqual({ ok: true, port: null });
+    await w.stop();
+    // Not asked (compose fixes it): whatever the request says, no port
+    w = start({ info: { ...info, asks: { port: false, reachable: false } } });
+    expect(await (await post(w, "/api/setup", { ...good, port: "8080" }, KEY)).json()).toEqual({ ok: true, port: null });
+    await w.stop();
+    // Asked and changed: the new one, which a tab arriving afterwards is told too
+    w = start();
+    expect(await (await post(w, "/api/setup", good, KEY)).json()).toEqual({ ok: true, port: 4000 });
+    const late = await post(w, "/api/setup/session", {}, KEY);
+    expect(late.status).toBe(409);
+    expect(await late.json()).toMatchObject({ state: "done", port: 4000 });
+  });
+
+  test("a setup still being saved is told apart from a finished one", async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const w = start({
+      save: async (settings) => {
+        await held;
+        saved.push(settings);
+      },
+    });
+    const first = post(w, "/api/setup", good, KEY);
+    // Long enough for the password to be hashed and the save to start
+    await Bun.sleep(300);
+    const meanwhile = await post(w, "/api/setup/session", {}, KEY);
+    expect(meanwhile.status).toBe(409);
+    expect(await meanwhile.json()).toMatchObject({ state: "saving" });
+    release();
+    expect((await first).status).toBe(200);
+    expect(await (await post(w, "/api/setup/session", {}, KEY)).json()).toMatchObject({ state: "done" });
+  });
+
+  test("on a socket, as the server will be, and gone from it when stopped", async () => {
+    const { mkdtempSync, existsSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = mkdtempSync(join(tmpdir(), "wizard-socket-"));
+    const socket = join(dir, "setup.sock");
+    try {
+      const w = start({ unix: socket });
+      expect(w.url).toBe(`unix:${socket}`);
+      const res = await fetch("http://localhost/api/setup/session", { unix: socket, method: "POST", headers: { "x-setup-key": KEY } });
+      expect(res.status).toBe(200);
+      await w.stop();
+      wizard = null;
+      // So the server that follows can listen there
+      expect(existsSync(socket)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("questions the environment answered are not taken from the request", () => {
     const { answers } = readWizardBody({ ...good, port: "1", reachable: true }, { port: false, reachable: false });
     expect(answers.port).toBeUndefined();

@@ -66,24 +66,52 @@ export function parseSettings(text: string): Settings {
   for (const fileLine of text.split(/\r?\n/)) {
     const line = fileLine.trim();
     if (line === "" || line.startsWith("#")) continue;
-    const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+    const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/.exec(line);
     const name = match?.[1];
     if (!name) continue;
-    const raw = (match[2] ?? "").trim();
-    // A quoted value is what is between its quotes, whatever comment follows; an unquoted one ends at a comment
-    const quoted = /^(["'])(.*?)\1(?:\s+#.*)?$/.exec(raw);
-    settings[name] = quoted ? (quoted[2] ?? "") : raw.replace(/\s+#.*$/, "");
+    const rest = match[2] ?? "";
+    // A quoted value is what is between its quotes, whatever comment follows. An unquoted one ends at a "#" that
+    // follows a space, so "KEY= # none" is empty, while "KEY=#abc" is "#abc"; the comment goes before the trimming,
+    // which would otherwise take the space that marks it
+    const quoted = /^(["'])(.*?)\1(?:\s+#.*)?$/.exec(rest.trim());
+    settings[name] = quoted ? (quoted[2] ?? "") : rest.replace(/\s+#.*$/, "").trim();
   }
   return settings;
 }
 
 /**
- * The environment the server was started with, without what Bun read from `.env` by itself before any code ran (it
- * puts those into the same place). A name whose value is the file's is taken to be the file's: at worst, a question
- * the environment answered with the same value is asked anyway.
+ * The environment this process was started with, as the kernel recorded it at exec (`/proc/self/environ` on Linux):
+ * before Bun read `.env` into the process. Null where there is no such record.
  */
-export function startingEnvironment(environment: Environment = Bun.env, cwd = process.cwd()): Environment {
-  const starting: Environment = { ...environment };
+export function initialEnvironment(path = "/proc/self/environ"): Environment | null {
+  try {
+    const initial: Environment = {};
+    for (const pair of readFileSync(path, "utf8").split("\0")) {
+      const at = pair.indexOf("=");
+      if (at > 0) initial[pair.slice(0, at)] = pair.slice(at + 1);
+    }
+    return initial;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The environment the server was started with, without what Bun read from `.env` by itself before any code ran (it
+ * puts those into the same place): what decides which setup questions the environment has already answered, and
+ * which settings it pins.
+ *
+ * Two steps. The start's own record (`initial`), where there is one, leaves out what this process read from any
+ * `.env*` file. Then a name whose value is `.env`'s is taken to be the file's, which also covers `bun run dev` and
+ * `bun run start`: there `bun run` read `.env` into the environment it started this process with. At worst, a question
+ * the environment answered with the very value the file has is asked anyway.
+ */
+export function startingEnvironment(
+  environment: Environment = Bun.env,
+  cwd = process.cwd(),
+  initial: Environment | null = initialEnvironment(),
+): Environment {
+  const starting: Environment = { ...(initial ?? environment) };
   const path = envFilePath(cwd);
   if (!existsSync(path)) return starting;
   for (const [name, value] of Object.entries(parseSettings(readFileSync(path, "utf8")))) {
@@ -135,13 +163,15 @@ export async function writeSettingsFile(path: string, text: string): Promise<boo
   mkdirSync(dirname(path), { recursive: true });
   // Written whole to a private file beside it, then renamed over it: nobody reads the key from a file that is still
   // readable by others, or a half-written one after a crash, and an older file's wider mode goes with it
-  const temporary = join(dirname(path), `.${basename(path)}.${process.pid}.tmp`);
+  // A name nobody else has, made here or not at all ("wx"), so it is never a file somebody prepared with wider rights
+  const temporary = join(dirname(path), `.${basename(path)}.${crypto.randomUUID()}.tmp`);
+  writeFileSync(temporary, text, { mode: 0o600, flag: "wx" });
   try {
-    writeFileSync(temporary, text, { mode: 0o600 });
     const narrowed = await chmod(temporary, 0o600).then(() => true, () => false);
     renameSync(temporary, path);
     return narrowed;
   } finally {
+    // Ours alone to remove; gone already once renamed
     rmSync(temporary, { force: true });
   }
 }

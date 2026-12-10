@@ -43,7 +43,8 @@ In a terminal, its first question is where to answer the rest: **here**, or **in
 settings and the admin account in the terminal. In a browser, it prints a link and a **setup key**; open the link
 (on the same machine, `http://localhost:3579`), and the page takes the key, the admin account and the settings.
 To set it up from another device, start it with `HOST=0.0.0.0`: it then prints a link for each of the machine's network
-addresses, each carrying the key.
+addresses, each carrying the key. With `SOCKET_PATH` set, the page is on that socket, as the server will be: open it
+through the proxy that serves the socket.
 Started without a terminal (by systemd, say), it goes straight to the browser page and prints the link and key to its
 output.
 
