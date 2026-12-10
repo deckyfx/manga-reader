@@ -150,35 +150,48 @@ function Facts({ entry, long = false }: { entry: SeriesSummary; long?: boolean }
   );
 }
 
-function Tags({ entry, href, tagFilter, limit }: Pick<ItemProps, "entry" | "href" | "tagFilter"> & { limit: number }) {
+/**
+ * The first `limit` tags, then "+N" for the rest. The rest are a native `<details>`, there as text from the start, so
+ * the browser's Find reaches them (and opens them where it can) and a click or Enter shows them in place.
+ */
+function Tags({ entry, tagFilter, limit }: Pick<ItemProps, "entry" | "tagFilter"> & { limit: number }) {
   if (entry.tags.length === 0) return null;
   const shown = entry.tags.slice(0, limit);
   const rest = entry.tags.slice(limit);
-  const chip = "max-w-full truncate rounded-full border px-1.5 text-[11px]";
+  const chipClass = "max-w-full truncate rounded-full border px-1.5 text-[11px]";
+  const chip = (tag: string) => {
+    if (!tagFilter) return <span key={tag} className={`${chipClass} border-gray-800 text-gray-500`}>{tag}</span>;
+    const active = tagFilter.active.includes(tag);
+    return (
+      <button
+        key={tag}
+        type="button"
+        onClick={() => !active && tagFilter.onSelect(tag)}
+        title={active ? `Already showing “${tag}”` : `Show only series tagged “${tag}”`}
+        aria-pressed={active}
+        className={`${chipClass} transition-colors ${
+          active ? "border-indigo-500 text-indigo-300" : "border-gray-800 text-gray-500 hover:border-indigo-500 hover:text-indigo-300"
+        }`}
+      >
+        {tag}
+      </button>
+    );
+  };
   return (
     <div className="flex flex-wrap gap-1">
-      {shown.map((tag) => {
-        if (!tagFilter) return <span key={tag} className={`${chip} border-gray-800 text-gray-500`}>{tag}</span>;
-        const active = tagFilter.active.includes(tag);
-        return (
-          <button
-            key={tag}
-            type="button"
-            onClick={() => !active && tagFilter.onSelect(tag)}
-            title={active ? `Already showing “${tag}”` : `Show only series tagged “${tag}”`}
-            aria-pressed={active}
-            className={`${chip} transition-colors ${
-              active ? "border-indigo-500 text-indigo-300" : "border-gray-800 text-gray-500 hover:border-indigo-500 hover:text-indigo-300"
-            }`}
-          >
-            {tag}
-          </button>
-        );
-      })}
+      {shown.map(chip)}
       {rest.length > 0 && (
-        <Link to={href(entry)} title={rest.join(", ")} className="rounded-full px-1 text-[11px] text-gray-500 hover:text-indigo-300">
-          +{rest.length}
-        </Link>
+        // Open, it takes a line of its own below the first tags
+        <details className="group open:basis-full">
+          <summary
+            title={`${rest.length} more tag${rest.length === 1 ? "" : "s"}`}
+            className="inline-block list-none rounded-full px-1 text-[11px] text-gray-500 hover:text-indigo-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [&::-webkit-details-marker]:hidden"
+          >
+            <span className="group-open:hidden">+{rest.length}</span>
+            <span className="hidden group-open:inline">Fewer tags</span>
+          </summary>
+          <div className="mt-1 flex flex-wrap gap-1">{rest.map(chip)}</div>
+        </details>
       )}
     </div>
   );
@@ -200,7 +213,7 @@ function ListRow({ entry, href, coverUrl, tagFilter, actions }: ItemProps) {
           {actions && <div className="flex shrink-0 items-center gap-0.5">{actions(entry)}</div>}
         </div>
         <Facts entry={entry} long />
-        <Tags entry={entry} href={href} tagFilter={tagFilter} limit={TAG_LIMIT.list} />
+        <Tags entry={entry} tagFilter={tagFilter} limit={TAG_LIMIT.list} />
         <Synopsis entry={entry} lines="line-clamp-2" />
       </div>
     </li>
@@ -215,7 +228,7 @@ function GridCard({ entry, href, coverUrl, tagFilter, actions }: ItemProps) {
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <Title entry={entry} href={href} className="text-sm line-clamp-2" />
         <Facts entry={entry} />
-        <Tags entry={entry} href={href} tagFilter={tagFilter} limit={TAG_LIMIT.grid} />
+        <Tags entry={entry} tagFilter={tagFilter} limit={TAG_LIMIT.grid} />
         <Synopsis entry={entry} lines="line-clamp-3" />
         {actions && <div className="mt-auto flex items-center gap-0.5 pt-1">{actions(entry)}</div>}
       </div>
@@ -231,7 +244,7 @@ function CoverTile({ entry, href, coverUrl, tagFilter, actions }: ItemProps) {
       <div className="flex flex-1 flex-col gap-1.5 p-2.5">
         <Title entry={entry} href={href} className="text-sm line-clamp-2" />
         <Facts entry={entry} />
-        <Tags entry={entry} href={href} tagFilter={tagFilter} limit={TAG_LIMIT.cover} />
+        <Tags entry={entry} tagFilter={tagFilter} limit={TAG_LIMIT.cover} />
         {actions && <div className="mt-auto flex items-center gap-0.5 pt-1">{actions(entry)}</div>}
       </div>
     </li>
