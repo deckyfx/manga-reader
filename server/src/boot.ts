@@ -28,8 +28,8 @@ if (command.type === "help") {
 }
 
 if (command.type === "version") {
-  const pkg = await import("../package.json");
-  console.log(`manga-reader ${(pkg as { version?: string }).version ?? "(no version)"}`);
+  const { SERVER_VERSION } = await import("@/lib/server-version");
+  console.log(`manga-reader ${SERVER_VERSION}`);
   process.exit(0);
 }
 

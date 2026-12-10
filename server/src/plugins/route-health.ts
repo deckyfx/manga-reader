@@ -1,10 +1,11 @@
 import Elysia, { t } from "elysia";
 import { bootState } from "@/boot-state";
-import pkg from "../../package.json" with { type: "json" };
+import { SERVER_VERSION } from "@/lib/server-version";
+import { API_VERSION, MIN_CLIENT_VERSIONS } from "@/shared/client-compat";
 
 /** Read once: it can't change while the process runs. */
 const VERSION = {
-  server: (pkg as { version: string }).version,
+  server: SERVER_VERSION,
   bun: Bun.version,
   started_at: new Date().toISOString(),
 };
@@ -21,6 +22,10 @@ const HealthSchema = t.Object({
   downloads: t.Record(t.String(), t.Integer()),
   /** What is running here: the server's own version, the Bun it runs on, and when it came up. */
   version: t.Object({ server: t.String(), bun: t.String(), started_at: t.String() }),
+  /** The API this server speaks (shared/client-compat.ts), raised only for a breaking change. */
+  api: t.Integer(),
+  /** The oldest client of each kind it serves; one below is refused with 426 everywhere except here. */
+  min_client: t.Object({ extension: t.String(), desktop: t.String() }),
 });
 
 export const routeHealth = new Elysia({ prefix: "/health" }).get(
@@ -35,6 +40,8 @@ export const routeHealth = new Elysia({ prefix: "/health" }).get(
     text_seg: bootState.textSegEnabled ? bootState.reportedReady("text_seg") : ("disabled" as const),
     downloads: bootState.activeDownloads,
     version: VERSION,
+    api: API_VERSION,
+    min_client: MIN_CLIENT_VERSIONS,
   }),
   { response: { 200: HealthSchema } },
 );

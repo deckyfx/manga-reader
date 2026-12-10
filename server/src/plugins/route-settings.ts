@@ -11,6 +11,7 @@ import { resolveTranslationEngine } from "@/services/translation-engine";
 import { NOTE_CATEGORIES } from "@/shared/dictionary-notes";
 import { notesAvailable } from "@/services/translation-notes";
 import { routeGlossary } from "@/plugins/route-glossary";
+import { API_VERSION } from "@/shared/client-compat";
 
 const LlmSchema = t.Object({
   /** Whether pages can be translated with it. */
@@ -71,6 +72,8 @@ const SettingsSchema = t.Object({
    * failing halfway through uploading.
    */
   capabilities: t.Object({ workspaces: t.Boolean() }),
+  /** The API version (shared/client-compat.ts), as /health reports it; a new feature goes in `capabilities` instead. */
+  api: t.Integer(),
 });
 
 function llm() {
@@ -136,6 +139,7 @@ function currentSettings() {
     sugoi_url: env.SUGOI_URL,
     llm: llm(),
     capabilities: { workspaces: true },
+    api: API_VERSION,
   };
 }
 

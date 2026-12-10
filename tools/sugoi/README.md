@@ -13,6 +13,12 @@ docker compose up -d --build        # first start downloads the model (~500 MB) 
 curl 127.0.0.1:14366/health         # {"ok": true, ...}
 ```
 
+With the server in the repository's own `compose.yaml` instead, Sugoi is there too, commented out: uncomment its
+block, the `sugoi-models` volume and the server's `depends_on`; put `SUGOI_URL=http://sugoi:14366` in `.env.docker`
+(rather than the address below) *before* starting anything, since a running server keeps the environment it was made
+with; then, from the repository root, `docker compose build sugoi` and `docker compose up -d --force-recreate server`,
+which starts Sugoi and makes the server again. The README's "Running it in Docker" has the steps.
+
 Then point the server at it and restart it:
 
 ```bash

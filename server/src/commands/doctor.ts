@@ -209,9 +209,8 @@ const MARK: Record<State, string> = { ok: "ok  ", warn: "warn", bad: "BAD " };
 
 /** Runs every check, prints them, and exits 1 if anything would stop the server. */
 export async function runDoctor(): Promise<never> {
-  const pkg = await import("../../package.json");
-  const version = (pkg as { version?: string }).version ?? "(no version)";
-  console.log(`manga-reader ${version} — checking this machine\n`);
+  const { SERVER_VERSION } = await import("@/lib/server-version");
+  console.log(`manga-reader ${SERVER_VERSION} — checking this machine\n`);
 
   const groups: [string, Check[]][] = [
     ["Machine", environment()],

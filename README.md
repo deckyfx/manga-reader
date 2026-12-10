@@ -162,13 +162,36 @@ The models are not inside the binary; they are downloaded on first run into `DAT
 
 ### Running it in Docker
 
-[`compose.yaml`](compose.yaml) runs the same executable as a service, built by [`server/Dockerfile`](server/Dockerfile)
-on a slim Debian:
+Each release is published as an image, [`deckyfx/manga-reader`](https://hub.docker.com/r/deckyfx/manga-reader) on
+Docker Hub (`:latest` and `:<version>`, x86-64): the same executable, built by [`server/Dockerfile`](server/Dockerfile)
+on a slim Debian. On its own:
 
 ```bash
-docker compose up -d --build        # http://localhost:3579
-docker compose logs -f server       # a first start downloads the models before it listens
+docker run -d --name manga-reader --restart unless-stopped -p 127.0.0.1:3579:3579 \
+  -v manga-reader-data:/app/data deckyfx/manga-reader:latest
 ```
+
+`manga-reader-data` is a named volume, which Docker creates owned by the image's user (uid 1000). To keep the data in
+a folder instead, it has to be writable by uid 1000, whoever you are on the host:
+`mkdir -p manga-reader-data && sudo chown 1000:1000 manga-reader-data`, then `-v "$PWD/manga-reader-data:/app/data"`.
+
+Settings go in as `-e NAME=value`, or `--env-file` with a file that leaves `HOST`, `PORT` and `DATA_DIR` alone: the
+image's own are right for it (every interface, 3579, `/app/data`), and a `HOST=127.0.0.1` written for a run from
+source would leave the server unreachable from outside its container. Or with [`compose.yaml`](compose.yaml), from the repository root, which takes care of that:
+
+```bash
+docker compose up -d                # the published image, on http://localhost:3579
+docker compose logs -f server       # a first start downloads the models before it listens
+docker compose pull && docker compose up -d   # moved to the newest release
+docker compose up -d --build        # built here from ./server instead, for a change to the code
+docker compose up -d --pull never   # the build made last, never the published image
+```
+
+`MANGA_READER_TAG=1.2.3` keeps it at a release rather than the newest. A `--build` is tagged with the published name.
+Whether a plain `docker compose up -d` then keeps it or pulls the published `latest` over it depends on the Compose
+version, and `docker compose pull` (or `up --pull always`) always replaces it: after a local build, run it with
+`docker compose up -d --pull never`.
+Until the first release is out, the pull finds nothing, and `docker compose up -d` builds it here.
 
 It reads `server/.env`, the file a run from source uses, so one set of settings describes both; whatever should
 differ only in the container goes in `.env.docker` at the repository root, which is read second and wins. `HOST`,
@@ -181,16 +204,117 @@ and its DeepL key, out of the build.
 | `MANGA_READER_DATA` | `manga-reader-data` (a volume) | Where the database, pages, logs, secret key and models live. `./server/data` reuses what a run from source has filled — stop that run first. A folder must exist and be writable by uid 1000 beforehand (`mkdir -p` it yourself): one Docker creates for you belongs to root. |
 | `MANGA_READER_PORT` | `3579` | The port on the host. Anything else also needs `WEBAUTHN_ORIGIN` to match, for passkeys. |
 | `MANGA_READER_BIND` | `127.0.0.1` | `0.0.0.0` opens it to the network, with the same caveat as `HOST` above. |
+| `MANGA_READER_TAG` | `latest` | Which published release to run, e.g. `1.2.3`. |
 
 The container runs as uid 1000, so a bind-mounted folder stays yours. Its health check passes only once `/health`
 says `ready` (or `degraded`, the dictionary alone): OCR, the built-in translator or the text detector failing to load
 leaves the server answering but not working, and that should not look healthy. The inpainter and the bubble detector
 are optional — if they fail, the server warns in its log and stays healthy without them.
 
-`docker compose --profile sugoi up -d --build` starts a [Sugoi](tools/sugoi/) translator beside it, and the server
-waits for it to be ready — the first start downloads its model for a few minutes; put `SUGOI_URL=http://sugoi:14366`
-in `.env.docker` to use it. Only x86-64 for now — the build knows where onnxruntime
-and sharp keep their libraries on that platform alone.
+A [Sugoi](tools/sugoi/) translator can run beside it: it is commented out in `compose.yaml`. In this order:
+
+1. Uncomment its block, the `sugoi-models` volume and the server's `depends_on` (so the server waits while Sugoi's
+   first start downloads its model).
+2. Put `SUGOI_URL=http://sugoi:14366` in `.env.docker` *first*: a container's environment is fixed when it is created,
+   so a server already running won't see the line until it is made again.
+3. `docker compose build sugoi`, then `docker compose up -d --force-recreate server`, which starts Sugoi (the server
+   now depends on it) and makes the server again with the new environment. `--force-recreate` because compose
+   doesn't notice a change inside an env file by itself.
+
+The server itself is x86-64 only for now — the build knows where onnxruntime and sharp keep their libraries on that
+platform alone.
+
+The stack is always called `manga-reader` (`name:` in `compose.yaml`), so every checkout, clone and worktree shares
+the same project and volumes: `manga-reader_manga-reader-data` and `manga-reader_db-data`. That was chosen on purpose,
+and it has a cost: a stack first started from a folder with another name was named after that folder, and its data is
+still in `<oldname>_manga-reader-data`, which this one doesn't see. Nothing is lost. Either keep using it, by putting
+`COMPOSE_PROJECT_NAME=<oldname>` in the root `.env` (it overrides `name:`), or copy it across once.
+
+The copy goes into an empty volume only: copied over one that holds anything, the old database and secret key would
+replace the new ones, and files only the new stack wrote would stay among them. So:
+
+```bash
+# 1. Stop both stacks, so neither is writing: the old one by its name, the new one from the repository root
+docker compose -p <oldname> down
+docker compose down
+
+# 2. Is the new volume empty? No output means empty (or not there yet)
+docker run --rm -v manga-reader_manga-reader-data:/d alpine ls -A /d
+#    Anything listed was written by the new stack. Back it up, and only once that has worked, remove the volume so
+#    step 3 starts it empty (or stop here and keep using the old name instead). The archive holds the database and
+#    secret.key, so it is written by you, readable by you alone; tar reads the volume as root, since its files are
+#    uid 1000's. It goes to a .partial file first and gets its own dated name only once it reads back, so an earlier
+#    backup is never overwritten. If any part fails (a full disk, a folder you can't write), nothing is removed and
+#    no backup is replaced: delete the .partial, stop and find out why
+backup="manga-reader-data-backup-$(date +%Y%m%d-%H%M%S).tgz"
+( umask 077 && docker run --rm -v manga-reader_manga-reader-data:/d:ro alpine tar -czf - -C /d . > "$backup.partial" ) \
+  && chmod 600 "$backup.partial" \
+  && tar -tzf "$backup.partial" > /dev/null \
+  && mv "$backup.partial" "$backup" \
+  && docker volume rm manga-reader_manga-reader-data
+
+# 3. Only then copy, into a fresh, empty volume
+docker volume create manga-reader_manga-reader-data
+docker run --rm -v <oldname>_manga-reader-data:/from:ro -v manga-reader_manga-reader-data:/to alpine cp -a /from/. /to/
+```
+
+(`docker compose down` keeps volumes; only `down -v` would remove them.)
+
+### PostgreSQL for development
+
+`compose.yaml` also holds a PostgreSQL 19, the service `db` (container `manga-reader-db`), under the `db` profile.
+The server doesn't use it yet — it stays on SQLite — and doesn't wait for it; it is there for development until the
+server moves over.
+
+```bash
+docker compose up -d db             # naming it is enough; `--profile db up -d` starts it with everything else
+docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'   # as configured, below
+```
+
+It reads `POSTGRES_USER` (default `manga`), `POSTGRES_DB` (`manga_reader`), `POSTGRES_PASSWORD` (required) and
+`POSTGRES_PORT` (`5433`) from the `.env` at the repository root, the file compose reads for its own `${…}` (not
+`server/.env`). Without a password it refuses to start and says so; the server is unaffected. It listens on
+`127.0.0.1` only, and keeps its data in the `manga-reader_db-data` volume.
+
+## Releasing
+
+A server release is a tag. From an up-to-date `main`:
+
+```bash
+git tag server-v1.2.3
+git push origin server-v1.2.3
+```
+
+[`.github/workflows/server.yml`](.github/workflows/server.yml) then runs the checks and the container build, and if
+they pass:
+
+- **the binary**: `manga-reader-ubuntu64.tar.gz` (the executable and its `lib/`), attached to a GitHub release named
+  for the tag, once an unpacked copy has passed `--doctor`;
+- **the image**: `deckyfx/manga-reader:1.2.3` and `deckyfx/manga-reader:latest` on Docker Hub, for linux/amd64, once
+  it has passed `--doctor` too. A prerelease (`server-v1.2.3-rc.1`) gets its version tag but not `latest`.
+
+Both are stamped with the tag's version (`bun run build --version=1.2.3`, `--build-arg SERVER_VERSION=1.2.3`), so
+they report `1.2.3` whatever `server/package.json` holds. Each job asks its artefact's `--version` and fails unless it
+says the tag's version, and fails if `--doctor` finds an error, something that would stop the server. Its warnings
+(models not downloaded yet, on a fresh build machine) are printed and don't stop the job. `/health` isn't asked, since the server only listens
+once its models are downloaded; its `version.server` and `--doctor`'s header read the same value as `--version`
+(`src/lib/server-version.ts`), which `test/server-version.test.ts` pins. A tag that isn't `server-v` and a semver version (`1.2.3`, or `1.2.3-rc.1`, with no leading
+zeros, so not `01.2.3`) fails before anything is published. The image also carries OCI labels for its source, version and commit.
+
+The image needs two repository secrets, which nothing else uses:
+
+| Secret | What |
+|---|---|
+| `DOCKERHUB_USERNAME` | `deckyfx` |
+| `DOCKERHUB_TOKEN` | A Docker Hub access token: [Account settings → Personal access tokens](https://app.docker.com/settings/personal-access-tokens) → Generate new token, with **Read & Write** access. Not the account password. |
+
+```bash
+gh secret set DOCKERHUB_USERNAME --body deckyfx
+gh secret set DOCKERHUB_TOKEN       # paste the token when asked, so it stays out of the shell's history
+```
+
+Without them the image job stops at its first step and names whichever is missing; the binary is released either way.
+To try again after adding them, re-run the failed job from the tag's workflow run.
 
 ## Server Features
 

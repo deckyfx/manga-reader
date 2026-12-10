@@ -3,6 +3,9 @@
 #   docker compose up -d --build                                from the repository root (compose.yaml)
 #   docker build --platform linux/amd64 -t manga-reader server  just the image
 #
+# A release is published as deckyfx/manga-reader:<version> and :latest (.github/workflows/server.yml), built with
+# --build-arg SERVER_VERSION=<version> so the executable reports the tag's version, and REVISION=<commit> for the label.
+#
 # The executable carries its code, client and fonts; its lib/ carries the shared libraries onnxruntime and sharp
 # open. Models are downloaded on first start into /app/data, which is a volume — so they are fetched once, not on
 # every rebuild. linux/amd64 only, hence the --platform: the build only knows where those libraries live on x64
@@ -17,8 +20,10 @@ WORKDIR /src
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 COPY . .
+# Empty means package.json's version; a release passes the tag's (build.ts refuses anything not shaped like 1.2.3)
+ARG SERVER_VERSION=""
 # Embeds the migrations, type-checks, then compiles to dist/app with its libraries in dist/lib
-RUN bun run build
+RUN bun run build ${SERVER_VERSION:+"--version=$SERVER_VERSION"}
 
 # Trixie, like the Bun image the executable was built on, so the two agree about glibc
 FROM debian:trixie-slim
@@ -53,5 +58,16 @@ VOLUME ["/app/data"]
 # /health answers anyone, so the check needs no key.
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 --start-period=20m --start-interval=10s \
   CMD curl -fsS "http://127.0.0.1:${PORT}/health" | grep -Eq '"status":"(ready|degraded)"' || exit 1
+
+# Read by registries and `docker inspect`. Version and revision come from the release; a local build has neither.
+# Last, so a new version or commit costs no more than this layer: a RUN after an ARG is rebuilt when its value changes
+ARG SERVER_VERSION=""
+ARG REVISION=""
+LABEL org.opencontainers.image.title="manga-reader" \
+  org.opencontainers.image.description="Manga Reader server: OCR, translation, page pipeline, Studio and reader" \
+  org.opencontainers.image.source="https://github.com/deckyfx/manga-reader" \
+  org.opencontainers.image.licenses="MPL-2.0" \
+  org.opencontainers.image.version="${SERVER_VERSION}" \
+  org.opencontainers.image.revision="${REVISION}"
 
 ENTRYPOINT ["/app/app"]

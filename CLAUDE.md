@@ -11,7 +11,9 @@ desktop/     Avalonia desktop companion (C#, .NET 10); talks to the server's /he
 docs/        PLAN_dashboard_studio.md: the Studio / reader plan with per-phase design notes
              PLAN_translation_quality.md: what comes next for translation, lettering, the Studio and the reader, and why
 tools/       sugoi/: a containerised Sugoi translation server the Bun server can use (SUGOI_URL)
-compose.yaml the server as a Docker service (server/Dockerfile), Sugoi beside it under the `sugoi` profile
+compose.yaml the stack `manga-reader` (fixed `name:`, so every checkout shares its volumes): `server` (the published
+             deckyfx/manga-reader image, or server/Dockerfile with --build) and `db`, a development PostgreSQL
+             under the `db` profile; Sugoi is there commented out
 MangaReader.slnx  .NET solution for the desktop app
 ```
 
@@ -29,10 +31,16 @@ bun run typecheck        # bun check (covers src/, client/, scripts/); tsc stays
 bun run build            # embed migrations → typecheck → ./dist/app + dist/lib/*.so (built from src/boot.ts)
 bun run build --archive  # …and dist/manga-reader-<target>.tar.gz, for handing to CI or to a machine
 bun run build --target=macos-arm64   # ubuntu64 (default), linux-arm64, macos-arm64, macos-x64, windows64
+bun run build --version=1.2.3        # stamp that version (--version, --doctor, /health) instead of package.json's
 bun run start            # runs the built binary; it loads dist/lib itself, so no LD_LIBRARY_PATH is needed
 ./dist/app --doctor      # what this machine can and cannot run: libraries, models, fonts, folders
 ./dist/app --setup       # ask the settings questions again and write .env
-docker compose up -d --build   # from the repo root: the built executable in a container, reading server/.env
+docker compose up -d           # from the repo root: the published image (deckyfx/manga-reader), reading server/.env
+docker compose up -d --build   # …built here from ./server instead (tagged with the published name)
+docker compose up -d --pull never  # …that local build, never replaced by the published image
+docker compose up -d db        # development PostgreSQL 19 (manga-reader-db) on 127.0.0.1:5433; POSTGRES_* from the
+                               # root .env. The server doesn't use it yet (SQLite until the Postgres PR)
+docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 bun run db:generate      # after changing src/db/schema.ts: drizzle-kit generate + re-embed migrations
 bun run page <image>     # run the page pipeline from the CLI (scripts/page.ts)
 bun run types:api        # emit API types for the extension's Eden client (server/types/)
@@ -182,6 +190,23 @@ need a contributor's key, while `/health` answers anyone — so Test Connection 
 while the hotkey fails. Like the server's routes, the desktop says *whether* to translate (`translate: true`), never
 which engine.
 
+## Client compatibility
+
+`server/src/shared/client-compat.ts` (browser-safe; the extension imports it) is the contract between the server and
+its clients:
+- **A client may name itself** in a request: `X-Client: extension/0.2.1` or `desktop/1.2.3`. Neither sends it yet
+  (the extension starts in its 0.2.1; the desktop has no plan for it), and a request without it passes unchecked.
+  `src/plugins/plugin-client-compat.ts` (in `src/app.ts`, after `cors`, before the auth guard) answers a known client
+  below its minimum with `426 { error, client, version, min_version }` on every route but `/health`. No header, an
+  unknown kind or an unreadable version is served as before (the SPA, browsers, older clients). Each kind and version
+  served is logged once per process.
+- **The server publishes** `api` (`API_VERSION`) and `min_client` (`MIN_CLIENT_VERSIONS`) in `/health`, which answers
+  even a refused client, so it can say why; `/api/settings` carries `api` beside `capabilities`.
+- **A new feature is announced in `capabilities`**, never by raising `api`. `API_VERSION` is raised only for a breaking
+  change: a route removed, a field renamed, a meaning changed.
+- **Raise `MIN_CLIENT_VERSIONS` only for a breaking change**, and keep the previous API working for a release: the
+  Chrome Web Store can hold an extension's update back for days.
+
 ## Key invariants
 
 - **Never commit `server/.env`**: it holds a real DeepL API key. Stage specific files, never `git add -A`.
@@ -201,4 +226,9 @@ which engine.
   put it back. Several times now a test has passed for the wrong reason and only this caught it — including one
   that exercised `MigrationManager.runMigrations` and so proved nothing about the foreign-key pragma, because
   SQLite defaults foreign keys *off* and only `init()` turns them on.
+- **A release is the tag `server-vX.Y.Z`**, and only that (README → Releasing): it publishes the Linux x64 archive to
+  a GitHub release and `deckyfx/manga-reader:X.Y.Z` + `:latest` to Docker Hub (secrets `DOCKERHUB_USERNAME`,
+  `DOCKERHUB_TOKEN`). The tag is the version: both are built with it (`build.ts --version`, the Dockerfile's
+  `SERVER_VERSION`), read through `src/lib/server-version.ts`, so package.json's `version` isn't what a release says.
+  Never push an image or a tag by hand.
 - **`desktop/bin/`, `desktop/obj/`, `*/publish/`** are gitignored build output.

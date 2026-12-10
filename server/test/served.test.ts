@@ -149,3 +149,37 @@ describe("reading progress, served", () => {
     expect((await get("/read/api/progress/continue", reader.cookie)).status).toBe(200);
   });
 });
+
+describe("X-Client, served", () => {
+  const origin = "chrome-extension://abcdefghijklmnop";
+
+  test("a preflight that asks to send it is allowed to", async () => {
+    const res = await fetch(`${base}/api/settings`, {
+      method: "OPTIONS",
+      headers: { origin, "access-control-request-method": "GET", "access-control-request-headers": "x-api-key, x-client" },
+    });
+    expect(res.status).toBeLessThan(300);
+    expect(res.headers.get("access-control-allow-origin")).toBeTruthy();
+    expect(res.headers.get("access-control-allow-headers")?.toLowerCase()).toContain("x-client");
+  });
+
+  // Nothing ships below 0.0.0, but its prerelease is older still: the one client the app's own minimums refuse
+  test("the app refuses a client below its minimum before it asks for a key, and /health still answers it", async () => {
+    const refused = await fetch(`${base}/api/settings`, { headers: { origin, "x-client": "extension/0.0.0-old" } });
+    expect(refused.status).toBe(426);
+    expect(refused.headers.get("access-control-allow-origin")).toBeTruthy();
+    expect(await refused.json()).toMatchObject({ client: "extension", version: "0.0.0-old", min_version: "0.0.0" });
+
+    const health = await fetch(`${base}/health`, { headers: { origin, "x-client": "extension/0.0.0-old" } });
+    expect(health.status).toBe(200);
+    expect(await health.json()).toMatchObject({ api: 1, min_client: { extension: "0.0.0", desktop: "0.0.0" } });
+  });
+
+  test("no header and a junk one are served as before", async () => {
+    const cases: Record<string, string>[] = [{}, { "x-client": "extension/not-a-version" }, { "x-client": "extension/0.2.1" }];
+    for (const headers of cases) {
+      // 401: past the client check, to the key check
+      expect((await fetch(`${base}/api/settings`, { headers: { origin, accept: "application/json", ...headers } })).status).toBe(401);
+    }
+  });
+});
