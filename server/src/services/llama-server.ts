@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { env } from "@/env";
 import { childLogger } from "@/lib/logger";
 import { Transient } from "@/lib/retry";
+import { watchCompanion } from "@/lib/resource-probe";
 import { llamaServerPath, llmModelPath } from "@/services/llm-files";
 
 const log = childLogger("llama-server");
@@ -68,6 +69,12 @@ export class LlamaServer {
   /** Whether a process of it exists. */
   get running(): boolean {
     return this.alive.size > 0;
+  }
+
+  /** The process id of the one running, for the resource monitor; null when none is. */
+  get pid(): number | null {
+    for (const child of this.alive) if (child.exitCode === null && child.signalCode === null) return child.pid;
+    return null;
   }
 
   /**
@@ -267,3 +274,5 @@ export const llamaServer = new LlamaServer({
   idleMs: () => env.LLM_IDLE_MINUTES * 60_000,
 });
 holder.__mangaReaderLlamaServer = llamaServer;
+// The resource monitor and the stage logs count its process beside the server's own
+watchCompanion(() => llamaServer.pid);

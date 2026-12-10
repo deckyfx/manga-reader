@@ -105,6 +105,11 @@ export function ResourceHud({ lifted = false }: { lifted?: boolean }) {
   const peakRss = Math.max(1, ...samples.map((s: ResourceSample) => s.rss));
   const rss = samples.map((s: ResourceSample) => s.rss / peakRss);
   const gpu = samples.map((s: ResourceSample) => (s.gpu ?? 0) / 100);
+  // The language model runs in a process of its own, which holds far more than the server: shown apart, and only while
+  // it has run during the watch, against its own peak
+  const llmSeen = samples.some((s: ResourceSample) => s.llm !== null);
+  const peakLlm = Math.max(1, ...samples.map((s: ResourceSample) => s.llm?.rss ?? 0));
+  const llm = samples.map((s: ResourceSample) => (s.llm?.rss ?? 0) / peakLlm);
 
   return (
     <div
@@ -130,12 +135,21 @@ export function ResourceHud({ lifted = false }: { lifted?: boolean }) {
           tint="#34d399"
         />
         <Meter
-          label="Memory"
+          label="Server memory"
           value={latest ? gb(latest.rss) : "—"}
           detail={samples.length > 1 ? `peak ${gb(peakRss)} while watching` : undefined}
           values={rss}
           tint="#60a5fa"
         />
+        {llmSeen && (
+          <Meter
+            label="Language model"
+            value={latest?.llm ? gb(latest.llm.rss) : "stopped"}
+            detail={latest?.llm ? `cpu ${Math.round(latest.llm.cpu)}% · its own process` : "gave its memory back"}
+            values={llm}
+            tint="#fbbf24"
+          />
+        )}
         <Meter
           label="GPU"
           value={latest?.gpu === null || latest === null ? "n/a" : `${Math.round(latest.gpu)}%`}

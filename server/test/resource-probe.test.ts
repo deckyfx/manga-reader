@@ -3,11 +3,11 @@
  * average that quietly means "of the samples we happened to take", would be worse than no number at all.
  */
 import { describe, expect, test } from "bun:test";
-import { describeUsage, startProbe, totalUsage, usageFields, type Usage } from "@/lib/resource-probe";
+import { describeUsage, readProcess, sampleMachine, startProbe, totalUsage, usageFields, watchCompanion, type Usage } from "@/lib/resource-probe";
 
 /** A Usage with the fields a test cares about, and unremarkable values for the rest. */
 function usage(fields: Partial<Usage>): Usage {
-  return { wallMs: 1000, cpuMs: 1000, cpuAvg: 100, cpuPeak: 100, rssAvg: 0, rssPeak: 0, rssAdded: 0, gpuAvg: null, gpuPeak: null, vramPeak: null, cores: 8, samples: 2, ...fields };
+  return { wallMs: 1000, cpuMs: 1000, cpuAvg: 100, cpuPeak: 100, rssAvg: 0, rssPeak: 0, rssAdded: 0, gpuAvg: null, gpuPeak: null, vramPeak: null, llmCpuMs: null, llmCpuAvg: null, llmRssPeak: null, cores: 8, samples: 2, ...fields };
 }
 
 describe("measuring work", () => {
@@ -129,5 +129,68 @@ describe("what a whole run cost", () => {
     expect(total.wallMs).toBe(0);
     expect(total.cpuAvg).toBe(0);
     expect(total.gpuAvg).toBeNull();
+  });
+});
+
+// The language model runs in a process of its own (llama-server), which is where its gigabytes and most of its processor
+// time go. Stood in for here by a busy child of this test, read from /proc as the real one is
+describe.skipIf(process.platform !== "linux")("the language model's own process", () => {
+  /** A child that keeps one core busy until it is killed. */
+  const busyChild = (): Bun.Subprocess => Bun.spawn([process.execPath, "-e", "for (;;) {}"], { stdout: "ignore", stderr: "ignore" });
+
+  test("a process is read from /proc: its processor time and resident memory", () => {
+    const own = readProcess(process.pid);
+    expect(own?.rss).toBeGreaterThan(10 * 1_048_576);
+    expect(own?.cpuMs).toBeGreaterThan(0);
+    // One that isn't there is nothing, not zero
+    expect(readProcess(2 ** 22 + 7)).toBeNull();
+  });
+
+  test("a stage that runs while it works counts it, apart from the server's own figure", async () => {
+    const child = busyChild();
+    watchCompanion(() => child.pid);
+    try {
+      await Bun.sleep(100);
+      const probe = startProbe(50);
+      // This process sleeps meanwhile: all the work is the child's
+      await Bun.sleep(600);
+      const measured = probe.stop();
+      expect(measured.llmRssPeak).toBeGreaterThan(1_048_576);
+      expect(measured.llmCpuAvg).toBeGreaterThan(40);
+      expect(measured.cpuAvg).toBeLessThan(40);
+      expect(describeUsage(measured)).toMatch(/language model cpu avg \d+% rss peak \d+\.\d+ GB/);
+      expect(usageFields(measured).llmRssPeakMb).toBeGreaterThan(0);
+
+      // The monitor's standing readings, too: the first of a process says its memory, the next its share as well
+      sampleMachine();
+      await Bun.sleep(300);
+      const sample = sampleMachine();
+      expect(sample.llm?.rss).toBeGreaterThan(1_048_576);
+      expect(sample.llm?.cpu).toBeGreaterThan(40);
+    } finally {
+      watchCompanion(() => null);
+      child.kill();
+      await child.exited;
+    }
+  });
+
+  test("with none running, nothing is said of it", () => {
+    watchCompanion(() => null);
+    const measured = startProbe().stop();
+    expect(measured.llmRssPeak).toBeNull();
+    expect(describeUsage(measured)).not.toContain("language model");
+    expect(sampleMachine().llm).toBeNull();
+  });
+
+  test("runs add up: its time summed, its memory at most", () => {
+    const total = totalUsage([
+      usage({ llmCpuMs: 500, llmCpuAvg: 50, llmRssPeak: 4e9 }),
+      usage({}),
+      usage({ llmCpuMs: 1500, llmCpuAvg: 150, llmRssPeak: 9e9 }),
+    ]);
+    expect(total.llmCpuMs).toBe(2000);
+    expect(total.llmCpuAvg).toBeCloseTo((2000 / 3000) * 100);
+    expect(total.llmRssPeak).toBe(9e9);
+    expect(totalUsage([usage({})]).llmRssPeak).toBeNull();
   });
 });

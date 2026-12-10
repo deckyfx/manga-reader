@@ -7,6 +7,10 @@
  * process. That is fair to a stage because the pipeline's heavy work runs under `runExclusiveResult`: while a
  * stage is measured, nothing else in this server is competing with it.
  *
+ * The language model is another process (llama.cpp's llama-server, services/llama-server.ts), where most of its memory
+ * and processor go, so the process it runs in is read too, from /proc, while it runs: its own figure beside this
+ * server's. Where there is no /proc (macOS, Windows) it reports null, as the GPU does.
+ *
  * The GPU is read from sysfs (amdgpu exposes `gpu_busy_percent`), which needs no tool and no permissions. Where
  * there is nothing to read — another vendor, a container without sysfs — it reports null rather than zero, because
  * "idle" and "can't tell" are different answers.
@@ -37,6 +41,10 @@ export interface Usage {
   /** Video memory in use at its highest during the work, in bytes; null when it can't be read. */
   vramPeak: number | null;
   cores: number;
+  /** The language model's own process while it ran: processor time, its average share and its resident memory at most. */
+  llmCpuMs: number | null;
+  llmCpuAvg: number | null;
+  llmRssPeak: number | null;
   /** How many readings this is based on. Two means only the start and the stop: a very short piece of work. */
   samples: number;
 }
@@ -65,6 +73,42 @@ function readNumber(path: string): number | null {
   }
 }
 
+/** The process id of the language model's own process, while one runs; set by services/llama-server.ts. */
+let companionPid: () => number | null = () => null;
+
+/** Counts another process's cost beside this one's: the language model's. */
+export function watchCompanion(pid: () => number | null): void {
+  companionPid = pid;
+}
+
+/** Clock ticks per second in /proc's times: USER_HZ, which Linux keeps at 100 everywhere it runs. */
+const TICKS_PER_SECOND = 100;
+
+/** A process's processor time (ms) and resident memory (bytes) from /proc, or null where it can't be read. */
+export function readProcess(pid: number): { cpuMs: number; rss: number } | null {
+  try {
+    // The name, in parentheses, may hold spaces: the fields are counted from after its closing one
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    // utime and stime are fields 14 and 15 of the whole line, 12 and 13 after the name and the state
+    const ticks = Number(fields[11]) + Number(fields[12]);
+    const rssKb = Number(/^VmRSS:\s+(\d+) kB/m.exec(readFileSync(`/proc/${pid}/status`, "utf8"))?.[1]);
+    if (!Number.isFinite(ticks) || !Number.isFinite(rssKb)) return null;
+    return { cpuMs: (ticks * 1000) / TICKS_PER_SECOND, rss: rssKb * 1024 };
+  } catch {
+    // Gone, or no /proc on this system
+    return null;
+  }
+}
+
+/** The language model's process now: its id and what it has used, or null when none runs or it can't be read. */
+function companion(): { pid: number; cpuMs: number; rss: number } | null {
+  const pid = companionPid();
+  if (pid === null) return null;
+  const read = readProcess(pid);
+  return read && { pid, ...read };
+}
+
 /** Whether this machine can say how busy its GPU is. */
 export const gpuReadable = gpuDir !== null;
 
@@ -78,10 +122,12 @@ export interface MachineSample {
   gpu: number | null;
   vramUsed: number | null;
   vramTotal: number | null;
+  /** The language model's process, while one runs: its share of a core since the last reading, and its memory. */
+  llm: { cpu: number; rss: number } | null;
 }
 
 /** The cursor a standing reading measures its processor share against: the previous such reading. */
-let lastStanding = { cpu: process.cpuUsage(), at: performance.now() };
+let lastStanding = { cpu: process.cpuUsage(), at: performance.now(), llm: null as { pid: number; cpuMs: number } | null };
 
 /**
  * The machine as it is now, for a watcher rather than around a piece of work: processor share since the last such
@@ -93,7 +139,11 @@ export function sampleMachine(): MachineSample {
   const cpu = process.cpuUsage();
   const elapsed = now - lastStanding.at;
   const used = (cpu.user - lastStanding.cpu.user + (cpu.system - lastStanding.cpu.system)) / 1000;
-  lastStanding = { cpu, at: now };
+  const model = companion();
+  // A share needs two readings of the same process; a new one's first reading has nothing to measure against
+  const before = model && lastStanding.llm?.pid === model.pid ? lastStanding.llm.cpuMs : null;
+  const llm = model && { cpu: before !== null && elapsed > 0 ? ((model.cpuMs - before) / elapsed) * 100 : 0, rss: model.rss };
+  lastStanding = { cpu, at: now, llm: model && { pid: model.pid, cpuMs: model.cpuMs } };
   return {
     cpu: elapsed > 0 ? (used / elapsed) * 100 : 0,
     cores,
@@ -101,6 +151,7 @@ export function sampleMachine(): MachineSample {
     gpu: gpuDir ? readNumber(`${gpuDir}/gpu_busy_percent`) : null,
     vramUsed: gpuDir ? readNumber(`${gpuDir}/mem_info_vram_used`) : null,
     vramTotal: gpuDir ? readNumber(`${gpuDir}/mem_info_vram_total`) : null,
+    llm,
   };
 }
 
@@ -125,6 +176,11 @@ export function startProbe(everyMs: number = SAMPLE_MS): { stop: () => Usage } {
   let vramPeak: number | null = null;
   let lastCpu = startedCpu;
   let lastAt = startedAt;
+  // The language model's process, from its first reading: the one running when the work started, or the one it started
+  let llmFirst: { pid: number; cpuMs: number } | null = null;
+  let llmLast: { pid: number; cpuMs: number } | null = null;
+  let llmSpentMs = 0;
+  let llmRssPeak: number | null = null;
 
   const sample = (): void => {
     const rss = process.memoryUsage.rss();
@@ -144,6 +200,15 @@ export function startProbe(everyMs: number = SAMPLE_MS): { stop: () => Usage } {
       cpuPeak = Math.max(cpuPeak, (used / elapsed) * 100);
       lastCpu = cpu;
       lastAt = now;
+    }
+
+    const model = companion();
+    if (model) {
+      // Another process than last time (it ended and started again): what the old one used is kept, the new one counted
+      if (llmLast && llmLast.pid !== model.pid) llmSpentMs += llmLast.cpuMs - (llmFirst?.cpuMs ?? 0);
+      if (!llmLast || llmLast.pid !== model.pid) llmFirst = { pid: model.pid, cpuMs: model.cpuMs };
+      llmLast = { pid: model.pid, cpuMs: model.cpuMs };
+      llmRssPeak = Math.max(llmRssPeak ?? 0, model.rss);
     }
 
     if (gpuDir) {
@@ -169,6 +234,7 @@ export function startProbe(everyMs: number = SAMPLE_MS): { stop: () => Usage } {
       const wallMs = performance.now() - startedAt;
       const cpu = process.cpuUsage(startedCpu);
       const cpuMs = (cpu.user + cpu.system) / 1000;
+      const llmCpuMs = llmLast ? llmSpentMs + llmLast.cpuMs - (llmFirst?.cpuMs ?? 0) : null;
       return {
         wallMs,
         cpuMs,
@@ -182,6 +248,9 @@ export function startProbe(everyMs: number = SAMPLE_MS): { stop: () => Usage } {
         gpuAvg: gpuSamples > 0 ? gpuTotal / gpuSamples : null,
         gpuPeak,
         vramPeak,
+        llmCpuMs,
+        llmCpuAvg: llmCpuMs !== null && wallMs > 0 ? (llmCpuMs / wallMs) * 100 : null,
+        llmRssPeak,
         cores,
         samples,
       };
@@ -200,7 +269,9 @@ export function describeUsage(usage: Usage): string {
   // way round, and a line that hides one behind the other loses a reading that was there
   const load = usage.gpuAvg === null ? "gpu n/a" : `gpu avg ${Math.round(usage.gpuAvg)}% peak ${Math.round(usage.gpuPeak ?? 0)}%`;
   const vram = usage.vramPeak === null ? "" : ` vram ${gb(usage.vramPeak)}`;
-  return `${seconds} · ${cpu} · ${rss} · ${load}${vram}`;
+  // Only while it ran: a stage that never reached it has nothing to say about it
+  const model = usage.llmRssPeak === null ? "" : ` · language model cpu avg ${Math.round(usage.llmCpuAvg ?? 0)}% rss peak ${gb(usage.llmRssPeak)}`;
+  return `${seconds} · ${cpu} · ${rss} · ${load}${vram}${model}`;
 }
 
 /** The same numbers as fields, for a structured log. Bytes become megabytes and percentages whole numbers. */
@@ -216,6 +287,8 @@ export function usageFields(usage: Usage): Record<string, number | null> {
     gpuAvgPct: usage.gpuAvg === null ? null : Math.round(usage.gpuAvg),
     gpuPeakPct: usage.gpuPeak === null ? null : Math.round(usage.gpuPeak),
     vramPeakMb: usage.vramPeak === null ? null : Math.round(usage.vramPeak / 1_048_576),
+    llmCpuAvgPct: usage.llmCpuAvg === null ? null : Math.round(usage.llmCpuAvg),
+    llmRssPeakMb: usage.llmRssPeak === null ? null : Math.round(usage.llmRssPeak / 1_048_576),
     samples: usage.samples,
   };
 }
@@ -226,6 +299,7 @@ export function totalUsage(parts: readonly Usage[]): Usage {
   const cpuMs = parts.reduce((sum, p) => sum + p.cpuMs, 0);
   const gpuParts = parts.filter((p) => p.gpuAvg !== null);
   const vramParts = parts.filter((p) => p.vramPeak !== null);
+  const llmParts = parts.filter((p) => p.llmRssPeak !== null);
   const gpuWall = gpuParts.reduce((sum, p) => sum + p.wallMs, 0);
   return {
     wallMs,
@@ -241,6 +315,9 @@ export function totalUsage(parts: readonly Usage[]): Usage {
     // Its own reading: how busy a GPU is and how much of its memory is in use come from separate files, and
     // either can be missing without the other. Counting a missing one as zero would understate the total
     vramPeak: vramParts.length > 0 ? Math.max(...vramParts.map((p) => p.vramPeak ?? 0)) : null,
+    llmCpuMs: llmParts.length > 0 ? llmParts.reduce((sum, p) => sum + (p.llmCpuMs ?? 0), 0) : null,
+    llmCpuAvg: llmParts.length > 0 && wallMs > 0 ? (llmParts.reduce((sum, p) => sum + (p.llmCpuMs ?? 0), 0) / wallMs) * 100 : null,
+    llmRssPeak: llmParts.length > 0 ? Math.max(...llmParts.map((p) => p.llmRssPeak ?? 0)) : null,
     cores,
     samples: parts.reduce((sum, p) => sum + p.samples, 0),
   };
