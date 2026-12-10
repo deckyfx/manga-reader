@@ -30,11 +30,12 @@ The server is the part that does the work: OCR, translation, the library, the St
 ways; the first start asks a few questions, then downloads the models it needs.
 
 **The binary** (x86-64 Linux). Download `manga-reader-ubuntu64.tar.gz` from the
-[latest release](https://github.com/deckyfx/manga-reader/releases), unpack it and start it from the folder you want
-it to keep its settings in:
+[latest release](https://github.com/deckyfx/manga-reader/releases), unpack it and start it; it keeps its settings
+(`.env`) in the folder you start it from, and its data in `data/` there:
 
 ```bash
 tar -xzf manga-reader-ubuntu64.tar.gz
+cd manga-reader-ubuntu64
 ./app
 ```
 
