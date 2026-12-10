@@ -299,7 +299,8 @@ async function uploadOne(job: ImportJob, page: ImportPage, file: File, access: {
 /**
  * Makes sure a translation run is going. Asked after every upload rather than once: a run follows the workspace, so
  * one already going answers 409 and picks the page up itself, and one that ran out of pages before this one landed is
- * started again. Never awaited by the pipeline — translating is the server's pace, not this one's.
+ * started again. No page waits for it — translating is the server's pace, not this one's — but the job's last save
+ * does, so what it met is written down.
  */
 export async function keepRunGoing(job: ImportJob, access: { serverUrl: string; apiKey: string }): Promise<void> {
   if (!job.runAfter) return;
@@ -331,6 +332,8 @@ async function processJob(): Promise<void> {
     const queue = job.pages.filter((page) => page.state === "pending");
     let cursor = 0;
     let paused: string | null = null;
+    // Each page's run request, sent at once but settled before the last save, so a refusal it met is kept
+    const runs: Promise<void>[] = [];
 
     // Workers share one cursor, so pages are taken in order; a pause stops anyone taking another
     const worker = async (): Promise<void> => {
@@ -339,7 +342,7 @@ async function processJob(): Promise<void> {
         try {
           const file = await pageImage(job, page);
           await uploadOne(job, page, file, access);
-          if (page.state === "uploaded") void keepRunGoing(job, access);
+          if (page.state === "uploaded") runs.push(keepRunGoing(job, access));
         } catch (err) {
           if (err instanceof Pause) {
             paused ??= err.message;
@@ -353,6 +356,8 @@ async function processJob(): Promise<void> {
       }
     };
     await Promise.all(Array.from({ length: PIPELINE_WIDTH }, worker));
+    // keepRunGoing never throws: what it met is written on the job
+    await Promise.all(runs);
 
     if (paused !== null) {
       // Left unfinished on purpose: pending pages stay pending, and Try again or the next wake carries on
