@@ -200,9 +200,13 @@ export const WIZARD_PAGE = String.raw`<!doctype html>
     return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
   }
 
+  var built = false;
   function showForm() {
     show("key-step", false);
     show("setup-form", true);
+    // Shown again after a new key (the server was restarted): the lists and listeners are there already
+    if (built) { $("username").focus(); return; }
+    built = true;
     say("db-path", info.databasePath);
     say("data-dir", info.dataDir);
     say("settings-path", info.settingsPath);

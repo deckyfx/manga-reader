@@ -14,9 +14,9 @@
  *
  * Nothing here imports the database or the logger: it runs before the server does.
  */
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { chmod } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 /** Settings as a file holds them: names to values, all strings. */
 export type Settings = Record<string, string>;
@@ -63,21 +63,16 @@ export function settingsTarget(environment: Environment = Bun.env, cwd = process
  */
 export function parseSettings(text: string): Settings {
   const settings: Settings = {};
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim();
+  for (const fileLine of text.split(/\r?\n/)) {
+    const line = fileLine.trim();
     if (line === "" || line.startsWith("#")) continue;
     const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
     const name = match?.[1];
     if (!name) continue;
-    let value = (match[2] ?? "").trim();
-    const quote = value[0];
-    if ((quote === '"' || quote === "'") && value.length >= 2 && value.endsWith(quote)) {
-      value = value.slice(1, -1);
-    } else {
-      // An unquoted value ends at a comment
-      value = value.replace(/\s+#.*$/, "");
-    }
-    settings[name] = value;
+    const raw = (match[2] ?? "").trim();
+    // A quoted value is what is between its quotes, whatever comment follows; an unquoted one ends at a comment
+    const quoted = /^(["'])(.*?)\1(?:\s+#.*)?$/.exec(raw);
+    settings[name] = quoted ? (quoted[2] ?? "") : raw.replace(/\s+#.*$/, "");
   }
   return settings;
 }
@@ -138,7 +133,15 @@ export function applySettings(settings: Settings, environment: Environment = Bun
  */
 export async function writeSettingsFile(path: string, text: string): Promise<boolean> {
   mkdirSync(dirname(path), { recursive: true });
-  await Bun.write(path, text);
-  // After writing, so it also narrows a file that already existed
-  return chmod(path, 0o600).then(() => true, () => false);
+  // Written whole to a private file beside it, then renamed over it: nobody reads the key from a file that is still
+  // readable by others, or a half-written one after a crash, and an older file's wider mode goes with it
+  const temporary = join(dirname(path), `.${basename(path)}.${process.pid}.tmp`);
+  try {
+    writeFileSync(temporary, text, { mode: 0o600 });
+    const narrowed = await chmod(temporary, 0o600).then(() => true, () => false);
+    renameSync(temporary, path);
+    return narrowed;
+  } finally {
+    rmSync(temporary, { force: true });
+  }
 }

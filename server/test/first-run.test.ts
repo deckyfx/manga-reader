@@ -120,8 +120,31 @@ describe("where the settings go, and which win", () => {
       'DEEPL_API_KEY="abc:fx"',
       "SUGOI_URL='http://x:1' ",
       "OCR_ENGINE=hayai # the default",
+      'BUBBLE_MODEL_ENABLED="true" # quoted, then a comment',
       "not a line",
-    ].join("\n"))).toEqual({ PORT: "3579", HOST: "0.0.0.0", DEEPL_API_KEY: "abc:fx", SUGOI_URL: "http://x:1", OCR_ENGINE: "hayai" });
+    ].join("\n"))).toEqual({ PORT: "3579", HOST: "0.0.0.0", DEEPL_API_KEY: "abc:fx", SUGOI_URL: "http://x:1", OCR_ENGINE: "hayai", BUBBLE_MODEL_ENABLED: "true" });
+  });
+
+  test("a settings file is replaced whole, the owner's alone, whatever was there before", async () => {
+    const { chmodSync, readdirSync } = await import("node:fs");
+    const { writeSettingsFile } = await import("@/setup/settings-file");
+    const dir = fresh();
+    const path = join(dir, ".env");
+    writeFileSync(path, "OLD=1\n");
+    chmodSync(path, 0o644);
+    expect(await writeSettingsFile(path, "DEEPL_API_KEY=secret\n")).toBe(true);
+    expect(readFileSync(path, "utf8")).toBe("DEEPL_API_KEY=secret\n");
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    // Nothing left beside it
+    expect(readdirSync(dir)).toEqual([".env"]);
+  });
+
+  test("the closing note names the address it will really answer on", async () => {
+    const { address } = await import("@/commands/setup");
+    expect(address({ HOST: "192.168.1.10", PORT: "8080" }, {})).toBe("http://192.168.1.10:8080");
+    expect(address({ HOST: "0.0.0.0" }, {})).toBe("http://this-machine:3579");
+    expect(address({}, { HOST: "::1", PORT: "9000" })).toBe("http://[::1]:9000");
+    expect(address({}, {})).toBe("http://127.0.0.1:3579");
   });
 
   test("the data folder's file doesn't name the folder, nor default what the environment fixes", () => {
@@ -212,6 +235,10 @@ describe("the answers", () => {
     expect(settingsFromAnswers({ ocr: "hayai", translator: "sugoi", sugoiUrl: "not an address", wholePages: false }).problems)
       .toEqual({ sugoiUrl: expect.any(String) });
     expect(settingsFromAnswers({ ocr: "hayai", translator: "google", wholePages: false }).problems).toEqual({ translator: expect.any(String) });
+    // A host and port without a scheme parses as a URL, but no request could reach it
+    expect(settingsFromAnswers({ ocr: "hayai", translator: "sugoi", sugoiUrl: "localhost:14366", wholePages: false }).problems)
+      .toEqual({ sugoiUrl: expect.any(String) });
+    expect(settingsFromAnswers({ ocr: "hayai", translator: "sugoi", sugoiUrl: "https://sugoi.lan", wholePages: false }).problems).toEqual({});
   });
 
   test("an account follows the auth routes' rules", () => {

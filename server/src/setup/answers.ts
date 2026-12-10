@@ -72,11 +72,13 @@ export const deeplKeyProblem = (value: string | undefined): string | undefined =
 /** What is wrong with a Sugoi server's address, or undefined. */
 export function sugoiUrlProblem(value: string | undefined): string | undefined {
   try {
-    new URL(value?.trim() ?? "");
-    return undefined;
+    // "localhost:14366" parses too, with "localhost:" as its scheme: only http and https reach a server
+    const { protocol } = new URL(value?.trim() ?? "");
+    if (protocol === "http:" || protocol === "https:") return undefined;
   } catch {
-    return `That isn't an address — try something like ${DEFAULT_SUGOI_URL}`;
+    // Not an address at all: said below
   }
+  return `That isn't an address — try something like ${DEFAULT_SUGOI_URL}`;
 }
 
 const isTranslator = (value: string): value is TranslatorChoice => TRANSLATOR_CHOICES.some((choice) => choice.value === value);

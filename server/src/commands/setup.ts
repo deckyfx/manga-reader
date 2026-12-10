@@ -157,10 +157,12 @@ async function askAdmin(): Promise<{ username: string; password: string }> {
 }
 
 /** Where the server will answer, for the closing note. */
-function address(settings: Settings, environment: Environment): string {
+export function address(settings: Settings, environment: Environment): string {
   const host = settings.HOST ?? environment.HOST ?? "127.0.0.1";
   const port = settings.PORT ?? environment.PORT ?? DEFAULT_PORT;
-  return `http://${host === "0.0.0.0" ? "this-machine" : "127.0.0.1"}:${port}`;
+  // Every interface is reached by this machine's own address; any other is reached by itself, an IPv6 one in brackets
+  const shown = host === "0.0.0.0" || host === "::" ? "this-machine" : host.includes(":") ? `[${host}]` : host;
+  return `http://${shown}:${port}`;
 }
 
 /**
