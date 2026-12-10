@@ -78,12 +78,13 @@ embedded as a string (`wizard-page.ts`); every POST carries the setup key (`setu
 `shared/account-rules.ts` (which the auth routes' schemas are built from); runtime answers go through Settings' own
 check (`settingProblem`). Both ask in the same five steps (account and address, reader, translator, models and sound
 effects, review); the browser's is a stepped page whose problems from the server send it back to the step that asked.
-On submit only the boot settings (PORT, HOST, DATA_DIR) are written (`.env`, or `settings.env` in the container,
-marked by `MANGA_READER_IN_CONTAINER=1`) and applied beneath the environment; the admin (password hashed) and the
-runtime answers are held in memory (`pending-admin.ts`, never written to a file); the wizard stops, the boot imports
-`@/index`, and after migrations `services/first-admin.ts` makes the admin through `UserStore.insertFirstAdmin` and
-removes the key file, and the answers are saved through `saveRuntimeSettings`, as Settings saves them (`--setup`,
-which has no boot after it, opens and migrates the database itself: `setup/keep-choices.ts`). With no account at all, it makes a fresh key at every start and logs it for the fallback
+On submit the runtime answers are saved first, through `saveRuntimeSettings` as Settings saves them
+(`setup/keep-choices.ts` makes the database folder, migrates and saves), so nothing acknowledged can be lost; then only
+the boot settings (PORT, HOST, DATA_DIR) are written (`.env`, or `settings.env` in the container, marked by
+`MANGA_READER_IN_CONTAINER=1`) and applied beneath the environment. The admin (password hashed) is held in memory
+(`pending-admin.ts`, never written to a file); the wizard stops, the boot imports `@/index`, and after migrations
+`services/first-admin.ts` makes the admin through `UserStore.insertFirstAdmin` and removes the key file. An answer left
+empty clears its setting (a setup run again can take back a key); one not asked leaves it. With no account at all, it makes a fresh key at every start and logs it for the fallback
 `/setup` page (`POST /auth/api/setup` needs `setup_key`). Precedence for boot settings: environment > `.env` >
 `settings.env`. A later choice of database belongs here, before migrations.
 
@@ -95,9 +96,11 @@ effect at once; `saveRuntimeSettings` is the one way to change them (the PATCH `
 setup's answers), which checks (`settingProblem`), normalises, seals secrets with `lib/secret-box.ts`, writes in one
 transaction and never logs a value. GET `/api/settings` sends a secret only as `set` and its last four. What a change
 sets going is `followChanges` in `route-settings.ts`: a model switched on is downloaded and readied
-(`services/model-parts.ts`, the same functions the boot uses), one switched off let go and marked absent, a new OCR
-reader fetched while the old one goes on reading (`ocrEngineServing`), the language model's process let go when its
-address or catalogue model changes. Tests stand a setting up with `holdSetting(name, value)` (memory only), never
+(`services/model-parts.ts`, the same functions the boot uses; a start left unready by one becomes ready once every
+required part is there), one switched off marked absent and let go as soon as its use ends (`releaseWhenIdle`), a new
+OCR reader fetched while the old one goes on reading (`ocrEngineServing`; once in, it reads every crop from then on),
+idle timers set again when the idle minutes change, the language model's process let go when its address or catalogue
+model changes. Sizes shown for downloads are decimal (`shared/download-size.ts`), in Settings and the setup alike. Tests stand a setting up with `holdSetting(name, value)` (memory only), never
 `Bun.env`. `env.ts` keeps only what is needed before the database opens and experts' model overrides.
 
 **Boot** (`src/index.ts`): run embedded Drizzle migrations, read the runtime settings (and save a first run's answers), fail page jobs interrupted by the last shutdown and sweep leftover deleted-page folders, download and check the model files switched on (`services/model-parts.ts`; `bootState` tracks readiness; `/health` reports it), then listen. Nothing is loaded into memory at boot: see *Models in memory*. `env.ts` is the typed boot config (port, `DATABASE_URL`, folders, model repos/revisions/files); the rest is *Runtime settings*.

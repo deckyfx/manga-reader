@@ -65,16 +65,8 @@ async function migrateDb(): Promise<void> {
   if (bubblePages) bootLog.info(`Recorded the bubbles of ${bubblePages} page(s) published before they were kept`);
 
   // What an admin chose in Settings: engines, keys, addresses, which models are switched on
-  const { loadRuntimeSettings, saveRuntimeSettings } = await import("@/stores/settings-store");
+  const { loadRuntimeSettings } = await import("@/stores/settings-store");
   await loadRuntimeSettings();
-  // …and what a first-run setup just chose, kept the way Settings keeps it
-  const { takeSetupChoices } = await import("@/setup/pending-admin");
-  const choices = takeSetupChoices();
-  if (choices) {
-    await saveRuntimeSettings(choices)
-      .then(() => bootLog.info("The setup's choices are saved in Settings"))
-      .catch((err: unknown) => bootLog.error({ err }, "The setup's choices couldn't be saved; set them in Settings"));
-  }
 
   // The scan log keeps only what the admin's retention allows, swept now and once a day after that
   const { ScanStore } = await import("@/stores/scan-store");
@@ -136,6 +128,7 @@ async function loadModels(): Promise<void> {
   // Not waited for, and not one of the things that make the server ready: it is gigabytes, and only pages need it
   (await import("@/services/translator")).installLlmIfChosen();
 
+  bootState.booted = true;
   if (loadErrors.length > 0) {
     for (const e of loadErrors) bootLog.error(e);
     return;

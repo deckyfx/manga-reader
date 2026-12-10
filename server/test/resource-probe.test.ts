@@ -146,33 +146,90 @@ describe.skipIf(process.platform !== "linux")("the language model's own process"
     expect(readProcess(2 ** 22 + 7)).toBeNull();
   });
 
-  test("a stage that runs while it works counts it, apart from the server's own figure", async () => {
+  test("a real process is read while a stage runs: its memory, and processor time that advances", async () => {
+    // A smoke test of /proc only: how much of a core the child gets is the scheduler's business, not asserted here
     const child = busyChild();
     watchCompanion(() => child.pid);
     try {
       await Bun.sleep(100);
       const probe = startProbe(50);
-      // This process sleeps meanwhile: all the work is the child's
-      await Bun.sleep(600);
+      await Bun.sleep(300);
       const measured = probe.stop();
       expect(measured.llmRssPeak).toBeGreaterThan(1_048_576);
-      // A busy loop on a shared or throttled runner may get far less than a core: what matters is that it is counted,
-      // and counted as its own rather than the server's
-      expect(measured.llmCpuAvg).toBeGreaterThan(10);
-      expect(measured.llmCpuAvg!).toBeGreaterThan(measured.cpuAvg);
+      expect(measured.llmCpuMs).toBeGreaterThan(0);
       expect(describeUsage(measured)).toMatch(/language model cpu avg \d+% rss peak \d+\.\d+ GB/);
       expect(usageFields(measured).llmRssPeakMb).toBeGreaterThan(0);
-
-      // The monitor's standing readings, too: the first of a process says its memory, the next its share as well
       sampleMachine();
-      await Bun.sleep(300);
-      const sample = sampleMachine();
-      expect(sample.llm?.rss).toBeGreaterThan(1_048_576);
-      expect(sample.llm?.cpu).toBeGreaterThan(10);
+      expect(sampleMachine().llm?.rss).toBeGreaterThan(1_048_576);
     } finally {
       watchCompanion(() => null);
       child.kill();
       await child.exited;
+    }
+  });
+
+  /**
+   * The process as a test sets it, read as /proc would give it: processor time in ms, memory in bytes. What a probe
+   * reports doesn't depend on how many readings it took, only on what they saw, so the timing of its ticks can't
+   * change the answers.
+   */
+  let state: { pid: number; cpuMs: number; rss: number } | null = null;
+  const watchState = (): void => watchCompanion(() => state?.pid ?? null, () => state && { cpuMs: state.cpuMs, rss: state.rss });
+  /** Sets what the process looks like, and lets the probe see it. */
+  const become = async (next: typeof state): Promise<void> => {
+    state = next;
+    await Bun.sleep(40);
+  };
+
+  test("one running when the work started counts from there; its memory at its most", async () => {
+    watchState();
+    try {
+      // 1000 ms spent before the work, which isn't the work's
+      state = { pid: 7, cpuMs: 1000, rss: 4e9 };
+      const probe = startProbe(5);
+      await become({ pid: 7, cpuMs: 1200, rss: 9e9 });
+      await become({ pid: 7, cpuMs: 1500, rss: 8e9 });
+      const measured = probe.stop();
+      expect(measured.llmCpuMs).toBe(500);
+      expect(measured.llmRssPeak).toBe(9e9);
+    } finally {
+      state = null;
+      watchCompanion(() => null);
+    }
+  });
+
+  test("one started during the work counts all its time, even read only as the probe stops", () => {
+    watchState();
+    try {
+      state = null;
+      // An interval far longer than the work: the only other reading is the one taken as it stops
+      const probe = startProbe(60_000);
+      state = { pid: 9, cpuMs: 2400, rss: 6e9 };
+      const measured = probe.stop();
+      expect(measured.llmCpuMs).toBe(2400);
+      expect(measured.llmRssPeak).toBe(6e9);
+    } finally {
+      state = null;
+      watchCompanion(() => null);
+    }
+  });
+
+  test("one that ended and started again: the first's time is kept and the second's added", async () => {
+    watchState();
+    try {
+      state = { pid: 3, cpuMs: 100, rss: 1e9 };
+      const probe = startProbe(5);
+      await become({ pid: 3, cpuMs: 400, rss: 2e9 });
+      await become(null);
+      await become({ pid: 4, cpuMs: 50, rss: 3e9 });
+      await become({ pid: 4, cpuMs: 250, rss: 3e9 });
+      const measured = probe.stop();
+      // 300 by the first after the work started, 250 by the second from its own start
+      expect(measured.llmCpuMs).toBe(550);
+      expect(measured.llmRssPeak).toBe(3e9);
+    } finally {
+      state = null;
+      watchCompanion(() => null);
     }
   });
 

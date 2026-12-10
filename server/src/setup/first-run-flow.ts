@@ -4,8 +4,8 @@
  * With a terminal, they choose: the questions there, or the browser wizard. Without one (Docker, systemd) the wizard
  * starts straight away and the setup key goes to the log, so nobody has to enter a container to set it up.
  *
- * Either way the result is the same: where to listen written where this install keeps its settings, and the first admin
- * and the runtime choices held in memory (`pending-admin.ts`) for the boot to keep once the database exists.
+ * Either way the result is the same: the runtime choices kept in Settings, where to listen written where this install
+ * keeps its settings, and the first admin held in memory (`pending-admin.ts`) for the boot to make after migrations.
  */
 import * as p from "@clack/prompts";
 import { resolve } from "node:path";
@@ -18,6 +18,7 @@ import { setupLinks } from "@/setup/links";
 import { issueSetupKey } from "@/setup/setup-key";
 import { dataDirOf, inContainer, settingsTarget, type Environment, type Settings, type SettingsTarget } from "@/setup/settings-file";
 import { startSetupWizard, type SetupWizard } from "@/setup/wizard-server";
+import { keepSetupChoices } from "@/setup/keep-choices";
 
 /** What the first run hands to the boot. */
 export interface FirstRunOutcome {
@@ -85,7 +86,11 @@ async function runWebWizard(target: SettingsTarget, starting: Environment): Prom
       fixedListen,
       defaults: { port: String(port), ocr: DEFAULT_OCR_ENGINE, sugoiUrl: DEFAULT_SUGOI_URL, llmLocalModel: DEFAULT_LLM_MODEL, sfxLevel: DEFAULT_SFX_LEVEL },
     },
-    save: (settings) => saveSettings(settings, target, starting),
+    // Settings first: once the file is written the server counts as set up, so the choices must already be kept
+    save: async (settings, choices) => {
+      await keepSetupChoices(choices);
+      await saveSettings(settings, target, starting);
+    },
   });
   announce(wizard, key, keyFile, container, hostname, socket);
   const result = await wizard.finished;

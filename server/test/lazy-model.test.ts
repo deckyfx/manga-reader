@@ -165,3 +165,50 @@ describe("a load that fails", () => {
     expect(model.inUse).toBe(0);
   });
 });
+
+describe("a model switched off, and an idle time changed", () => {
+  test("switched off while in use: let go when the use ends, even when idle models are kept", async () => {
+    const clock = new FakeClock();
+    let unloads = 0;
+    // Idle models kept: nothing but the switch would ever let it go
+    const model = new LazyModel<{ id: number }>({ name: "Kept", load: async () => ({ id: 1 }), unload: () => void unloads++, idleMs: () => 0, clock });
+    let finish: () => void = () => {};
+    const running = model.use(() => new Promise<void>((resolve) => { finish = resolve; }));
+    await Bun.sleep(0);
+    await model.releaseWhenIdle();
+    // Never while in use
+    expect(model.state).toBe("loaded");
+    expect(unloads).toBe(0);
+    finish();
+    await running;
+    await Bun.sleep(0);
+    expect(model.state).toBe("unloaded");
+    expect(unloads).toBe(1);
+    // An idle one goes at once
+    await model.use(async () => {});
+    await model.releaseWhenIdle();
+    expect(model.state).toBe("unloaded");
+  });
+
+  test("a new idle time is counted from the last use: shorter lets it go sooner, 0 keeps it", async () => {
+    let idle = IDLE;
+    const clock = new FakeClock();
+    const model = new LazyModel<{ id: number }>({ name: "Timed", load: async () => ({ id: 1 }), idleMs: () => idle, clock });
+    await model.use(async () => {});
+    await clock.advance(60_000);
+    // Two minutes now, one of which has gone by
+    idle = 2 * 60_000;
+    model.rearm();
+    await clock.advance(59_000);
+    expect(model.state).toBe("loaded");
+    await clock.advance(2_000);
+    expect(model.state).toBe("unloaded");
+    // Kept: no timer at all
+    await model.use(async () => {});
+    idle = 0;
+    model.rearm();
+    expect(clock.pending).toBe(0);
+    await clock.advance(IDLE * 10);
+    expect(model.state).toBe("loaded");
+  });
+});

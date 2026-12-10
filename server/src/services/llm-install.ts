@@ -121,8 +121,10 @@ async function install(): Promise<void> {
   await installModel(source);
   // Held to Hugging Face's published hash by the installer, and to the catalogue's too: a pin that moved under the same
   // revision, or a hub that answered with another file, is caught here rather than run
-  const sha256 = readRecord(source.dir)[source.origin]?.files[wanted.file]?.sha256;
-  if (sha256 && sha256 !== wanted.sha256) {
+  const file = readRecord(source.dir)[source.origin]?.files[wanted.file];
+  // A file the server downloaded at its pin is held to the catalogue; one somebody put there under the name (a revision
+  // of null: no version of the repo has it) is theirs, kept and used as the installer keeps it, never removed here
+  if (file && file.revision !== null && file.sha256 !== wanted.sha256) {
     // Not kept: a file that is there would be taken for the model the next time anything looked
     rmSync(join(source.dir, wanted.file), { force: true });
     throw new Error(`${wanted.file} is not the file this server was checked with (its sha256 differs)`);

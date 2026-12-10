@@ -65,7 +65,9 @@ export interface LlamaDevice {
  */
 export function deviceFrom(log: string, devices: readonly LlamaListedDevice[], at = new Date()): LlamaDevice {
   const offloaded = /offloaded (\d+\/\d+) layers to GPU/.exec(log)?.[1] ?? null;
-  const named = /using device \S+ \(([^)]+)\)/.exec(log)?.[1] ?? devices[0]?.name ?? null;
+  // The name may hold parentheses of its own ("AMD Radeon Graphics (RADV PHOENIX)"): it runs to the last ")" before
+  // what follows it on the line (" - 17660 MiB free"), or to the line's end
+  const named = /using device \S+ \((.+)\)(?: - .*)?$/m.exec(log)?.[1] ?? devices[0]?.name ?? null;
   const used = offloaded === null ? named !== null : !offloaded.startsWith("0/");
   return { gpu: used ? named : null, offloaded, checkedAt: at.toISOString() };
 }

@@ -28,6 +28,8 @@ export interface ResourceSample {
    * gigabytes the server's own figure doesn't include. Null when none runs, or where /proc can't be read.
    */
   llm: { cpu: number; rss: number } | null;
+  /** Whether it runs at all: running with `llm` null is a process that can't be read here, not one that stopped. */
+  llmRunning: boolean;
   /** What the page queue is working on, or null when it is idle. */
   work: string | null;
 }
@@ -49,6 +51,7 @@ export function sampleResources(): ResourceSample {
     vramUsed: machine.vramUsed,
     vramTotal: machine.vramTotal,
     llm: machine.llm,
+    llmRunning: machine.llmRunning,
     work: currentWork(),
   };
 }

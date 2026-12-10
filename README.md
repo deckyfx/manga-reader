@@ -152,7 +152,8 @@ The server binds to `127.0.0.1` by default. Set `HOST=0.0.0.0` to reach it from 
 ### Choosing a reader
 
 **Settings → Models** chooses what turns a crop into text. A reader whose model isn't here yet is downloaded first,
-while the one before goes on reading; a page being read finishes with the reader it started with. If your `.env` sets
+while the one before goes on reading; once it is in, it reads every crop from then on, the rest of a page being read
+included. If your `.env` sets
 `OCR_MODEL_REPO`, `OCR_MODEL_FILES` or `OCR_MODELS_DIR` (an expert's override), they replace the chosen reader's files
 and have to be files of that reader; `--doctor` warns when they aren't.
 
@@ -325,7 +326,9 @@ A [Sugoi](tools/sugoi/) translator can run beside it: it is commented out in `co
    first start downloads its model).
 2. `docker compose build sugoi`, then `docker compose up -d`, which starts Sugoi and makes the server again with its
    new `depends_on`.
-3. In **Settings → Translation**, set the Sugoi server to `http://sugoi:14366` and press **Test**. It is used at once.
+3. In **Settings → Translation**, type `http://sugoi:14366` as the Sugoi server and press **Test**, which only checks
+   that it answers; then **Save** it, and choose Sugoi (or `auto`) as the engine. From then on it is used, with no
+   restart.
 
 **The language model on a GPU.** The image carries the Vulkan loader and Mesa's drivers (about 250 MB more), so
 llama.cpp can use an AMD or Intel GPU when the container is given one. Uncomment `devices:` and `group_add:` under the

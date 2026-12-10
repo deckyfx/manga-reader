@@ -5,6 +5,7 @@
  * One place knows which engines there are, so the server and the command-line tools can't disagree about it. Only the
  * one asked for is imported: the others' code is in the build, but not in memory.
  */
+import { bootState } from "@/boot-state";
 import { env } from "@/env";
 import { runtime } from "@/runtime-config";
 import { childLogger } from "@/lib/logger";
@@ -46,7 +47,7 @@ let serving: OcrEngineName | null = null;
  * The reader that answers now. It differs from the one chosen in Settings while a newly chosen one downloads: the one
  * before goes on reading until it can take over.
  */
-export const ocrEngineServing = (): OcrEngineName | null => serving;
+export const ocrEngineServing = (): OcrEngineName | null => (bootState.ocrReady ? serving : null);
 
 /** Readies the engine chosen in Settings, from the folder the settings give; throws when its files aren't there. */
 export async function loadOcrEngine(dir: string = env.OCR_MODELS_DIR): Promise<void> {

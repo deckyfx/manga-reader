@@ -4,7 +4,7 @@
  * said plainly rather than guessed at.
  */
 import { describe, expect, test } from "bun:test";
-import { leftovers } from "@/commands/doctor";
+import { leftovers, redacted } from "@/commands/doctor";
 import { holdSetting } from "@/runtime-config";
 import { deviceFrom } from "@/services/llama-server";
 import { devicesFrom } from "@/services/llm-files";
@@ -28,9 +28,21 @@ describe("the devices llama.cpp can use", () => {
     expect(deviceFrom("srv load_model: loading model 'x.gguf'\n", listed, at)).toEqual({ gpu: "AMD Radeon Graphics (RADV PHOENIX)", offloaded: null, checkedAt: at.toISOString() });
     expect(deviceFrom("load_tensors: offloaded 41/41 layers to GPU\n", listed, at)).toMatchObject({ gpu: "AMD Radeon Graphics (RADV PHOENIX)", offloaded: "41/41" });
     expect(deviceFrom("llama_model_load_from_file_impl: using device Vulkan1 (Intel Arc A770) - 15000 MiB free\n", listed, at).gpu).toBe("Intel Arc A770");
+    // A name with parentheses of its own is kept whole
+    expect(deviceFrom("using device Vulkan0 (AMD Radeon Graphics (RADV PHOENIX)) - 17660 MiB free\nload_tensors: ok\n", [], at).gpu).toBe("AMD Radeon Graphics (RADV PHOENIX)");
+    expect(deviceFrom("using device Vulkan0 (AMD Radeon Graphics (RADV PHOENIX))\n", [], at).gpu).toBe("AMD Radeon Graphics (RADV PHOENIX)");
     // Listed, but nothing went there: the processor did the work
     expect(deviceFrom("load_tensors: offloaded 0/41 layers to GPU\n", listed, at)).toMatchObject({ gpu: null, offloaded: "0/41" });
     expect(deviceFrom("srv load_model: loading model 'x.gguf'\n", [], at).gpu).toBeNull();
+  });
+});
+
+describe("the doctor's settings", () => {
+  test("an address is printed without a user, password or query values, which can carry a key", () => {
+    expect(redacted("http://me:secret@llm.lan:11434/v1?key=abc&x=1")).toBe("http://%E2%80%A6@llm.lan:11434/v1?key=%E2%80%A6&x=%E2%80%A6");
+    expect(redacted("http://me:secret@llm.lan/v1")).not.toContain("secret");
+    expect(redacted("http://127.0.0.1:14366")).toBe("http://127.0.0.1:14366");
+    expect(redacted("hayai")).toBe("hayai");
   });
 });
 

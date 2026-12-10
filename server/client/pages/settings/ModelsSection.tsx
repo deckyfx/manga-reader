@@ -4,7 +4,7 @@ import { getSettings } from "../../api";
 import { useAuth } from "../../auth/AuthProvider";
 import { useConfirm } from "../../components/ConfirmDialog";
 import { Toggle } from "../../components/Toggle";
-import { bytes } from "../../lib/format";
+import { downloadSize } from "../../../src/shared/download-size";
 import { ReadyIcon } from "./ReadyIcon";
 import { SettingField, useSaveRuntime } from "./SettingField";
 
@@ -82,8 +82,10 @@ function OcrPicker({ settings, mayChange }: { settings: Settings; mayChange: boo
     const confirmed = await confirm({
       title: `Read with ${engine.name}?`,
       message: engine.downloaded
-        ? "It takes over from the next crop; a page being read now finishes with the reader it started with."
-        : `${bytes(engine.bytes)} to download first. ${settings.ocr_engine_serving ?? "The reader there is"} goes on reading until it is in.`,
+        ? "It takes over from the next crop: a page being read now has its remaining crops read by it."
+        : `${downloadSize(engine.bytes)} to download first. ${settings.ocr_engine_serving
+          ? `${settings.ocr_engines.find((e) => e.id === settings.ocr_engine_serving)?.name ?? settings.ocr_engine_serving} goes on reading until it is in.`
+          : "Until it is in, there is no reader: OCR waits for it."}`,
       confirmLabel: engine.downloaded ? "Switch" : "Download and switch",
     });
     if (confirmed) save.mutate({ OCR_ENGINE: id });
@@ -104,7 +106,7 @@ function OcrPicker({ settings, mayChange }: { settings: Settings; mayChange: boo
           <span className="flex flex-col">
             <span>
               {engine.name}
-              <span className="ml-1.5 text-gray-500">· {bytes(engine.bytes)} · {engine.downloaded ? "downloaded" : "not downloaded"}</span>
+              <span className="ml-1.5 text-gray-500">· {downloadSize(engine.bytes)} · {engine.downloaded ? "downloaded" : "not downloaded"}</span>
               {settings.ocr_engine_serving === engine.id && <span className="ml-1.5 text-emerald-400/80">reading now</span>}
             </span>
             <span className="text-gray-500">{engine.hint}</span>

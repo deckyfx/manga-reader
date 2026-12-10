@@ -7,8 +7,9 @@
  * - `POST /api/setup/session`: is this the key? Answers what the page shows (where the database will be, which
  *   questions the environment has already answered).
  * - `POST /api/setup`: the answers. Checked with the same rules as the terminal's questions, Settings and the auth
- *   routes; once they pass, where to listen is saved to the settings file, the password hashed, and `finished` resolves
- *   with the rest, held in memory for the boot to keep in Settings once the database exists.
+ *   routes; once they pass, the runtime choices are saved to Settings (the database is migrated for it) and where to
+ *   listen to the settings file, the password hashed, and `finished` resolves. Only the admin waits in memory for the
+ *   boot.
  *
  * `GET /health` answers `{"status":"setup"}` with 503, so the page and a container's health check can tell the
  * wizard from the server. Every other path is the page, which asks for the key when the link didn't carry it.
@@ -71,8 +72,11 @@ export interface WizardOptions {
   /** The setup key every request must carry. */
   setupKey: string;
   info: Omit<WizardInfo, "translators" | "ocrs" | "llmModels" | "sfxLevels" | "models" | "steps">;
-  /** Saves the settings the answers made; the wizard has finished only once this has. */
-  save: (settings: Settings) => Promise<void>;
+  /**
+   * Saves what the answers made — the runtime choices to Settings, then the settings file — and the wizard has finished
+   * only once it has: nothing is acknowledged that a crash could still lose.
+   */
+  save: (settings: Settings, choices: SettingChanges) => Promise<void>;
 }
 
 export interface SetupWizard {
@@ -177,7 +181,7 @@ export function startSetupWizard(options: WizardOptions): SetupWizard {
     state = "claimed";
     try {
       const passwordHash = await hashPassword(password);
-      await options.save(settings);
+      await options.save(settings, choices);
       destination = info.asks.port && settings.PORT !== undefined && settings.PORT !== info.defaults.port ? Number(settings.PORT) : null;
       state = "done";
       finish({ settings, choices, admin: { username, passwordHash } });

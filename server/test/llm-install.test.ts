@@ -153,6 +153,18 @@ describe("installing the language model", () => {
     expect(llmStatus().ready).toBe(true);
   });
 
+  test("a model somebody put there under the name, not the hub's, is theirs: kept and used, never removed", async () => {
+    mkdirSync(join(home, "models"));
+    mkdirSync(llamaHome(), { recursive: true });
+    writeFileSync(llamaServerPath(), "#!/bin/sh\n");
+    // Neither the hub's file nor the catalogue's: their own fine-tune, say
+    writeFileSync(llmModelPath(), "somebody's own weights");
+    await installLlm();
+    expect(readFileSync(llmModelPath(), "utf8")).toBe("somebody's own weights");
+    expect(llmStatus().ready).toBe(true);
+    expect(asked("/resolve/")).toBe(0);
+  });
+
   test("doesn't take another machine's llama.cpp, left in a shared data folder, for this one's", () => {
     mkdirSync(join(home, "models"));
     writeFileSync(llmModelPath(), WEIGHTS);

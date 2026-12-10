@@ -157,7 +157,7 @@ function models(): Check[] {
 function languageModel(): Check[] {
   const area = "language model";
   const chosen = runtime.PREFERRED_TRANSLATION_ENGINE === "llm";
-  if (runtime.LLM_URL) return [{ area, state: "ok", detail: `at ${runtime.LLM_URL}${runtime.LLM_MODEL ? `, ${runtime.LLM_MODEL}` : ""} (Settings)` }];
+  if (runtime.LLM_URL) return [{ area, state: "ok", detail: `at ${redacted(runtime.LLM_URL)}${runtime.LLM_MODEL ? `, ${runtime.LLM_MODEL}` : ""} (Settings)` }];
   if (!archive()) return [{ area, state: chosen ? "warn" : "ok", detail: `no llama.cpp build for ${platform()} ${arch()}; a language-model server's address can be set in Settings` }];
   const missing = missingBytes();
   if (missing > 0) {
@@ -208,9 +208,28 @@ function runtimeSettings(): Check[] {
   for (const name of RUNTIME_SETTING_NAMES) holdSetting(name, byKey.get(RUNTIME_SETTINGS[name].key));
   return RUNTIME_SETTING_NAMES.map((name) => {
     const source = settingSource(name);
-    const value = isSecret(name) ? (byKey.get(RUNTIME_SETTINGS[name].key) ? "set" : "none") : settingText(name) || "none";
+    const value = isSecret(name) ? (byKey.get(RUNTIME_SETTINGS[name].key) ? "set" : "none") : redacted(settingText(name)) || "none";
     return { area: "setting", state: "ok" as State, detail: `${name} = ${value} (${source === "settings" ? "from Settings" : "the default"})` };
   });
+}
+
+/**
+ * A setting as --doctor prints it, whose output people paste: an address's user, password and query (where a key can
+ * hide) are hidden. What the server uses is left as it is.
+ */
+export function redacted(value: string): string {
+  if (!/^https?:\/\//i.test(value)) return value;
+  try {
+    const url = new URL(value);
+    if (url.username || url.password) {
+      url.username = "…";
+      url.password = "";
+    }
+    for (const key of [...url.searchParams.keys()]) url.searchParams.set(key, "…");
+    return url.toString().replace(/\/$/, value.endsWith("/") ? "/" : "");
+  } catch {
+    return value;
+  }
 }
 
 /**

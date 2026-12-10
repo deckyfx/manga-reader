@@ -71,11 +71,11 @@ const { firstRunFacts, needsFirstRunSetup } = await import("@/setup/first-run");
 if (needsFirstRunSetup(firstRunFacts())) {
   const { runFirstRun } = await import("@/setup/first-run-flow");
   const { applySettings } = await import("@/setup/settings-file");
-  const { holdFirstAdmin, holdSetupChoices } = await import("@/setup/pending-admin");
-  const { settings, choices, admin } = await runFirstRun(starting);
+  const { holdFirstAdmin } = await import("@/setup/pending-admin");
+  // The runtime choices are in Settings already: the setup kept them before it said it was done
+  const { settings, admin } = await runFirstRun(starting);
   applySettings(settings);
   holdFirstAdmin(admin);
-  holdSetupChoices(choices);
 }
 
 await import("@/index");

@@ -26,20 +26,3 @@ export function takeFirstAdmin(): HeldAdmin | null {
   return admin;
 }
 
-/**
- * The setup's answers that are runtime settings (engines, keys, addresses, which models are switched on), held the same
- * way until there is a database to keep them in: they live in Settings, never in a settings file. The boot saves them
- * through the same path Settings uses (`saveRuntimeSettings`), so they are checked, kept and sealed alike.
- */
-let heldChoices: Record<string, string> | null = null;
-
-export function holdSetupChoices(choices: Record<string, string>): void {
-  heldChoices = { ...choices };
-}
-
-/** Hands the answers over, once: a second call answers null. */
-export function takeSetupChoices(): Record<string, string> | null {
-  const choices = heldChoices;
-  heldChoices = null;
-  return choices;
-}

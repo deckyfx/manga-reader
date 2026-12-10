@@ -75,10 +75,15 @@ function readNumber(path: string): number | null {
 
 /** The process id of the language model's own process, while one runs; set by services/llama-server.ts. */
 let companionPid: () => number | null = () => null;
+let readCompanion: (pid: number) => { cpuMs: number; rss: number } | null = (pid) => readProcess(pid);
 
-/** Counts another process's cost beside this one's: the language model's. */
-export function watchCompanion(pid: () => number | null): void {
+/**
+ * Counts another process's cost beside this one's: the language model's. `read` is how it is read, /proc by default;
+ * the tests give readings of their own.
+ */
+export function watchCompanion(pid: () => number | null, read: (pid: number) => { cpuMs: number; rss: number } | null = readProcess): void {
   companionPid = pid;
+  readCompanion = read;
 }
 
 /** Clock ticks per second in /proc's times: USER_HZ, which Linux keeps at 100 everywhere it runs. */
@@ -105,7 +110,7 @@ export function readProcess(pid: number): { cpuMs: number; rss: number } | null 
 function companion(): { pid: number; cpuMs: number; rss: number } | null {
   const pid = companionPid();
   if (pid === null) return null;
-  const read = readProcess(pid);
+  const read = readCompanion(pid);
   return read && { pid, ...read };
 }
 
@@ -124,6 +129,8 @@ export interface MachineSample {
   vramTotal: number | null;
   /** The language model's process, while one runs: its share of a core since the last reading, and its memory. */
   llm: { cpu: number; rss: number } | null;
+  /** Whether one runs: with `llm` null, it may run and not be readable (no /proc), which is not the same as stopped. */
+  llmRunning: boolean;
 }
 
 /** The cursor a standing reading measures its processor share against: the previous such reading. */
@@ -152,6 +159,7 @@ export function sampleMachine(): MachineSample {
     vramUsed: gpuDir ? readNumber(`${gpuDir}/mem_info_vram_used`) : null,
     vramTotal: gpuDir ? readNumber(`${gpuDir}/mem_info_vram_total`) : null,
     llm,
+    llmRunning: companionPid() !== null,
   };
 }
 
@@ -185,6 +193,7 @@ export function startProbe(everyMs: number = SAMPLE_MS): { stop: () => Usage } {
   const sample = (): void => {
     const rss = process.memoryUsage.rss();
     samples++;
+    const first = samples === 1;
     rssTotal += rss;
     if (rss > rssPeak) rssPeak = rss;
 
@@ -206,7 +215,9 @@ export function startProbe(everyMs: number = SAMPLE_MS): { stop: () => Usage } {
     if (model) {
       // Another process than last time (it ended and started again): what the old one used is kept, the new one counted
       if (llmLast && llmLast.pid !== model.pid) llmSpentMs += llmLast.cpuMs - (llmFirst?.cpuMs ?? 0);
-      if (!llmLast || llmLast.pid !== model.pid) llmFirst = { pid: model.pid, cpuMs: model.cpuMs };
+      // One running when the work started counts from there; one started during it counts from its own start, all its
+      // processor time being the work's
+      if (!llmLast || llmLast.pid !== model.pid) llmFirst = { pid: model.pid, cpuMs: first ? model.cpuMs : 0 };
       llmLast = { pid: model.pid, cpuMs: model.cpuMs };
       llmRssPeak = Math.max(llmRssPeak ?? 0, model.rss);
     }

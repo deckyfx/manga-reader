@@ -107,7 +107,7 @@ export function ResourceHud({ lifted = false }: { lifted?: boolean }) {
   const gpu = samples.map((s: ResourceSample) => (s.gpu ?? 0) / 100);
   // The language model runs in a process of its own, which holds far more than the server: shown apart, and only while
   // it has run during the watch, against its own peak
-  const llmSeen = samples.some((s: ResourceSample) => s.llm !== null);
+  const llmSeen = samples.some((s: ResourceSample) => s.llm !== null || s.llmRunning);
   const peakLlm = Math.max(1, ...samples.map((s: ResourceSample) => s.llm?.rss ?? 0));
   const llm = samples.map((s: ResourceSample) => (s.llm?.rss ?? 0) / peakLlm);
 
@@ -144,8 +144,10 @@ export function ResourceHud({ lifted = false }: { lifted?: boolean }) {
         {llmSeen && (
           <Meter
             label="Language model"
-            value={latest?.llm ? gb(latest.llm.rss) : "stopped"}
-            detail={latest?.llm ? `cpu ${Math.round(latest.llm.cpu)}% · its own process` : "gave its memory back"}
+            value={latest?.llm ? gb(latest.llm.rss) : latest?.llmRunning ? "n/a" : "not running"}
+            detail={latest?.llm ? `cpu ${Math.round(latest.llm.cpu)}% · its own process`
+              : latest?.llmRunning ? "running, but its process can't be measured here"
+              : "its process has ended and given its memory back"}
             values={llm}
             tint="#fbbf24"
           />

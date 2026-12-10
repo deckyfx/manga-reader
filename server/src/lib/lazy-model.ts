@@ -60,6 +60,8 @@ export class LazyModel<T> {
   private lastUsed = 0;
   private timer: { cancel(): void } | null = null;
   private failure: Error | null = null;
+  /** Asked to go while in use: it goes when the last use ends, whatever the idle time. */
+  private unwanted = false;
   private readonly clock: IdleClock;
 
   constructor(private readonly options: LazyModelOptions<T>) {
@@ -97,7 +99,8 @@ export class LazyModel<T> {
       this.users--;
       this.lastUsed = this.clock.now();
       if (this.users === 0) {
-        this.scheduleRelease();
+        if (this.unwanted) void this.release();
+        else this.scheduleRelease();
         this.options.onQuiet?.();
       }
     }
@@ -105,7 +108,9 @@ export class LazyModel<T> {
 
   /** Lets the model go now, unless something is using it. Resolves once it has been let go. */
   async release(): Promise<boolean> {
-    if (this.users > 0 || this.model === null) return false;
+    if (this.users > 0) return false;
+    this.unwanted = false;
+    if (this.model === null) return false;
     const model = this.model;
     this.model = null;
     this.timer?.cancel();
@@ -118,6 +123,31 @@ export class LazyModel<T> {
     log.info(`${this.name} released from memory`);
     this.options.onUnloaded?.();
     return true;
+  }
+
+  /**
+   * Lets the model go now, or when the use running now ends: for a model switched off, which must not wait for an idle
+   * time that may be "never". A use that starts before then loads it again, as any would.
+   */
+  async releaseWhenIdle(): Promise<void> {
+    if (this.users > 0) {
+      this.unwanted = true;
+      return;
+    }
+    await this.release();
+  }
+
+  /**
+   * Sets the idle timer again by the idle time as it is now, counted from the last use: after the setting changed. Kept
+   * for good when it is 0, let go at once when it has been idle longer than the new time.
+   */
+  rearm(): void {
+    this.timer?.cancel();
+    this.timer = null;
+    if (this.users > 0 || this.model === null) return;
+    const idle = this.options.idleMs();
+    if (idle <= 0) return;
+    this.scheduleRelease(Math.max(1, idle - (this.clock.now() - this.lastUsed)));
   }
 
   /**

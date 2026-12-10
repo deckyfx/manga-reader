@@ -14,7 +14,7 @@ import { childLogger } from "@/lib/logger";
 import { settingText, type RuntimeSettingName } from "@/runtime-config";
 import { downloadFile } from "@/services/model-downloader";
 import { installModel } from "@/services/model-installer";
-import { markAbsent, releaseModel } from "@/services/model-memory";
+import { markAbsent, releaseModelWhenIdle } from "@/services/model-memory";
 import { configuredModels, type ModelSource } from "@/services/model-record";
 
 const log = childLogger("models");
@@ -108,6 +108,27 @@ export function noteSwitches(): void {
   bootState.textSegEnabled = partEnabled("text_seg");
 }
 
+/** The parts whose failure at a start leaves the server "starting" (index.ts): the rest only warn. */
+const REQUIRED: readonly ModelPart[] = ["ocr", "translate", "text_seg"];
+const PRESENT: Record<ModelPart, () => boolean> = {
+  ocr: () => bootState.ocrReady,
+  translate: () => bootState.translateReady,
+  text_seg: () => bootState.textSegReady,
+  inpaint: () => bootState.inpaintReady,
+  bubble: () => bootState.bubbleReady,
+  dictionary: () => bootState.dictionaryReady,
+};
+
+/**
+ * A start that couldn't ready a required part leaves the server "starting" for /health; one made ready in Settings
+ * since (or switched off, so no longer required) lets it be ready, once every required part switched on is there.
+ * Never the other way: a part switched off doesn't make a ready server unready.
+ */
+function settleReadiness(): void {
+  if (bootState.isReady || !bootState.booted) return;
+  if (REQUIRED.filter(partEnabled).every((part) => PRESENT[part]())) bootState.isReady = true;
+}
+
 /** Runs a change of one part after the one before it. */
 function inTurn(part: ModelPart, change: () => Promise<void>): Promise<void> {
   const next = (queue.get(part) ?? Promise.resolve()).then(change, change);
@@ -125,9 +146,11 @@ export function followSwitch(part: ModelPart): Promise<void> {
   return inTurn(part, async () => {
     if (!partEnabled(part)) {
       activity.delete(part);
-      // No new work first, then the model: never while something uses it, which the holder lets go once it is done
+      // No new work first, then the model: never while something uses it, but as soon as that is done, whatever the
+      // idle time (which may be "keep")
       markAbsent(part);
-      await releaseModel(part);
+      await releaseModelWhenIdle(part);
+      settleReadiness();
       log.info(`${part}: switched off`);
       return;
     }
@@ -139,6 +162,7 @@ export function followSwitch(part: ModelPart): Promise<void> {
       activity.set(part, { busy: "readying", progress: null, error: null });
       await readyPart(part);
       activity.delete(part);
+      settleReadiness();
       log.info(`${part}: switched on and ready`);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

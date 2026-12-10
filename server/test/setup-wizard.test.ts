@@ -33,10 +33,12 @@ const good = {
 
 let wizard: SetupWizard | null = null;
 let saved: Settings[] = [];
+let kept: Record<string, string>[] = [];
 afterEach(async () => {
   await wizard?.stop();
   wizard = null;
   saved = [];
+  kept = [];
 });
 
 function start(overrides: Partial<WizardOptions> = {}): SetupWizard {
@@ -45,8 +47,9 @@ function start(overrides: Partial<WizardOptions> = {}): SetupWizard {
     port: 0,
     setupKey: KEY,
     info,
-    save: async (settings) => {
+    save: async (settings, choices) => {
       saved.push(settings);
+      kept.push(choices);
     },
     ...overrides,
   });
@@ -152,6 +155,8 @@ describe("the setup wizard", () => {
     const written = JSON.stringify(saved[0]);
     expect(written).not.toContain("a long enough password");
     expect(written).not.toContain(result.admin.passwordHash);
+    // The choices were handed to the save, which keeps them in Settings, before the wizard said it was done
+    expect(kept).toEqual([result.choices]);
     // Nor is a key
     expect(written).not.toContain("abc:fx");
     expect(written).not.toContain("an-llm-key-0123");

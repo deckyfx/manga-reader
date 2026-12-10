@@ -6,6 +6,10 @@
  * others are servers in this process.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { OCR_ENGINES } from "@/shared/model-pins";
 import { db } from "@/db/index";
 import { serverSettings } from "@/db/schema";
 import { bootState } from "@/boot-state";
@@ -239,6 +243,7 @@ describe("testing a server", () => {
       seen.push({ path: pathname, authorization: request.headers.get("authorization") });
       if (pathname === "/health") return Response.json({ status: "ok" });
       if (pathname === "/odd/v1/models") return Response.json({ data: {} });
+      if (pathname === "/empty/v1/models") return Response.json({ data: [] });
       if (pathname === "/null/v1/models") return Response.json(null);
       if (pathname === "/v1/models") {
         if (request.headers.get("authorization") !== "Bearer right-key") return new Response("no", { status: 401 });
@@ -293,6 +298,15 @@ describe("testing a server", () => {
       expect(res.status).toBe(200);
       expect(res.body).toMatchObject({ ok: false, detail: expect.stringContaining("not with a list of models") });
     }
+  });
+
+  test("a model named that the list hasn't is refused, an empty list included", async () => {
+    const { cookie } = await signedIn("admin");
+    const res = await call("POST", "/api/settings/runtime/test", { backend: "llm", values: { LLM_URL: `${base}/empty/v1`, LLM_MODEL: "qwen3" } }, { cookie });
+    expect(res.body).toEqual({ ok: false, detail: "It answers, but lists no models, so not qwen3" });
+    // With no model named, a server that lists none still answers
+    const unnamed = await call("POST", "/api/settings/runtime/test", { backend: "llm", values: { LLM_URL: `${base}/empty/v1` } }, { cookie });
+    expect(unnamed.body.ok).toBe(true);
   });
 
   test("one nobody is listening at is said so, not thrown", async () => {
@@ -376,6 +390,49 @@ describe("switching models", () => {
     } finally {
       if (endpoint === undefined) delete Bun.env.HF_ENDPOINT;
       else Bun.env.HF_ENDPOINT = endpoint;
+    }
+  });
+
+  test("a start left unready by a part is made ready once Settings has every required part there", async () => {
+    const was = { ready: bootState.isReady, booted: bootState.booted, ocr: bootState.ocrReady, translate: bootState.translateReady };
+    try {
+      // The start couldn't ready the built-in translator; the reader is there, the text detector is switched off
+      Object.assign(bootState, { isReady: false, booted: true, ocrReady: true, translateReady: false });
+      await saveRuntimeSettings({ TRANSLATE_MODEL_ENABLED: "true", TEXT_SEG_MODEL_ENABLED: "false", BUBBLE_MODEL_ENABLED: "false" });
+      await followSwitch("bubble");
+      // Still missing one: still starting
+      expect(bootState.isReady).toBe(false);
+      // Switched off, it is no longer required
+      await saveRuntimeSettings({ TRANSLATE_MODEL_ENABLED: "false" });
+      await followSwitch("translate");
+      expect(bootState.isReady).toBe(true);
+      // Never before the start has finished, whatever Settings does
+      Object.assign(bootState, { isReady: false, booted: false });
+      await followSwitch("bubble");
+      expect(bootState.isReady).toBe(false);
+    } finally {
+      Object.assign(bootState, { isReady: was.ready, booted: was.booted, ocrReady: was.ocr, translateReady: was.translate });
+    }
+  });
+
+  test("with OCR switched off, no reader is said to be reading", async () => {
+    const { inferenceHandlers } = await import("@/queue/inference-queue");
+    const { loadOcrEngine, ocrEngineServing } = await import("@/services/ocr-engine");
+    const was = { ready: bootState.ocrReady, handler: inferenceHandlers.ocr };
+    // Hayai's files, as names only: readying a reader checks they are there, and loads nothing
+    const dir = mkdtempSync(join(tmpdir(), "ocr-serving-"));
+    for (const file of OCR_ENGINES.hayai.files) writeFileSync(join(dir, file.split("/").pop()!), "");
+    try {
+      holdSetting("OCR_ENGINE", "hayai");
+      await loadOcrEngine(dir);
+      expect(ocrEngineServing()).toBe("hayai");
+      await saveRuntimeSettings({ OCR_MODEL_ENABLED: "false" });
+      await followSwitch("ocr");
+      expect(ocrEngineServing()).toBeNull();
+    } finally {
+      bootState.ocrReady = was.ready;
+      inferenceHandlers.ocr = was.handler;
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

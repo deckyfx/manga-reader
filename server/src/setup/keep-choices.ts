@@ -7,6 +7,12 @@ import type { SettingChanges } from "@/runtime-config";
 
 export async function keepSetupChoices(choices: SettingChanges): Promise<void> {
   if (Object.keys(choices).length === 0) return;
+  // The database module makes its folder as it opens; migrations open it first, so the folder is made here, as there
+  const { mkdirSync } = await import("node:fs");
+  const { dirname } = await import("node:path");
+  const { env } = await import("@/env");
+  const file = env.DATABASE_URL.replace(/^file:/, "");
+  if (file !== ":memory:" && file !== "") mkdirSync(dirname(file), { recursive: true });
   const { MigrationManager } = await import("@/db/migration-manager");
   await MigrationManager.init();
   const { loadRuntimeSettings, saveRuntimeSettings } = await import("@/stores/settings-store");

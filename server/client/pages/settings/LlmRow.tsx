@@ -3,7 +3,7 @@ import { Cpu, Download } from "lucide-react";
 import { useId } from "react";
 import { downloadLlm, type getSettings } from "../../api";
 import { useConfirm } from "../../components/ConfirmDialog";
-import { bytes } from "../../lib/format";
+import { downloadSize } from "../../../src/shared/download-size";
 import { fieldClass } from "../../lib/styles";
 import { ReadyIcon } from "./ReadyIcon";
 import { SettingField, useSaveRuntime } from "./SettingField";
@@ -24,7 +24,7 @@ export function LlmRow({ llm, values, mayChange }: { llm: Llm; values: Settings[
   const save = useSaveRuntime();
   // Settled, not succeeded: a request that failed after the server took it may still have started the download
   const downloadM = useMutation({ mutationFn: downloadLlm, onSettled: () => void qc.invalidateQueries({ queryKey: ["settings"] }) });
-  const size = bytes(llm.download_bytes);
+  const size = downloadSize(llm.download_bytes);
   const missing = !llm.ready && !llm.installing;
   const remote = llm.url !== "";
   const chosen = llm.catalogue.find((model) => model.id === llm.local_model);
@@ -44,7 +44,7 @@ export function LlmRow({ llm, values, mayChange }: { llm: Llm; values: Settings[
       title: `Run ${next.name}?`,
       message: next.downloaded
         ? "The model running now is let go, and the next page starts this one."
-        : `It isn't downloaded yet (${bytes(next.bytes)}): download it below once chosen. Until then the language model can't translate.`,
+        : `It isn't downloaded yet (${downloadSize(next.bytes)}): download it below once chosen. Until then the language model can't translate.`,
       confirmLabel: "Choose it",
     });
     if (confirmed) save.mutate({ LLM_LOCAL_MODEL: id });
@@ -89,7 +89,7 @@ export function LlmRow({ llm, values, mayChange }: { llm: Llm; values: Settings[
           >
             {llm.catalogue.map((model) => (
               <option key={model.id} value={model.id}>
-                {model.name} · {bytes(model.bytes)} · {model.downloaded ? "downloaded" : "not downloaded"}
+                {model.name} · {downloadSize(model.bytes)} · {model.downloaded ? "downloaded" : "not downloaded"}
               </option>
             ))}
           </select>
@@ -101,7 +101,9 @@ export function LlmRow({ llm, values, mayChange }: { llm: Llm; values: Settings[
           <Cpu size={13} />
           {llm.device.gpu
             ? `Last start ran on ${llm.device.gpu}${llm.device.offloaded ? `, ${llm.device.offloaded} layers on the GPU` : ""}`
-            : "Last start ran on the processor: no GPU was visible to it"}
+            : llm.device.offloaded
+              ? `Last start ran on the processor: ${llm.device.offloaded} layers on the GPU`
+              : "Last start ran on the processor: llama.cpp listed no GPU"}
         </p>
       )}
       {llm.installing && (

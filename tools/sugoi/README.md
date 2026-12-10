@@ -19,7 +19,8 @@ sugoi` and `docker compose up -d`, and give the server `http://sugoi:14366` (rat
 Settings. The README's "Running it in Docker" has the steps.
 
 Then point the server at it, in **Settings → Translation** (an admin, in a browser): set the Sugoi server to
-`http://127.0.0.1:14366`, press **Test** (it asks `/health`), and choose Sugoi as the engine. It is used at once, with
+`http://127.0.0.1:14366`, press **Test** (it asks `/health`, and saves nothing), then **Save** it and choose Sugoi
+(or `auto`) as the engine. It is used at once, with
 no restart, and the page pipeline translates through it. DeepL and the built-in model stay available: the engine is
 a setting, and a page can still ask for one explicitly. (`SUGOI_URL` in `server/.env` is no longer read.)
 

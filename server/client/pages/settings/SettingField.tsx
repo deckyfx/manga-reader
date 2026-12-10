@@ -110,9 +110,14 @@ export function SettingField({
               spellCheck={false}
               value={text}
               placeholder={value.secret ? "Paste the key" : placeholder}
-              onChange={(e) => setDraft(e.target.value)}
+              onChange={(e) => {
+                setDraft(e.target.value);
+                // What a test said was about what was typed before
+                testM.reset();
+              }}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && dirty) commit(text);
+                // One save at a time: a second Enter while one is on its way would race it
+                if (e.key === "Enter" && dirty && !save.isPending) commit(text);
                 if (e.key === "Escape") { setDraft(null); setReplacing(false); }
               }}
               className={`${fieldClass} min-w-0 flex-1 font-mono`}

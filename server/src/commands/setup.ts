@@ -32,6 +32,7 @@ import {
 } from "@/setup/answers";
 import type { SettingChanges } from "@/runtime-config";
 import type { HeldAdmin } from "@/setup/pending-admin";
+import { keepSetupChoices } from "@/setup/keep-choices";
 import { envFilePath, quoteSetting, settingsTarget, writeSettingsFile, type Environment, type Settings, type SettingsTarget } from "@/setup/settings-file";
 
 export { applySettings, type Settings } from "@/setup/settings-file";
@@ -164,6 +165,10 @@ async function askChoices(answers: SetupAnswers): Promise<void> {
     }));
     if (where === "here") {
       answers.llmLocalModel = keep(await p.select({ message: "Which model?", initialValue: DEFAULT_LLM_MODEL, options: [...LLM_MODEL_CHOICES] }));
+      // The server's own: an address given by an earlier setup would win over it, so it goes, with its model and key
+      answers.llmUrl = "";
+      answers.llmModel = "";
+      answers.llmKey = "";
     } else {
       answers.llmUrl = keep(await p.text({
         message: "Its address, up to /v1",
@@ -291,10 +296,12 @@ export async function runTerminalFirstRun(target: SettingsTarget, environment: E
   await review(answers, username);
   const passwordHash = await hashPassword(password);
   const { settings, choices } = settled(answers);
+  // Kept in Settings before the file says the server is set up, so a crash between can't lose them
+  await keepSetupChoices(choices);
   await saveSettings(settings, target, environment);
   p.note(
     [
-      `Settings written to ${target.path}; your choices go to Settings once the server starts.`,
+      `Settings written to ${target.path}; your choices are kept in Settings.`,
       "",
       "The models download now, which takes a few minutes.",
       `Then open ${address(settings, environment)} and sign in as ${username}.`,

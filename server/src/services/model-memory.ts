@@ -80,6 +80,16 @@ export function modelLoaded(part: ModelPart): boolean | undefined {
   return holder ? holder.state === "loaded" : undefined;
 }
 
+/** Lets a part's model go now, or as soon as the use running now ends: for a part switched off. */
+export async function releaseModelWhenIdle(part: ModelPart): Promise<void> {
+  await held.get(part)?.releaseWhenIdle();
+}
+
+/** Sets every model's idle timer again, after the idle minutes changed in Settings. */
+export function rearmIdleTimers(): void {
+  for (const holder of held.values()) holder.rearm();
+}
+
 /** Lets a part's model go now, unless something is using it; whether it was let go. */
 export async function releaseModel(part: ModelPart): Promise<boolean> {
   return (await held.get(part)?.release()) ?? false;

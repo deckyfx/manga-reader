@@ -4,7 +4,7 @@ import { runtime } from "@/runtime-config";
 import { bootState } from "@/boot-state";
 import { ErrBody, ModelInfoSchema, requiredEnum } from "@/lib/schemas";
 import { llamaServer } from "@/services/llama-server";
-import { modelLoaded } from "@/services/model-memory";
+import { modelLoaded, rearmIdleTimers } from "@/services/model-memory";
 import { installLlm, llmStatus } from "@/services/llm-install";
 import { runtimeSettings, saveRuntimeSettings, setDictionaryNotes, setRuntimeEngine, setSfxLevel, SettingsRefused, TRANSLATION_ENGINES } from "@/stores/settings-store";
 import {
@@ -315,6 +315,8 @@ function followChanges(changed: readonly RuntimeSettingName[]): void {
   for (const [part, name] of Object.entries(PART_SWITCHES) as [ModelPart, RuntimeSettingName][]) {
     if (changed.includes(name) || (part === "ocr" && changed.includes("OCR_ENGINE") && partEnabled("ocr"))) void followSwitch(part);
   }
+  // A model's idle timer runs on the time set when it was last used: set again by the new one
+  if (changed.includes("MODEL_IDLE_MINUTES")) rearmIdleTimers();
   if (changed.includes("LLM_URL") || changed.includes("LLM_LOCAL_MODEL") || changed.includes("LLM_IDLE_MINUTES")) llamaServer.release();
   if (changed.includes("PREFERRED_TRANSLATION_ENGINE") && runtimeSettings.preferredTranslationEngine !== "llm") llamaServer.release();
 }

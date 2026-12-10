@@ -100,7 +100,8 @@ async function testLlm(url: string, model: string, key: string): Promise<Backend
   const ids = data
     .map((entry: unknown) => (typeof entry === "object" && entry !== null ? (entry as { id?: unknown }).id : undefined))
     .filter((id): id is string => typeof id === "string");
-  if (model && ids.length > 0 && !ids.includes(model)) {
+  if (model && !ids.includes(model)) {
+    if (ids.length === 0) return { ok: false, detail: `It answers, but lists no models, so not ${model}` };
     return { ok: false, detail: `It answers, but has no model called ${model}; it has ${ids.slice(0, 8).join(", ")}${ids.length > 8 ? ", …" : ""}` };
   }
   if (!model && ids.length > 1) return { ok: true, detail: `It answers, with ${ids.length} models: name one, or it uses its default` };

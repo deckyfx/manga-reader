@@ -35,7 +35,7 @@ export const TRANSLATOR_CHOICES: readonly Choice<TranslatorChoice>[] = [
   { value: "auto", label: "Whichever is set up", hint: "Sugoi when its address is given, else DeepL when its key is, else the built-in model" },
 ];
 
-const formatSize = (bytes: number): string => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`);
+import { downloadSize as formatSize } from "@/shared/download-size";
 
 export const OCR_CHOICES: readonly Choice<OcrEngineName>[] = (Object.keys(OCR_ENGINES) as OcrEngineName[]).map((value) => ({
   value,
@@ -154,10 +154,15 @@ export function settingsFromAnswers(answers: SetupAnswers): { settings: Settings
   }
   if (answers.reachable !== undefined) settings.HOST = answers.reachable ? "0.0.0.0" : "127.0.0.1";
 
-  // Every runtime answer is checked by Settings' own rule; an empty optional one is left out, not stored empty
+  // Every runtime answer is checked by Settings' own rule. One not asked (undefined) is left as it is; one answered
+  // empty clears the setting, so a setup run again can take back a key or an address it was given before
   const offer = (name: RuntimeSettingName, value: string | undefined): void => {
     const field = FIELDS[name] ?? name;
-    if (!value?.trim()) return;
+    if (value === undefined) return;
+    if (!value.trim()) {
+      choices[name] = "";
+      return;
+    }
     const problem = settingProblem(name, normalisedSetting(name, value));
     if (problem) problems[field] = problem;
     else choices[name] = normalisedSetting(name, value);

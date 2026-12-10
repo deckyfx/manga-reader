@@ -359,6 +359,8 @@ describe("the answers", () => {
         PREFERRED_TRANSLATION_ENGINE: "sugoi",
         // Trimmed and without its trailing slash, as Settings would keep it
         SUGOI_URL: "http://127.0.0.1:14366",
+        // Answered empty: a clear, not left out
+        LLM_URL: "",
         SFX_LEVEL: "mild",
         OCR_MODEL_ENABLED: "true",
         TRANSLATE_MODEL_ENABLED: "true",
@@ -376,8 +378,11 @@ describe("the answers", () => {
     });
     expect(problems).toEqual({});
     expect(choices).toMatchObject({ DEEPL_API_KEY: "abc:fx", LLM_URL: "http://127.0.0.1:11434/v1", LLM_MODEL: "qwen", LLM_API_KEY: "k", LLM_LOCAL_MODEL: "index-translate-9b" });
-    // Left empty, they are left out rather than stored empty
-    expect(settingsFromAnswers({ ocr: "hayai", translator: "local", deeplKey: " ", sugoiUrl: "" }).choices).not.toContainKeys(["DEEPL_API_KEY", "SUGOI_URL"]);
+    // Not asked, they are left out: whatever Settings holds stays
+    expect(settingsFromAnswers({ ocr: "hayai", translator: "local" }).choices).not.toContainAnyKeys(["DEEPL_API_KEY", "SUGOI_URL", "LLM_URL", "LLM_API_KEY"]);
+    // Answered empty, they clear it: a setup run again can take back a key or an address given before
+    expect(settingsFromAnswers({ ocr: "hayai", translator: "local", deeplKey: " ", sugoiUrl: "", llmKey: "" }).choices)
+      .toMatchObject({ DEEPL_API_KEY: "", SUGOI_URL: "", LLM_API_KEY: "" });
   });
 
   test("an unasked question writes nothing", () => {
