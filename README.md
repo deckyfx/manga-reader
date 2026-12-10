@@ -191,7 +191,7 @@ docker compose up -d --pull never   # the build made last, never the published i
 Whether a plain `docker compose up -d` then keeps it or pulls the published `latest` over it depends on the Compose
 version, and `docker compose pull` (or `up --pull always`) always replaces it: after a local build, run it with
 `docker compose up -d --pull never`.
-Until the first release is out, the pull finds nothing, and `docker compose up -d` builds it here.
+Releases are published on Docker Hub as `deckyfx/manga-reader:<version>` and `:latest` (0.1.0 is the first).
 
 It reads `server/.env`, the file a run from source uses, so one set of settings describes both; whatever should
 differ only in the container goes in `.env.docker` at the repository root, which is read second and wins. `HOST`,
@@ -225,7 +225,7 @@ The server itself is x86-64 only for now — the build knows where onnxruntime a
 platform alone.
 
 The stack is always called `manga-reader` (`name:` in `compose.yaml`), so every checkout, clone and worktree shares
-the same project and volumes: `manga-reader_manga-reader-data` and `manga-reader_db-data`. That was chosen on purpose,
+the same project and volume, `manga-reader_manga-reader-data`. That was chosen on purpose,
 and it has a cost: a stack first started from a folder with another name was named after that folder, and its data is
 still in `<oldname>_manga-reader-data`, which this one doesn't see. Nothing is lost. Either keep using it, by putting
 `COMPOSE_PROJECT_NAME=<oldname>` in the root `.env` (it overrides `name:`), or copy it across once.
@@ -259,22 +259,6 @@ docker run --rm -v <oldname>_manga-reader-data:/from:ro -v manga-reader_manga-re
 ```
 
 (`docker compose down` keeps volumes; only `down -v` would remove them.)
-
-### PostgreSQL for development
-
-`compose.yaml` also holds a PostgreSQL 19, the service `db` (container `manga-reader-db`), under the `db` profile.
-The server doesn't use it yet — it stays on SQLite — and doesn't wait for it; it is there for development until the
-server moves over.
-
-```bash
-docker compose up -d db             # naming it is enough; `--profile db up -d` starts it with everything else
-docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'   # as configured, below
-```
-
-It reads `POSTGRES_USER` (default `manga`), `POSTGRES_DB` (`manga_reader`), `POSTGRES_PASSWORD` (required) and
-`POSTGRES_PORT` (`5433`) from the `.env` at the repository root, the file compose reads for its own `${…}` (not
-`server/.env`). Without a password it refuses to start and says so; the server is unaffected. It listens on
-`127.0.0.1` only, and keeps its data in the `manga-reader_db-data` volume.
 
 ## Releasing
 

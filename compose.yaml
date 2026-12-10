@@ -1,11 +1,10 @@
-# The server as a long-running service, and a PostgreSQL for development beside it.
+# The server as a long-running service.
 #
 #   docker compose up -d                            the published image (deckyfx/manga-reader), on http://localhost:3579
 #   docker compose pull && docker compose up -d     …moved to the newest release
 #   docker compose up -d --build                    built here from ./server instead (what a change to the code needs)
 #   docker compose up -d --pull never               …the build made last, never replaced by the published image
-#   docker compose up -d db                         PostgreSQL for development, on 127.0.0.1:5433 (profile `db`)
-#   docker compose logs -f server                   the first start downloads the models before it listens
+#   docker compose logs -f server                   the first start prints the setup key, then downloads the models
 #
 # MANGA_READER_TAG picks a release (1.2.3) rather than the newest. A local --build is tagged with the published name,
 # and a plain `up` may pull the published `latest` over it (that depends on the Compose version), as `docker compose
@@ -14,12 +13,12 @@
 # Settings come from server/.env, the same file a run from source reads, so one file describes both. Anything that
 # should differ only in the container goes in .env.docker beside this file, which is read second and wins.
 # Neither file has to exist: without them the server starts on its defaults. The .env beside this file is a third,
-# and different: compose reads it for the ${…} below (MANGA_READER_*, POSTGRES_*), and the server never sees it.
+# and different: compose reads it for the ${…} below (MANGA_READER_*), and the server never sees it.
 #
 # A Sugoi translator can run beside the server too: it is among the services below, commented out.
 
-# Fixed, so every checkout, clone and worktree is the same stack, with the same volumes (manga-reader_manga-reader-data,
-# manga-reader_db-data). A stack once started from a folder of another name keeps its data in <folder>_manga-reader-data:
+# Fixed, so every checkout, clone and worktree is the same stack, with the same volume (manga-reader_manga-reader-data).
+# A stack once started from a folder of another name keeps its data in <folder>_manga-reader-data:
 # README → "Running it in Docker" says how to carry on with it.
 name: manga-reader
 
@@ -86,45 +85,6 @@ services:
   #     start_period: 300s
   #     start_interval: 5s
 
-  # PostgreSQL, for development until the server moves to it (it stays on SQLite for now, and doesn't wait for this).
-  # Settings come from the .env at the repository root, which compose reads for interpolation: POSTGRES_USER,
-  # POSTGRES_DB, POSTGRES_PASSWORD (required) and POSTGRES_PORT. Under a profile so that `docker compose up -d` is
-  # still the server alone; naming it starts it (`docker compose up -d db`).
-  db:
-    profiles: [db]
-    # 19.0 is a release (after 19rc2). The major is pinned and minors follow; moving to 20 needs pg_upgrade or a dump
-    # and restore, since a data folder only opens in the major that wrote it
-    image: postgres:19-alpine
-    container_name: manga-reader-db
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:-manga}
-      POSTGRES_DB: ${POSTGRES_DB:-manga_reader}
-      # Required, but not with ${…:?}: compose interpolates the whole file, profiles or not, so that would stop the
-      # server starting too wherever no password is set. The entrypoint below refuses instead, and only this
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
-    entrypoint:
-      - /bin/sh
-      - -c
-      - >-
-        [ -n "$$POSTGRES_PASSWORD" ] || { echo "POSTGRES_PASSWORD is not set: put it in the .env at the repository
-        root (or pass --env-file)" >&2; exit 1; }; exec docker-entrypoint.sh postgres
-    ports:
-      # Loopback only: for a server or tools on this machine. 5433 because 5432 is often another Postgres's already
-      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
-    volumes:
-      # The image keeps its data under /var/lib/postgresql/<major>/ since 18, so the volume goes one level up: that
-      # way a later major's pg_upgrade can see both folders in one volume
-      - db-data:/var/lib/postgresql
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 30s
-      start_interval: 2s
-
 volumes:
   manga-reader-data:
-  db-data:
   # sugoi-models:
