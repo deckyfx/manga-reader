@@ -25,7 +25,9 @@ The extension does nothing on a page until you use it there.
 
 - **Your Manga Reader server.** Pictures, images and chapters are sent to the server address you enter in the
   extension's options, with the API key you enter there. That server is one you or somebody you trust runs; we
-  do not run it and cannot see what goes to it. What it keeps is up to whoever runs it.
+  do not run it and cannot see what goes to it. What it keeps is up to whoever runs it. Each request to it also
+  names the extension and its version (such as `extension/0.2.1`), so the server can say when this one is too old
+  for it; nothing about you goes with that.
 - **Nowhere, for a region scan read and translated in the browser.** With "This browser" chosen, a region scan's
   picture is read on your computer (by the manga reader or by Tesseract) and never leaves it. With translation set to
   this browser, the text is translated on your computer by Chrome's built-in translator and doesn't leave it either.

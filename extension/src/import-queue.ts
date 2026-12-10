@@ -13,7 +13,7 @@
  * every page after it (the server gone, the gallery tab closed, the site's image limit) pauses the import instead of
  * failing pages, and Try again carries on from the first page not yet in.
  */
-import { addSeriesCover, createSeries, createWorkspace, findWorkspaceBySource, serverHasWorkspaces, startWorkspaceRun, uploadWorkspacePages, workspacePageSources } from "./api";
+import { ExtensionRefused, addSeriesCover, createSeries, createWorkspace, findWorkspaceBySource, serverHasWorkspaces, startWorkspaceRun, uploadWorkspacePages, workspacePageSources } from "./api";
 import { isPrivateHost } from "../../server/src/shared/private-host";
 import { ensureContentScript } from "./inject";
 import { loadServerAccess } from "./settings-store";
@@ -47,6 +47,11 @@ export interface ImportJob {
   finishedAt?: number;
   /** Why the import stopped early; a per-page failure lives on the page instead. */
   error?: string;
+  /**
+   * Why the translation run after the pages couldn't be started: set only when the server refused this extension as
+   * too old (426), which no retry will change. The pages themselves are in.
+   */
+  runRefused?: string;
 }
 
 /** What the popup shows while an import runs. */
@@ -67,6 +72,11 @@ const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 const DOWNLOAD_ATTEMPTS = 3;
 /** First backoff between goes; it doubles from there. */
 const RETRY_BACKOFF_MS = 700;
+/**
+ * Longest a run request may take. The job's last save waits for every one, so one left hanging would keep a pause
+ * from being saved and the import from ever being resumed; past this it is given up, like any failed run request.
+ */
+const RUN_TIMEOUT_MS = 30_000;
 
 /** True while this worker is inside the loop, so a second call doesn't run the same job twice. */
 let working = false;
@@ -294,13 +304,23 @@ async function uploadOne(job: ImportJob, page: ImportPage, file: File, access: {
 /**
  * Makes sure a translation run is going. Asked after every upload rather than once: a run follows the workspace, so
  * one already going answers 409 and picks the page up itself, and one that ran out of pages before this one landed is
- * started again. Never awaited by the pipeline — translating is the server's pace, not this one's.
+ * started again. No page waits for it — translating is the server's pace, not this one's — but the job's last save
+ * does, so what it met is written down; the deadline is what keeps that wait short. Never throws.
  */
-async function keepRunGoing(job: ImportJob, access: { serverUrl: string; apiKey: string }): Promise<void> {
+export async function keepRunGoing(
+  job: ImportJob,
+  access: { serverUrl: string; apiKey: string },
+  timeoutMs: number = RUN_TIMEOUT_MS,
+): Promise<void> {
   if (!job.runAfter) return;
-  await startWorkspaceRun(access.serverUrl, access.apiKey, job.workspaceId).catch(() => {
-    // A run that won't start doesn't undo an import that did: the Studio's own button is still there
-  });
+  try {
+    await startWorkspaceRun(access.serverUrl, access.apiKey, job.workspaceId, AbortSignal.timeout(timeoutMs));
+    delete job.runRefused;
+  } catch (err) {
+    // A run that won't start doesn't undo an import that did: the Studio's own button is still there. Only a
+    // refusal of this extension is worth telling, since it says what to do about it
+    if (err instanceof ExtensionRefused) job.runRefused = err.message;
+  }
 }
 
 /**
@@ -321,6 +341,8 @@ async function processJob(): Promise<void> {
     const queue = job.pages.filter((page) => page.state === "pending");
     let cursor = 0;
     let paused: string | null = null;
+    // Each page's run request, sent at once but settled before the last save, so a refusal it met is kept
+    const runs: Promise<void>[] = [];
 
     // Workers share one cursor, so pages are taken in order; a pause stops anyone taking another
     const worker = async (): Promise<void> => {
@@ -329,7 +351,7 @@ async function processJob(): Promise<void> {
         try {
           const file = await pageImage(job, page);
           await uploadOne(job, page, file, access);
-          if (page.state === "uploaded") void keepRunGoing(job, access);
+          if (page.state === "uploaded") runs.push(keepRunGoing(job, access));
         } catch (err) {
           if (err instanceof Pause) {
             paused ??= err.message;
@@ -343,6 +365,8 @@ async function processJob(): Promise<void> {
       }
     };
     await Promise.all(Array.from({ length: PIPELINE_WIDTH }, worker));
+    // keepRunGoing never throws: what it met is written on the job
+    await Promise.all(runs);
 
     if (paused !== null) {
       // Left unfinished on purpose: pending pages stay pending, and Try again or the next wake carries on

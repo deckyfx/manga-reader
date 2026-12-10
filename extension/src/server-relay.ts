@@ -10,6 +10,8 @@
  */
 
 import { errorMessage, serverApi } from "./api";
+import { refusalFromResponse } from "./server-compat";
+import { serverFetch } from "./server-fetch";
 import { openEventStream, type StreamHandle } from "./sse";
 import { loadServerAccess } from "./settings-store";
 import type { RelayStreamFromContent, RelayStreamToContent, ResultImageAnswer, TranslatePageAnswer } from "./types";
@@ -64,12 +66,14 @@ export async function fetchResultImage(jobId: string, resultUrl: string): Promis
   }
 
   try {
-    const response = await fetch(target, {
+    const response = await serverFetch(target, {
       headers: apiKey ? { "x-api-key": apiKey } : {},
-      // Never follow a redirect with the key attached, and never show a cached older revision
-      redirect: "error",
+      // Never show a cached older revision (serverFetch already refuses to follow a redirect with the key attached)
       cache: "no-store",
     });
+    // Refused as too old: no retry will change that, only an update will
+    const refused = await refusalFromResponse(response);
+    if (refused) return { ok: false, error: refused, retry: false };
     if (!response.ok) return { ok: false, error: `the new revision couldn't be loaded (${response.status})`, retry: true };
     const type = response.headers.get("content-type") ?? "image/png";
     return { ok: true, dataUrl: `data:${type};base64,${toBase64(new Uint8Array(await response.arrayBuffer()))}` };
@@ -114,8 +118,8 @@ export function serveStreams(): void {
         stream = openEventStream(`${serverUrl}${msg.path}`, apiKey, {
           onOpen: () => send({ type: "open" }),
           onMessage: (data) => send({ type: "message", data }),
-          onEnd: (reason) => {
-            send({ type: "end", reason });
+          onEnd: (reason, { retry }) => {
+            send({ type: "end", reason, retry });
             closed = true;
             port.disconnect();
           },
