@@ -2,7 +2,7 @@
  * Who is asking (`/auth/api`), and the guard the other areas use.
  *
  * GET  /auth/api/me        the signed-in account, or null, plus whether the server still needs setting up
- * POST /auth/api/setup     create the first admin — only while there are no accounts at all
+ * POST /auth/api/setup     create the first admin — only while there are no accounts at all, with the setup key
  * POST /auth/api/register  create your own account, when an admin has switched registration on
  * POST /auth/api/login     sign in, setting the session cookie
  * POST /auth/api/login/totp      finish a sign-in with a code from an authenticator app
@@ -62,11 +62,14 @@ import { newTotpSecret, otpauthUri, verifyTotp } from "@/services/totp";
 import { authenticationOptions, registrationOptions, saveRegistration, verifyAssertion } from "@/services/passkeys";
 import { USER_ROLES, type User, type UserRole } from "@/db/schema";
 import { serverPolicy } from "@/services/server-settings";
+import { PASSWORD_RULE, USERNAME_RULE } from "@/shared/account-rules";
+import { createFirstAdmin } from "@/services/first-admin";
+import { currentSetupKey, setupKeyMatches } from "@/setup/setup-key";
 
 const log = childLogger("auth");
 
-const Username = t.String({ minLength: 2, maxLength: 40, pattern: "^[A-Za-z0-9._-]+$" });
-const Password = t.String({ minLength: 8, maxLength: 200 });
+const Username = t.String({ ...USERNAME_RULE });
+const Password = t.String({ ...PASSWORD_RULE });
 
 export const UserSchema = t.Object({
   id: t.Integer(),
@@ -357,13 +360,15 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
       // Refused before the password is hashed: a finished setup mustn't be a free way to spend argon2 time
       if (!(await needsSetup())) return status(409, { error: "this server already has an account" });
       if (!accountsPerAddress.take(clientAddress(request, server))) return status(429, { error: "too many attempts — wait a while and try again" });
+      // Whoever reaches an empty server could otherwise make themselves its admin: the key the server logged at boot
+      // (and wrote to <DATA_DIR>/setup-key) says it is the person who started it
+      if (!setupKeyMatches(body.setup_key, currentSetupKey())) return status(403, { error: "the setup key doesn't match — use the one the server printed when it started" });
       // Only ever available on an empty install; afterwards accounts are made by an admin. The check and the insert
       // are one transaction, so a second request racing this one is refused rather than given its own admin.
-      const user = await UserStore.insertFirstAdmin({
+      const user = await createFirstAdmin({
         username: body.username,
         displayName: body.display_name ?? null,
         passwordHash: await hashPassword(body.password),
-        role: "admin",
       });
       if (!user) return status(409, { error: "this server already has an account" });
       const { token, expiresAt } = await startSession(user.id, request.headers.get("user-agent"));
@@ -372,8 +377,14 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
       return toUser(user);
     },
     {
-      body: t.Object({ username: Username, password: Password, display_name: t.Optional(t.Nullable(t.String({ maxLength: 80 }))) }),
-      response: { 200: UserSchema, 409: ErrBody, 429: ErrBody },
+      body: t.Object({
+        username: Username,
+        password: Password,
+        display_name: t.Optional(t.Nullable(t.String({ maxLength: 80 }))),
+        /** The setup key the server logged at boot while it had no accounts. */
+        setup_key: t.String({ minLength: 1, maxLength: 200 }),
+      }),
+      response: { 200: UserSchema, 403: ErrBody, 409: ErrBody, 429: ErrBody },
     },
   )
 

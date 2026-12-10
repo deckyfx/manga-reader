@@ -44,7 +44,7 @@ const RANK: Record<UserRole, number> = { reader: 1, contributor: 2, admin: 3 };
 export const hasRole = (user: User, required: UserRole): boolean =>
   (RANK[user.role as UserRole] ?? 0) >= RANK[required];
 
-export const hashPassword = (password: string): Promise<string> => Bun.password.hash(password);
+export { hashPassword } from "@/lib/password-hash";
 
 export async function verifyPassword(password: string, hash: string): Promise<boolean> {
   try {

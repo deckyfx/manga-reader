@@ -35,22 +35,27 @@ export function printUsage(): void {
 ${BOLD}manga-reader${RESET} — OCR, translation and a Studio for manga pages
 
 ${BOLD}Usage:${RESET}
-  ${cyan}app${RESET}                  Start the server (offers to set it up on a first run)
+  ${cyan}app${RESET}                  Start the server (sets it up first on a first run: here, or in a browser)
   ${cyan}app --setup${RESET}          Answer the setup questions again and write .env
   ${cyan}app --doctor${RESET}         Check this machine: libraries, models, fonts, folders
   ${cyan}app --help${RESET}           Show this
   ${cyan}app --version${RESET}        Print the version
   ${cyan}app --licenses${RESET}       Print the licence of the font that comes with it
 
-${BOLD}Settings${RESET} come from ${green}.env${RESET} in the directory you start it from, and from the environment.
+${BOLD}Settings${RESET} come from the environment, then ${green}.env${RESET} in the directory you start it from, then
+${green}DATA_DIR/settings.env${RESET} (what the setup writes in a container).
 Everything it stores — the database, the models, the pages, the logs — lives under ${green}DATA_DIR${RESET} (./data).
 
 ${BOLD}Examples:${RESET}
-  ${gray}# First run: it asks a few questions, writes .env, then starts${RESET}
+  ${gray}# First run: it asks a few questions (here, or in a browser with a setup key), writes .env, then starts${RESET}
   ./app
 
-  ${gray}# Somewhere unattended: no questions, defaults and the environment decide${RESET}
-  PORT=8080 DATA_DIR=/var/lib/manga-reader ./app
+  ${gray}# Without a terminal, a first run serves the setup page and prints its link and setup key${RESET}
+  PORT=8080 DATA_DIR=/var/lib/manga-reader ./app </dev/null
+
+  ${gray}# Scripted: skip the setup, start on the defaults and the environment, and make the admin at /setup${RESET}
+  ${gray}# with the setup key the log prints${RESET}
+  MANGA_READER_SETUP=skip PORT=8080 DATA_DIR=/var/lib/manga-reader ./app
 
   ${gray}# Before asking why it won't work${RESET}
   ./app --doctor

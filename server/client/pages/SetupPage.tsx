@@ -29,12 +29,28 @@ export function SetupPage() {
     if (settled && !error && !needsSetup) toast.info("This server already has an account. Sign in instead.");
   }, [settled, error, needsSetup, toast]);
 
+  // The link the server logs carries the key in its fragment, which never reaches a server; taken from there, and the
+  // address cleaned so it isn't left in the history
+  const [setupKey, setSetupKey] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("key") ?? "");
+  useEffect(() => {
+    /** Takes a key from the address and cleans it off; the other fields are left as they are. */
+    const fromLink = (): void => {
+      if (!window.location.hash) return;
+      const key = new URLSearchParams(window.location.hash.slice(1)).get("key");
+      if (key) setSetupKey(key);
+      window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+    };
+    fromLink();
+    // A newer link (the server restarted) opened in this tab changes only the fragment, which remounts nothing
+    window.addEventListener("hashchange", fromLink);
+    return () => window.removeEventListener("hashchange", fromLink);
+  }, []);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
 
   const create = useMutation({
-    mutationFn: () => setupFirstAdmin({ username: username.trim(), password }),
+    mutationFn: () => setupFirstAdmin({ username: username.trim(), password, setup_key: setupKey.trim() }),
     onSuccess: async () => {
       await refresh();
       navigate("/home");
@@ -58,7 +74,7 @@ export function SetupPage() {
 
   const tooShort = password.length > 0 && password.length < 8;
   const mismatch = confirm.length > 0 && confirm !== password;
-  const ready = username.trim() !== "" && password.length >= 8 && password === confirm;
+  const ready = setupKey.trim() !== "" && username.trim() !== "" && password.length >= 8 && password === confirm;
 
   return (
     <AuthShell
@@ -74,10 +90,20 @@ export function SetupPage() {
         }}
       >
         <AuthField
+          label="Setup key"
+          type="password"
+          value={setupKey}
+          onChange={(e) => setSetupKey(e.target.value)}
+          autoFocus
+          autoComplete="off"
+          spellCheck={false}
+          note="The server printed it when it started (the terminal, or docker compose logs), and wrote it to the setup-key file in its data folder."
+          tone="hint"
+        />
+        <AuthField
           label="Username"
           value={username}
           onChange={(e) => setUsername(e.target.value)}
-          autoFocus
           autoComplete="username"
           pattern="[A-Za-z0-9._-]+"
           title="Letters, digits, dots, dashes and underscores"
