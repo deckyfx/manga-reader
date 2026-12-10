@@ -198,6 +198,25 @@ describe.skipIf(process.platform !== "linux")("the language model's own process"
     }
   });
 
+  test("one running as the work started, whose first reading failed, still counts from its first good one", async () => {
+    // Running, but not readable at first (gone from /proc for a moment): it isn't new, and its past isn't the work's
+    let readable = false;
+    state = { pid: 11, cpuMs: 600_000, rss: 5e9 };
+    watchCompanion(() => state?.pid ?? null, () => (readable && state ? { cpuMs: state.cpuMs, rss: state.rss } : null));
+    try {
+      const probe = startProbe(5);
+      await Bun.sleep(30);
+      readable = true;
+      await become({ pid: 11, cpuMs: 600_000, rss: 5e9 });
+      await become({ pid: 11, cpuMs: 600_300, rss: 5e9 });
+      const measured = probe.stop();
+      expect(measured.llmCpuMs).toBe(300);
+    } finally {
+      state = null;
+      watchCompanion(() => null);
+    }
+  });
+
   test("one started during the work counts all its time, even read only as the probe stops", () => {
     watchState();
     try {

@@ -189,6 +189,9 @@ export function startProbe(everyMs: number = SAMPLE_MS): { stop: () => Usage } {
   let llmLast: { pid: number; cpuMs: number } | null = null;
   let llmSpentMs = 0;
   let llmRssPeak: number | null = null;
+  // The one running as the work starts, by its id alone: its first reading may fail, and its time before the work is
+  // still not the work's
+  const runningAtStart = companionPid();
 
   const sample = (): void => {
     const rss = process.memoryUsage.rss();
@@ -217,7 +220,7 @@ export function startProbe(everyMs: number = SAMPLE_MS): { stop: () => Usage } {
       if (llmLast && llmLast.pid !== model.pid) llmSpentMs += llmLast.cpuMs - (llmFirst?.cpuMs ?? 0);
       // One running when the work started counts from there; one started during it counts from its own start, all its
       // processor time being the work's
-      if (!llmLast || llmLast.pid !== model.pid) llmFirst = { pid: model.pid, cpuMs: first ? model.cpuMs : 0 };
+      if (!llmLast || llmLast.pid !== model.pid) llmFirst = { pid: model.pid, cpuMs: first || model.pid === runningAtStart ? model.cpuMs : 0 };
       llmLast = { pid: model.pid, cpuMs: model.cpuMs };
       llmRssPeak = Math.max(llmRssPeak ?? 0, model.rss);
     }
