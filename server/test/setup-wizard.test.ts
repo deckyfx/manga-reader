@@ -15,8 +15,7 @@ const info: WizardOptions["info"] = {
   settingsPath: "/srv/manga/.env",
   asks: { port: true, reachable: true },
   fixedListen: [],
-  environmentWins: [],
-  defaults: { port: "3579", ocr: "hayai", sugoiUrl: "http://127.0.0.1:14366" },
+  defaults: { port: "3579", ocr: "hayai", sugoiUrl: "http://127.0.0.1:14366", llmLocalModel: "index-translate-9b", sfxLevel: "moderate" },
 };
 
 const good = {
@@ -26,15 +25,20 @@ const good = {
   ocr: "hayai",
   translator: "deepl",
   deeplKey: "abc:fx",
-  wholePages: false,
+  llmUrl: "http://127.0.0.1:11434/v1",
+  llmKey: "an-llm-key-0123",
+  models: { text_seg: false, inpaint: false, bubble: false },
+  sfxLevel: "aggressive",
 };
 
 let wizard: SetupWizard | null = null;
 let saved: Settings[] = [];
+let kept: Record<string, string>[] = [];
 afterEach(async () => {
   await wizard?.stop();
   wizard = null;
   saved = [];
+  kept = [];
 });
 
 function start(overrides: Partial<WizardOptions> = {}): SetupWizard {
@@ -43,8 +47,9 @@ function start(overrides: Partial<WizardOptions> = {}): SetupWizard {
     port: 0,
     setupKey: KEY,
     info,
-    save: async (settings) => {
+    save: async (settings, choices) => {
       saved.push(settings);
+      kept.push(choices);
     },
     ...overrides,
   });
@@ -95,15 +100,39 @@ describe("the setup wizard", () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body).toMatchObject({ databasePath: "/srv/manga/data/ocr.db", asks: { port: true, reachable: true } });
-    expect(body.translators.map((choice: { value: string }) => choice.value)).toEqual(["local", "deepl", "sugoi", "llm"]);
+    expect(body.translators.map((choice: { value: string }) => choice.value)).toEqual(["local", "deepl", "sugoi", "llm", "auto"]);
+    // Everything the steps offer comes from the server, so the page and Settings can't offer different things
+    expect(body.ocrs.map((choice: { value: string }) => choice.value).sort()).toEqual(["baberu", "hayai", "manga-ocr"]);
+    expect(body.llmModels.map((choice: { value: string }) => choice.value)).toEqual(["index-translate-9b"]);
+    expect(body.sfxLevels.map((choice: { value: string }) => choice.value)).toEqual(["off", "mild", "moderate", "aggressive"]);
+    expect(body.models.map((model: { part: string }) => model.part).sort()).toEqual(["bubble", "dictionary", "inpaint", "ocr", "text_seg", "translate"]);
+    // …and which step asks what, for a problem found after the page moved on
+    expect(body.steps).toMatchObject({ username: 1, port: 1, ocr: 2, deeplKey: 3, llmUrl: 3, sfxLevel: 4 });
   });
 
   test("wrong answers are named, and nothing is saved", async () => {
     const w = start();
-    const res = await post(w, "/api/setup", { ...good, admin: { username: "a b", password: "short" }, deeplKey: "", port: "0" }, KEY);
+    const res = await post(w, "/api/setup", { ...good, admin: { username: "a b", password: "short" }, deeplKey: "", port: "0", llmUrl: "localhost:11434", sfxLevel: "most" }, KEY);
     expect(res.status).toBe(400);
-    expect(Object.keys((await res.json()).problems).sort()).toEqual(["deeplKey", "password", "port", "username"]);
+    expect(Object.keys((await res.json()).problems).sort()).toEqual(["deeplKey", "llmUrl", "password", "port", "sfxLevel", "username"]);
     expect(saved).toEqual([]);
+  });
+
+  test("the page is five steps, with the setup key carried through and every answer's field on its step", async () => {
+    const page = await (await fetch(start().url)).text();
+    const steps = [...page.matchAll(/class="step" data-step="(\d)" data-title="([^"]+)"/g)].map((m) => `${m[1]} ${m[2]}`);
+    expect(steps).toEqual(["1 Admin account", "2 Reading", "3 Translation", "4 Models", "5 Review"]);
+    // Each field the server can name a problem for is on the step the server says asks it
+    const stepOf = (id: string): number => {
+      const at = page.indexOf(`id="${id}"`);
+      const before = [...page.slice(0, at).matchAll(/data-step="(\d)"/g)];
+      return Number(before.at(-1)?.[1]);
+    };
+    const fields: Record<string, string> = { username: "username", port: "port", ocr: "ocrs", deeplKey: "deepl-key", sugoiUrl: "sugoi-url", llmUrl: "llm-url", llmKey: "llm-key", llmLocalModel: "llm-local", sfxLevel: "sfx" };
+    const { ANSWER_STEPS } = await import("@/setup/answers");
+    for (const [answer, id] of Object.entries(fields)) expect(stepOf(id)).toBe(ANSWER_STEPS[answer]!);
+    // The key is asked once and kept in the page, never put in it
+    expect(page).not.toContain(KEY);
   });
 
   test("right answers save the settings, hold the account with its password hashed, and finish it — once", async () => {
@@ -113,7 +142,12 @@ describe("the setup wizard", () => {
     expect(await res.json()).toEqual({ ok: true, port: 4000 });
 
     const result = await w.finished;
-    expect(result.settings).toMatchObject({ PORT: "4000", HOST: "127.0.0.1", PREFERRED_TRANSLATION_ENGINE: "deepl", DEEPL_API_KEY: "abc:fx" });
+    // Where it listens is the file's; the rest goes to Settings once the database exists, never to the file
+    expect(result.settings).toEqual({ PORT: "4000", HOST: "127.0.0.1" });
+    expect(result.choices).toMatchObject({
+      PREFERRED_TRANSLATION_ENGINE: "deepl", DEEPL_API_KEY: "abc:fx", OCR_ENGINE: "hayai", LLM_URL: "http://127.0.0.1:11434/v1", LLM_API_KEY: "an-llm-key-0123",
+      SFX_LEVEL: "aggressive", TEXT_SEG_MODEL_ENABLED: "false", OCR_MODEL_ENABLED: "true",
+    });
     expect(result.admin.username).toBe("admin");
     expect(await Bun.password.verify("a long enough password", result.admin.passwordHash)).toBe(true);
     // Neither the password nor its hash is a setting
@@ -121,6 +155,11 @@ describe("the setup wizard", () => {
     const written = JSON.stringify(saved[0]);
     expect(written).not.toContain("a long enough password");
     expect(written).not.toContain(result.admin.passwordHash);
+    // The choices were handed to the save, which keeps them in Settings, before the wizard said it was done
+    expect(kept).toEqual([result.choices]);
+    // Nor is a key
+    expect(written).not.toContain("abc:fx");
+    expect(written).not.toContain("an-llm-key-0123");
 
     // A second setup, with the right key and good answers, is refused
     expect((await post(w, "/api/setup", { ...good, admin: { username: "other", password: "another long password" } }, KEY)).status).toBe(409);

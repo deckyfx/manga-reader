@@ -10,7 +10,8 @@
 # and a plain `up` may pull the published `latest` over it (that depends on the Compose version), as `docker compose
 # pull` always does: after a local build, run it with `up -d --pull never`.
 #
-# Settings come from server/.env, the same file a run from source reads, so one file describes both. Anything that
+# Boot settings come from server/.env, the same file a run from source reads, so one file describes both. Engines,
+# keys, addresses and which models are switched on are not among them: they are chosen in the setup and in Settings. Anything that
 # should differ only in the container goes in .env.docker beside this file, which is read second and wins.
 # Neither file has to exist: without them, and without a database in the volume, the first start serves a setup page
 # (its link and setup key are in `docker compose logs server`) and keeps the answers in the volume, as
@@ -59,6 +60,17 @@ services:
     # depends_on:
     #   sugoi:
     #     condition: service_healthy
+    # The language model on a GPU (an AMD or Intel one; the image carries Vulkan and Mesa's drivers): uncomment both.
+    # Without them llama.cpp finds no GPU in here and runs on the processor, as it always has, and compose starts on
+    # a machine with no /dev/dri at all. The group ids are the host's, so look them up there: `getent group render
+    # video` prints e.g. "render:x:992:" and "video:x:44:" — the container's user needs them to open the device.
+    # Measured on a Radeon 780M (HawkPoint), Index-Translate 9B: reading a page's prompt 90 → 251 tokens/s, writing
+    # 10.5 → 14.6 tokens/s. `docker compose exec server /app/app --doctor` says which device it found.
+    # devices:
+    #   - /dev/dri:/dev/dri
+    # group_add:
+    #   - "992"   # render, from `getent group render`
+    #   - "44"    # video, from `getent group video`
     volumes:
       # The database, page folders, logs, the secret key and the models. A named volume by default; set
       # MANGA_READER_DATA=./server/data to use the folder a run from source has been filling (stop that run first —
@@ -67,7 +79,7 @@ services:
       - ${MANGA_READER_DATA:-manga-reader-data}:/app/data
 
   # Optional Sugoi translator: uncomment this block and the sugoi-models volume, then `docker compose up -d --build sugoi` (see tools/sugoi/README.md)
-  # # Research use only. The server finds it once .env.docker says SUGOI_URL=http://sugoi:14366 — set only while this
+  # # Research use only. The server finds it once Settings → Translation says http://sugoi:14366 — set only while this
   # # runs, since `auto` prefers Sugoi whenever an address is configured.
   # sugoi:
   #   build: ./tools/sugoi

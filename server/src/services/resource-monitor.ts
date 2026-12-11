@@ -23,6 +23,13 @@ export interface ResourceSample {
   gpu: number | null;
   vramUsed: number | null;
   vramTotal: number | null;
+  /**
+   * The language model's own process (llama.cpp), while it runs: its share of a core and its resident memory. It holds
+   * gigabytes the server's own figure doesn't include. Null when none runs, or where /proc can't be read.
+   */
+  llm: { cpu: number; rss: number } | null;
+  /** Whether it runs at all: running with `llm` null is a process that can't be read here, not one that stopped. */
+  llmRunning: boolean;
   /** What the page queue is working on, or null when it is idle. */
   work: string | null;
 }
@@ -43,6 +50,8 @@ export function sampleResources(): ResourceSample {
     gpu: machine.gpu,
     vramUsed: machine.vramUsed,
     vramTotal: machine.vramTotal,
+    llm: machine.llm,
+    llmRunning: machine.llmRunning,
     work: currentWork(),
   };
 }

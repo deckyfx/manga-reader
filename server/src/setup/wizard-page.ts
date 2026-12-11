@@ -45,6 +45,33 @@ export const WIZARD_PAGE = String.raw`<!doctype html>
   @keyframes spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
   [hidden] { display: none !important; }
+  /* The steps: a numbered row on top, the current one lit, the ones done clickable */
+  .steps { list-style: none; display: flex; gap: 6px; padding: 0; margin: 18px 0 4px; flex-wrap: wrap; }
+  .steps li { flex: 1 1 0; min-width: 0; }
+  .steps button { margin: 0; width: 100%; padding: 8px 6px; background: var(--panel); color: var(--muted); border: 1px solid var(--line);
+    font-weight: 500; font-size: 13px; text-align: left; display: flex; gap: 6px; align-items: center; cursor: pointer; }
+  .steps button[disabled] { cursor: default; opacity: .55; }
+  .steps .num { display: inline-flex; width: 20px; height: 20px; flex: none; border-radius: 50%; align-items: center; justify-content: center;
+    background: #0c0e12; border: 1px solid var(--line); font-size: 12px; }
+  .steps .name { overflow: hidden; text-overflow: ellipsis; line-height: 1.25; }
+  .steps [aria-current=step] { border-color: var(--accent); color: var(--text); }
+  .steps [aria-current=step] .num { background: var(--accent); color: #0b1020; border-color: var(--accent); }
+  .steps .done .num { border-color: var(--good); color: var(--good); }
+  .nav { display: flex; justify-content: space-between; gap: 10px; align-items: center; }
+  .nav .back { background: transparent; color: var(--muted); border: 1px solid var(--line); }
+  .nav #submit { margin-left: auto; }
+  details { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 10px 0; }
+  summary { cursor: pointer; font-weight: 500; }
+  summary small { color: var(--muted); font-weight: 400; }
+  dl.review { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; }
+  dl.review dt { color: var(--muted); }
+  dl.review dd { margin: 0; word-break: break-word; }
+  @media (max-width: 520px) {
+    .steps .name { display: none; }
+    .steps button { justify-content: center; }
+    dl.review { grid-template-columns: 1fr; }
+    dl.review dd { margin-bottom: 6px; }
+  }
 </style>
 </head>
 <body>
@@ -65,75 +92,127 @@ export const WIZARD_PAGE = String.raw`<!doctype html>
   </section>
 
   <form id="setup-form" hidden novalidate>
-    <fieldset>
-      <legend>Database</legend>
-      <p>SQLite, in one file:</p>
-      <p><code id="db-path"></code></p>
-      <p class="muted">Everything the server keeps (database, pages, models, logs) lives in <code id="data-dir"></code>.
-        The answers below are saved to <code id="settings-path"></code>.</p>
-    </fieldset>
+    <nav aria-label="Setup steps"><ol class="steps" id="steps"></ol></nav>
 
-    <fieldset>
-      <legend>Admin account</legend>
-      <p class="muted">Manages the library and everyone else. Reading stays open to anyone.</p>
-      <label for="username">User name</label>
-      <input id="username" type="text" autocomplete="username" spellcheck="false" required minlength="2" maxlength="40" pattern="[A-Za-z0-9._\-]+">
-      <p class="muted">Letters, digits, dots, dashes and underscores.</p>
-      <p class="problem" id="username-problem" role="alert"></p>
-      <label for="password">Password</label>
-      <input id="password" type="password" autocomplete="new-password" required minlength="8" maxlength="200">
-      <p class="muted">Eight characters or more.</p>
-      <p class="problem" id="password-problem" role="alert"></p>
-      <label for="password-again">Password again</label>
-      <input id="password-again" type="password" autocomplete="new-password" required>
-      <p class="problem" id="again-problem" role="alert"></p>
-    </fieldset>
+    <div class="step" data-step="1" data-title="Admin account">
+      <fieldset>
+        <legend>Admin account</legend>
+        <p class="muted">Manages the library and everyone else. Reading stays open to anyone.</p>
+        <label for="username">User name</label>
+        <input id="username" type="text" autocomplete="username" spellcheck="false" required minlength="2" maxlength="40" pattern="[A-Za-z0-9._\-]+">
+        <p class="muted">Letters, digits, dots, dashes and underscores.</p>
+        <p class="problem" id="username-problem" role="alert"></p>
+        <label for="password">Password</label>
+        <input id="password" type="password" autocomplete="new-password" required minlength="8" maxlength="200">
+        <p class="muted">Eight characters or more.</p>
+        <p class="problem" id="password-problem" role="alert"></p>
+        <label for="password-again">Password again</label>
+        <input id="password-again" type="password" autocomplete="new-password" required>
+        <p class="problem" id="again-problem" role="alert"></p>
+      </fieldset>
 
-    <fieldset id="listen-set">
-      <legend>Where it listens</legend>
-      <div id="port-block">
-        <label for="port">Port</label>
-        <input id="port" type="number" min="1" max="65535" inputmode="numeric">
-        <p class="problem" id="port-problem" role="alert"></p>
-      </div>
-      <p class="note" id="port-fixed" hidden></p>
-      <div id="reach-block">
-        <label class="choice"><input id="reachable" type="checkbox">
-          <span>Reach it from other devices on your network
-            <small>Over plain http, anyone on that network can read the passwords, cookies and keys that cross it. Put TLS in front before it matters.</small></span></label>
-        <p class="note" id="reach-warning" hidden>You are using this page from another device. Unticked, the server answers only the machine it runs on, and this page will not reach it again.</p>
-      </div>
-    </fieldset>
+      <fieldset id="listen-set">
+        <legend>Where it listens</legend>
+        <div id="port-block">
+          <label for="port">Port</label>
+          <input id="port" type="number" min="1" max="65535" inputmode="numeric">
+          <p class="problem" id="port-problem" role="alert"></p>
+        </div>
+        <p class="note" id="port-fixed" hidden></p>
+        <div id="reach-block">
+          <label class="choice"><input id="reachable" type="checkbox">
+            <span>Reach it from other devices on your network
+              <small>Over plain http, anyone on that network can read the passwords, cookies and keys that cross it. Put TLS in front before it matters.</small></span></label>
+          <p class="note" id="reach-warning" hidden>You are using this page from another device. Unticked, the server answers only the machine it runs on, and this page will not reach it again.</p>
+        </div>
+      </fieldset>
 
-    <fieldset>
-      <legend>Translation</legend>
-      <div id="translators" role="radiogroup" aria-label="Translator"></div>
-      <div id="deepl-block" hidden>
-        <label for="deepl-key">DeepL API key</label>
-        <input id="deepl-key" type="password" autocomplete="off" spellcheck="false" placeholder="…:fx for a free key">
-        <p class="problem" id="deepl-problem" role="alert"></p>
-      </div>
-      <div id="sugoi-block" hidden>
-        <label for="sugoi-url">Where is the Sugoi server?</label>
-        <input id="sugoi-url" type="text" spellcheck="false">
-        <p class="problem" id="sugoi-problem" role="alert"></p>
-      </div>
-      <p class="problem" id="translator-problem" role="alert"></p>
-    </fieldset>
+      <fieldset>
+        <legend>Database</legend>
+        <p>SQLite, in one file: <code id="db-path"></code></p>
+        <p class="muted">Everything the server keeps (database, pages, models, logs) lives in <code id="data-dir"></code>.
+          Where it listens is saved to <code id="settings-path"></code>; the rest of your answers are kept in the database,
+          and an admin changes them later in Settings.</p>
+      </fieldset>
+    </div>
 
-    <fieldset>
-      <legend>Reading</legend>
-      <label for="ocr">OCR reader</label>
-      <select id="ocr"></select>
-      <p class="muted" id="ocr-hint"></p>
-      <label class="choice"><input id="whole-pages" type="checkbox" checked>
-        <span>Translate whole pages, not just selected regions
-          <small>About 700 MB more to download: finding the text, cleaning it off, and reading the bubbles.</small></span></label>
-    </fieldset>
+    <div class="step" data-step="2" data-title="Reading" hidden>
+      <fieldset>
+        <legend>Reading</legend>
+        <p class="muted">The OCR reader turns the pictures into Japanese text. It downloads on the first start.</p>
+        <div id="ocrs" role="radiogroup" aria-label="OCR reader"></div>
+        <p class="problem" id="ocr-problem" role="alert"></p>
+      </fieldset>
+    </div>
 
-    <p class="note" id="env-wins" hidden></p>
+    <div class="step" data-step="3" data-title="Translation" hidden>
+      <fieldset>
+        <legend>Translation</legend>
+        <div id="translators" role="radiogroup" aria-label="Translator"></div>
+        <p class="problem" id="translator-problem" role="alert"></p>
+
+        <details id="deepl-block">
+          <summary>DeepL <small id="deepl-need"></small></summary>
+          <label for="deepl-key">DeepL API key</label>
+          <input id="deepl-key" type="password" autocomplete="off" spellcheck="false" placeholder="…:fx for a free key">
+          <p class="problem" id="deepl-problem" role="alert"></p>
+        </details>
+        <details id="sugoi-block">
+          <summary>Sugoi <small id="sugoi-need"></small></summary>
+          <label for="sugoi-url">Where is the Sugoi server?</label>
+          <input id="sugoi-url" type="text" spellcheck="false">
+          <p class="problem" id="sugoi-problem" role="alert"></p>
+        </details>
+        <details id="llm-block">
+          <summary>Language model <small id="llm-need"></small></summary>
+          <label for="llm-local">On this machine</label>
+          <select id="llm-local"></select>
+          <p class="muted" id="llm-local-hint"></p>
+          <p class="problem" id="llm-local-problem" role="alert"></p>
+          <p class="muted">Or a language-model server of its own (any OpenAI-compatible address, such as Ollama's). Given an
+            address, nothing is downloaded here.</p>
+          <label for="llm-url">Its address, up to /v1</label>
+          <input id="llm-url" type="text" spellcheck="false" placeholder="http://127.0.0.1:11434/v1">
+          <p class="problem" id="llm-url-problem" role="alert"></p>
+          <label for="llm-model">Model to ask for there <small class="muted">(empty for its default)</small></label>
+          <input id="llm-model" type="text" spellcheck="false">
+          <p class="problem" id="llm-model-problem" role="alert"></p>
+          <label for="llm-key">Its API key <small class="muted">(empty for none)</small></label>
+          <input id="llm-key" type="password" autocomplete="off" spellcheck="false">
+          <p class="problem" id="llm-key-problem" role="alert"></p>
+        </details>
+      </fieldset>
+    </div>
+
+    <div class="step" data-step="4" data-title="Models" hidden>
+      <fieldset>
+        <legend>Models</legend>
+        <p class="muted">Downloaded on the first start, and switched on or off later in Settings. Whole pages need the text
+          detector, the cleaner and the bubble detector.</p>
+        <div id="models"></div>
+      </fieldset>
+      <fieldset>
+        <legend>Sound effects</legend>
+        <label for="sfx">How many to clean off a page</label>
+        <select id="sfx"></select>
+        <p class="muted" id="sfx-hint"></p>
+        <p class="problem" id="sfx-problem" role="alert"></p>
+      </fieldset>
+    </div>
+
+    <div class="step" data-step="5" data-title="Review" hidden>
+      <fieldset>
+        <legend>Review</legend>
+        <dl class="review" id="review"></dl>
+        <p class="muted">Keys are kept sealed in the database and never shown again in full.</p>
+      </fieldset>
+    </div>
+
     <p class="problem" id="form-problem" role="alert"></p>
-    <button type="submit" id="submit">Save and start the server</button>
+    <div class="nav">
+      <button type="button" class="back" id="back">Back</button>
+      <button type="submit" id="submit">Next</button>
+    </div>
   </form>
 
   <section id="wait-step" hidden aria-live="polite">
@@ -212,6 +291,54 @@ export const WIZARD_PAGE = String.raw`<!doctype html>
     return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
   }
 
+  /** The steps, as the page has them. */
+  var STEPS = Array.prototype.slice.call(document.querySelectorAll(".step"));
+  var current = 1;
+  /** The furthest step reached: the ones before it can be gone back to from the row on top. */
+  var reached = 1;
+
+  /** A radio list of choices, each with its hint. */
+  function radios(container, name, choices, selected, onChange) {
+    choices.forEach(function (choice) {
+      var label = document.createElement("label");
+      label.className = "choice";
+      var input = document.createElement("input");
+      input.type = "radio";
+      input.name = name;
+      input.value = choice.value;
+      input.checked = choice.value === selected;
+      if (onChange) input.addEventListener("change", onChange);
+      var text = document.createElement("span");
+      text.textContent = choice.label;
+      var hint = document.createElement("small");
+      hint.textContent = choice.hint;
+      text.appendChild(hint);
+      label.appendChild(input);
+      label.appendChild(text);
+      container.appendChild(label);
+    });
+  }
+  function options(select, choices, selected, hintId) {
+    choices.forEach(function (choice) {
+      var option = document.createElement("option");
+      option.value = choice.value;
+      option.textContent = choice.label;
+      option.selected = choice.value === selected;
+      select.appendChild(option);
+    });
+    var hint = function () {
+      var value = select.value;
+      var choice = choices.filter(function (c) { return c.value === value; })[0];
+      say(hintId, choice ? choice.hint : "");
+    };
+    select.addEventListener("change", hint);
+    hint();
+  }
+  function picked(name) {
+    var input = document.querySelector("input[name=" + name + "]:checked");
+    return input ? input.value : "";
+  }
+
   /** The lists and listeners, made once: they don't depend on the session. */
   var built = false;
   function build() {
@@ -220,35 +347,54 @@ export const WIZARD_PAGE = String.raw`<!doctype html>
     $("reachable").addEventListener("change", function () {
       show("reach-warning", !$("reachable").checked && !localPage());
     });
-    var group = $("translators");
-    info.translators.forEach(function (choice, index) {
+    radios($("ocrs"), "ocr", info.ocrs, info.defaults.ocr);
+    radios($("translators"), "translator", info.translators, info.translators[0].value, translatorChanged);
+    options($("llm-local"), info.llmModels, info.defaults.llmLocalModel, "llm-local-hint");
+    options($("sfx"), info.sfxLevels, info.defaults.sfxLevel, "sfx-hint");
+    info.models.forEach(function (model) {
       var label = document.createElement("label");
       label.className = "choice";
       var input = document.createElement("input");
-      input.type = "radio";
-      input.name = "translator";
-      input.value = choice.value;
-      input.checked = index === 0;
-      input.addEventListener("change", translatorChanged);
+      input.type = "checkbox";
+      input.name = "model";
+      input.value = model.part;
+      input.checked = model.on;
       var text = document.createElement("span");
-      text.textContent = choice.label;
+      text.textContent = model.label;
       var hint = document.createElement("small");
-      hint.textContent = choice.hint;
+      hint.textContent = model.hint;
       text.appendChild(hint);
       label.appendChild(input);
       label.appendChild(text);
-      group.appendChild(label);
+      $("models").appendChild(label);
     });
-    info.ocrs.forEach(function (choice) {
-      var option = document.createElement("option");
-      option.value = choice.value;
-      option.textContent = choice.label;
-      option.selected = choice.value === info.defaults.ocr;
-      $("ocr").appendChild(option);
-    });
-    $("ocr").addEventListener("change", ocrChanged);
     $("sugoi-url").value = info.defaults.sugoiUrl;
     $("reachable").checked = !localPage();
+    STEPS.forEach(function (step, index) {
+      var item = document.createElement("li");
+      var button = document.createElement("button");
+      button.type = "button";
+      button.id = "step-tab-" + (index + 1);
+      var num = document.createElement("span");
+      num.className = "num";
+      num.textContent = String(index + 1);
+      var name = document.createElement("span");
+      name.className = "name";
+      name.textContent = step.getAttribute("data-title");
+      button.setAttribute("aria-label", "Step " + (index + 1) + ": " + step.getAttribute("data-title"));
+      button.appendChild(num);
+      button.appendChild(name);
+      button.addEventListener("click", function () { if (index + 1 <= reached) go(index + 1); });
+      item.appendChild(button);
+      $("steps").appendChild(item);
+    });
+    $("back").addEventListener("click", function () { if (current > 1) go(current - 1); });
+    // A problem said beside a field goes once the field is changed
+    $("setup-form").addEventListener("input", function (event) {
+      var next = event.target && event.target.nextElementSibling;
+      while (next && !(next.classList && next.classList.contains("problem")) && next.tagName !== "LABEL" && next.tagName !== "INPUT") next = next.nextElementSibling;
+      if (next && next.classList && next.classList.contains("problem")) next.textContent = "";
+    });
   }
 
   /** What depends on the session: paths, which questions are asked, notes. Again after a new key, as it may differ. */
@@ -268,36 +414,173 @@ export const WIZARD_PAGE = String.raw`<!doctype html>
     say("port-fixed", !fixed ? "" : info.container
       ? "In Docker, compose decides where it listens: the published port (MANGA_READER_PORT, 3579 by default) and who can reach it (MANGA_READER_BIND)."
       : "Set by the environment this server was started with: " + info.fixedListen.join(" and ") + ".");
-    show("env-wins", info.environmentWins.length > 0);
-    say("env-wins", info.environmentWins.length
-      ? "Set in this server's environment, which wins over these answers: " + info.environmentWins.join(", ") + "."
-      : "");
-    ocrChanged();
+    show("listen-set", info.asks.port || info.asks.reachable || fixed);
     translatorChanged();
-    $("username").focus();
+    go(current);
   }
 
-  function translator() {
-    var picked = document.querySelector("input[name=translator]:checked");
-    return picked ? picked.value : "";
+  /** Shows a step, marks the row on top, and puts the focus on its first field. */
+  function go(step) {
+    current = step;
+    if (step > reached) reached = step;
+    STEPS.forEach(function (panel, index) { panel.hidden = index + 1 !== step; });
+    STEPS.forEach(function (panel, index) {
+      var button = $("step-tab-" + (index + 1));
+      if (index + 1 === step) button.setAttribute("aria-current", "step");
+      else button.removeAttribute("aria-current");
+      button.className = index + 1 < reached && index + 1 !== step ? "done" : "";
+      button.disabled = index + 1 > reached;
+    });
+    $("back").hidden = step === 1;
+    $("submit").textContent = step === STEPS.length ? "Save and start the server" : "Next";
+    if (step === STEPS.length) fillReview();
+    var first = STEPS[step - 1].querySelector("input:not([type=hidden]):not([disabled]), select, textarea");
+    var visible = first;
+    // The first field that shows: one in a hidden block is skipped
+    Array.prototype.slice.call(STEPS[step - 1].querySelectorAll("input, select")).some(function (field) {
+      if (field.offsetParent !== null) { visible = field; return true; }
+      return false;
+    });
+    if (step === STEPS.length) visible = $("submit");
+    if (visible && visible.focus) visible.focus();
   }
+
   function translatorChanged() {
-    show("deepl-block", translator() === "deepl");
-    show("sugoi-block", translator() === "sugoi");
-  }
-  function ocrChanged() {
-    var value = $("ocr").value;
-    var choice = info.ocrs.filter(function (c) { return c.value === value; })[0];
-    say("ocr-hint", choice ? choice.hint : "");
+    var chosen = picked("translator");
+    [["deepl", "deepl-block", "deepl-need"], ["sugoi", "sugoi-block", "sugoi-need"], ["llm", "llm-block", "llm-need"]].forEach(function (part) {
+      var needed = chosen === part[0];
+      // The one the translator needs opens; the others stay folded, there to fill in or leave
+      if (needed) $(part[1]).open = true;
+      say(part[2], needed ? (part[0] === "llm" ? "— the model it runs" : "— needed for this translator") : "— optional");
+    });
   }
 
+  var CONTROL = /[\u0000-\u001f\u007f]/;
+  function addressProblem(value, example) {
+    if (CONTROL.test(value)) return "An address is one line, with no tabs — try something like " + example;
+    try {
+      var protocol = new URL(value).protocol;
+      if (protocol === "http:" || protocol === "https:") return "";
+    } catch (e) { /* said below */ }
+    return "That isn't an http(s) address — try something like " + example;
+  }
+  function lineProblem(value, what) {
+    return CONTROL.test(value) ? what + " is letters, digits and punctuation, on one line." : "";
+  }
+
+  /** Which step asks each answer, and where its problem is said. */
   var problemFields = {
     username: "username-problem", password: "password-problem", port: "port-problem",
-    deeplKey: "deepl-problem", sugoiUrl: "sugoi-problem", translator: "translator-problem", ocr: "form-problem",
+    ocr: "ocr-problem", translator: "translator-problem",
+    deeplKey: "deepl-problem", sugoiUrl: "sugoi-problem", llmUrl: "llm-url-problem", llmModel: "llm-model-problem",
+    llmKey: "llm-key-problem", llmLocalModel: "llm-local-problem", sfxLevel: "sfx-problem",
   };
+  var problemBlocks = { deeplKey: "deepl-block", sugoiUrl: "sugoi-block", llmUrl: "llm-block", llmModel: "llm-block", llmKey: "llm-block", llmLocalModel: "llm-block" };
   function clearProblems() {
-    ["username-problem", "password-problem", "again-problem", "port-problem", "deepl-problem", "sugoi-problem",
-      "translator-problem", "form-problem"].forEach(function (id) { say(id, ""); });
+    Object.keys(problemFields).forEach(function (name) { say(problemFields[name], ""); });
+    say("again-problem", "");
+    say("form-problem", "");
+  }
+
+  /** Checks one step's own answers, as the server will; says what is wrong beside each. */
+  function stepProblems(step) {
+    var problems = {};
+    if (step === 1) {
+      var name = $("username").value.trim();
+      if (!/^[A-Za-z0-9._\-]{2,40}$/.test(name)) problems.username = "Two to forty letters, digits, dots, dashes or underscores.";
+      if ($("password").value.length < 8) problems.password = "Eight characters or more.";
+      else if ($("password").value !== $("password-again").value) problems.again = "These two don't match.";
+      if (info.asks.port) {
+        var port = Number($("port").value);
+        if (!$("port").value.trim() || !(port >= 1 && port <= 65535 && Math.floor(port) === port)) problems.port = "A port is a whole number between 1 and 65535.";
+      }
+    }
+    if (step === 2 && !picked("ocr")) problems.ocr = "Choose one of the OCR readers offered.";
+    if (step === 3) {
+      var chosen = picked("translator");
+      if (!chosen) problems.translator = "Choose one of the translators offered.";
+      var key = $("deepl-key").value.trim();
+      if (chosen === "deepl" && !key) problems.deeplKey = "A key is needed to use DeepL.";
+      else if (key && lineProblem(key, "A DeepL key")) problems.deeplKey = lineProblem(key, "A DeepL key");
+      var sugoi = $("sugoi-url").value.trim();
+      if (chosen === "sugoi" && !sugoi) problems.sugoiUrl = "An address is needed to use Sugoi — try something like " + info.defaults.sugoiUrl;
+      // The address offered as an example isn't an answer unless Sugoi is chosen: left as it is, it is left out
+      else if (sugoi && (chosen === "sugoi" || sugoi !== info.defaults.sugoiUrl) && addressProblem(sugoi, info.defaults.sugoiUrl)) problems.sugoiUrl = addressProblem(sugoi, info.defaults.sugoiUrl);
+      var llmUrl = $("llm-url").value.trim();
+      if (llmUrl && addressProblem(llmUrl, "http://127.0.0.1:11434/v1")) problems.llmUrl = addressProblem(llmUrl, "http://127.0.0.1:11434/v1");
+      if (lineProblem($("llm-model").value, "A model name")) problems.llmModel = lineProblem($("llm-model").value, "A model name");
+      if (lineProblem($("llm-key").value, "An API key")) problems.llmKey = lineProblem($("llm-key").value, "An API key");
+    }
+    return problems;
+  }
+
+  /** Says the problems where they belong, opening a folded block that holds one; answers the first one's place. */
+  function sayProblems(problems) {
+    var first = null;
+    Object.keys(problems).forEach(function (name) {
+      var id = name === "again" ? "again-problem" : problemFields[name] || "form-problem";
+      say(id, problems[name]);
+      if (problemBlocks[name]) $(problemBlocks[name]).open = true;
+      first = first || id;
+    });
+    return first;
+  }
+
+  function answers() {
+    var models = {};
+    Array.prototype.slice.call(document.querySelectorAll("input[name=model]")).forEach(function (box) { models[box.value] = box.checked; });
+    var chosen = picked("translator");
+    var sugoi = $("sugoi-url").value.trim();
+    var body = {
+      admin: { username: $("username").value.trim(), password: $("password").value },
+      ocr: picked("ocr"),
+      translator: chosen,
+      deeplKey: $("deepl-key").value,
+      // The example address is only an answer when Sugoi is what was chosen
+      sugoiUrl: chosen === "sugoi" || sugoi !== info.defaults.sugoiUrl ? sugoi : "",
+      llmUrl: $("llm-url").value,
+      llmModel: $("llm-model").value,
+      llmKey: $("llm-key").value,
+      llmLocalModel: $("llm-local").value,
+      models: models,
+      sfxLevel: $("sfx").value,
+    };
+    if (info.asks.port) body.port = $("port").value;
+    if (info.asks.reachable) body.reachable = $("reachable").checked;
+    return body;
+  }
+
+  function labelOf(choices, value) {
+    var found = choices.filter(function (c) { return c.value === value; })[0];
+    return found ? found.label : value;
+  }
+
+  /** The review: every answer, a key shown only as set or not. */
+  function fillReview() {
+    var body = answers();
+    var rows = [["Admin account", body.admin.username]];
+    if (info.asks.port) rows.push(["Port", body.port]);
+    if (info.asks.reachable) rows.push(["Reachable from", body.reachable ? "other devices on the network" : "this machine only"]);
+    rows.push(["OCR reader", labelOf(info.ocrs, body.ocr)]);
+    rows.push(["Translator", labelOf(info.translators, body.translator)]);
+    if (body.deeplKey.trim()) rows.push(["DeepL key", "•••••••• (hidden)"]);
+    if (body.sugoiUrl) rows.push(["Sugoi", body.sugoiUrl]);
+    if (body.llmUrl.trim()) {
+      rows.push(["Language model", body.llmUrl.trim() + (body.llmModel.trim() ? ", " + body.llmModel.trim() : "")]);
+      if (body.llmKey.trim()) rows.push(["Its API key", "•••••••• (hidden)"]);
+    } else if (body.translator === "llm") rows.push(["Language model", labelOf(info.llmModels, body.llmLocalModel) + ", on this machine"]);
+    rows.push(["Models", info.models.filter(function (m) { return body.models[m.part]; }).map(function (m) { return m.label; }).join(", ") || "none"]);
+    rows.push(["Sound effects", labelOf(info.sfxLevels, body.sfxLevel)]);
+    var list = $("review");
+    list.textContent = "";
+    rows.forEach(function (row) {
+      var term = document.createElement("dt");
+      term.textContent = row[0];
+      var value = document.createElement("dd");
+      value.textContent = row[1];
+      list.appendChild(term);
+      list.appendChild(value);
+    });
   }
 
   /**
@@ -316,27 +599,29 @@ export const WIZARD_PAGE = String.raw`<!doctype html>
     waitForServer(answer && answer.port);
   }
 
+  // Enter in any field, and the button, go to the next step; on the last they save
   $("setup-form").addEventListener("submit", function (event) {
     event.preventDefault();
     clearProblems();
-    if ($("password").value !== $("password-again").value) {
-      say("again-problem", "These two don't match.");
-      $("password-again").focus();
+    if (current < STEPS.length) {
+      var first = sayProblems(stepProblems(current));
+      if (first) { var field = $(first); if (field && field.scrollIntoView) field.scrollIntoView({ block: "center" }); return; }
+      go(current + 1);
       return;
     }
-    var body = {
-      admin: { username: $("username").value.trim(), password: $("password").value },
-      ocr: $("ocr").value,
-      translator: translator(),
-      deeplKey: $("deepl-key").value,
-      sugoiUrl: $("sugoi-url").value,
-      wholePages: $("whole-pages").checked,
-    };
-    if (info.asks.port) body.port = $("port").value;
-    if (info.asks.reachable) body.reachable = $("reachable").checked;
+    // Each step again: one gone back to from the row on top and changed (a password, say) wasn't checked on the way
+    for (var step = 1; step < STEPS.length; step++) {
+      var problems = stepProblems(step);
+      if (Object.keys(problems).length > 0) {
+        go(step);
+        var place = $(sayProblems(problems));
+        if (place && place.scrollIntoView) place.scrollIntoView({ block: "center" });
+        return;
+      }
+    }
     var button = $("submit");
     button.disabled = true;
-    post("/api/setup", body, key).then(function (res) {
+    post("/api/setup", answers(), key).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (answer) {
         if (res.ok) { waitForServer(answer.port); return; }
         button.disabled = false;
@@ -348,12 +633,10 @@ export const WIZARD_PAGE = String.raw`<!doctype html>
         }
         if (res.status === 409) { settled(answer); return; }
         var problems = answer.problems || {};
-        var first = null;
-        Object.keys(problems).forEach(function (name) {
-          var id = problemFields[name] || "form-problem";
-          say(id, problems[name]);
-          first = first || id;
-        });
+        // Back to the earliest step with something wrong, said there
+        var steps = Object.keys(problems).map(function (name) { return info.steps[name] || STEPS.length; });
+        if (steps.length > 0) go(Math.min.apply(null, steps));
+        var first = sayProblems(problems);
         if (!first) say("form-problem", answer.error || ("The server answered " + res.status + "."));
         var target = first && $(first);
         if (target && target.scrollIntoView) target.scrollIntoView({ block: "center" });

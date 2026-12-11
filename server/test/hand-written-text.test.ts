@@ -15,6 +15,8 @@ import { pageDir, PageStore, STAGE_NAMES } from "@/stores/page-store";
 import { runtimeSettings } from "@/stores/settings-store";
 import { WorkspaceStore } from "@/stores/workspace-store";
 import { call, png, signedIn } from "./harness";
+import { heldSetting, holdSetting } from "@/runtime-config";
+import { readValue, writeValue } from "./settings-values";
 
 let cookie = "";
 beforeAll(async () => {
@@ -101,10 +103,10 @@ describe("whose text it is", () => {
 describe("running one stage", () => {
   test("of reading doesn't wait for a language model that isn't installed; translating does", async () => {
     const { pageId } = await chapterPage();
-    const before = { engine: runtimeSettings.preferredTranslationEngine, env: (["LLM_URL", "LLM_MODELS_DIR", "LLAMA_DIR"] as const).map((name) => [name, Bun.env[name]] as const) };
+    const before = { engine: runtimeSettings.preferredTranslationEngine, env: (["LLM_URL", "LLM_MODELS_DIR", "LLAMA_DIR"] as const).map((name) => [name, readValue(name)] as const) };
     const empty = mkdtempSync(join(tmpdir(), "no-llm-"));
     runtimeSettings.preferredTranslationEngine = "llm";
-    delete Bun.env.LLM_URL;
+    holdSetting("LLM_URL", undefined);
     Bun.env.LLM_MODELS_DIR = join(empty, "models");
     Bun.env.LLAMA_DIR = join(empty, "llama");
     try {
@@ -114,7 +116,7 @@ describe("running one stage", () => {
       expect(JSON.stringify(translating.body)).toMatch(/isn't installed/);
     } finally {
       runtimeSettings.preferredTranslationEngine = before.engine;
-      for (const [name, value] of before.env) if (value === undefined) delete Bun.env[name]; else Bun.env[name] = value;
+      for (const [name, value] of before.env) if (value === undefined) writeValue(name, undefined); else writeValue(name, value);
       rmSync(empty, { recursive: true, force: true });
     }
   });

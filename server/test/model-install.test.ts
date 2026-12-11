@@ -12,6 +12,8 @@ import { env } from "@/env";
 import { OCR_ENGINES, PINNED_MODELS } from "@/shared/model-pins";
 import { installModel } from "@/services/model-installer";
 import { configuredModels, modelState, readRecord, writeRecord, type ModelSource } from "@/services/model-record";
+import { heldSetting, holdSetting } from "@/runtime-config";
+import { readValue, writeValue } from "./settings-values";
 
 // ── A Hugging Face of one's own ──────────────────────────────────────────────
 
@@ -336,12 +338,12 @@ describe("a single file from an address", () => {
 
 describe("what the settings ask for", () => {
   const NAMES = ["OCR_ENGINE", "OCR_MODEL_REPO", "OCR_MODEL_REVISION", "TEXT_SEG_MODEL_URL", "TEXT_SEG_MODEL_SHA256"];
-  const before = Object.fromEntries(NAMES.map((name) => [name, Bun.env[name]]));
-  const reset = (): void => { for (const name of NAMES) delete Bun.env[name]; };
+  const before = Object.fromEntries(NAMES.map((name) => [name, readValue(name)]));
+  const reset = (): void => { for (const name of NAMES) writeValue(name, undefined); };
   beforeEach(reset);
   afterAll(() => {
     reset();
-    for (const [name, value] of Object.entries(before)) if (value !== undefined) Bun.env[name] = value;
+    for (const [name, value] of Object.entries(before)) if (value !== undefined) writeValue(name, value);
   });
   const source = (label: string): ModelSource => {
     const found = configuredModels().find((model) => model.source.label === label);
@@ -351,7 +353,7 @@ describe("what the settings ask for", () => {
 
   test("every default model is pinned to a commit, and is the server's to update", () => {
     for (const engine of Object.keys(OCR_ENGINES)) {
-      Bun.env.OCR_ENGINE = engine;
+      holdSetting("OCR_ENGINE", engine);
       for (const { source: model } of configuredModels()) {
         expect(model.revision).toMatch(model.direct ? /^[0-9a-f]{64}$/ : /^[0-9a-f]{40}$/);
         expect(model.knownRevisions).toContain(model.revision);
@@ -360,7 +362,7 @@ describe("what the settings ask for", () => {
   });
 
   test("a revision in the environment wins", () => {
-    Bun.env.OCR_ENGINE = "baberu";
+    holdSetting("OCR_ENGINE", "baberu");
     Bun.env.OCR_MODEL_REVISION = "v1.0";
     expect(source("OCR")).toMatchObject({ origin: "genshiai-daichi/baberu-ocr", revision: "v1.0" });
     expect(source("OCR").knownRevisions).toContain(PINNED_MODELS["genshiai-daichi/baberu-ocr"].revision);

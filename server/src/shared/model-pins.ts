@@ -17,6 +17,53 @@ export interface PinnedModel {
   supersedes: readonly string[];
 }
 
+/** One language model the server can run itself, for the `llm` translator. */
+export interface LlmModelPin {
+  /** What Settings calls it. */
+  name: string;
+  /** What it is good at and what it costs, in a line. */
+  description: string;
+  repo: string;
+  /** The commit it was checked with, and the earlier ones an install may have (see PinnedModel). */
+  revision: string;
+  supersedes: readonly string[];
+  /** The one GGUF file of the repo that is downloaded. */
+  file: string;
+  /** What there is to download, said before anybody agrees to it. */
+  bytes: number;
+  /** The file's sha256 at that revision. The download is held to Hugging Face's published hash, and then to this. */
+  sha256: string;
+  licence: string;
+}
+
+/**
+ * The language models Settings offers for the server's own, by id. Adding one is an entry here: Settings lists it, the
+ * download fetches it at its pin, and choosing it restarts llama.cpp with it at the next page.
+ */
+export const LLM_MODELS: Readonly<Record<string, LlmModelPin>> = {
+  // Made for translating, and it keeps track of who is who over a chapter
+  "index-translate-9b": {
+    name: "Index-Translate 9B",
+    description: "Made for translation; keeps names and who is who over a chapter. About 7 GB of memory while it works.",
+    repo: "IndexTeam/Index-Translate-9B-GGUF",
+    revision: "645939fbab839a656f1bc39975a872bc8ad749f8",
+    supersedes: [],
+    file: "Index-Translate-9B.Q4_K_M.gguf",
+    bytes: 5_780_090_304,
+    sha256: "9cc6758b0007f4cbf42ea3400768cbff91ae74ef8d640e467158348426d33713",
+    licence: "Apache-2.0",
+  },
+};
+
+/** The model the server runs unless an admin chooses another. */
+export const DEFAULT_LLM_MODEL = "index-translate-9b";
+
+/** The default entry. Kept under its old name: the tests shrink its size to stand in a small file for it. */
+export const LLM_MODEL: LlmModelPin = LLM_MODELS[DEFAULT_LLM_MODEL]!;
+
+/** The catalogue entry an id names, or the default for one it doesn't have (an id from a newer build). */
+export const llmModelPin = (id: string | undefined): LlmModelPin => (id && LLM_MODELS[id]) || LLM_MODEL;
+
 /** The default repos, by slug. A repo that isn't here is somebody's own choice and follows `main`. */
 export const PINNED_MODELS: Readonly<Record<string, PinnedModel>> = {
   "genshiai-daichi/baberu-ocr": {
@@ -34,22 +81,39 @@ export const PINNED_MODELS: Readonly<Record<string, PinnedModel>> = {
   "Xenova/opus-mt-ja-en": { revision: "1a906cfaaf7c8f4193f67f5885c082aa6dbd9d16", supersedes: [] },
   "ogkalu/lama-manga-onnx-dynamic": { revision: "ee4ed4a8447b6730fc41d34f90876b6c48af925a", supersedes: [] },
   "ogkalu/comic-text-and-bubble-detector": { revision: "16e8a622f91fabc6b5b65c96d32d1183f8843546", supersedes: [] },
-  "IndexTeam/Index-Translate-9B-GGUF": { revision: "645939fbab839a656f1bc39975a872bc8ad749f8", supersedes: [] },
+  // The language models are pinned in their catalogue below, each entry with its own revision
+  ...Object.fromEntries(Object.values(LLM_MODELS).map((model) => [model.repo, { revision: model.revision, supersedes: model.supersedes }])),
 };
 
-/** The readers there are, and what each is made of unless the settings say otherwise. */
+/**
+ * The readers there are, and what each is made of unless the settings say otherwise. `bytes` is about what there is to
+ * download, for Settings to say before anybody chooses one.
+ */
 export const OCR_ENGINES = {
   baberu: {
+    name: "Baberu",
+    hint: "a smaller download, and less memory",
     repo: "genshiai-daichi/baberu-ocr",
     folder: "baberu",
     files: ["onnx/vision_int4.onnx", "onnx/decoder_prefill_int8.onnx", "onnx/decoder_step_int8.onnx", "tokenizer/vocab.json"],
+    bytes: 121_500_000,
   },
   hayai: {
+    name: "Hayai",
+    hint: "the default; gets the most kanji right, and is faster than Baberu",
     repo: "artsaraiva/hayai-ocr-v2.7-onnx",
     folder: "hayai",
     files: ["hayai_prefill_int4.onnx", "hayai_decode_int8.onnx", "pos_embedding.npy", "tokenizer.json"],
+    bytes: 199_400_000,
   },
-  "manga-ocr": { repo: "mayocream/manga-ocr-onnx", folder: "ocr", files: ["encoder_model.onnx", "decoder_model.onnx", "vocab.txt"] },
+  "manga-ocr": {
+    name: "Manga-OCR",
+    hint: "the older, widely used model; Japanese only",
+    repo: "mayocream/manga-ocr-onnx",
+    folder: "ocr",
+    files: ["encoder_model.onnx", "decoder_model.onnx", "vocab.txt"],
+    bytes: 461_000_000,
+  },
 } as const;
 
 export type OcrEngineName = keyof typeof OCR_ENGINES;
@@ -69,16 +133,6 @@ export function engineOfRepo(repo: string | undefined): OcrEngineName | undefine
 export const TEXT_SEG_RELEASE = {
   url: "https://github.com/zyddnys/manga-image-translator/releases/download/beta-0.3/comictextdetector.pt.onnx",
   sha256: "1a86ace74961413cbd650002e7bb4dcec4980ffa21b2f19b86933372071d718f",
-} as const;
-
-/**
- * The language model behind the `llm` translator. Apache-2.0, and made for translating: it keeps track of who is who over
- * a chapter. `bytes` is what there is to download, said before anybody agrees to it.
- */
-export const LLM_MODEL = {
-  repo: "IndexTeam/Index-Translate-9B-GGUF",
-  file: "Index-Translate-9B.Q4_K_M.gguf",
-  bytes: 5_780_090_304,
 } as const;
 
 /** A build of llama.cpp for one kind of machine, as its release publishes it. */

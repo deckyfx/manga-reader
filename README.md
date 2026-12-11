@@ -57,15 +57,17 @@ docker compose up -d
 docker compose logs -f server      # the setup key and link, then the model downloads
 ```
 
-Open `http://localhost:3579` and paste the setup key from the log (the link it prints carries it). The answers are
-kept in the data volume (`data/settings.env`); the port and who can reach it stay compose's to decide
+Open `http://localhost:3579` and paste the setup key from the log (the link it prints carries it). The setup is five
+steps: the admin account, the OCR reader, the translator (with a DeepL key, a Sugoi address or a language-model server,
+each optional), the models to download and the sound-effect level, then a review. Your choices are kept in the
+database, where Settings changes them later; the port and who can reach it stay compose's to decide
 (`MANGA_READER_PORT`, `MANGA_READER_BIND`).
 
 **After the setup** the server starts by itself, and the page moves on to the sign-in page once it answers, which on the
 first start is after the models have downloaded (several minutes; the log shows them). Sign in with the admin account
-you just made. Then **Settings** (`/admin`) chooses the translator; a DeepL key goes in the settings file
-(`DEEPL_API_KEY`), or into the setup's answers. Your account page (`/user`) makes the API key the extension and the
-desktop app need.
+you just made. **Settings** (`/settings`) changes everything the setup asked while the server runs: the translator and
+its keys and addresses, the OCR reader, which models are switched on. Your account page (`/user`) makes the API key the
+extension and the desktop app need.
 
 **Keep the setup key to yourself.** Until the setup is done, it is the only thing between whoever can reach the server
 and its admin account. It is printed at start and written to `setup-key` in the data folder (`data/setup-key`,
@@ -119,8 +121,23 @@ bun install
 bun run dev
 ```
 
-Default address: `http://localhost:3579` — reader at `/read`, library management at `/manage`, Studio at `/studio`, your account at `/user`, server settings at `/admin`.
-Put settings such as `DEEPL_API_KEY` in `server/.env`.
+Default address: `http://localhost:3579` — reader at `/read`, library management at `/manage`, Studio at `/studio`, your account at `/user`, server settings at `/settings` and `/admin`.
+
+### Where settings live
+
+Two kinds, kept apart:
+
+- **What the server needs before it starts**, in the environment or `server/.env` (or `data/settings.env`, which the
+  setup writes in a container): `PORT`, `HOST`, `SOCKET_PATH`, `DATA_DIR`, `DATABASE_URL`, `TRUST_PROXY`,
+  `WEBAUTHN_*`, `SECRET_KEY`, the folders (`*_MODELS_DIR`, `FONTS_DIR`, …), and an expert's overrides of where a model
+  comes from (`*_MODEL_REPO`, `*_MODEL_REVISION`, `*_MODEL_FILES`, `HF_ENDPOINT`). [`.env.example`](server/.env.example)
+  lists them.
+- **Everything else**, in **Settings**, kept in the database and changed by an admin while the server runs, with no
+  restart: the translator, the DeepL key, the Sugoi address, a language-model server (address, model, key) or the
+  model the server runs itself, time limits, the OCR reader, which models are switched on, how long a model stays in
+  memory, and the sound-effect level. The setup asks them first. Keys are sealed in the database with
+  `data/secret.key`, and never shown again in full. These are not read from the environment any more: a line for one
+  left in `.env` or `settings.env` by an older version is ignored, and `--doctor` points it out.
 
 **First run**: with no settings file, no database and no `DATABASE_URL`, the server sets itself up before it starts
 (see [Getting started](#getting-started)): the settings and one admin account, in the terminal or in a browser with
@@ -134,10 +151,13 @@ The server binds to `127.0.0.1` by default. Set `HOST=0.0.0.0` to reach it from 
 
 ### Choosing a reader
 
-`OCR_ENGINE` in `server/.env` decides what turns a crop into text. Each downloads its own model on the next start.
-If your `.env` also sets `OCR_MODEL_REPO`, `OCR_MODEL_FILES` or `OCR_MODELS_DIR`, they have to follow the engine, or go.
+**Settings → Models** chooses what turns a crop into text. A reader whose model isn't here yet is downloaded first,
+while the one before goes on reading; once it is in, it reads every crop from then on, the rest of a page being read
+included. If your `.env` sets
+`OCR_MODEL_REPO`, `OCR_MODEL_FILES` or `OCR_MODELS_DIR` (an expert's override), they replace the chosen reader's files
+and have to be files of that reader; `--doctor` warns when they aren't.
 
-| `OCR_ENGINE` | Languages | Download | Notes |
+| Reader | Languages | Download | Notes |
 |---|---|---|---|
 | `hayai` (default) | Japanese, Chinese, Korean, English | 199 MB | [Hayai OCR](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova) v2.7, 158M parameters, in [this conversion](https://huggingface.co/artsaraiva/hayai-ocr-v2.7-onnx). Scores higher on the published Japanese benchmarks and reads a crop in about 70% of Baberu's time on a processor, for some 130 MB more memory. Sometimes writes a small kana large (`ねえ` for `ねぇ`), and writes half-width punctuation (`!?...`). |
 | `baberu` | Japanese, Chinese, English | 122 MB | [Baberu OCR](https://huggingface.co/genshiai-daichi/baberu-ocr) v1.2, 115M parameters. Writes full-width punctuation (`！？．．．`). |
@@ -148,13 +168,14 @@ If your `.env` also sets `OCR_MODEL_REPO`, `OCR_MODEL_FILES` or `OCR_MODELS_DIR`
 ### Which version of a model
 
 The default models are pinned to the version this server was checked with, so two installs read a page the same way.
+Switching a model on in **Settings → Models** downloads it the same way; switching one off lets it go from memory.
 When an update of the server raises a pin, the next start moves an existing install to it: what changed is downloaded
 beside the old files, checked against the hashes Hugging Face publishes, and swapped in as a set. Without a network, or
 when a download fails, the old files stay and the log says so. `--doctor` shows which version each model is at.
 
 | Variable in `server/.env` | What it does |
 |---|---|
-| `OCR_MODEL_REVISION`, `TRANSLATE_MODEL_REVISION`, `INPAINT_MODEL_REVISION`, `BUBBLE_MODEL_REVISION` | Another commit, tag or branch of that model's repo. With `OCR_ENGINE=baberu`, `OCR_MODEL_REVISION=v1.0` keeps Baberu where it was before v1.2. |
+| `OCR_MODEL_REVISION`, `TRANSLATE_MODEL_REVISION`, `INPAINT_MODEL_REVISION`, `BUBBLE_MODEL_REVISION` | Another commit, tag or branch of that model's repo. With Baberu chosen, `OCR_MODEL_REVISION=v1.0` keeps it where it was before v1.2. |
 | `TEXT_SEG_MODEL_URL`, `TEXT_SEG_MODEL_SHA256` | The text detector's address, and the hash it must have. |
 | `HF_ENDPOINT` | A Hugging Face mirror. |
 
@@ -163,20 +184,26 @@ is never replaced afterwards; nor are files you put in a model folder yourself.
 
 ### Choosing a translator
 
-Four engines, picked in **Settings → Translation** by an admin and remembered across restarts:
+Four engines, picked in **Settings → Translation** by an admin and remembered across restarts. The picker says, for
+each, whether it can be chosen now and what it still needs; **Test** beside a key or an address asks that server
+whether it answers, without translating anything (DeepL's usage, which spends no characters; Sugoi's `/health`; a
+language-model server's `/models`).
 
 | | needs | notes |
 |---|---|---|
 | built-in | nothing | Opus-MT, downloaded on first run. Always available. |
-| DeepL | `DEEPL_API_KEY` in `server/.env` | Fastest to set up, best general prose. |
-| Sugoi | `SUGOI_URL` — see [`tools/sugoi/`](tools/sugoi/) | Self-hosted, tuned for Japanese fiction. **Research use only**, see its README. |
+| DeepL | a DeepL API key, in Settings | Fastest to set up, best general prose. |
+| Sugoi | a Sugoi server's address, in Settings — see [`tools/sugoi/`](tools/sugoi/) | Self-hosted, tuned for Japanese fiction. **Research use only**, see its README. |
 | language model | a download of about 6 GB, and about 7 GB of memory while it works | Keeps to the story so far, and nothing leaves your machine. Slow: 15–30 seconds a page on a laptop's built-in GPU. |
 
 The **language model** (Index-Translate 9B, run by llama.cpp) translates a page after reading the ones before it, with the
-English they ended up with: a name you correct on page 3 is kept on page 4. An admin downloads it in **Settings →
-Translation** and then chooses it; `auto` never does. It is started by the first page that needs it and gives its memory
-back after ten minutes without one. `LLM_URL`, `LLM_MODEL` and `LLM_API_KEY` use a model running elsewhere instead, at any
-OpenAI-compatible address.
+English they ended up with: a name you correct on page 3 is kept on page 4. An admin picks one from the server's
+catalogue and downloads it in **Settings → Translation**, then chooses the engine; `auto` never does. It is started by
+the first page that needs it and gives its memory back after ten minutes without one (a time limit there). A
+language-model server of its own — an address, a model name and a key, at any OpenAI-compatible address such as
+Ollama's — is the alternative, and then nothing is downloaded. Choosing another model, or another address, lets the
+running one go; the next page starts what was chosen. The resource monitor counts it as a figure of its own ("Language
+model"), since its process holds far more memory than the server's.
 
 `auto` takes the best of the others. A page's blocks are translated in **one request** rather than one each, which
 on a nine-bubble page cut translation from about four seconds to under one; a translator having a bad moment (a 429,
@@ -297,11 +324,21 @@ A [Sugoi](tools/sugoi/) translator can run beside it: it is commented out in `co
 
 1. Uncomment its block, the `sugoi-models` volume and the server's `depends_on` (so the server waits while Sugoi's
    first start downloads its model).
-2. Put `SUGOI_URL=http://sugoi:14366` in `.env.docker` *first*: a container's environment is fixed when it is created,
-   so a server already running won't see the line until it is made again.
-3. `docker compose build sugoi`, then `docker compose up -d --force-recreate server`, which starts Sugoi (the server
-   now depends on it) and makes the server again with the new environment. `--force-recreate` because compose
-   doesn't notice a change inside an env file by itself.
+2. `docker compose build sugoi`, then `docker compose up -d`, which starts Sugoi and makes the server again with its
+   new `depends_on`.
+3. In **Settings → Translation**, type `http://sugoi:14366` as the Sugoi server and press **Test**, which only checks
+   that it answers; then **Save** it, and choose Sugoi (or `auto`) as the engine. From then on it is used, with no
+   restart.
+
+**The language model on a GPU.** The image carries the Vulkan loader and Mesa's drivers (about 250 MB more), so
+llama.cpp can use an AMD or Intel GPU when the container is given one. Uncomment `devices:` and `group_add:` under the
+server in `compose.yaml`, with your host's group ids: `getent group render video` prints them (e.g. `render:x:992:`,
+`video:x:44:`), and the container's user needs both to open `/dev/dri/renderD128`. Then `docker compose up -d`.
+`docker compose exec server /app/app --doctor` lists the device llama.cpp found ("llm device"), and **Settings →
+Translation** says what the last start ran on. Without `/dev/dri` nothing changes: it finds no device and runs on the
+processor. On a Radeon 780M (HawkPoint iGPU) with Index-Translate 9B, measured with llama-bench in this image: reading
+the prompt 90 → 251 tokens a second, writing 10.5 → 14.6 tokens a second (the iGPU shares the processor's memory, which
+bounds the writing).
 
 The server itself is x86-64 only for now — the build knows where onnxruntime and sharp keep their libraries on that
 platform alone.

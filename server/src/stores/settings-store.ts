@@ -1,16 +1,32 @@
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db/index";
 import { serverSettings } from "@/db/schema";
-import { env } from "@/env";
-import { isSfxLevel, type SfxLevel } from "@/shared/sfx-level";
+import { childLogger } from "@/lib/logger";
+import { open, seal } from "@/lib/secret-box";
+import {
+  heldSetting,
+  holdSetting,
+  isSecret,
+  normalisedSetting,
+  RUNTIME_SETTING_NAMES,
+  RUNTIME_SETTINGS,
+  runtime,
+  settingProblem,
+  TRANSLATION_ENGINES,
+  type RuntimeSettingName,
+  type SettingChanges,
+} from "@/runtime-config";
+import type { SfxLevel } from "@/shared/sfx-level";
 import { DEFAULT_NOTE_CATEGORIES, isNoteCategory, NOTE_CATEGORIES, type NoteCategory } from "@/shared/dictionary-notes";
 
-/** The engines a request may ask for, and the ones an admin may choose between. */
-export const TRANSLATION_ENGINES = ["auto", "local", "deepl", "sugoi", "llm"] as const;
+export { TRANSLATION_ENGINES };
+
+const log = childLogger("settings");
 
 /**
- * Which engines this server uses. The environment sets what they start as; an admin can change them while it runs,
- * and that choice is remembered (see loadRuntimeSettings).
+ * The runtime choices the code reads most, under the names it has always read them by. The engine and the level are
+ * runtime settings like the others (runtime-config.ts); the notes are kept here alone. Assigning one changes what this
+ * process uses without writing it, which is what the tests do.
  */
 export const runtimeSettings: {
   preferredTranslationEngine: (typeof TRANSLATION_ENGINES)[number];
@@ -21,39 +37,92 @@ export const runtimeSettings: {
   /** Which kinds of sense a note is made for. */
   noteCategories: NoteCategory[];
 } = {
-  preferredTranslationEngine: env.PREFERRED_TRANSLATION_ENGINE,
-  sfxLevel: env.SFX_LEVEL,
+  get preferredTranslationEngine() { return runtime.PREFERRED_TRANSLATION_ENGINE; },
+  set preferredTranslationEngine(engine) { holdSetting("PREFERRED_TRANSLATION_ENGINE", engine); },
+  get sfxLevel() { return runtime.SFX_LEVEL; },
+  set sfxLevel(level) { holdSetting("SFX_LEVEL", level); },
   dictionaryNotes: true,
   noteCategories: [...DEFAULT_NOTE_CATEGORIES],
 };
 
-/**
- * Where each choice is kept, so a restart doesn't quietly undo it. There was a cleaning engine here too, never read by
- * the cleaning (which picks flat fill, shading or LaMa per area by itself): its stored row is left alone and ignored.
- */
-const ENGINE_KEYS = { translation: "translation_engine" } as const;
-const SFX_LEVEL_KEY = "sfx_level";
 const NOTES_KEY = "dictionary_notes";
 /** The categories, comma-separated; empty for none. */
 const NOTE_CATEGORIES_KEY = "dictionary_note_categories";
 
+/** Settings refused, by name, with what is wrong with each. */
+export class SettingsRefused extends Error {
+  constructor(readonly problems: Partial<Record<RuntimeSettingName, string>>) {
+    super(Object.values(problems).join(" "));
+  }
+}
+
 /**
- * Takes back the engine choices an admin made, at boot. A stored value that is no longer one of the choices — an
- * older build's, or an edited database — is ignored in favour of the environment's.
+ * Reads what an admin and the setup chose, at boot. A row that can't be opened (a secret sealed with a key this server
+ * no longer has) is left as if it weren't there, and said; a value that is no longer one of a setting's choices is read
+ * as its default by the getters, so an older or newer build's row does no harm.
  */
 export async function loadRuntimeSettings(): Promise<void> {
   const stored = await ServerSettingStore.all();
-  const translation = stored.get(ENGINE_KEYS.translation);
-  if (TRANSLATION_ENGINES.includes(translation as (typeof TRANSLATION_ENGINES)[number]))
-    runtimeSettings.preferredTranslationEngine = translation as (typeof TRANSLATION_ENGINES)[number];
-  const sfxLevel = stored.get(SFX_LEVEL_KEY);
-  if (isSfxLevel(sfxLevel)) runtimeSettings.sfxLevel = sfxLevel;
+  for (const name of RUNTIME_SETTING_NAMES) {
+    const row = stored.get(RUNTIME_SETTINGS[name].key);
+    if (row === undefined) {
+      holdSetting(name, undefined);
+      continue;
+    }
+    try {
+      holdSetting(name, isSecret(name) ? open(row) : row);
+    } catch {
+      // Never the value: it is a secret
+      log.warn(`${name} in Settings can't be opened with this server's secret key; set it again in Settings`);
+      holdSetting(name, undefined);
+    }
+  }
   const notes = stored.get(NOTES_KEY);
   if (notes === "on" || notes === "off") runtimeSettings.dictionaryNotes = notes === "on";
   const categories = stored.get(NOTE_CATEGORIES_KEY);
   // A category an older or newer build knew and this one doesn't is dropped, not the whole choice
   if (categories !== undefined) runtimeSettings.noteCategories = NOTE_CATEGORIES.filter((c) => categories.split(",").includes(c));
 }
+
+/** What is wrong with each of the changes, by name; empty when nothing is. Unknown names are refused too. */
+export function settingsProblems(changes: Record<string, unknown>): Record<string, string> {
+  const problems: Record<string, string> = {};
+  for (const [name, value] of Object.entries(changes)) {
+    if (!Object.hasOwn(RUNTIME_SETTINGS, name)) problems[name] = `${name} is not a setting`;
+    else if (typeof value !== "string") problems[name] = `${name} must be text`;
+    else {
+      const problem = settingProblem(name as RuntimeSettingName, normalisedSetting(name as RuntimeSettingName, value));
+      if (problem) problems[name] = problem;
+    }
+  }
+  return problems;
+}
+
+/**
+ * The one way runtime settings are changed: by an admin in Settings and by the setup's answers alike, so a value is
+ * kept the same whichever way it came. Each is checked and normalised; secrets are sealed; all of them are written in
+ * one transaction, and only then used. "" clears a setting (its row goes). Answers the names whose value changed.
+ *
+ * Never logs a value: some are keys.
+ */
+export async function saveRuntimeSettings(changes: SettingChanges): Promise<RuntimeSettingName[]> {
+  const problems = settingsProblems(changes);
+  if (Object.keys(problems).length > 0) throw new SettingsRefused(problems);
+  const names = Object.keys(changes) as RuntimeSettingName[];
+  const values = new Map(names.map((name) => [name, normalisedSetting(name, changes[name] ?? "")] as const));
+  const changed = names.filter((name) => (heldSetting(name) ?? "") !== values.get(name));
+  const written: Record<string, string> = {};
+  const removed: string[] = [];
+  for (const [name, value] of values) {
+    if (value === "") removed.push(RUNTIME_SETTINGS[name].key);
+    else written[RUNTIME_SETTINGS[name].key] = isSecret(name) ? seal(value) : value;
+  }
+  await ServerSettingStore.apply(written, removed);
+  for (const [name, value] of values) holdSetting(name, value === "" ? undefined : value);
+  if (changed.length > 0) log.info({ settings: changed }, "Settings changed");
+  return changed;
+}
+
 
 /** Turns dictionary notes on or off, or changes what they are for, and remembers it: written down first, as an engine is. */
 export async function setDictionaryNotes(change: { enabled?: boolean; categories?: readonly string[] }): Promise<void> {
@@ -68,22 +137,20 @@ export async function setDictionaryNotes(change: { enabled?: boolean; categories
   if (categories) runtimeSettings.noteCategories = categories;
 }
 
-/** Changes how sound effects are cleaned by default, and remembers it: written down first, as an engine is. */
+/** Changes how sound effects are cleaned by default, and remembers it. */
 export async function setSfxLevel(level: SfxLevel): Promise<void> {
-  await ServerSettingStore.set(SFX_LEVEL_KEY, level);
-  runtimeSettings.sfxLevel = level;
+  await saveRuntimeSettings({ SFX_LEVEL: level });
 }
 
 /**
- * Changes an engine and remembers it. It is written down before it takes effect, so a failed write can't leave the
- * running server on an engine the next restart won't know about — and an engine that isn't one of that setting's
- * choices ("lama" for translation, say) changes nothing.
+ * Changes the translation engine and remembers it. It is written down before it takes effect, so a failed write can't
+ * leave the running server on an engine the next restart won't know about — and one that isn't a choice changes nothing.
  */
-export async function setRuntimeEngine(which: keyof typeof ENGINE_KEYS, engine: string): Promise<void> {
+export async function setRuntimeEngine(which: "translation", engine: string): Promise<void> {
+  void which;
   const choices: readonly string[] = TRANSLATION_ENGINES;
   if (!choices.includes(engine)) throw new Error(`${engine} is not one of: ${choices.join(", ")}`);
-  await ServerSettingStore.set(ENGINE_KEYS[which], engine);
-  runtimeSettings.preferredTranslationEngine = engine as (typeof TRANSLATION_ENGINES)[number];
+  await saveRuntimeSettings({ PREFERRED_TRANSLATION_ENGINE: engine });
 }
 
 /** The key/value table behind the runtime policy an admin can change (see services/server-settings.ts). */
@@ -109,6 +176,19 @@ export class ServerSettingStore {
           .onConflictDoUpdate({ target: serverSettings.key, set: { value, updatedAt: sql`(datetime('now'))` } })
           .run();
       }
+    });
+  }
+
+  /** Writes some settings and removes others, in one transaction. */
+  static async apply(written: Record<string, string>, removed: readonly string[]): Promise<void> {
+    db.transaction((tx) => {
+      for (const [key, value] of Object.entries(written)) {
+        tx.insert(serverSettings)
+          .values({ key, value })
+          .onConflictDoUpdate({ target: serverSettings.key, set: { value, updatedAt: sql`(datetime('now'))` } })
+          .run();
+      }
+      if (removed.length > 0) tx.delete(serverSettings).where(inArray(serverSettings.key, [...removed])).run();
     });
   }
 

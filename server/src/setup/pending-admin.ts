@@ -25,3 +25,4 @@ export function takeFirstAdmin(): HeldAdmin | null {
   held = null;
   return admin;
 }
+

@@ -11,6 +11,7 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { env } from "@/env";
+import { holdSetting } from "@/runtime-config";
 import { OCR_ENGINES, type OcrEngineName } from "@/shared/model-pins";
 import { inferenceHandlers } from "@/queue/inference-queue";
 import { loadOcrEngine } from "@/services/ocr-engine";
@@ -63,7 +64,7 @@ if (images.length === 0) {
 
 process.env.OCR_DEBUG = "false";
 // Readers are kept once loaded: one let go for idleness in the middle would time its reload as a reading
-process.env.MODEL_IDLE_MINUTES = "0";
+holdSetting("MODEL_IDLE_MINUTES", "0");
 const folder = (engine: OcrEngineName): string => `${env.DATA_DIR}/models/${OCR_ENGINES[engine].folder}`;
 const known = Object.keys(OCR_ENGINES) as OcrEngineName[];
 const named = Bun.env.ENGINES?.split(",");
@@ -90,7 +91,7 @@ interface Contestant {
 const contestants: Contestant[] = [];
 for (const name of engines) {
   // Loaded the way the server loads it, one after another: each takes the queue's handler, which is kept here
-  process.env.OCR_ENGINE = name;
+  holdSetting("OCR_ENGINE", name);
   await loadOcrEngine(folder(name));
   const handler = inferenceHandlers.ocr;
   const signal = new AbortController().signal;

@@ -11,6 +11,7 @@
  * page slipped with numbered keys, none with these). Then every key is checked to be there, filled, and in English.
  */
 import { env } from "@/env";
+import { runtime } from "@/runtime-config";
 import { resolveTranslationEngine } from "@/services/translation-engine";
 import { childLogger } from "@/lib/logger";
 import { retryAfterMs, Transient, withRetry } from "@/lib/retry";
@@ -208,7 +209,7 @@ class TooLong extends Error {}
 /** Sends one conversation and returns what the model wrote, whatever that is. */
 async function ask(address: LlamaAddress & { model?: string }, messages: readonly Message[], lines: readonly Line[], temperature: number, signal?: AbortSignal): Promise<string> {
   const keys = lines.map(keyOf);
-  const deadline = AbortSignal.timeout(env.LLM_TIMEOUT_MS);
+  const deadline = AbortSignal.timeout(runtime.LLM_TIMEOUT_MS);
   // The Japanese again, its English, and room to spare: enough for any answer, and an end to one that repeats itself
   const maxTokens = 128 + lines.reduce((sum, line) => sum + 32 + line.ja.length * 5, 0);
   let response: Response;
@@ -237,7 +238,7 @@ async function ask(address: LlamaAddress & { model?: string }, messages: readonl
   } catch (err) {
     if (signal?.aborted) throw err;
     // Not weather: another try would take as long again
-    if (deadline.aborted) throw new Error(`The language model took longer than ${Math.round(env.LLM_TIMEOUT_MS / 1000)}s (LLM_TIMEOUT_MS)`);
+    if (deadline.aborted) throw new Error(`The language model took longer than ${Math.round(runtime.LLM_TIMEOUT_MS / 1000)}s (Settings → Translation, Time limits)`);
     throw new Transient(`The language model can't be reached: ${err instanceof Error ? err.message : String(err)}`);
   }
   if (!response.ok) {
@@ -376,7 +377,7 @@ export interface LlmInput {
   context?: { story?: TranslatedStory; dictionary?: DictionaryNote[]; glossary?: GlossaryEntry[] };
 }
 
-/** Translates with the language model this server is set to: the one at LLM_URL, or its own, started if it isn't running. */
+/** Translates with the language model this server is set to: the one at the address in Settings, or its own, started if it isn't running. */
 export function translateWithLlm({ texts, context, targetLang = "en" }: LlmInput, signal?: AbortSignal): Promise<LlmResult> {
   return inTurn(async () => {
     // Asked for while it was the engine, and only now its turn: somebody may have chosen another since, and starting
@@ -387,7 +388,7 @@ export function translateWithLlm({ texts, context, targetLang = "en" }: LlmInput
         const notReady = llmNotReady();
         if (notReady) throw new Error(notReady);
         const given = { dictionary: context?.dictionary ?? [], glossary: context?.glossary ?? [] };
-        if (env.LLM_URL) return translate({ url: env.LLM_URL, key: env.LLM_API_KEY, model: env.LLM_MODEL }, texts, context?.story, given, targetLang, signal);
+        if (runtime.LLM_URL) return translate({ url: runtime.LLM_URL, key: runtime.LLM_API_KEY, model: runtime.LLM_MODEL }, texts, context?.story, given, targetLang, signal);
         return llamaServer.use((address) => translate(address, texts, context?.story, given, targetLang, signal));
       },
       { signal, baseMs: 1_000, onRetry: ({ attempt, waitMs, reason }) => log.warn({ attempt, waitMs }, `${reason} — trying again`) },

@@ -9,22 +9,23 @@ import { enginesNotReady } from "@/services/page-engines";
 import { registerTranslateHandler, translationBatchSize } from "@/services/translate-service";
 import { resolveTranslationEngine } from "@/services/translation-engine";
 import { runtimeSettings, setRuntimeEngine } from "@/stores/settings-store";
+import { heldSetting, holdSetting } from "@/runtime-config";
 
 /** Puts the translation settings back however a test left them. */
 function settings(config: { sugoi?: string; deepl?: string; preferred?: typeof runtimeSettings.preferredTranslationEngine }): void {
-  Bun.env.SUGOI_URL = config.sugoi ?? "";
-  Bun.env.DEEPL_API_KEY = config.deepl ?? "";
+  holdSetting("SUGOI_URL", config.sugoi ?? "");
+  holdSetting("DEEPL_API_KEY", config.deepl ?? "");
   runtimeSettings.preferredTranslationEngine = config.preferred ?? "auto";
 }
-const before = { sugoi: Bun.env.SUGOI_URL, deepl: Bun.env.DEEPL_API_KEY, preferred: runtimeSettings.preferredTranslationEngine };
+const before = { sugoi: heldSetting("SUGOI_URL"), deepl: heldSetting("DEEPL_API_KEY"), preferred: runtimeSettings.preferredTranslationEngine };
 afterAll(() => {
   // Assigning undefined would leave the string "undefined" behind, which reads as a configured engine
   const restore = (name: string, value: string | undefined) => {
     if (value === undefined) delete Bun.env[name];
     else Bun.env[name] = value;
   };
-  restore("SUGOI_URL", before.sugoi);
-  restore("DEEPL_API_KEY", before.deepl);
+  holdSetting("SUGOI_URL", before.sugoi);
+  holdSetting("DEEPL_API_KEY", before.deepl);
   runtimeSettings.preferredTranslationEngine = before.preferred;
 });
 

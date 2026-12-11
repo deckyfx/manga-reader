@@ -36,14 +36,17 @@ ${BOLD}manga-reader${RESET} — OCR, translation and a Studio for manga pages
 
 ${BOLD}Usage:${RESET}
   ${cyan}app${RESET}                  Start the server (sets it up first on a first run: here, or in a browser)
-  ${cyan}app --setup${RESET}          Answer the setup questions again and write .env
+  ${cyan}app --setup${RESET}          Answer the setup questions again: where it listens goes to .env, the rest to Settings
   ${cyan}app --doctor${RESET}         Check this machine: libraries, models, fonts, folders
   ${cyan}app --help${RESET}           Show this
   ${cyan}app --version${RESET}        Print the version
   ${cyan}app --licenses${RESET}       Print the licence of the font that comes with it
 
-${BOLD}Settings${RESET} come from the environment, then ${green}.env${RESET} in the directory you start it from, then
-${green}DATA_DIR/settings.env${RESET} (what the setup writes in a container).
+${BOLD}Where it listens${RESET} and where it keeps things come from the environment, then ${green}.env${RESET} in the directory you
+start it from, then ${green}DATA_DIR/settings.env${RESET} (what the setup writes in a container): PORT, HOST, SOCKET_PATH, DATA_DIR,
+DATABASE_URL, TRUST_PROXY, WEBAUTHN_*, SECRET_KEY, the folders, and an expert's model repos, revisions and files.
+Everything else — the OCR reader, the translator, DeepL / Sugoi / language-model keys and addresses, timeouts, which
+models are switched on, sound effects — is chosen in the setup and changed in ${green}Settings${RESET}, in the browser.
 Everything it stores — the database, the models, the pages, the logs — lives under ${green}DATA_DIR${RESET} (./data).
 
 ${BOLD}Examples:${RESET}

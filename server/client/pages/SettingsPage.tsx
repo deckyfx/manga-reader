@@ -18,14 +18,14 @@ const SECTIONS: PageSection[] = [
     id: "models",
     label: "Models",
     icon: <Boxes size={16} />,
-    description: "The model each stage of the pipeline loads.",
+    description: "The model each stage of the pipeline loads, which are switched on, and the OCR reader.",
     render: () => <ModelsSection />,
   },
   {
     id: "translation",
     label: "Translation",
     icon: <Languages size={16} />,
-    description: "Which engine translates, and which one cleans text off the page.",
+    description: "Which engine translates, the keys and addresses it needs, and how pages are cleaned.",
     render: () => <TranslationSection />,
   },
   {
@@ -37,7 +37,10 @@ const SECTIONS: PageSection[] = [
   },
 ];
 
-/** How this server is configured. It's read-only: the values come from the environment it started with. */
+/**
+ * How this server is set up. An admin changes the engines, keys, addresses and models here while it runs; where it
+ * listens and where it keeps things come from the environment it started with.
+ */
 export function SettingsPage() {
   return (
     <SectionedPage

@@ -6,6 +6,8 @@ export class BootState {
   private static instance: BootState;
 
   isReady = false;
+  /** Whether the boot has finished readying models, ready or not: only then can Settings make it ready. */
+  booted = false;
   // Whether each part's files are there, so that it can be loaded when something needs it. These are what routes check
   // before sending work: a model that failed to load last time is still sent work, and the work tries loading it again
   ocrReady = false;

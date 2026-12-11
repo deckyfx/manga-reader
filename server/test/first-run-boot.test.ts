@@ -3,8 +3,9 @@
  *
  * The wizard has to stop before the server can listen on the same port, the boot has to carry on afterwards, and the
  * admin it collected has to exist once migrations have run — none of which shows inside one test process. So the
- * server is started as somebody would start it, with every model switched off (nothing is downloaded) and its data in
- * a scratch folder, and spoken to over its port.
+ * server is started as somebody would start it, its data in a scratch folder, and spoken to over its port. Nothing is
+ * downloaded: the setups switch every model off, and a start on the defaults finds every download address dead (the
+ * expert's overrides of where models come from point at a closed port), so it fails at once and carries on.
  */
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -55,10 +56,11 @@ function boot(cwd: string, port: number, extra: Record<string, string> = {}): St
       HOST: "127.0.0.1",
       PORT: String(port),
       DATA_DIR: join(cwd, "data"),
-      // Nothing to download: the boot is what is tested, not the models
-      OCR_MODEL_ENABLED: "false",
-      TRANSLATE_MODEL_ENABLED: "false",
-      DICT_MODEL_ENABLED: "false",
+      // Nothing downloaded: the boot is what is tested, not the models
+      HF_ENDPOINT: "http://127.0.0.1:9",
+      JITENDEX_ZIP_URL: "http://127.0.0.1:9/jitendex.zip",
+      KUROMOJI_DICT_URL: "http://127.0.0.1:9/kuromoji",
+      TEXT_SEG_MODEL_URL: "http://127.0.0.1:9/textseg.onnx",
       ...extra,
     },
   });
@@ -109,6 +111,9 @@ const json = (base: string, path: string, body: unknown, headers: Record<string,
 const signIn = (base: string, username: string, password: string): Promise<Response> =>
   json(base, "/auth/api/login", { username, password });
 
+/** Every model switched off, as the setup's answer: the boot is what is tested, not the models. */
+const NO_MODELS = { ocr: false, translate: false, dictionary: false, text_seg: false, inpaint: false, bubble: false };
+
 describe("a first start with no terminal", () => {
   test("starts the wizard; its answers become the settings, then the server, then the admin", async () => {
     const cwd = join(scratch, "wizard");
@@ -130,8 +135,10 @@ describe("a first start with no terminal", () => {
     const answers = {
       admin: { username: "First", password: "the first admin's password" },
       ocr: "baberu",
-      translator: "local",
-      wholePages: false,
+      translator: "deepl",
+      deeplKey: "a-deepl-key-for-the-test:fx",
+      models: NO_MODELS,
+      sfxLevel: "mild",
     };
     expect((await json(first.base, "/api/setup", answers, { "x-setup-key": "wrong" })).status).toBe(401);
     const done = await json(first.base, "/api/setup", answers, { "x-setup-key": key! });
@@ -139,15 +146,29 @@ describe("a first start with no terminal", () => {
 
     await serverUp(first.base);
     // The admin exists and signs in with that password; the name is kept as accounts' names are, in lower case
-    expect((await signIn(first.base, "first", "the first admin's password")).status).toBe(200);
+    const signedIn = await signIn(first.base, "first", "the first admin's password");
+    expect(signedIn.status).toBe(200);
     expect((await signIn(first.base, "first", "not the password")).status).toBe(401);
+    // The rest of the answers are in Settings, kept as Settings keeps them: the key sealed, never sent back whole
+    const cookie = (signedIn.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    const settings = await (await fetch(`${first.base}/api/settings`, { headers: { cookie } })).json();
+    expect(settings).toMatchObject({ ocr_engine: "baberu", preferred_translation_engine: "deepl", sfx_level: "mild", deepl_configured: true });
+    expect(settings.values.DEEPL_API_KEY).toEqual({ value: "", source: "settings", secret: true, set: true, last4: "t:fx" });
+    expect(settings.parts.ocr.enabled).toBe(false);
+    const database = new (await import("bun:sqlite")).Database(join(cwd, "data", "ocr.db"), { readonly: true });
+    const sealed = database.query("SELECT value FROM server_settings WHERE key = 'deepl_api_key'").get() as { value: string };
+    database.close();
+    expect(sealed.value).toStartWith("v1:");
+    expect(sealed.value).not.toContain("a-deepl-key-for-the-test");
     // Setup is done: its key is gone, and /setup is closed
     expect(existsSync(keyFile)).toBe(false);
     expect((await json(first.base, "/auth/api/setup", { username: "second", password: "another long password", setup_key: key! })).status).toBe(409);
 
-    // The settings are in .env beside it, and nothing of the password is
+    // Where it listens is in .env beside it; nothing of the password is, nor the key, nor the reader chosen
     const written = readFileSync(join(cwd, ".env"), "utf8");
-    expect(written).toContain("OCR_ENGINE=baberu");
+    expect(written).toContain(`DATA_DIR=${join(cwd, "data")}`);
+    expect(written).not.toContain("OCR_ENGINE");
+    expect(written).not.toContain("a-deepl-key-for-the-test");
     expect(written).not.toContain("the first admin's password");
     expect(written).not.toContain("argon2");
     expect(statSync(join(cwd, ".env")).mode & 0o777).toBe(0o600);
@@ -223,7 +244,7 @@ describe("a first start on a socket", () => {
     expect(session.status).toBe(200);
     // Where it listens is the socket's business: not a question
     expect((await session.json()).asks).toEqual({ port: false, reachable: false });
-    const answers = { admin: { username: "sock", password: "the socket admin's password" }, ocr: "hayai", translator: "local", wholePages: false };
+    const answers = { admin: { username: "sock", password: "the socket admin's password" }, ocr: "hayai", translator: "local", models: NO_MODELS };
     const json = { "x-setup-key": key!, "content-type": "application/json" };
     expect((await over("/api/setup", { method: "POST", headers: json, body: JSON.stringify(answers) })).status).toBe(200);
 

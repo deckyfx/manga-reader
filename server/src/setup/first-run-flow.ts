@@ -4,23 +4,27 @@
  * With a terminal, they choose: the questions there, or the browser wizard. Without one (Docker, systemd) the wizard
  * starts straight away and the setup key goes to the log, so nobody has to enter a container to set it up.
  *
- * Either way the result is the same: the settings written where this install keeps them, and the first admin held in
- * memory (`pending-admin.ts`) for the boot to make once the database exists.
+ * Either way the result is the same: the runtime choices kept in Settings, where to listen written where this install
+ * keeps its settings, and the first admin held in memory (`pending-admin.ts`) for the boot to make after migrations.
  */
 import * as p from "@clack/prompts";
 import { resolve } from "node:path";
 import { interactive, fixedListening, runTerminalFirstRun, saveSettings } from "@/commands/setup";
-import { ANSWERED_SETTINGS, DEFAULT_OCR_ENGINE, DEFAULT_PORT, DEFAULT_SUGOI_URL } from "@/setup/answers";
+import { DEFAULT_LLM_MODEL, DEFAULT_OCR_ENGINE, DEFAULT_PORT, DEFAULT_SFX_LEVEL, DEFAULT_SUGOI_URL } from "@/setup/answers";
+import type { SettingChanges } from "@/runtime-config";
 import { databasePath } from "@/setup/first-run";
 import type { HeldAdmin } from "@/setup/pending-admin";
 import { setupLinks } from "@/setup/links";
 import { issueSetupKey } from "@/setup/setup-key";
 import { dataDirOf, inContainer, settingsTarget, type Environment, type Settings, type SettingsTarget } from "@/setup/settings-file";
 import { startSetupWizard, type SetupWizard } from "@/setup/wizard-server";
+import { keepSetupChoices } from "@/setup/keep-choices";
 
 /** What the first run hands to the boot. */
 export interface FirstRunOutcome {
   settings: Settings;
+  /** The runtime settings chosen, for Settings. */
+  choices: SettingChanges;
   admin: HeldAdmin;
 }
 
@@ -80,10 +84,13 @@ async function runWebWizard(target: SettingsTarget, starting: Environment): Prom
       // On a socket, where it listens is the socket's business and the proxy's, not a question
       asks: { port: !socket && !fixed.includes("PORT"), reachable: !socket && !fixed.includes("HOST") },
       fixedListen,
-      environmentWins: ANSWERED_SETTINGS.filter((name) => starting[name] !== undefined),
-      defaults: { port: String(port), ocr: DEFAULT_OCR_ENGINE, sugoiUrl: DEFAULT_SUGOI_URL },
+      defaults: { port: String(port), ocr: DEFAULT_OCR_ENGINE, sugoiUrl: DEFAULT_SUGOI_URL, llmLocalModel: DEFAULT_LLM_MODEL, sfxLevel: DEFAULT_SFX_LEVEL },
     },
-    save: (settings) => saveSettings(settings, target, starting),
+    // Settings first: once the file is written the server counts as set up, so the choices must already be kept
+    save: async (settings, choices) => {
+      await keepSetupChoices(choices);
+      await saveSettings(settings, target, starting);
+    },
   });
   announce(wizard, key, keyFile, container, hostname, socket);
   const result = await wizard.finished;

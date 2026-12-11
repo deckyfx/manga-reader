@@ -19,6 +19,7 @@ import { loadTranslateModel } from "@/services/translate-service";
 import { serveOcr } from "@/services/ocr-engine";
 import { ocrNotReady } from "@/services/page-engines";
 import { call, signedIn } from "./harness";
+import { heldSetting, holdSetting } from "@/runtime-config";
 
 const dir = mkdtempSync(join(tmpdir(), "idle-models-"));
 const saved = { textSeg: Bun.env.TEXT_SEG_MODELS_DIR, bubble: Bun.env.BUBBLE_MODELS_DIR };
@@ -89,21 +90,21 @@ describe("a model that fails to load on first use", () => {
 describe("the built-in translator", () => {
   // Files that aren't a model: loading them would fail, and say so in the readiness
   const translateDir = mkdtempSync(join(tmpdir(), "idle-translate-"));
-  const was = { dir: Bun.env.TRANSLATE_MODELS_DIR, sugoi: Bun.env.SUGOI_URL };
+  const was = { dir: Bun.env.TRANSLATE_MODELS_DIR, sugoi: heldSetting("SUGOI_URL") };
   const sugoi = Bun.serve({ port: 0, fetch: () => Response.json("translated by Sugoi") });
   afterAll(() => {
     sugoi.stop(true);
     if (was.dir === undefined) delete Bun.env.TRANSLATE_MODELS_DIR;
     else Bun.env.TRANSLATE_MODELS_DIR = was.dir;
-    if (was.sugoi === undefined) delete Bun.env.SUGOI_URL;
-    else Bun.env.SUGOI_URL = was.sugoi;
+    if (was.sugoi === undefined) holdSetting("SUGOI_URL", undefined);
+    else holdSetting("SUGOI_URL", was.sugoi);
     rmSync(translateDir, { recursive: true, force: true });
   });
 
   test("isn't loaded while another engine translates, and is still ready for when it is chosen", async () => {
     for (const file of ["encoder_model.onnx", "decoder_model.onnx", "tokenizer.json"]) writeFileSync(join(translateDir, file), "not a model");
     Bun.env.TRANSLATE_MODELS_DIR = translateDir;
-    Bun.env.SUGOI_URL = sugoi.url.href;
+    holdSetting("SUGOI_URL", sugoi.url.href);
     bootState.translateReady = false;
     // Every session onnxruntime is asked to make from these files: none until the built-in model is chosen
     const create = spyOn(ort.InferenceSession, "create");

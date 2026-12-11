@@ -12,6 +12,7 @@
  */
 import { bootState, type ModelPart } from "@/boot-state";
 import { env } from "@/env";
+import { runtime } from "@/runtime-config";
 import { trimHeap, trimHeapSoon } from "@/lib/heap-trim";
 import { LazyModel, type IdleClock } from "@/lib/lazy-model";
 
@@ -41,14 +42,15 @@ export interface HoldOptions<T> {
  * The holder of one part's model. A load that fails is recorded, so the part is reported not ready with the reason,
  * and one that succeeds clears it; neither stops work being sent to it.
  *
- * Made again for a part that already has one (an engine switched by a test, say), the old one is let go.
+ * Made again for a part that already has one (another OCR reader chosen), the old one is let go: now when idle, or as
+ * soon as the use running now ends, whatever the idle time (which may be "keep").
  */
 export function holdModel<T>(part: ModelPart, options: HoldOptions<T>): LazyModel<T> {
   const before = held.get(part);
-  if (before) void before.release();
+  if (before) void before.releaseWhenIdle();
   const holder = new LazyModel<T>({
     ...options,
-    idleMs: () => env.MODEL_IDLE_MINUTES * 60_000,
+    idleMs: () => runtime.MODEL_IDLE_MINUTES * 60_000,
     onLoad: (outcome) => {
       if (outcome.ok) bootState.loadFailures.delete(part);
       else bootState.loadFailures.set(part, outcome.error.message);
@@ -67,10 +69,26 @@ export function markPresent(part: ModelPart): void {
   bootState.loadFailures.delete(part);
 }
 
+/** Says a part's files are no longer to be used (it was switched off): routes stop sending it work. */
+export function markAbsent(part: ModelPart): void {
+  PRESENT[part](false);
+  bootState.loadFailures.delete(part);
+}
+
 /** Whether a part's model is in memory now; undefined for a part with nothing to hold (disabled, or never set up). */
 export function modelLoaded(part: ModelPart): boolean | undefined {
   const holder = held.get(part);
   return holder ? holder.state === "loaded" : undefined;
+}
+
+/** Lets a part's model go now, or as soon as the use running now ends: for a part switched off. */
+export async function releaseModelWhenIdle(part: ModelPart): Promise<void> {
+  await held.get(part)?.releaseWhenIdle();
+}
+
+/** Sets every model's idle timer again, after the idle minutes changed in Settings. */
+export function rearmIdleTimers(): void {
+  for (const holder of held.values()) holder.rearm();
 }
 
 /** Lets a part's model go now, unless something is using it; whether it was let go. */

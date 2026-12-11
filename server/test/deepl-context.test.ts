@@ -15,6 +15,7 @@ import { ChapterStore, SeriesStore } from "@/stores/library-store";
 import { PageStore } from "@/stores/page-store";
 import { runtimeSettings } from "@/stores/settings-store";
 import { WorkspaceStore } from "@/stores/workspace-store";
+import { heldSetting, holdSetting } from "@/runtime-config";
 
 /** The request body, as the API documents it. */
 interface DeepLBody {
@@ -25,14 +26,14 @@ interface DeepLBody {
   model_type?: string;
 }
 
-const before = { sugoi: Bun.env.SUGOI_URL, deepl: Bun.env.DEEPL_API_KEY, preferred: runtimeSettings.preferredTranslationEngine };
+const before = { sugoi: heldSetting("SUGOI_URL"), deepl: heldSetting("DEEPL_API_KEY"), preferred: runtimeSettings.preferredTranslationEngine };
 afterAll(() => {
   const restore = (name: string, value: string | undefined) => {
     if (value === undefined) delete Bun.env[name];
     else Bun.env[name] = value;
   };
-  restore("SUGOI_URL", before.sugoi);
-  restore("DEEPL_API_KEY", before.deepl);
+  holdSetting("SUGOI_URL", before.sugoi);
+  holdSetting("DEEPL_API_KEY", before.deepl);
   runtimeSettings.preferredTranslationEngine = before.preferred;
 });
 
@@ -55,8 +56,8 @@ let fetchSpy: ReturnType<typeof spyOn<typeof globalThis, "fetch">>;
 beforeEach(() => {
   asked = [];
   refusals = [];
-  Bun.env.SUGOI_URL = "";
-  Bun.env.DEEPL_API_KEY = "not-a-key:fx";
+  holdSetting("SUGOI_URL", "");
+  holdSetting("DEEPL_API_KEY", "not-a-key:fx");
   runtimeSettings.preferredTranslationEngine = "deepl";
   registerTranslateHandler();
   fetchSpy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(fakeDeepL, { preconnect: globalThis.fetch.preconnect }));
@@ -336,7 +337,7 @@ describe("an engine with no use for context", () => {
       },
     });
     try {
-      Bun.env.SUGOI_URL = stub.url.href;
+      holdSetting("SUGOI_URL", stub.url.href);
       runtimeSettings.preferredTranslationEngine = "sugoi";
       const page = await loosePage([block(1, "彼女は来ない"), block(2, "知ってる")]);
       await translate(page);

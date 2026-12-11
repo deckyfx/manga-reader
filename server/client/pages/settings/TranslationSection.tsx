@@ -9,6 +9,16 @@ import { NOTE_CATEGORIES, NOTE_CATEGORY_LABELS } from "../../../src/shared/dicti
 import { Toggle } from "../../components/Toggle";
 import { LlmRow } from "./LlmRow";
 import { ReadyIcon } from "./ReadyIcon";
+import { SettingField } from "./SettingField";
+
+/** What each engine is called in the picker. */
+const ENGINE_NAMES: Record<string, string> = {
+  auto: "auto — the best one set up",
+  sugoi: "Sugoi",
+  deepl: "DeepL",
+  local: "built-in model",
+  llm: "language model",
+};
 
 /**
  * Which engine translates, and which one cleans text off the page. Chosen here rather than by whoever asks for a
@@ -56,21 +66,17 @@ export function TranslationSection() {
     );
   }
 
-  /** An engine nobody configured is shown, but can't be chosen: the reason it's missing is the useful part. */
-  // Choosable while its files are there: a load that failed is tried again by the next text, so choosing it is how to retry
-  const localReady = settings.translate.enabled && (settings.translate.present ?? settings.translate.ready);
-  const localLabel = !settings.translate.enabled
-    ? "built-in model — set TRANSLATE_MODEL_ENABLED"
-    : !localReady ? "built-in model — its files are missing"
-    : settings.translate.ready ? "built-in model" : "built-in model — its last load failed; the next text tries again";
-  const engines: { value: string; label: string; ready: boolean }[] = [
-    { value: "auto", label: "auto — the best one configured", ready: true },
-    { value: "sugoi", label: settings.sugoi_configured ? "Sugoi" : "Sugoi — set SUGOI_URL (see tools/sugoi/)", ready: settings.sugoi_configured },
-    { value: "deepl", label: settings.deepl_configured ? "DeepL" : "DeepL — set DEEPL_API_KEY", ready: settings.deepl_configured },
-    // Choosing it while its files are missing would set the server to an engine that answers 503
-    { value: "local", label: localLabel, ready: localReady },
-    { value: "llm", label: settings.llm.ready ? "language model" : "language model — not downloaded yet, see below", ready: settings.llm.ready },
-  ];
+  /**
+   * Every engine is listed, with what it needs when it can't be chosen yet: the server says which can and why not, so
+   * the picker and the translation agree. The one chosen stays choosable, so the list never hides the setting.
+   */
+  const engines = settings.translation_engines.map((engine) => ({
+    value: engine.value,
+    label: engine.available ? ENGINE_NAMES[engine.value] ?? engine.value : `${ENGINE_NAMES[engine.value] ?? engine.value} — ${engine.detail}`,
+    ready: engine.available || engine.value === settings.preferred_translation_engine,
+  }));
+  const chosenDetail = settings.translation_engines.find((engine) => engine.value === settings.preferred_translation_engine)?.detail;
+  const values = settings.values;
   const saving = translationM.isPending || sfxM.isPending || notesM.isPending || !mayChange;
   const notes = settings.dictionary_notes;
   const error = translationM.error ?? sfxM.error ?? notesM.error;
@@ -90,17 +96,33 @@ export function TranslationSection() {
           ))}
         </select>
       </div>
-      <div className="flex items-center justify-between rounded-lg bg-gray-800 px-3 py-2">
-        <span className="text-gray-400">DeepL configured</span>
-        <ReadyIcon ready={settings.deepl_configured} />
-      </div>
-      <div className="flex items-center justify-between rounded-lg bg-gray-800 px-3 py-2">
-        <span className="text-gray-400" title="A Sugoi translation server of your own (see tools/sugoi/); set SUGOI_URL to use it">
-          Sugoi {settings.sugoi_configured && <span className="font-mono text-xs text-gray-500">{settings.sugoi_url}</span>}
-        </span>
-        <ReadyIcon ready={settings.sugoi_configured} />
-      </div>
-      <LlmRow llm={settings.llm} mayChange={mayChange} />
+      {chosenDetail && <p className="-mt-1 px-3 text-xs text-gray-500">{chosenDetail}</p>}
+      <SettingField
+        name="DEEPL_API_KEY"
+        label="DeepL API key"
+        description="A free key ends with :fx. Test asks DeepL how much of it is used, which spends nothing"
+        value={values.DEEPL_API_KEY!}
+        mayChange={mayChange}
+        test="deepl"
+      />
+      <SettingField
+        name="SUGOI_URL"
+        label="Sugoi server"
+        description="A Sugoi translation server of your own (tools/sugoi/ sets one up)"
+        value={values.SUGOI_URL!}
+        mayChange={mayChange}
+        placeholder="http://127.0.0.1:14366"
+        test="sugoi"
+      />
+      <LlmRow llm={settings.llm} values={values} mayChange={mayChange} />
+      <details className="rounded-lg bg-gray-800/60 px-3 py-2">
+        <summary className="cursor-pointer text-gray-400">Time limits</summary>
+        <div className="mt-2 flex flex-col gap-2">
+          <SettingField name="SUGOI_TIMEOUT_MS" type="number" label="Sugoi: one request, at most (ms)" value={values.SUGOI_TIMEOUT_MS!} mayChange={mayChange} />
+          <SettingField name="LLM_TIMEOUT_MS" type="number" label="Language model: one page, at most (ms)" description="Without a GPU it can need minutes" value={values.LLM_TIMEOUT_MS!} mayChange={mayChange} />
+          <SettingField name="LLM_IDLE_MINUTES" type="number" label="Language model: stays in memory idle (minutes)" value={values.LLM_IDLE_MINUTES!} mayChange={mayChange} />
+        </div>
+      </details>
       {/* Nothing to choose: each text area is cleaned by whichever method fits it (services/inpaint-service.ts) */}
       <div className="flex items-center justify-between gap-3 rounded-lg bg-gray-800 px-3 py-2">
         <span className="flex flex-col text-gray-400">

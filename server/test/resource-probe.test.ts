@@ -3,11 +3,11 @@
  * average that quietly means "of the samples we happened to take", would be worse than no number at all.
  */
 import { describe, expect, test } from "bun:test";
-import { describeUsage, startProbe, totalUsage, usageFields, type Usage } from "@/lib/resource-probe";
+import { describeUsage, readProcess, sampleMachine, startProbe, totalUsage, usageFields, watchCompanion, type Usage } from "@/lib/resource-probe";
 
 /** A Usage with the fields a test cares about, and unremarkable values for the rest. */
 function usage(fields: Partial<Usage>): Usage {
-  return { wallMs: 1000, cpuMs: 1000, cpuAvg: 100, cpuPeak: 100, rssAvg: 0, rssPeak: 0, rssAdded: 0, gpuAvg: null, gpuPeak: null, vramPeak: null, cores: 8, samples: 2, ...fields };
+  return { wallMs: 1000, cpuMs: 1000, cpuAvg: 100, cpuPeak: 100, rssAvg: 0, rssPeak: 0, rssAdded: 0, gpuAvg: null, gpuPeak: null, vramPeak: null, llmCpuMs: null, llmCpuAvg: null, llmRssPeak: null, cores: 8, samples: 2, ...fields };
 }
 
 describe("measuring work", () => {
@@ -129,5 +129,146 @@ describe("what a whole run cost", () => {
     expect(total.wallMs).toBe(0);
     expect(total.cpuAvg).toBe(0);
     expect(total.gpuAvg).toBeNull();
+  });
+});
+
+// The language model runs in a process of its own (llama-server), which is where its gigabytes and most of its processor
+// time go. Stood in for here by a busy child of this test, read from /proc as the real one is
+describe.skipIf(process.platform !== "linux")("the language model's own process", () => {
+  /** A child that keeps one core busy until it is killed. */
+  const busyChild = (): Bun.Subprocess => Bun.spawn([process.execPath, "-e", "for (;;) {}"], { stdout: "ignore", stderr: "ignore" });
+
+  test("a process is read from /proc: its processor time and resident memory", () => {
+    const own = readProcess(process.pid);
+    expect(own?.rss).toBeGreaterThan(10 * 1_048_576);
+    expect(own?.cpuMs).toBeGreaterThan(0);
+    // One that isn't there is nothing, not zero
+    expect(readProcess(2 ** 22 + 7)).toBeNull();
+  });
+
+  test("a real process is read while a stage runs: its memory, and processor time that advances", async () => {
+    // A smoke test of /proc only: how much of a core the child gets is the scheduler's business, not asserted here
+    const child = busyChild();
+    watchCompanion(() => child.pid);
+    try {
+      await Bun.sleep(100);
+      const probe = startProbe(50);
+      await Bun.sleep(300);
+      const measured = probe.stop();
+      expect(measured.llmRssPeak).toBeGreaterThan(1_048_576);
+      expect(measured.llmCpuMs).toBeGreaterThan(0);
+      expect(describeUsage(measured)).toMatch(/language model cpu avg \d+% rss peak \d+\.\d+ GB/);
+      expect(usageFields(measured).llmRssPeakMb).toBeGreaterThan(0);
+      sampleMachine();
+      expect(sampleMachine().llm?.rss).toBeGreaterThan(1_048_576);
+    } finally {
+      watchCompanion(() => null);
+      child.kill();
+      await child.exited;
+    }
+  });
+
+  /**
+   * The process as a test sets it, read as /proc would give it: processor time in ms, memory in bytes. What a probe
+   * reports doesn't depend on how many readings it took, only on what they saw, so the timing of its ticks can't
+   * change the answers.
+   */
+  let state: { pid: number; cpuMs: number; rss: number } | null = null;
+  const watchState = (): void => watchCompanion(() => state?.pid ?? null, () => state && { cpuMs: state.cpuMs, rss: state.rss });
+  /** Sets what the process looks like, and lets the probe see it. */
+  const become = async (next: typeof state): Promise<void> => {
+    state = next;
+    await Bun.sleep(40);
+  };
+
+  test("one running when the work started counts from there; its memory at its most", async () => {
+    watchState();
+    try {
+      // 1000 ms spent before the work, which isn't the work's
+      state = { pid: 7, cpuMs: 1000, rss: 4e9 };
+      const probe = startProbe(5);
+      await become({ pid: 7, cpuMs: 1200, rss: 9e9 });
+      await become({ pid: 7, cpuMs: 1500, rss: 8e9 });
+      const measured = probe.stop();
+      expect(measured.llmCpuMs).toBe(500);
+      expect(measured.llmRssPeak).toBe(9e9);
+    } finally {
+      state = null;
+      watchCompanion(() => null);
+    }
+  });
+
+  test("one running as the work started, whose first reading failed, still counts from its first good one", async () => {
+    // Running, but not readable at first (gone from /proc for a moment): it isn't new, and its past isn't the work's
+    let readable = false;
+    state = { pid: 11, cpuMs: 600_000, rss: 5e9 };
+    watchCompanion(() => state?.pid ?? null, () => (readable && state ? { cpuMs: state.cpuMs, rss: state.rss } : null));
+    try {
+      const probe = startProbe(5);
+      await Bun.sleep(30);
+      readable = true;
+      await become({ pid: 11, cpuMs: 600_000, rss: 5e9 });
+      await become({ pid: 11, cpuMs: 600_300, rss: 5e9 });
+      const measured = probe.stop();
+      expect(measured.llmCpuMs).toBe(300);
+    } finally {
+      state = null;
+      watchCompanion(() => null);
+    }
+  });
+
+  test("one started during the work counts all its time, even read only as the probe stops", () => {
+    watchState();
+    try {
+      state = null;
+      // An interval far longer than the work: the only other reading is the one taken as it stops
+      const probe = startProbe(60_000);
+      state = { pid: 9, cpuMs: 2400, rss: 6e9 };
+      const measured = probe.stop();
+      expect(measured.llmCpuMs).toBe(2400);
+      expect(measured.llmRssPeak).toBe(6e9);
+    } finally {
+      state = null;
+      watchCompanion(() => null);
+    }
+  });
+
+  test("one that ended and started again: the first's time is kept and the second's added", async () => {
+    watchState();
+    try {
+      state = { pid: 3, cpuMs: 100, rss: 1e9 };
+      const probe = startProbe(5);
+      await become({ pid: 3, cpuMs: 400, rss: 2e9 });
+      await become(null);
+      await become({ pid: 4, cpuMs: 50, rss: 3e9 });
+      await become({ pid: 4, cpuMs: 250, rss: 3e9 });
+      const measured = probe.stop();
+      // 300 by the first after the work started, 250 by the second from its own start
+      expect(measured.llmCpuMs).toBe(550);
+      expect(measured.llmRssPeak).toBe(3e9);
+    } finally {
+      state = null;
+      watchCompanion(() => null);
+    }
+  });
+
+  test("with none running, nothing is said of it", () => {
+    watchCompanion(() => null);
+    const measured = startProbe().stop();
+    expect(measured.llmRssPeak).toBeNull();
+    expect(describeUsage(measured)).not.toContain("language model");
+    expect(sampleMachine().llm).toBeNull();
+  });
+
+  test("runs add up: its time summed, its memory at most", () => {
+    const total = totalUsage([
+      usage({ llmCpuMs: 500, llmCpuAvg: 50, llmRssPeak: 4e9 }),
+      usage({}),
+      usage({ llmCpuMs: 1500, llmCpuAvg: 150, llmRssPeak: 9e9 }),
+    ]);
+    expect(total.llmCpuMs).toBe(2000);
+    expect(total.llmCpuAvg).toBeCloseTo((2000 / 3000) * 100);
+    expect(total.llmRssPeak).toBe(9e9);
+    expect(totalUsage([usage({})]).llmRssPeak).toBeNull();
   });
 });

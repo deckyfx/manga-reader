@@ -33,6 +33,7 @@ import { glossaryTerms } from "@/db/schema";
 import type { SentNotes } from "@/shared/sent-notes";
 import { textTokens, type SeriesNotes } from "@/shared/series-brief";
 import { GlossaryStore } from "@/stores/glossary-store";
+import { heldSetting, holdSetting } from "@/runtime-config";
 
 // ── A small Jitendex ─────────────────────────────────────────────────────────
 
@@ -108,7 +109,7 @@ const dictDir = mkdtempSync(join(tmpdir(), "dictionary-notes-"));
 const zipPath = join(dictDir, "jitendex-yomitan.zip");
 const cachePath = join(dictDir, "jitendex-index.json");
 const before = {
-  dict: Bun.env.DICT_DIR, kuromoji: Bun.env.KUROMOJI_DICT_DIR, deepl: Bun.env.DEEPL_API_KEY, sugoi: Bun.env.SUGOI_URL, llm: Bun.env.LLM_URL,
+  dict: Bun.env.DICT_DIR, kuromoji: Bun.env.KUROMOJI_DICT_DIR, deepl: heldSetting("DEEPL_API_KEY"), sugoi: heldSetting("SUGOI_URL"), llm: heldSetting("LLM_URL"),
   preferred: runtimeSettings.preferredTranslationEngine, notes: runtimeSettings.dictionaryNotes, categories: runtimeSettings.noteCategories,
 };
 const restore = (name: string, value: string | undefined) => {
@@ -118,9 +119,9 @@ const restore = (name: string, value: string | undefined) => {
 afterAll(async () => {
   restore("DICT_DIR", before.dict);
   restore("KUROMOJI_DICT_DIR", before.kuromoji);
-  restore("DEEPL_API_KEY", before.deepl);
-  restore("SUGOI_URL", before.sugoi);
-  restore("LLM_URL", before.llm);
+  holdSetting("DEEPL_API_KEY", before.deepl);
+  holdSetting("SUGOI_URL", before.sugoi);
+  holdSetting("LLM_URL", before.llm);
   runtimeSettings.preferredTranslationEngine = before.preferred;
   await setDictionaryNotes({ enabled: before.notes, categories: before.categories });
   rmSync(dictDir, { recursive: true, force: true });
@@ -298,8 +299,8 @@ describe("DeepL", () => {
   };
   beforeEach(async () => {
     asked = [];
-    Bun.env.SUGOI_URL = "";
-    Bun.env.DEEPL_API_KEY = "not-a-key:fx";
+    holdSetting("SUGOI_URL", "");
+    holdSetting("DEEPL_API_KEY", "not-a-key:fx");
     runtimeSettings.preferredTranslationEngine = "deepl";
     await setDictionaryNotes({ enabled: true, categories: ALL });
     registerTranslateHandler();
@@ -360,7 +361,7 @@ describe("the language model", () => {
   beforeEach(async () => {
     asked = [];
     tooLong = 0;
-    Bun.env.LLM_URL = `http://127.0.0.1:${model.port}/v1/`;
+    holdSetting("LLM_URL", `http://127.0.0.1:${model.port}/v1/`);
     runtimeSettings.preferredTranslationEngine = "llm";
     await setDictionaryNotes({ enabled: true, categories: ALL });
   });

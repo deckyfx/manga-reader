@@ -14,23 +14,15 @@ curl 127.0.0.1:14366/health         # {"ok": true, ...}
 ```
 
 With the server in the repository's own `compose.yaml` instead, Sugoi is there too, commented out: uncomment its
-block, the `sugoi-models` volume and the server's `depends_on`; put `SUGOI_URL=http://sugoi:14366` in `.env.docker`
-(rather than the address below) *before* starting anything, since a running server keeps the environment it was made
-with; then, from the repository root, `docker compose build sugoi` and `docker compose up -d --force-recreate server`,
-which starts Sugoi and makes the server again. The README's "Running it in Docker" has the steps.
+block, the `sugoi-models` volume and the server's `depends_on`; then, from the repository root, `docker compose build
+sugoi` and `docker compose up -d`, and give the server `http://sugoi:14366` (rather than the address below) in
+Settings. The README's "Running it in Docker" has the steps.
 
-Then point the server at it and restart it:
-
-```bash
-# server/.env
-SUGOI_URL=http://127.0.0.1:14366
-PREFERRED_TRANSLATION_ENGINE=sugoi
-```
-
-Settings → Translation then shows Sugoi as configured, and the page pipeline translates through it. If somebody has
-already picked an engine there, that choice is remembered and wins over `PREFERRED_TRANSLATION_ENGINE` — pick Sugoi
-in Settings instead of editing the environment. DeepL and the
-built-in model stay available: the engine is a setting, and a page can still ask for one explicitly.
+Then point the server at it, in **Settings → Translation** (an admin, in a browser): set the Sugoi server to
+`http://127.0.0.1:14366`, press **Test** (it asks `/health`, and saves nothing), then **Save** it and choose Sugoi
+(or `auto`) as the engine. It is used at once, with
+no restart, and the page pipeline translates through it. DeepL and the built-in model stay available: the engine is
+a setting, and a page can still ask for one explicitly. (`SUGOI_URL` in `server/.env` is no longer read.)
 
 ## Licence — read this before using it
 
@@ -48,7 +40,7 @@ itself is by [MingShiba](https://sugoitoolkit.com/); the CTranslate2 conversion 
 ## What it speaks
 
 The format Sugoi clients already use, so the Sugoi Toolkit's own server works with the web server just as well —
-point `SUGOI_URL` at that instead and skip this folder.
+give its address in Settings instead and skip this folder.
 
 ```bash
 curl -X POST 127.0.0.1:14366 -H 'content-type: application/json' \

@@ -29,10 +29,13 @@ RUN bun run build ${SERVER_VERSION:+"--version=$SERVER_VERSION"}
 FROM debian:trixie-slim
 # libstdc++6 because libonnxruntime and libvips-cpp link against it (the slim image has it only for apt's sake);
 # ca-certificates for the model downloads (Hugging Face) and the remote translators; curl for the health check. The
-# last two are for the language model, should somebody choose it: llama.cpp is downloaded like a model, but it links
-# against these. It finds no GPU in here unless the container is given one, and the processor is slow at it
+# rest are for the language model, should somebody choose it: llama.cpp is downloaded like a model, but it links
+# against libgomp and libssl, and its build is a Vulkan one, which needs the Vulkan loader (libvulkan1) and Mesa's
+# drivers (mesa-vulkan-drivers: AMD's RADV, Intel's ANV and more, about 100 MB) to find a GPU. It finds one only when
+# the container is given /dev/dri (compose.yaml says how); without it llama.cpp lists no device and runs on the
+# processor exactly as before, slowly
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends libstdc++6 ca-certificates curl libgomp1 libssl3t64 \
+  && apt-get install -y --no-install-recommends libstdc++6 ca-certificates curl libgomp1 libssl3t64 libvulkan1 mesa-vulkan-drivers \
   && rm -rf /var/lib/apt/lists/*
 
 # Not root. 1000 is the usual first user on a Linux desktop, so a bind-mounted data folder stays theirs. That folder
@@ -49,7 +52,9 @@ USER app
 
 # MANGA_READER_IN_CONTAINER tells the first-run setup that only /app/data outlives the container, so it writes its
 # settings to data/settings.env rather than a .env in /app (src/setup/settings-file.ts)
-ENV NODE_ENV=production HOST=0.0.0.0 PORT=3579 MANGA_READER_IN_CONTAINER=1
+# MESA_SHADER_CACHE_DIR keeps the GPU's compiled shaders in the volume (the home folder isn't writable), so a language
+# model on a GPU doesn't compile them again at every start
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=3579 MANGA_READER_IN_CONTAINER=1 MESA_SHADER_CACHE_DIR=/app/data/cache/mesa
 EXPOSE 3579
 VOLUME ["/app/data"]
 
