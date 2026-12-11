@@ -367,4 +367,36 @@ describe("a picture's files and its row agree, whatever goes wrong or runs at on
     expect(existsSync(fileOf(kept.large))).toBe(true);
     expect(existsSync(fileOf(kept.small))).toBe(true);
   });
+
+  test("the sweep doesn't take a leftover's name from the same picture being put back up while it runs", async () => {
+    const { id, cookie } = await signedIn("reader");
+    const picture = await png("#4466aa");
+    const avatar = (await upload(cookie, picture)).body.user.avatar!;
+    // Left behind by a removal that couldn't delete them, and old
+    await chmod(avatarsDir(), 0o555);
+    try {
+      await call("DELETE", "/auth/api/avatar", undefined, { cookie });
+    } finally {
+      await chmod(avatarsDir(), 0o755);
+    }
+    const anHourAgo = new Date(Date.now() - 2 * 60 * 60_000);
+    for (const url of [avatar.large, avatar.small]) await utimes(fileOf(url), anHourAgo, anHourAgo);
+
+    // The same picture goes up again between the sweep reading which names the rows hold and its deciding on them.
+    // Its files keep the old ones' times here, as they would to a sweep that looked at them a moment before the
+    // upload replaced them: the age alone can't tell this upload from the leftover
+    const real = UserStore.avatarStems;
+    UserStore.avatarStems = async () => {
+      const named = await real();
+      expect((await upload(cookie, picture)).status).toBe(200);
+      for (const url of [avatar.large, avatar.small]) await utimes(fileOf(url), anHourAgo, anHourAgo);
+      return named;
+    };
+    try {
+      await sweepAvatars();
+    } finally {
+      UserStore.avatarStems = real;
+    }
+    expect(await state(id)).toEqual({ stem: fileOf(avatar.large).split("/").pop()!.replace(".webp", ""), files: true });
+  });
 });

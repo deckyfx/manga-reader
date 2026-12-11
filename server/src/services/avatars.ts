@@ -206,17 +206,31 @@ export async function sweepAvatars(minAgeMs = SWEEP_MIN_AGE_MS): Promise<number>
     return 0;
   }
   const named = await UserStore.avatarStems();
-  const now = Date.now();
   let removed = 0;
+  const path = (name: string): string => join(avatarsDir(), name);
+  /** Removes a file old enough to be nobody's work in progress; answers whether it did. */
+  const removeIfOld = async (name: string): Promise<boolean> => {
+    const info = await stat(path(name));
+    if (!info.isFile() || Date.now() - info.mtimeMs < minAgeMs) return false;
+    await rm(path(name), { force: true });
+    return true;
+  };
   for (const name of names) {
     const stem = AVATAR_FILE.test(name) ? name.replace(/(?:-64)?\.webp$/, "") : null;
     if (stem !== null && named.has(stem)) continue;
-    const path = join(avatarsDir(), name);
     try {
-      const info = await stat(path);
-      if (!info.isFile() || now - info.mtimeMs < minAgeMs) continue;
-      await rm(path, { force: true });
-      removed++;
+      if (stem === null) {
+        if (await removeIfOld(name)) removed++;
+        continue;
+      }
+      // A picture's file: decided again under its account's lock, since the same picture uploaded now would write
+      // this very name and save it on the row, and must not lose it to a list read before
+      const userId = Number(stem.slice(0, stem.indexOf("-")));
+      const gone = await withAvatarLock(userId, async () => {
+        if ((await UserStore.findById(userId))?.avatar === stem) return false;
+        return removeIfOld(name);
+      });
+      if (gone) removed++;
     } catch (err) {
       log.warn({ err, name }, "A leftover in the avatars folder couldn't be removed");
     }
