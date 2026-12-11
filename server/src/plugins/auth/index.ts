@@ -372,8 +372,13 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
         throw err;
       }
       const swapped = await UserStore.swapAvatar(principal.user.id, stem);
+      // The account went while the picture was being made: nothing will ever name these files
+      if (!swapped) {
+        await removeAvatarFiles(stem);
+        return status(401, { error: AUTH_FAILED });
+      }
       // The same picture again has the same name: its files are the new ones, not leftovers
-      if (swapped && swapped.previous !== stem) await removeAvatarFiles(swapped.previous);
+      if (swapped.previous !== stem) await removeAvatarFiles(swapped.previous);
       const updated = await UserStore.findById(principal.user.id);
       return { user: toUser(updated ?? principal.user) };
     },

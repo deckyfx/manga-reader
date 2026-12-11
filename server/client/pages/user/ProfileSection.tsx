@@ -198,7 +198,9 @@ function ProfileForm({ account }: { account: Account }) {
           placeholder={account.username}
           maxLength={DISPLAY_NAME_MAX * 2}
           autoComplete="nickname"
-          className={`w-full ${fieldClass}`}
+          // Fixed while a save is out: its answer replaces the fields, and must not replace a newer draft
+          disabled={save.isPending}
+          className={`w-full ${fieldClass} disabled:opacity-60`}
         />
         <span className="block text-xs text-gray-500">What others see beside your reviews. Empty shows your username, {account.username}.</span>
       </label>
@@ -211,7 +213,9 @@ function ProfileForm({ account }: { account: Account }) {
           placeholder="not set"
           maxLength={EMAIL_MAX}
           autoComplete="email"
-          className={`w-full ${fieldClass}`}
+          // Fixed while a save is out: its answer replaces the fields, and must not replace a newer draft
+          disabled={save.isPending}
+          className={`w-full ${fieldClass} disabled:opacity-60`}
         />
         <span className="block text-xs text-gray-500">
           Optional, and shown only here and to admins. This server sends no mail and doesn't sign in with it, so it
