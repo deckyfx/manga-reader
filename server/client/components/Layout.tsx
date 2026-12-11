@@ -56,7 +56,9 @@ export function Layout() {
   };
 
   return (
-    <div className="flex h-screen bg-gray-950 text-gray-100 overflow-hidden">
+    // Positioned, so whatever is absolutely placed inside is placed and clipped here: the app fills the window, and
+    // nothing in it may make the document taller and scroll the whole layout out of view
+    <div className="relative flex h-screen bg-gray-950 text-gray-100 overflow-hidden">
       <nav
         className={`flex flex-col gap-1 shrink-0 bg-gray-900 border-r border-gray-800 p-2 transition-[width] duration-150 ${
           expanded ? "w-48" : "w-14"

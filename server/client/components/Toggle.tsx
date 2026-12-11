@@ -23,10 +23,14 @@ const TRAVEL = { sm: "translate-x-3", md: "translate-x-4" } as const;
  *
  * The off track is gray-600 and the knob is white in both themes: gray-600 is mid-grey on the dark theme and on the
  * inverted day theme alike, so the white knob stands out on either, and on the indigo of "on".
+ *
+ * The label is positioned so the hidden checkbox (`sr-only` is `position: absolute`) is placed against it. Without a
+ * positioned ancestor it was placed against the window at its spot far down a scrolled list, which made the document
+ * taller than the window and let the whole app scroll up out of view.
  */
 export function Toggle({ checked, onChange, children, disabled = false, title, size = "md", className = "" }: ToggleProps) {
   return (
-    <label className={`inline-flex items-center gap-2 ${disabled ? "opacity-50" : ""} ${className}`} title={title}>
+    <label className={`relative inline-flex items-center gap-2 ${disabled ? "opacity-50" : ""} ${className}`} title={title}>
       <input
         type="checkbox"
         role="switch"
