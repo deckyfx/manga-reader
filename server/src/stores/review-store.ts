@@ -16,18 +16,20 @@ export interface ReviewWithAuthor {
   review: Review;
   username: string;
   displayName: string | null;
+  /** The author's picture stem (`users.avatar`), or null. */
+  avatar: string | null;
 }
 
 export class ReviewStore {
   /** Reviews of one thing, newest first, with their authors. */
   static async list(target: ReviewTarget, targetId: number): Promise<ReviewWithAuthor[]> {
     const rows = await db
-      .select({ review: reviews, username: users.username, displayName: users.displayName })
+      .select({ review: reviews, username: users.username, displayName: users.displayName, avatar: users.avatar })
       .from(reviews)
       .innerJoin(users, eq(users.id, reviews.userId))
       .where(and(eq(reviews.target, target), eq(reviews.targetId, targetId)))
       .orderBy(desc(reviews.id));
-    return rows.map((row) => ({ review: row.review, username: row.username, displayName: row.displayName }));
+    return rows.map((row) => ({ review: row.review, username: row.username, displayName: row.displayName, avatar: row.avatar }));
   }
 
   static async mine(target: ReviewTarget, targetId: number, userId: number): Promise<Review | undefined> {

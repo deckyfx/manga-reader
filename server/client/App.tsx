@@ -26,6 +26,7 @@ import { SetupPage } from "./pages/SetupPage";
 import { RegisterPage } from "./pages/RegisterPage";
 import { UserPage } from "./pages/UserPage";
 import { AdminPage } from "./pages/AdminPage";
+import { AboutPage } from "./pages/AboutPage";
 
 /**
  * A 401 means the session has ended — expired, signed out elsewhere, or the account suspended. Re-asking who we are
@@ -82,6 +83,7 @@ export function App() {
             <Route path="settings/:section?" element={<SettingsPage />} />
             <Route path="user/:section?" element={<UserPage />} />
             <Route path="admin/:section?" element={<AdminPage />} />
+            <Route path="about" element={<AboutPage />} />
           </Route>
         </Routes>
         </AuthProviderWithRouter>

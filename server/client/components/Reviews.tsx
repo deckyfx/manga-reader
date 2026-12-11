@@ -5,6 +5,7 @@ import { Loader2, Star, Trash2 } from "lucide-react";
 import { listChapterReviews, listSeriesReviews, putReview, removeReview, type Review } from "../api";
 import { useAuth } from "../auth/AuthProvider";
 import { useConfirm } from "./ConfirmDialog";
+import { Avatar } from "./Avatar";
 import { ListError } from "./ListError";
 import { when } from "../lib/format";
 
@@ -173,6 +174,7 @@ export function Reviews({ target, id }: { target: "series" | "chapter"; id: numb
           {(mine ? [mine, ...others] : others).map((review) => (
             <li key={review.id} className={`rounded-lg border p-3 ${review.mine ? "border-indigo-900/60 bg-indigo-950/10" : "border-gray-800 bg-gray-950"}`}>
               <div className="flex flex-wrap items-center gap-2">
+                <Avatar user={{ id: review.user_id, username: review.username, display_name: review.display_name, avatar: review.avatar }} size={22} />
                 <span className="text-sm text-gray-200">{review.display_name ?? review.username}</span>
                 {review.mine && <span className="rounded bg-indigo-900/60 px-1.5 py-0.5 text-[10px] text-indigo-200">yours</span>}
                 <Stars value={review.rating} size={12} />

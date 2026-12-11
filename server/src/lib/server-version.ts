@@ -13,3 +13,14 @@ declare const MANGA_READER_VERSION: string | undefined;
  */
 export const SERVER_VERSION: string =
   typeof MANGA_READER_VERSION === "string" ? MANGA_READER_VERSION : (pkg as { version: string }).version;
+
+/** The commit a build was made from, through `define` like the version (build.ts); undeclared in a run from source. */
+declare const MANGA_READER_REVISION: string | undefined;
+
+/**
+ * The git commit this build was made from, as build.ts found it (`--revision=<sha>`, else the checkout's `HEAD`), with
+ * `-dirty` when the checkout had changes nobody committed. Null for a run from source, and for a build made where
+ * there was no git to ask (an image built without the `REVISION` argument).
+ */
+export const SERVER_REVISION: string | null =
+  typeof MANGA_READER_REVISION === "string" && MANGA_READER_REVISION !== "" ? MANGA_READER_REVISION : null;

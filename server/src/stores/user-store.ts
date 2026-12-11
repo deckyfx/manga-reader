@@ -37,6 +37,14 @@ function isUsernameConflict(err: unknown): boolean {
   return false;
 }
 
+/** Whether a write failed on the users' unique email. */
+function isEmailConflict(err: unknown): boolean {
+  for (let e: unknown = err; e instanceof Error; e = e.cause) {
+    if (/UNIQUE constraint failed: users\.email/.test(e.message)) return true;
+  }
+  return false;
+}
+
 export class UserStore {
   /** Whether anyone has an account yet; false means the server is still waiting to be set up. */
   static async count(): Promise<number> {
@@ -92,6 +100,38 @@ export class UserStore {
     await db.update(users).set({ ...fields, updatedAt: sql`(datetime('now'))` }).where(eq(users.id, id));
   }
 
+  /**
+   * Changes what an account says about itself. The unique index decides whether an email is free, so two accounts
+   * claiming one address at the same instant can't both have it: the second answers `email-taken`.
+   */
+  static async updateProfile(
+    id: number,
+    fields: Partial<Omit<NewUser, "id" | "username">>,
+  ): Promise<"updated" | "email-taken"> {
+    if (Object.keys(fields).length === 0) return "updated";
+    try {
+      await UserStore.update(id, fields);
+      return "updated";
+    } catch (err) {
+      if (isEmailConflict(err)) return "email-taken";
+      throw err;
+    }
+  }
+
+  /**
+   * Puts a picture on an account (a stem), or takes it off (null), and answers the stem it had: the caller removes
+   * that one's files. Read and written in one transaction, so of two changes at once each is told the picture the
+   * other replaced, and no file is left that no row names. Null when there is no such account.
+   */
+  static async swapAvatar(id: number, stem: string | null): Promise<{ previous: string | null } | null> {
+    return db.transaction((tx) => {
+      const row = tx.select({ avatar: users.avatar }).from(users).where(eq(users.id, id)).get();
+      if (!row) return null;
+      tx.update(users).set({ avatar: stem, updatedAt: sql`(datetime('now'))` }).where(eq(users.id, id)).run();
+      return { previous: row.avatar };
+    });
+  }
+
   static async touch(id: number): Promise<void> {
     await db.update(users).set({ lastSeenAt: sql`(datetime('now'))` }).where(eq(users.id, id));
   }
@@ -129,21 +169,24 @@ export class UserStore {
     });
   }
 
-  /** Deletes an account unless it is the last admin, again as one transaction. */
-  static async deleteGuardingLastAdmin(id: number): Promise<"deleted" | "last-admin" | "missing"> {
+  /**
+   * Deletes an account unless it is the last admin, again as one transaction. A deleted account answers the picture
+   * it had, whose files the caller removes.
+   */
+  static async deleteGuardingLastAdmin(id: number): Promise<{ outcome: "deleted"; avatar: string | null } | { outcome: "last-admin" } | { outcome: "missing" }> {
     return db.transaction((tx) => {
       const user = tx.select().from(users).where(eq(users.id, id)).get();
-      if (!user) return "missing";
+      if (!user) return { outcome: "missing" } as const;
       if (user.role === "admin" && user.disabledAt === null) {
         const row = tx
           .select({ count: sql<number>`count(*)` })
           .from(users)
           .where(and(eq(users.role, "admin"), isNull(users.disabledAt)))
           .get();
-        if ((row?.count ?? 0) <= 1) return "last-admin";
+        if ((row?.count ?? 0) <= 1) return { outcome: "last-admin" } as const;
       }
       tx.delete(users).where(eq(users.id, id)).run();
-      return "deleted";
+      return { outcome: "deleted", avatar: user.avatar } as const;
     });
   }
 

@@ -21,7 +21,8 @@ import Elysia, { t } from "elysia";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { ErrBody } from "@/lib/schemas";
-import { authContext } from "@/plugins/auth/index";
+import { authContext, AvatarSchema } from "@/plugins/auth/index";
+import { avatarUrls } from "@/services/avatars";
 import { coverFilePath } from "@/services/library-covers";
 import { CoverStore } from "@/stores/cover-store";
 import { ReviewStore } from "@/stores/review-store";
@@ -70,6 +71,10 @@ export const ReviewSchema = t.Object({
   id: t.Integer(),
   username: t.String(),
   display_name: t.Nullable(t.String()),
+  /** The author's id, which the client's initials are coloured by. */
+  user_id: t.Integer(),
+  /** The author's picture, for a signed-in reader; a guest can't fetch pictures, so it is given initials (null). */
+  avatar: AvatarSchema,
   rating: t.Integer(),
   body: t.Nullable(t.String()),
   /** Whether this is the reader's own, so the page can offer to change or remove it. */
@@ -320,10 +325,12 @@ export async function reviewPage(target: ReviewTarget, targetId: number, viewerI
   ]);
   return {
     rating,
-    reviews: list.map(({ review, username, displayName }) => ({
+    reviews: list.map(({ review, username, displayName, avatar }) => ({
       id: review.id,
       username,
       display_name: displayName,
+      user_id: review.userId,
+      avatar: viewerId === undefined ? null : avatarUrls(avatar),
       rating: review.rating,
       body: review.body,
       mine: review.userId === viewerId,

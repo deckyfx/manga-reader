@@ -41,7 +41,8 @@
  * GET    /manage/api/users                      the accounts on this server (admin)
  * POST   /manage/api/users                      add an account (admin)
  * PUT    /manage/api/users/:id                  change a role, suspend, rename or reset a password (admin)
- * DELETE /manage/api/users/:id                  delete an account (admin)
+ * DELETE /manage/api/users/:id                  delete an account, and its picture (admin)
+ * DELETE /manage/api/users/:id/avatar           take somebody's picture down, for moderation (admin)
  * GET    /manage/api/purge/:kind/:id            what "Delete and purge" would remove: pages, chapters, volumes (admin)
  * DELETE /manage/api/purge/:kind/:id            remove a page, chapter, volume or series for good, with every page under it (admin)
  * GET    /manage/api/inbox                      pages not filed into a chapter yet
@@ -61,6 +62,8 @@ import { hasUnpublishedEdits } from "@/services/page-history";
 import { publishWhenFit } from "@/services/draft-publish";
 import { withPageLock } from "@/queue/page-queue";
 import { CoverTooLargeError, deleteCover, saveCover } from "@/services/library-covers";
+import { removeAvatarFiles } from "@/services/avatars";
+import { displayNameValue } from "@/shared/account-rules";
 import { CoverStore } from "@/stores/cover-store";
 import { copyPageIntoChapter } from "@/services/page-copy";
 import { ChapterStore, normaliseTags, SeriesStore, SERIES_STATUSES, VolumeStore } from "@/stores/library-store";
@@ -865,10 +868,12 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
   .post(
     "/users",
     async ({ body, status }) => {
+      const name = displayNameValue(body.display_name ?? null);
+      if (name.problem !== undefined) return status(422, { error: name.problem });
       if (await UserStore.findByUsername(body.username)) return status(409, { error: "that username is taken" });
       const user = await UserStore.insertIfFree({
         username: body.username,
-        displayName: body.display_name ?? null,
+        displayName: name.value,
         passwordHash: await hashPassword(body.password),
         role: body.role,
       });
@@ -884,7 +889,7 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
         role: t.UnionEnum([...USER_ROLES]),
         display_name: t.Optional(t.Nullable(t.String({ maxLength: 80 }))),
       }),
-      response: { 200: UserSchema, 409: ErrBody },
+      response: { 200: UserSchema, 409: ErrBody, 422: ErrBody },
     },
   )
 
@@ -894,12 +899,14 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
       const user = await UserStore.findById(params.id);
       if (!user) return status(404, { error: "user not found" });
       if (body.disabled === true && principal?.user.id === params.id) return status(409, { error: "you can't suspend yourself" });
+      const name = body.display_name === undefined ? undefined : displayNameValue(body.display_name);
+      if (name?.problem !== undefined) return status(422, { error: name.problem });
 
       // The last admin keeps the keys: counted and applied together, so two demotions can't pass each other
       const costsAdmin = (body.role !== undefined && body.role !== "admin") || body.disabled === true;
       const outcome = await UserStore.updateGuardingLastAdmin(params.id, {
         ...(body.role !== undefined ? { role: body.role } : {}),
-        ...(body.display_name !== undefined ? { displayName: body.display_name } : {}),
+        ...(name !== undefined ? { displayName: name.value } : {}),
         ...(body.password !== undefined ? { passwordHash: await hashPassword(body.password) } : {}),
         ...(body.disabled !== undefined ? { disabledAt: body.disabled ? new Date().toISOString() : null } : {}),
       }, costsAdmin);
@@ -918,7 +925,7 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
         password: t.Optional(t.String({ minLength: 8, maxLength: 200 })),
         disabled: t.Optional(t.Boolean()),
       }),
-      response: { 200: UserSchema, 404: ErrBody, 409: ErrBody },
+      response: { 200: UserSchema, 404: ErrBody, 409: ErrBody, 422: ErrBody },
     },
   )
 
@@ -926,13 +933,29 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
     "/users/:id",
     async ({ params, principal, status }) => {
       if (principal?.user.id === params.id) return status(409, { error: "you can't delete your own account" });
-      const outcome = await UserStore.deleteGuardingLastAdmin(params.id);
-      if (outcome === "missing") return status(404, { error: "user not found" });
-      if (outcome === "last-admin") return status(409, { error: "this is the last admin" });
+      const result = await UserStore.deleteGuardingLastAdmin(params.id);
+      if (result.outcome === "missing") return status(404, { error: "user not found" });
+      if (result.outcome === "last-admin") return status(409, { error: "this is the last admin" });
+      // The row is gone, so nothing names the picture any more
+      await removeAvatarFiles(result.avatar);
       log.info({ userId: params.id }, "Account deleted");
       return { deleted: true };
     },
     { params: t.Object({ id: IdParam }), response: { 200: t.Object({ deleted: t.Boolean() }), 404: ErrBody, 409: ErrBody } },
+  )
+
+  // An admin can take a picture down (one that shouldn't be shown) but not put one up: an account's picture is its own
+  .delete(
+    "/users/:id/avatar",
+    async ({ params, status }) => {
+      const swapped = await UserStore.swapAvatar(params.id, null);
+      if (!swapped) return status(404, { error: "user not found" });
+      await removeAvatarFiles(swapped.previous);
+      if (swapped.previous) log.info({ userId: params.id }, "Account picture removed by an admin");
+      const updated = await UserStore.findById(params.id);
+      return updated ? toUser(updated) : status(404, { error: "user not found" });
+    },
+    { params: t.Object({ id: IdParam }), response: { 200: UserSchema, 404: ErrBody } },
   )
 
   // ── Pages ──────────────────────────────────────────────────────────────────

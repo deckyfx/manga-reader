@@ -99,7 +99,7 @@ jobs:
       - name: Build the executable and its archive, at the tagged version
         env:
           TAG: ${{ github.ref_name }}
-        run: bun run build --archive --version="${TAG#server-v}"
+        run: bun run build --archive --version="${TAG#server-v}" --revision="$GITHUB_SHA"
 
       # The check that matters. Four separate faults in the first compiled binary — sharp's ESM binding, pino's
       # transports, the shared libraries, a metadata polyfill — were invisible to every test and appeared only when
@@ -178,8 +178,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # SERVER_VERSION stamps the executable, so /health and --version say what the tag says; both it and REVISION
-      # become OCI labels beside the source address the Dockerfile sets
+      # SERVER_VERSION stamps the executable, so /health and --version say what the tag says, and REVISION the commit
+      # /health and the About page name; both become OCI labels beside the source address the Dockerfile sets
       - name: Build the image
         env:
           VERSION: ${{ steps.version.outputs.version }}

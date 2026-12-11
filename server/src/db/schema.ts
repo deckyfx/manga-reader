@@ -697,8 +697,16 @@ export const users = sqliteTable("users", {
   displayName: text("display_name"),
   /** Argon2id, from Bun.password. */
   passwordHash: text("password_hash").notNull(),
-  /** From Google sign-in, or set by an admin; unique when present. */
+  /**
+   * The account's own address, lower-cased; unique when present. Shown on the profile and nothing else: no sign-in
+   * reads it and nothing is sent to it (Google accounts keep theirs in `oauth_accounts`).
+   */
   email: text("email"),
+  /**
+   * The stem of the account's picture under `<DATA_DIR>/avatars` (`<id>-<hash>`, with `.webp` and `-64.webp` beside
+   * it), or null for the initials. A new picture is a new stem, so its address changes and no cache keeps the old one.
+   */
+  avatar: text("avatar"),
   role: text("role").notNull().default("reader"),
   /** Whether this account wants adult series in the reader. Off until somebody turns it on; guests never see them. */
   showAdult: integer("show_adult", { mode: "boolean" }).notNull().default(false),
