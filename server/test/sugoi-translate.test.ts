@@ -246,11 +246,15 @@ describe("an answer that never finished", () => {
    */
   function rawServer(answers: ReadonlyArray<string | null>) {
     let calls = 0;
+    // `data` runs once per read, and a request may come in more than one: a connection is answered, and counted, once
+    const answered = new WeakSet<object>();
     const server = Bun.listen({
       hostname: "127.0.0.1",
       port: 0,
       socket: {
         data(socket) {
+          if (answered.has(socket)) return;
+          answered.add(socket);
           const answer = answers[Math.min(calls, answers.length - 1)];
           calls++;
           if (answer !== null) socket.write(answer);
