@@ -5,6 +5,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import sharp from "sharp";
 import { ruleFor } from "@/plugins/auth/guard";
@@ -88,6 +89,8 @@ describe("uploading a picture", () => {
     expect(data[(128 * 256 + 128) * 3]).toBeGreaterThan(200);
     expect(data[(128 * 256 + 128) * 3 + 2]).toBeLessThan(60);
     expect(data[(250 * 256 + 128) * 3]).toBeGreaterThan(200);
+    // And one frame, not an animation carried over at the new size
+    expect((await sharp(fileOf(sent.body.user.avatar!.large)).metadata()).pages ?? 1).toBe(1);
   });
 
   test("keeps nothing but the pixels: the EXIF a photo carried is gone", async () => {
@@ -204,7 +207,11 @@ describe("fetching a picture", () => {
 
   test("serves only what an avatar's name looks like, and nothing that isn't there", async () => {
     const { cookie } = await signedIn("reader");
-    for (const name of ["..%2Focr.db", "secret.key", "1-0123456789abcdef.png", "1-0123456789abcdef.webp"]) {
+    // Something else in the folder (a half-written upload, a file somebody left) is never served, whatever it holds
+    await mkdir(avatarsDir(), { recursive: true });
+    await Bun.write(join(avatarsDir(), "notes.txt"), "not a picture");
+    await Bun.write(join(avatarsDir(), "1-0123456789abcdef.webp.1234.partial"), await png());
+    for (const name of ["notes.txt", "1-0123456789abcdef.webp.1234.partial", "..%2Focr.db", "secret.key", "1-0123456789abcdef.webp"]) {
       expect((await fetchAs(`/auth/api/avatars/${name}`, { cookie })).status).toBe(404);
     }
   });
