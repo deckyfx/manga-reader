@@ -37,8 +37,9 @@ export function ApiKeyNotice({ className = "" }: { className?: string }) {
   const dismissed = account !== null && (hiddenNow === account.id || wasDismissed(account.id));
   const keysQ = useQuery({ queryKey: ["api-keys", account?.id], queryFn: listApiKeys, enabled: eligible && !dismissed });
 
-  // Nothing while the list loads or can't be read: a notice that is wrong is worse than one a moment late
-  if (!eligible || dismissed || !keysQ.data) return null;
+  // Nothing while the list loads or can't be read (even with an older list cached): a notice that is wrong is worse
+  // than one a moment late
+  if (!eligible || dismissed || keysQ.isError || !keysQ.data) return null;
   if (keysQ.data.some((key) => !key.revoked)) return null;
 
   const dismiss = () => {

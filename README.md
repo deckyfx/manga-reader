@@ -42,9 +42,10 @@ up. Good for picking out a line or a word.
 library and reader, and better translators. It runs on your computer or one at home, and what you read stays there.
 Two things can leave it. The text it translates goes to the translator you choose: the built-in one and a language
 model on the same machine keep it there, while DeepL, or a Sugoi or language-model server somewhere else, receives
-it. And **Explain** may look a word up at jisho.org: with the extension's default dictionary, "Jisho (online)", for
-any word the server's own dictionary doesn't have, and with "Jitendex on the server (offline)" only while that
-dictionary isn't loaded.
+it. A language model is also sent what you wrote for the series: its notes, character sheet and glossary. And
+**Explain** may look a word up at jisho.org: with the extension's default dictionary, "Jisho (online)", for any word
+the server's own dictionary doesn't have, and with "Jitendex on the server (offline)" only while that dictionary isn't
+loaded.
 
 ## Get the extension
 
