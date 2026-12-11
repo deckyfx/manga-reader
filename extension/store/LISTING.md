@@ -80,7 +80,7 @@ version before they are kept).
 **Data usage:** tick two boxes.
 - **Website content:** pictures of a selected region, page images, a chapter's address and title, and the text read
   from them, sent only to the server the user configured. A region read in the browser stays on the computer as a
-  picture; the text read from it goes to that server only when the user set "Translate with" to My server.
+  picture; the text read from it goes to that server only when the user set "Translate with" to Remote server.
 - **Authentication information:** the API key for that server, which the user enters, kept in the browser's local
   extension storage and sent only to that server, as the `x-api-key` header.
 

@@ -149,7 +149,7 @@ jobs:
           [ -n "$DOCKERHUB_USERNAME" ] || missing="$missing DOCKERHUB_USERNAME"
           [ -n "$DOCKERHUB_TOKEN" ] || missing="$missing DOCKERHUB_TOKEN"
           if [ -n "$missing" ]; then
-            echo "::error::Repository secrets missing:$missing. Add them under Settings → Secrets and variables → Actions (the token is a Docker Hub access token with Read & Write; see README → Releasing), then re-run this job."
+            echo "::error::Repository secrets missing:$missing. Add them under Settings → Secrets and variables → Actions (the token is a Docker Hub access token with Read & Write; see docs/SERVER.md → Releasing), then re-run this job."
             exit 1
           fi
 

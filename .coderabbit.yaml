@@ -1,6 +1,6 @@
 reviews:
   path_instructions:
-    - path: "{README.md,server/.env.example,server/src/env.ts,server/src/plugins/auth/**,server/src/services/auth.ts,extension/src/**,extension/static/**}"
+    - path: "{README.md,docs/SERVER.md,server/.env.example,server/src/env.ts,server/src/plugins/auth/**,server/src/services/auth.ts,extension/src/**,extension/static/**}"
       instructions: |
         Plain http during development is intentional and accepted: the server defaults to 127.0.0.1, and the
         developer runs it with HOST=0.0.0.0 over plain http on their own LAN to test from other devices. Do not flag

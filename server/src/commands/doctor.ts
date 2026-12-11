@@ -181,7 +181,7 @@ function languageModel(): Check[] {
     { area, state: "ok", detail: `${mb(sizeOf(env.LLM_MODELS_DIR))} in ${env.LLM_MODELS_DIR}, and llama.cpp runs here` },
     devices.length > 0
       ? { area: "llm device", state: "ok", detail: `${devices.map((device) => `${device.id} ${device.name}`).join("; ")} — the model's layers go to the first` }
-      : { area: "llm device", state: "ok", detail: "no GPU visible to llama.cpp: it runs on the processor (in Docker, pass /dev/dri: see README)" },
+      : { area: "llm device", state: "ok", detail: "no GPU visible to llama.cpp: it runs on the processor (in Docker, pass /dev/dri: see docs/SERVER.md)" },
   ];
 }
 

@@ -34,15 +34,15 @@ void loadSettings().then((settings) => {
   const image = document.getElementById("btn-image") as HTMLButtonElement | null;
   if (image) {
     image.disabled = true;
-    image.title = "Translate image needs your server: choose My server in the options";
+    image.title = "Translate image needs your server: choose Remote server in the options";
     const desc = image.querySelector(".action-desc");
-    if (desc) desc.textContent = "Needs My server";
+    if (desc) desc.textContent = "Needs Remote server";
   }
   const body = document.getElementById("import-body");
   if (body) {
     const note = document.createElement("p");
     note.className = "muted";
-    note.textContent = "Chapter import needs your server: choose My server in the options.";
+    note.textContent = "Chapter import needs your server: choose Remote server in the options.";
     body.replaceChildren(note);
   }
 });

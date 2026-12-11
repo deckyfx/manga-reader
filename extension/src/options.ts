@@ -124,7 +124,7 @@ async function refreshBaberu(): Promise<void> {
 baberuSizeHint.textContent =
   `The model (Baberu, ${megabytes(BABERU_TOTAL_BYTES)}) is downloaded once from huggingface.co and kept in this browser. ` +
   "The pictures you scan are read here and never leave this computer; the text read from them goes to your server " +
-  "only when \"Translate with\" is set to My server.";
+  "only when \"Translate with\" is set to Remote server.";
 
 baberuDownloadBtn.addEventListener("click", () => {
   // A second click while it runs stops it; the files already finished are kept

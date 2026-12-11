@@ -22,7 +22,7 @@
 
 # Fixed, so every checkout, clone and worktree is the same stack, with the same volume (manga-reader_manga-reader-data).
 # A stack once started from a folder of another name keeps its data in <folder>_manga-reader-data:
-# README → "Running it in Docker" says how to carry on with it.
+# docs/SERVER.md → "Running it in Docker" says how to carry on with it.
 name: manga-reader
 
 services:
