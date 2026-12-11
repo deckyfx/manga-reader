@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { ImageUp, Loader2, Trash2 } from "lucide-react";
-import { getMe, removeAvatar, setResourceMonitor, setShowAdult, updateProfile, uploadAvatar } from "../../api";
+import { removeAvatar, setResourceMonitor, setShowAdult, updateProfile, uploadAvatar } from "../../api";
 import { useAuth } from "../../auth/AuthProvider";
 import { PROGRESS_KEY } from "../../hooks/useReadingProgress";
 import { when } from "../../lib/format";
@@ -10,6 +10,7 @@ import type { Account } from "../../api";
 import { Avatar } from "../../components/Avatar";
 import { useConfirm } from "../../components/ConfirmDialog";
 import { Toggle } from "../../components/Toggle";
+import { holdAccountReads, publishProfile, type Me } from "../../lib/profile-cache";
 import { DISPLAY_NAME_MAX, displayNameValue, EMAIL_MAX, emailValue } from "../../../src/shared/account-rules";
 
 /** What the server takes, checked here too so a large file isn't sent only to be refused. */
@@ -56,24 +57,6 @@ export function ProfileSection({ account }: { account: Account }) {
   );
 }
 
-type Me = Awaited<ReturnType<typeof getMe>>;
-
-/**
- * Writes the fields one card owns into the signed-in account, and only those: the picture card its `avatar`, the name
- * card its `display_name` and `email`. An answer also carries the fields it read before another card saved, and
- * writing those back would undo that card's save, whichever finished first.
- */
-function setProfile(qc: QueryClient, fields: Partial<Pick<Account, "display_name" | "email" | "avatar">>): void {
-  qc.setQueryData<Me>(["me"], (me) => (me?.user ? { ...me, user: { ...me.user, ...fields } } : me));
-  // Reviews show the name and picture beside them
-  void qc.invalidateQueries({ queryKey: ["reviews"] });
-}
-
-/**
- * Before a save: a read of the account already on its way would answer with what it was before the save, and land
- * over it. The switches below do the same.
- */
-const holdAccountReads = (qc: QueryClient): Promise<void> => qc.cancelQueries({ queryKey: ["me"], exact: true });
 
 /** The account's picture, and the buttons that set, change and remove it. */
 function PictureCard({ account }: { account: Account }) {
@@ -88,7 +71,7 @@ function PictureCard({ account }: { account: Account }) {
       setProblem(null);
       await holdAccountReads(qc);
     },
-    onSuccess: (answer) => setProfile(qc, { avatar: answer.user.avatar }),
+    onSuccess: (answer) => publishProfile(qc, answer.user.id, { avatar: answer.user.avatar }),
     onError: (error) => setProblem(error.message),
   });
   const remove = useMutation({
@@ -97,7 +80,7 @@ function PictureCard({ account }: { account: Account }) {
       setProblem(null);
       await holdAccountReads(qc);
     },
-    onSuccess: (answer) => setProfile(qc, { avatar: answer.user.avatar }),
+    onSuccess: (answer) => publishProfile(qc, answer.user.id, { avatar: answer.user.avatar }),
     onError: (error) => setProblem(error.message),
   });
   const busy = upload.isPending || remove.isPending;
@@ -186,8 +169,8 @@ function ProfileForm({ account }: { account: Account }) {
       setSaved(false);
       await holdAccountReads(qc);
     },
-    onSuccess: (answer) => {
-      setProfile(qc, { display_name: answer.user.display_name, email: answer.user.email });
+    onSuccess: async (answer) => {
+      await publishProfile(qc, answer.user.id, { display_name: answer.user.display_name, email: answer.user.email });
       // What the server kept (trimmed, the address lower-cased), so the fields show it
       setName(answer.user.display_name ?? "");
       setEmail(answer.user.email ?? "");
