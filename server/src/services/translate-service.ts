@@ -315,10 +315,10 @@ async function runSugoi(texts: string[], signal?: AbortSignal): Promise<Translat
  * A complete answer that isn't JSON is the server saying something nobody here understands — a proxy's error page,
  * usually — and asking again produces the same page, so it is a fault rather than weather.
  *
- * A body that dies halfway *would* be weather, but in Bun it never reaches here: a connection lost mid-body is
- * reported by `fetch` itself, and the catch around the request classifies it (measured, not assumed — a response
- * whose stream errors makes `fetch()` throw a TypeError, and `json()` is never reached). The branch stays as
- * defence for a runtime that behaves differently, and is deliberately not claimed to be under test.
+ * A body that dies halfway is weather, and asked again. A connection dropped after the headers lands here: `fetch`
+ * has resolved, and `json()` fails with ECONNRESET (measured on a raw socket that promises more body than it sends;
+ * a connection dropped before any answer makes `fetch` itself throw, and the catch around the request classifies
+ * that). Both are under test in sugoi-translate.test.ts.
  */
 async function readBody(response: Response, signal?: AbortSignal): Promise<unknown> {
   try {
