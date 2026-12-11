@@ -239,35 +239,56 @@ describe("a translator having a bad moment", () => {
 });
 
 describe("an answer that never finished", () => {
-  test("a body cut off mid-flight is tried again; one that isn't JSON is not", async () => {
+  /**
+   * A server on a raw socket, answering call by call: a string is written as it stands, `null` hangs up without a
+   * word. Not Bun.serve: a response stream made to fail there is printed by the server as an `error:` line, which
+   * CI's log turns into an error annotation on a passing run; and a connection dropped for real is what is meant.
+   */
+  function rawServer(answers: ReadonlyArray<string | null>) {
     let calls = 0;
-    const stub = Bun.serve({
+    const server = Bun.listen({
+      hostname: "127.0.0.1",
       port: 0,
-      fetch: () => {
-        calls++;
-        if (calls === 1) {
-          // A connection that dies partway through the body: the answer never arrives in full
-          const cut = new ReadableStream({
-            start(controller) {
-              controller.enqueue(new TextEncoder().encode('["half a transl'));
-              controller.error(new Error("connection reset by peer"));
-            },
-          });
-          return new Response(cut, { headers: { "content-type": "application/json" } });
-        }
-        // A complete answer that is not JSON: the server saying something we don't understand
-        return new Response("<html>gateway</html>", { status: 200, headers: { "content-type": "text/html" } });
+      socket: {
+        data(socket) {
+          const answer = answers[Math.min(calls, answers.length - 1)];
+          calls++;
+          if (answer !== null) socket.write(answer);
+          socket.end();
+        },
       },
     });
+    return { url: `http://127.0.0.1:${server.port}/`, calls: () => calls, stop: () => server.stop(true) };
+  }
+  const http = (type: string, body: string, length = body.length) =>
+    `HTTP/1.1 200 OK\r\ncontent-type: ${type}\r\ncontent-length: ${length}\r\nconnection: close\r\n\r\n${body}`;
+  // A complete answer that is not JSON: the server saying something we don't understand
+  const gatewayPage = http("text/html", "<html>gateway</html>");
+
+  test("a body cut off mid-flight is tried again; one that isn't JSON is not", async () => {
+    // The headers promise more body than ever comes
+    const stub = rawServer([http("application/json", '["half a transl', 100), gatewayPage]);
     try {
-      settings({ sugoi: stub.url.href });
+      settings({ sugoi: stub.url });
       registerTranslateHandler();
       await expect(inferenceQueue.enqueue("translate", { text: "テスト" })).rejects.toThrow(/isn't JSON/);
       // Two calls: the lost connection was worth repeating, the page that came back instead was not — and it is
       // the second that surfaced. Checked by breaking each classification in turn and watching this fail.
-      expect(calls).toBe(2);
+      expect(stub.calls()).toBe(2);
     } finally {
-      stub.stop(true);
+      stub.stop();
+    }
+  });
+
+  test("a connection dropped before any answer is tried again", async () => {
+    const stub = rawServer([null, gatewayPage]);
+    try {
+      settings({ sugoi: stub.url });
+      registerTranslateHandler();
+      await expect(inferenceQueue.enqueue("translate", { text: "テスト" })).rejects.toThrow(/isn't JSON/);
+      expect(stub.calls()).toBe(2);
+    } finally {
+      stub.stop();
     }
   });
 });
