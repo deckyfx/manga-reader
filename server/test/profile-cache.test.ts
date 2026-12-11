@@ -48,3 +48,17 @@ test("a read of the account started while the save was out doesn't put the old p
   await Bun.sleep(0);
   expect(cached(qc)?.avatar).toEqual(NEW);
 });
+
+test("an answer for an account no longer signed in leaves the new account's reads alone", async () => {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  qc.setQueryData(["me"], me(user(2, { display_name: "B" })));
+  // B's page reads B's account
+  let answer!: (value: Me) => void;
+  const read = qc.fetchQuery({ queryKey: ["me"], queryFn: () => new Promise<Me>((resolve) => { answer = resolve; }), staleTime: 0 }).catch(() => null);
+  await Bun.sleep(0);
+  // A's save answers while it is out: not B's, so B's read is not cancelled
+  await publishProfile(qc, 1, { display_name: "A" });
+  answer(me(user(2, { display_name: "B, renamed elsewhere" })));
+  await read;
+  expect(cached(qc)?.display_name).toBe("B, renamed elsewhere");
+});
