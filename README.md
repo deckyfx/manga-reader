@@ -2,464 +2,133 @@
 
 ![CodeRabbit Pull Request Reviews](https://img.shields.io/coderabbit/prs/github/deckyfx/manga-reader?utm_source=oss&utm_medium=github&utm_campaign=deckyfx%2Fmanga-reader&labelColor=171717&color=FF570A&link=https%3A%2F%2Fcoderabbit.ai&label=CodeRabbit+Reviews)
 
-> The extension began as [brian-girko/image-reader](https://github.com/brian-girko/image-reader) — the original OCR
-> Image Reader extension by Brian Girko, licensed under MPL 2.0 — and has been rewritten around this server since.
-> It lived at `deckyfx/web-ocr` until 2026-09-23 (now archived); the history came along.
+Read Japanese manga in your browser. Select a speech bubble to read and translate it, or translate a whole page and
+see it relettered in English, right where it was.
 
-A browser extension (MV3) that lets you select any region on screen and extract text via OCR. Supports two engines: **Tesseract.js** (runs entirely in-browser, no server needed) or a **self-hosted Bun server** with ONNX OCR, translation, whole-page manga translation and a Studio for editing translated pages.
+> The extension began as [brian-girko/image-reader](https://github.com/brian-girko/image-reader), the OCR Image
+> Reader extension by Brian Girko (MPL 2.0), and has since been rewritten.
 
-## Features
+## What it does
 
-- Click the toolbar button, drag to select a region — text appears instantly
-- **Dual engine**: Tesseract.js (offline, in-browser) or the self-hosted server (faster, and it translates)
-- **Japanese vertical text** support via `jpn_vert` traineddata (reads columns right-to-left)
-- Per-word dictionary panel (Jisho or local Jitendex) with romaji and JLPT tags
-- Draggable, resizable result panel
-- **Translation the server decides**: the built-in model, DeepL, a self-hosted Sugoi, or a language model on your own machine — chosen once in the server's settings, so every device gets the same answer
-- **Page translation**: detect text, OCR, translate, clean the lettering and typeset the translation, replacing the image in the open tab
-- **Studio** (`/studio`): edit detected regions, paint the text mask, re-clean areas, and move / resize / rotate / restyle the lettering with a live preview that matches the final image — with a display of what the machine is doing while it works on a page
-- **Library** (`/manage`): series → volume (optional) → chapter → page, with cover art, tags, ZIP / CBZ import, drag-to-reorder, whole-chapter translation and export
-- **Reader** (`/read`): browse by title, tag or status and read a chapter right to left or left to right, resuming where you left off
-- Editing a page never changes what readers see until it is published
-- **Accounts**: reading is open to everyone; managing the library, the Studio and OCR need an account, with an authenticator app or a passkey on top of the password if you want one
-- Manifest V3 — works on Chrome, Edge, and Firefox
+- **Read any part of a page**: drag over a bubble, and its text and a translation appear beside it.
+- **Look words up**: a dictionary panel for each word, with its reading and JLPT level.
+- **Translate whole pages**: your server finds the text, translates it, cleans it off the art and letters the
+  English in, then puts the finished page in place of the original.
+- **Fix what the machine got wrong** in the Studio: move, restyle or retype any line, and repaint what was cleaned.
+- **Keep a library** of series, volumes and chapters, and read them in the built-in reader, right to left or left to
+  right, picking up where you left off.
+- **Choose your translator**: a built-in model, DeepL, Sugoi, or a language model running on your own machine.
 
-## Getting started
+## Screenshots
 
-The server is the part that does the work: OCR, translation, the library, the Studio and the reader. Run it one of two
-ways; the first start asks a few questions, then downloads the models it needs.
+**The Studio:** each detected line with its Japanese and its translation, ready to correct before it is published.
 
-**The binary** (x86-64 Linux). Download `manga-reader-ubuntu64.tar.gz` from the
-[latest release](https://github.com/deckyfx/manga-reader/releases), unpack it and start it; it keeps its settings
-(`.env`) in the folder you start it from, and its data in `data/` there:
+![The Studio, editing a page](showcases/studio.png)
 
-```bash
-tar -xzf manga-reader-ubuntu64.tar.gz
-cd manga-reader-ubuntu64
-./app
-```
+**Manage:** a chapter's pages, translated in one go and published to the reader.
 
-In a terminal, its first question is where to answer the rest: **here**, or **in a browser**. Here, it asks the
-settings and the admin account in the terminal. In a browser, it prints a link and a **setup key**; open the link
-(on the same machine, `http://localhost:3579`), and the page takes the key, the admin account and the settings.
-To set it up from another device, start it with `HOST=0.0.0.0`: it then prints a link for each of the machine's network
-addresses, each carrying the key. With `SOCKET_PATH` set, the page is on that socket, as the server will be: open it
-through the proxy that serves the socket.
-Started without a terminal (by systemd, say), it goes straight to the browser page and prints the link and key to its
-output, and waits there until somebody answers. For a scripted or headless install that should start straight away,
-set `MANGA_READER_SETUP=skip`: it then starts on its defaults and whatever the environment sets, and the admin account
-is made at `/setup`, with the setup key it prints to its log (and writes to `data/setup-key`).
+![Managing a chapter](showcases/manage.png)
 
-**Docker.** From a clone of this repository:
+**Read:** the finished page in the built-in reader.
 
-```bash
-docker compose up -d
-docker compose logs -f server      # the setup key and link, then the model downloads
-```
+![Reading a translated page](showcases/read.png)
 
-Open `http://localhost:3579` and paste the setup key from the log (the link it prints carries it). The setup is five
-steps: the admin account, the OCR reader, the translator (with a DeepL key, a Sugoi address or a language-model server,
-each optional), the models to download and the sound-effect level, then a review. Your choices are kept in the
-database, where Settings changes them later; the port and who can reach it stay compose's to decide
-(`MANGA_READER_PORT`, `MANGA_READER_BIND`).
+## Two ways to use it
 
-**After the setup** the server starts by itself, and the page moves on to the sign-in page once it answers, which on the
-first start is after the models have downloaded (several minutes; the log shows them). Sign in with the admin account
-you just made. **Settings** (`/settings`) changes everything the setup asked while the server runs: the translator and
-its keys and addresses, the OCR reader, which models are switched on. Your account page (`/user`) makes the API key the
-extension and the desktop app need.
+**The extension on its own.** Install it, and it reads and translates text in your browser, with nothing else to set
+up. Good for picking out a line or a word.
 
-**Keep the setup key to yourself.** Until the setup is done, it is the only thing between whoever can reach the server
-and its admin account. It is printed at start and written to `setup-key` in the data folder (`data/setup-key`,
-readable by the server's account alone) for when the log has rotated; every start makes a new one while the setup is
-pending, and the file is removed once the admin exists. A server reachable from the network (`HOST=0.0.0.0`, or
-`MANGA_READER_BIND=0.0.0.0`) is exposed for as long as it waits there, so finish the setup promptly, or set it up on
-loopback first.
+**The extension with your own server.** The server does the heavy work: whole-page translation, the Studio, the
+library and reader, and better translators. It runs on your computer or one at home, and what you read stays there.
+Two things can leave it. The text it translates goes to the translator you choose: the built-in one and a language
+model on the same machine keep it there, while DeepL, or a Sugoi or language-model server somewhere else, receives
+it. A language model is also sent what you wrote for the series: its notes, character sheet and glossary. And
+**Explain** may look a word up at jisho.org: with the extension's default dictionary, "Jisho (online)", for any word
+the server's own dictionary doesn't have, and with "Jitendex on the server (offline)" only while that dictionary isn't
+loaded.
 
-## Project Structure
+## Get the extension
 
-```
-server/        Self-hosted server: OCR, translation, page pipeline, Studio (Bun + Elysia + ONNX)
-extension/     Browser extension (TypeScript + Bun)
-desktop/       Desktop companion app (Avalonia / C#)
-docs/          Studio, library and reader plan
-tools/         sugoi/: a Sugoi translation server in a container, for the server to use
-MangaReader.slnx    .NET solution for the desktop app
-```
+Install **Manga Reader** from the
+[Chrome Web Store](https://chromewebstore.google.com/detail/blilehjonlkjbcohmnhngnbmplbpcbif). It works in Chrome,
+Edge and other Chromium browsers.
 
-## Extension Setup
+## Set up your server
 
-### Requirements
+You need [Docker](https://docs.docker.com/get-docker/) on a 64-bit Linux, Windows or Mac computer (x86-64), and about
+2 GB of free disk space, or 8 GB with the language model.
 
-- [Bun](https://bun.sh) v1.2+
-- Chrome / Edge / Firefox (MV3)
-
-### Build
+**1. Start it:**
 
 ```bash
-cd extension
-bun install
-bun run build        # production — bumps patch version, outputs to dist/
-bun run build:dev    # dev — skips version bump / archive
+docker run -d --name manga-reader --restart unless-stopped \
+  -p 127.0.0.1:3579:3579 -v manga-reader-data:/app/data \
+  deckyfx/manga-reader:latest
 ```
 
-Load the extension in Chrome: `chrome://extensions` → **Load unpacked** → select `extension/dist/`
+Your library, settings and downloaded models are kept in the `manga-reader-data` volume, so they survive updates.
 
-### Tesseract Engine (default)
-
-No server needed. Language data is downloaded on first use from `tessdata.projectnaptha.com`.
-
-Supported languages include Japanese (`jpn`), Japanese vertical (`jpn_vert`), English (`eng`), Chinese Simplified/Traditional, Korean, and more — selectable in the settings page.
-
-### Self-hosted Server Engine
-
-Requires the Bun server running locally. On first run it downloads the ONNX models it needs (OCR, translation, text detection, inpainting, bubble detection) and the Jitendex dictionary.
+**2. Find your setup key:**
 
 ```bash
-cd server
-bun install
-bun run dev
+docker logs manga-reader
 ```
 
-Default address: `http://localhost:3579` — reader at `/read`, library management at `/manage`, Studio at `/studio`, your account at `/user`, server settings at `/settings` and `/admin`.
+It prints a link and a **setup key**. Keep the key to yourself: until setup is finished, it is the only thing that
+guards your server.
 
-### Where settings live
+**3. Answer the setup questions.** Open <http://localhost:3579>, enter the setup key, and follow the five steps:
+- your admin account;
+- how to read text;
+- how to translate;
+- which models to download, and how much sound-effect lettering to clean;
+- a final review.
 
-Two kinds, kept apart:
+How it reads and translates can be changed later in **Settings**.
 
-- **What the server needs before it starts**, in the environment or `server/.env` (or `data/settings.env`, which the
-  setup writes in a container): `PORT`, `HOST`, `SOCKET_PATH`, `DATA_DIR`, `DATABASE_URL`, `TRUST_PROXY`,
-  `WEBAUTHN_*`, `SECRET_KEY`, the folders (`*_MODELS_DIR`, `FONTS_DIR`, …), and an expert's overrides of where a model
-  comes from (`*_MODEL_REPO`, `*_MODEL_REVISION`, `*_MODEL_FILES`, `HF_ENDPOINT`). [`.env.example`](server/.env.example)
-  lists them.
-- **Everything else**, in **Settings**, kept in the database and changed by an admin while the server runs, with no
-  restart: the translator, the DeepL key, the Sugoi address, a language-model server (address, model, key) or the
-  model the server runs itself, time limits, the OCR reader, which models are switched on, how long a model stays in
-  memory, and the sound-effect level. The setup asks them first. Keys are sealed in the database with
-  `data/secret.key`, and never shown again in full. These are not read from the environment any more: a line for one
-  left in `.env` or `settings.env` by an older version is ignored, and `--doctor` points it out.
+**4. Wait for the downloads.** The first start downloads the models, which takes a few minutes; `docker logs -f
+manga-reader` shows how far it has got. The page moves on to sign-in when the server is ready.
 
-**First run**: with no settings file, no database and no `DATABASE_URL`, the server sets itself up before it starts
-(see [Getting started](#getting-started)): the settings and one admin account, in the terminal or in a browser with
-the setup key it prints. A server that has settings but no account yet (an older install) offers `/setup` instead,
-which asks for the setup key it logged at start (also in `data/setup-key`); that page closes itself as soon as an
-account exists. Reading stays open to anyone. Everything else — the library, the Studio, OCR, translation, the dictionary — needs an account, and an admin decides from `/admin` whether other people may register themselves.
+### Connect the extension
 
-The server binds to `127.0.0.1` by default. Set `HOST=0.0.0.0` to reach it from other devices. Plain http is fine for development, but it sends passwords and session cookies across the network in clear, so put TLS in front of any real deployment (and set `TRUST_PROXY`). Passkeys only work on `localhost` or over https.
+1. On your server, open your account page (your name in the sidebar, or <http://localhost:3579/user>) → **API keys**,
+   and create a key. Copy it: it is shown only once.
+2. In the extension's options, choose **Remote server**, enter your server's address (`http://localhost:3579`) and
+   paste the key.
+3. Click **Test connection**, then **Save**.
 
-`data/secret.key` appears on first start and encrypts the authenticator secrets. Back it up with the database: without it, enrolled authenticator apps stop working and have to be set up again.
+### Reach it from other devices
 
-Account pictures are kept in `data/avatars/` (256 and 64 pixel WebP files named after the account), beside `data/covers/` and the page folders, so a backup of the data folder carries them. An account's own page sets its display name, email and picture; the email is shown on that page and to admins in the account list, and nothing signs in with it or sends to it. An admin can take a picture down from `/admin`, and deleting an account removes its picture.
+The command above lets only the computer it runs on reach the server. To use it from a laptop or tablet on your home
+network, start it with `-p 3579:3579` instead of `-p 127.0.0.1:3579:3579`, and use the computer's address, such as
+`http://192.168.1.20:3579`.
 
-### Choosing a reader
+Over plain `http`, anyone on the same network can read what passes between you and the server, your API key
+included, and the extension asks before it sends the key that way. Plain `http` is for trying it out on a network you
+trust; to keep it running, put it behind https.
 
-**Settings → Models** chooses what turns a crop into text. A reader whose model isn't here yet is downloaded first,
-while the one before goes on reading; once it is in, it reads every crop from then on, the rest of a page being read
-included. If your `.env` sets
-`OCR_MODEL_REPO`, `OCR_MODEL_FILES` or `OCR_MODELS_DIR` (an expert's override), they replace the chosen reader's files
-and have to be files of that reader; `--doctor` warns when they aren't.
-
-| Reader | Languages | Download | Notes |
-|---|---|---|---|
-| `hayai` (default) | Japanese, Chinese, Korean, English | 199 MB | [Hayai OCR](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova) v2.7, 158M parameters, in [this conversion](https://huggingface.co/artsaraiva/hayai-ocr-v2.7-onnx). Scores higher on the published Japanese benchmarks and reads a crop in about 70% of Baberu's time on a processor, for some 130 MB more memory. Sometimes writes a small kana large (`ねえ` for `ねぇ`), and writes half-width punctuation (`!?...`). |
-| `baberu` | Japanese, Chinese, English | 122 MB | [Baberu OCR](https://huggingface.co/genshiai-daichi/baberu-ocr) v1.2, 115M parameters. Writes full-width punctuation (`！？．．．`). |
-| `manga-ocr` | Japanese | 461 MB | [Manga-OCR](https://huggingface.co/mayocream/manga-ocr-onnx), the older, widely used model. |
-
-`bun run ocr:compare <folder of crops>` reads the same pictures with each engine you have and times them.
-
-### Which version of a model
-
-The default models are pinned to the version this server was checked with, so two installs read a page the same way.
-Switching a model on in **Settings → Models** downloads it the same way; switching one off lets it go from memory.
-When an update of the server raises a pin, the next start moves an existing install to it: what changed is downloaded
-beside the old files, checked against the hashes Hugging Face publishes, and swapped in as a set. Without a network, or
-when a download fails, the old files stay and the log says so. `--doctor` shows which version each model is at.
-
-| Variable in `server/.env` | What it does |
-|---|---|
-| `OCR_MODEL_REVISION`, `TRANSLATE_MODEL_REVISION`, `INPAINT_MODEL_REVISION`, `BUBBLE_MODEL_REVISION` | Another commit, tag or branch of that model's repo. With Baberu chosen, `OCR_MODEL_REVISION=v1.0` keeps it where it was before v1.2. |
-| `TEXT_SEG_MODEL_URL`, `TEXT_SEG_MODEL_SHA256` | The text detector's address, and the hash it must have. |
-| `HF_ENDPOINT` | A Hugging Face mirror. |
-
-A repo of your own (`OCR_MODEL_REPO` and so on) follows `main` when it is first fetched, unless you name a revision, and
-is never replaced afterwards; nor are files you put in a model folder yourself.
-
-### Choosing a translator
-
-Four engines, picked in **Settings → Translation** by an admin and remembered across restarts. The picker says, for
-each, whether it can be chosen now and what it still needs; **Test** beside a key or an address asks that server
-whether it answers, without translating anything (DeepL's usage, which spends no characters; Sugoi's `/health`; a
-language-model server's `/models`).
-
-| | needs | notes |
-|---|---|---|
-| built-in | nothing | Opus-MT, downloaded on first run. Always available. |
-| DeepL | a DeepL API key, in Settings | Fastest to set up, best general prose. |
-| Sugoi | a Sugoi server's address, in Settings — see [`tools/sugoi/`](tools/sugoi/) | Self-hosted, tuned for Japanese fiction. **Research use only**, see its README. |
-| language model | a download of about 6 GB, and about 7 GB of memory while it works | Keeps to the story so far, and nothing leaves your machine. Slow: 15–30 seconds a page on a laptop's built-in GPU. |
-
-The **language model** (Index-Translate 9B, run by llama.cpp) translates a page after reading the ones before it, with the
-English they ended up with: a name you correct on page 3 is kept on page 4. An admin picks one from the server's
-catalogue and downloads it in **Settings → Translation**, then chooses the engine; `auto` never does. It is started by
-the first page that needs it and gives its memory back after ten minutes without one (a time limit there). A
-language-model server of its own — an address, a model name and a key, at any OpenAI-compatible address such as
-Ollama's — is the alternative, and then nothing is downloaded. Choosing another model, or another address, lets the
-running one go; the next page starts what was chosen. The resource monitor counts it as a figure of its own ("Language
-model"), since its process holds far more memory than the server's.
-
-`auto` takes the best of the others. A page's blocks are translated in **one request** rather than one each, which
-on a nine-bubble page cut translation from about four seconds to under one; a translator having a bad moment (a 429,
-or a container still loading) is waited out and tried again, while an answer that makes no sense is not.
-
-Whichever is chosen, the extension and the desktop app use it: they ask whether to translate, not how.
-
-### Connecting the extension
-
-1. In the server's UI, open `/user` → **API keys** and create one. It is shown once.
-2. In extension settings, choose the **Remote Server** tab, enter the server URL and paste the key.
-3. Click **Test Connection** — it reports whether the server is up *and* whether the key was accepted, naming the account it belongs to. Then save.
-
-The extension names itself in every request to the server (`X-Client: extension/0.2.1`). Test Connection, and the
-popup whenever it opens in server mode, read the server's `/health` and make two separate checks:
-
-- **The API.** The server publishes the version of its API (`api`), which is raised only for a breaking change, and
-  the extension compares it with the one it speaks. Release versions are not compared: a newer server or extension
-  with the same API gets no notice. A server with no `api` (from before this check) or a lower one is older than
-  the extension: update the server for everything it offers. A higher one is newer, and the extension may be missing
-  things until it updates.
-- **The oldest extension the server serves** (`min_client.extension`). An extension below it is told to update, and
-  the server answers its every other request with 426. The extension shows the server's reason and how to update
-  where the request was made: Test Connection, a region scan's result or its translation, Explain, Translate
-  image's panel (the upload and its progress), and chapter import or a new series in the popup (including an import
-  whose pages went in but whose translation run was refused, which says both). Two background
-  requests only log it to the page's console: the watch that swaps in a newer revision of an already translated
-  image, and the download of that revision. The watch stops rather than retrying.
-
-Region scan never asks the server when both reading and translating are set to "This browser", so it keeps working
-either way. With translation set to the server, the text read in the browser goes there, and a refused extension
-gets the update message instead of a translation.
-
-For a plain-`http` address that isn't on this machine (a LAN server, say), the extension withholds the key, and Test Connection refuses, until you tick **Send the key over plain http anyway**: anyone on that network could read the key.
-
-Without a key the server refuses OCR, translation and page jobs. The desktop app takes the same key in its settings,
-withholds it from a plain-http address that isn't this machine under the same tick-box, and follows no redirects —
-a server that answers 302 would otherwise carry the key to wherever it points.
-
-To build an executable: `bun run build`. It writes `server/dist/app` and copies the shared libraries its native
-parts need into `server/dist/lib/`, which the binary loads itself at startup — so `./dist/app` runs as it is, with
-`lib/` kept beside it. It reads the `.env` of whatever directory you start it from, so `bun run start` from
-`server/` behaves like the dev server, models and database included.
-
-On a first start (no settings file, no database, no `DATABASE_URL`) it asks a few questions — port, whether the
-network may reach it, which reader and translator, whether to translate whole pages, and the admin account — in the
-terminal or on a browser page guarded by a setup key, writes the settings, and carries on. Unattended it opens the
-browser page straight away and prints its link and key, so a service manager can start it; `MANGA_READER_SETUP=skip`
-skips the setup instead, for a scripted install. An install that has
-anything already starts as it always did. Questions the environment already answers (`PORT`, `HOST`) are left out.
-
-Settings are read from the environment first, then the `.env` in the directory it was started from, then
-`DATA_DIR/settings.env` (where the setup writes in the container, whose `/app` isn't kept): a setting in a stronger
-place wins over the same one in a weaker. The environment wins because it is what was set for this run or pinned by a
-deployment; `.env` over `settings.env` because it is the file people edit by hand. `--setup` asks again,
-`--doctor` reports what this machine can and cannot run (libraries, models, fonts, folders) and exits non-zero if
-something would stop the server. `--licenses` prints the licence of the symbol font inside the executable.
-
-`bun run build --archive` also writes `dist/manga-reader-<target>.tar.gz` — the binary and its libraries, ready to hand
-to CI or to a machine. `--target=` picks one of `ubuntu64` (the default), `linux-arm64`, `macos-arm64`,
-`macos-x64` or `windows64`; the JavaScript cross-compiles, but the native libraries come from the machine doing the
-building, so a build for another platform lands in its own folder and says what is missing.
-
-The models are not inside the binary; they are downloaded on first run into `DATA_DIR`.
-
-### Running it in Docker
-
-Each release is published as an image, [`deckyfx/manga-reader`](https://hub.docker.com/r/deckyfx/manga-reader) on
-Docker Hub (`:latest` and `:<version>`, x86-64): the same executable, built by [`server/Dockerfile`](server/Dockerfile)
-on a slim Debian. On its own:
+### Update it
 
 ```bash
-docker run -d --name manga-reader --restart unless-stopped -p 127.0.0.1:3579:3579 \
-  -v manga-reader-data:/app/data deckyfx/manga-reader:latest
+docker pull deckyfx/manga-reader:latest
+docker rm -f manga-reader
 ```
 
-`manga-reader-data` is a named volume, which Docker creates owned by the image's user (uid 1000). To keep the data in
-a folder instead, it has to be writable by uid 1000, whoever you are on the host:
-`mkdir -p manga-reader-data && sudo chown 1000:1000 manga-reader-data`, then `-v "$PWD/manga-reader-data:/app/data"`.
+Then run the command you started it with again, with the same `-p`, so it stays reachable the way it was (only
+from this computer, or from your network). Your data stays in its volume.
 
-Settings go in as `-e NAME=value`, or `--env-file` with a file that leaves `HOST`, `PORT` and `DATA_DIR` alone: the
-image's own are right for it (every interface, 3579, `/app/data`), and a `HOST=127.0.0.1` written for a run from
-source would leave the server unreachable from outside its container. Or with [`compose.yaml`](compose.yaml), from the repository root, which takes care of that:
+### More
 
-```bash
-docker compose up -d                # the published image, on http://localhost:3579
-docker compose logs -f server       # a first start downloads the models before it listens
-docker compose pull && docker compose up -d   # moved to the newest release
-docker compose up -d --build        # built here from ./server instead, for a change to the code
-docker compose up -d --pull never   # the build made last, never the published image
-```
-
-`MANGA_READER_TAG=1.2.3` keeps it at a release rather than the newest. A `--build` is tagged with the published name.
-Whether a plain `docker compose up -d` then keeps it or pulls the published `latest` over it depends on the Compose
-version, and `docker compose pull` (or `up --pull always`) always replaces it: after a local build, run it with
-`docker compose up -d --pull never`.
-Releases are published on Docker Hub as `deckyfx/manga-reader:<version>` and `:latest` (0.1.0 is the first).
-
-It reads `server/.env`, the file a run from source uses, so one set of settings describes both; whatever should
-differ only in the container goes in `.env.docker` at the repository root, which is read second and wins. `HOST`,
-`PORT`, `NODE_ENV`, `DATA_DIR` and `SOCKET_PATH` (cleared, so it listens on TCP) are fixed by the compose file; any other path in those files should stay relative and
-under `./data`, as `.env.example`'s are, or what is written there is lost with the container. `.env` never enters the image — `server/.dockerignore` keeps it,
-and its DeepL key, out of the build.
-
-| Variable (shell or root `.env`) | Default | What it does |
-|---|---|---|
-| `MANGA_READER_DATA` | `manga-reader-data` (a volume) | Where the database, pages, logs, secret key and models live. `./server/data` reuses what a run from source has filled — stop that run first. A folder must exist and be writable by uid 1000 beforehand (`mkdir -p` it yourself): one Docker creates for you belongs to root. |
-| `MANGA_READER_PORT` | `3579` | The port on the host. Anything else also needs `WEBAUTHN_ORIGIN` to match, for passkeys. |
-| `MANGA_READER_BIND` | `127.0.0.1` | `0.0.0.0` opens it to the network, with the same caveat as `HOST` above. |
-| `MANGA_READER_TAG` | `latest` | Which published release to run, e.g. `1.2.3`. |
-
-The container runs as uid 1000, so a bind-mounted folder stays yours. Its health check passes only once `/health`
-says `ready` (or `degraded`, the dictionary alone): OCR, the built-in translator or the text detector failing to load
-leaves the server answering but not working, and that should not look healthy. The inpainter and the bubble detector
-are optional — if they fail, the server warns in its log and stays healthy without them.
-
-A [Sugoi](tools/sugoi/) translator can run beside it: it is commented out in `compose.yaml`. In this order:
-
-1. Uncomment its block, the `sugoi-models` volume and the server's `depends_on` (so the server waits while Sugoi's
-   first start downloads its model).
-2. `docker compose build sugoi`, then `docker compose up -d`, which starts Sugoi and makes the server again with its
-   new `depends_on`.
-3. In **Settings → Translation**, type `http://sugoi:14366` as the Sugoi server and press **Test**, which only checks
-   that it answers; then **Save** it, and choose Sugoi (or `auto`) as the engine. From then on it is used, with no
-   restart.
-
-**The language model on a GPU.** The image carries the Vulkan loader and Mesa's drivers (about 250 MB more), so
-llama.cpp can use an AMD or Intel GPU when the container is given one. Uncomment `devices:` and `group_add:` under the
-server in `compose.yaml`, with your host's group ids: `getent group render video` prints them (e.g. `render:x:992:`,
-`video:x:44:`), and the container's user needs both to open `/dev/dri/renderD128`. Then `docker compose up -d`.
-`docker compose exec server /app/app --doctor` lists the device llama.cpp found ("llm device"), and **Settings →
-Translation** says what the last start ran on. Without `/dev/dri` nothing changes: it finds no device and runs on the
-processor. On a Radeon 780M (HawkPoint iGPU) with Index-Translate 9B, measured with llama-bench in this image: reading
-the prompt 90 → 251 tokens a second, writing 10.5 → 14.6 tokens a second (the iGPU shares the processor's memory, which
-bounds the writing).
-
-The server itself is x86-64 only for now — the build knows where onnxruntime and sharp keep their libraries on that
-platform alone.
-
-The stack is always called `manga-reader` (`name:` in `compose.yaml`), so every checkout, clone and worktree shares
-the same project and volume, `manga-reader_manga-reader-data`. That was chosen on purpose,
-and it has a cost: a stack first started from a folder with another name was named after that folder, and its data is
-still in `<oldname>_manga-reader-data`, which this one doesn't see. Nothing is lost. Either keep using it, by putting
-`COMPOSE_PROJECT_NAME=<oldname>` in the root `.env` (it overrides `name:`), or copy it across once.
-
-The copy goes into an empty volume only: copied over one that holds anything, the old database and secret key would
-replace the new ones, and files only the new stack wrote would stay among them. So:
-
-```bash
-# 1. Stop both stacks, so neither is writing: the old one by its name, the new one from the repository root
-docker compose -p <oldname> down
-docker compose down
-
-# 2. Is the new volume empty? No output means empty (or not there yet)
-docker run --rm -v manga-reader_manga-reader-data:/d alpine ls -A /d
-#    Anything listed was written by the new stack. Back it up, and only once that has worked, remove the volume so
-#    step 3 starts it empty (or stop here and keep using the old name instead). The archive holds the database and
-#    secret.key, so it is written by you, readable by you alone; tar reads the volume as root, since its files are
-#    uid 1000's. It goes to a .partial file first and gets its own dated name only once it reads back, so an earlier
-#    backup is never overwritten. If any part fails (a full disk, a folder you can't write), nothing is removed and
-#    no backup is replaced: delete the .partial, stop and find out why
-backup="manga-reader-data-backup-$(date +%Y%m%d-%H%M%S).tgz"
-( umask 077 && docker run --rm -v manga-reader_manga-reader-data:/d:ro alpine tar -czf - -C /d . > "$backup.partial" ) \
-  && chmod 600 "$backup.partial" \
-  && tar -tzf "$backup.partial" > /dev/null \
-  && mv "$backup.partial" "$backup" \
-  && docker volume rm manga-reader_manga-reader-data
-
-# 3. Only then copy, into a fresh, empty volume
-docker volume create manga-reader_manga-reader-data
-docker run --rm -v <oldname>_manga-reader-data:/from:ro -v manga-reader_manga-reader-data:/to alpine cp -a /from/. /to/
-```
-
-(`docker compose down` keeps volumes; only `down -v` would remove them.)
-
-## Releasing
-
-A server release is a tag. From an up-to-date `main`:
-
-```bash
-git tag server-v1.2.3
-git push origin server-v1.2.3
-```
-
-[`.github/workflows/server.yml`](.github/workflows/server.yml) then runs the checks and the container build, and if
-they pass:
-
-- **the binary**: `manga-reader-ubuntu64.tar.gz` (the executable and its `lib/`), attached to a GitHub release named
-  for the tag, once an unpacked copy has passed `--doctor`;
-- **the image**: `deckyfx/manga-reader:1.2.3` and `deckyfx/manga-reader:latest` on Docker Hub, for linux/amd64, once
-  it has passed `--doctor` too. A prerelease (`server-v1.2.3-rc.1`) gets its version tag but not `latest`.
-
-Both are stamped with the tag's version (`bun run build --version=1.2.3`, `--build-arg SERVER_VERSION=1.2.3`), so
-they report `1.2.3` whatever `server/package.json` holds. Each job asks its artefact's `--version` and fails unless it
-says the tag's version, and fails if `--doctor` finds an error, something that would stop the server. Its warnings
-(models not downloaded yet, on a fresh build machine) are printed and don't stop the job. `/health` isn't asked, since the server only listens
-once its models are downloaded; its `version.server` and `--doctor`'s header read the same value as `--version`
-(`src/lib/server-version.ts`), which `test/server-version.test.ts` pins. A tag that isn't `server-v` and a semver version (`1.2.3`, or `1.2.3-rc.1`, with no leading
-zeros, so not `01.2.3`) fails before anything is published. The image also carries OCI labels for its source, version and commit.
-Both are stamped with the commit too (`--revision=<sha>`, `--build-arg REVISION=<sha>`), which `/health`'s `version.revision`
-and the About page (`/about`) show; a local `bun run build` takes its checkout's `HEAD`, marked `-dirty` when it has
-uncommitted changes, and a run from source has none.
-
-The image needs two repository secrets, which nothing else uses:
-
-| Secret | What |
-|---|---|
-| `DOCKERHUB_USERNAME` | `deckyfx` |
-| `DOCKERHUB_TOKEN` | A Docker Hub access token: [Account settings → Personal access tokens](https://app.docker.com/settings/personal-access-tokens) → Generate new token, with **Read & Write** access. Not the account password. |
-
-```bash
-gh secret set DOCKERHUB_USERNAME --body deckyfx
-gh secret set DOCKERHUB_TOKEN       # paste the token when asked, so it stays out of the shell's history
-```
-
-Without them the image job stops at its first step and names whichever is missing; the binary is released either way.
-To try again after adding them, re-run the failed job from the tag's workflow run.
-
-## Server Features
-
-- ONNX OCR (Baberu, Hayai or Manga-OCR) and Japanese→English translation: the built-in Opus-MT, DeepL, a self-hosted Sugoi, or a language model
-- Jitendex dictionary lookups with Kuromoji tokenization (`/analyze`)
-- Page pipeline: comic text detection, block OCR and translation, LaMa inpainting to clean lettering, bubble-aware typesetting
-- Studio for correcting and re-lettering pages, with per-stage state, partial re-runs, publish history and rollback
-- Library of series, volumes, chapters and pages: import, reorder, batch translate, export, and a reader that is served published pages only
-- Accounts with roles (admin, contributor, reader), authenticator apps and passkeys as second factors, and API keys for the extension and the desktop app
-- What each page costs the machine, in the log and live in the Studio: processor, memory and GPU per stage
-- SQLite (Drizzle) with migrations embedded in the build
-- `/health` reports readiness while models load
-
-## Desktop App
-
-The Avalonia desktop companion runs in the system tray and provides a global hotkey (`Super+Shift+O`) to capture a screen region and analyze it without a browser.
-
-```bash
-cd desktop
-dotnet run
-```
-
-The app sends captured regions to the running server at `http://localhost:3579` (configurable in settings).
-
-## Version
-
-The extension version lives in `extension/package.json` and `extension/static/manifest.json`, and `bun run build`
-bumps the patch number in both. A build that shouldn't touch it says so: `--no-bump` leaves the version alone (what
-the checks use) and `--version=1.2.3` sets it outright (what a tagged release uses, so the tag and the manifest
-agree). They contradict each other, so passing both is refused rather than quietly favouring one.
+Running it without Docker, using a GPU for the language model, adding a Sugoi translator, and every setting are in
+[docs/SERVER.md](docs/SERVER.md).
 
 ## Support
 
 This is free, and staying that way. If it saved you an afternoon and you'd like to put something in the hat:
 
-- [Trakteer](https://trakteer.id/decky_fiyemonda) — QRIS and the usual Indonesian e-wallets, one-off
-- [Patreon](https://www.patreon.com/u25753383) — if you'd rather make it monthly
+- [Trakteer](https://trakteer.id/decky_fiyemonda): QRIS and the usual Indonesian e-wallets, one-off
+- [Patreon](https://www.patreon.com/u25753383): if you'd rather make it monthly
 
-Neither buys priority, a support contract, or a say in what gets built — it buys coffee, and the occasional model
-download. Bug reports and pages that translate badly are worth more than either.
+Neither buys priority, a support contract, or a say in what gets built: it buys coffee, and the occasional model
+download. Bug reports and pages that translate badly are worth more than either; please send them as
+[issues](https://github.com/deckyfx/manga-reader/issues).

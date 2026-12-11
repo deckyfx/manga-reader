@@ -8,7 +8,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 server/      Bun server: OCR, translation, page pipeline, Studio + reader SPA (TypeScript, Elysia, Drizzle, onnxruntime-node)
 extension/   Browser extension (MV3, TypeScript + Bun)
 desktop/     Avalonia desktop companion (C#, .NET 10); talks to the server's /health, /ocr, /analyze
-docs/        PLAN_dashboard_studio.md: the Studio / reader plan with per-phase design notes
+docs/        SERVER.md: the full guide to running, configuring, building and releasing the server (README.md is the short
+             one for the public)
+             PLAN_dashboard_studio.md: the Studio / reader plan with per-phase design notes
              PLAN_translation_quality.md: what comes next for translation, lettering, the Studio and the reader, and why
 tools/       sugoi/: a containerised Sugoi translation server the Bun server can use (its address in Settings)
 compose.yaml the stack `manga-reader` (fixed `name:`, so every checkout shares its volumes): `server` (the published
@@ -275,7 +277,7 @@ its clients:
   put it back. Several times now a test has passed for the wrong reason and only this caught it — including one
   that exercised `MigrationManager.runMigrations` and so proved nothing about the foreign-key pragma, because
   SQLite defaults foreign keys *off* and only `init()` turns them on.
-- **A release is the tag `server-vX.Y.Z`**, and only that (README → Releasing): it publishes the Linux x64 archive to
+- **A release is the tag `server-vX.Y.Z`**, and only that (docs/SERVER.md → Releasing): it publishes the Linux x64 archive to
   a GitHub release and `deckyfx/manga-reader:X.Y.Z` + `:latest` to Docker Hub (secrets `DOCKERHUB_USERNAME`,
   `DOCKERHUB_TOKEN`). The tag is the version: both are built with it (`build.ts --version`, the Dockerfile's
   `SERVER_VERSION`), read through `src/lib/server-version.ts`, so package.json's `version` isn't what a release says.

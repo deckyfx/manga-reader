@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy, Loader2, Plus, Trash2, X } from "lucide-react";
 import { createApiKey, deleteApiKey, listApiKeys, revokeApiKey } from "../../api";
+import { useAuth } from "../../auth/AuthProvider";
 import { useConfirm } from "../../components/ConfirmDialog";
 import { latestFailure } from "../../lib/latest-failure";
 import { ListError } from "../../components/ListError";
@@ -14,7 +15,9 @@ const field = `w-full ${fieldClass}`;
 export function ApiKeySection({ canUse }: { canUse: boolean }) {
   const qc = useQueryClient();
   const confirm = useConfirm();
-  const listQ = useQuery({ queryKey: ["api-keys"], queryFn: listApiKeys });
+  const { account } = useAuth();
+  // Per account, so a list read by somebody signed in before can never answer for whoever is signed in now
+  const listQ = useQuery({ queryKey: ["api-keys", account?.id], queryFn: listApiKeys });
   const [name, setName] = useState("");
   const [fresh, setFresh] = useState<{ name: string; key: string } | null>(null);
   const [copied, setCopied] = useState(false);

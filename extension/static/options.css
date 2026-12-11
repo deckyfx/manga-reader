@@ -198,6 +198,13 @@ progress {
   box-shadow: 0 1px 0 oklch(0% 0 0 / 0.03);
 }
 
+/* The way to a server of one's own, for whoever opened this tab without one */
+.setup-guide {
+  margin: -8px 0 16px;
+
+  & a { color: var(--brand); font-weight: 600; }
+}
+
 .card-note { background: color-mix(in srgb, var(--surface), var(--brand) 4%); }
 
 .card-title {

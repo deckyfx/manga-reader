@@ -16,7 +16,7 @@ curl 127.0.0.1:14366/health         # {"ok": true, ...}
 With the server in the repository's own `compose.yaml` instead, Sugoi is there too, commented out: uncomment its
 block, the `sugoi-models` volume and the server's `depends_on`; then, from the repository root, `docker compose build
 sugoi` and `docker compose up -d`, and give the server `http://sugoi:14366` (rather than the address below) in
-Settings. The README's "Running it in Docker" has the steps.
+Settings. docs/SERVER.md's "Running it in Docker" has the steps.
 
 Then point the server at it, in **Settings → Translation** (an admin, in a browser): set the Sugoi server to
 `http://127.0.0.1:14366`, press **Test** (it asks `/health`, and saves nothing), then **Save** it and choose Sugoi

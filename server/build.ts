@@ -120,8 +120,8 @@ const libDirs = NATIVE_LIBS[requested] ?? [];
 const nativeMatches = target.platform === process.platform && target.arch === process.arch && libDirs.length > 0;
 
 /**
- * Where this build lands. The one for this machine takes ./dist, which is what `bun run start` runs and what the
- * README tells people to look for; a build for somebody else's machine goes in a folder of its own, so it cannot
+ * Where this build lands. The one for this machine takes ./dist, which is what `bun run start` runs and what
+ * docs/SERVER.md tells people to look for; a build for somebody else's machine goes in a folder of its own, so it cannot
  * quietly replace a binary that runs here with one that does not.
  */
 const OUT_DIR = nativeMatches ? DIST : join(DIST, requested);

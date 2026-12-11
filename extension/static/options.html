@@ -36,7 +36,7 @@
         <input type="radio" name="engine" id="tab-server" value="server" />
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01"/></svg>
         <span class="seg-text">
-          <span class="seg-title">My server</span>
+          <span class="seg-title">Remote server</span>
           <span class="seg-sub">Reads, translates and letters pages</span>
         </span>
       </label>
@@ -154,8 +154,8 @@
           <label class="choice">
             <input type="radio" name="translateWith" id="translate-server" value="server" />
             <span class="choice-text">
-              <span class="choice-title">My server</span>
-              <span class="choice-sub">With the engine chosen there, when an address and key are set under <strong>My server</strong>.</span>
+              <span class="choice-title">Remote server</span>
+              <span class="choice-sub">With the engine chosen there, when an address and key are set under <strong>Remote server</strong>.</span>
             </span>
           </label>
         </fieldset>
@@ -187,6 +187,10 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>
           Connection
         </h2>
+        <p class="hint setup-guide">
+          No server yet?
+          <a href="https://github.com/deckyfx/manga-reader#set-up-your-server" target="_blank" rel="noopener noreferrer">How to set up a server</a>
+        </p>
         <div class="field">
           <label for="serverUrl">Server address</label>
           <input type="url" id="serverUrl" name="serverUrl" placeholder="http://localhost:3579" autocomplete="off" spellcheck="false" />

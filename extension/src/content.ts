@@ -337,7 +337,7 @@ function showResult(msg: OcrResultMsg): void {
     <div class="socr-actions">
       <button class="socr-copy" data-text="${escAttr(msg.text)}">Copy</button>
       ${hasText ? (msg.serverless
-        ? `<button class="socr-explain" disabled title="Explain looks words up through your server: choose My server in the options">Explain</button>`
+        ? `<button class="socr-explain" disabled title="Explain looks words up through your server: choose Remote server in the options">Explain</button>`
         : `<button class="socr-explain" data-text="${escAttr(msg.text)}">Explain</button>`) : ""}
       <button class="socr-rescan">Re-scan</button>
     </div>
