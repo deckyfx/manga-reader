@@ -37,7 +37,16 @@ export function UsersSection({ myId }: { myId: number }) {
     onSuccess: refresh,
   });
   const deleteM = useMutation({ mutationFn: (id: number) => deleteUser(id), onSuccess: refresh });
-  const pictureM = useMutation({ mutationFn: (id: number) => removeUserAvatar(id), onSuccess: refresh });
+  const pictureM = useMutation({
+    mutationFn: (id: number) => removeUserAvatar(id),
+    onSuccess: (_answer, id) => {
+      refresh();
+      // Your own picture: the sidebar and your account page read it from the signed-in account
+      if (id === myId) void qc.invalidateQueries({ queryKey: ["me"] });
+      // Reviews show it too
+      void qc.invalidateQueries({ queryKey: ["reviews"] });
+    },
+  });
 
   // For a picture that shouldn't be shown: an admin takes it down, and only its owner can put one up again
   const takeDown = async (user: AccountSummary) => {

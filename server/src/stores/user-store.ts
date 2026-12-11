@@ -132,6 +132,12 @@ export class UserStore {
     });
   }
 
+  /** Every picture stem an account names, for the sweep of the avatars folder. */
+  static async avatarStems(): Promise<Set<string>> {
+    const rows = await db.select({ avatar: users.avatar }).from(users).where(isNotNull(users.avatar));
+    return new Set(rows.flatMap((row) => (row.avatar ? [row.avatar] : [])));
+  }
+
   static async touch(id: number): Promise<void> {
     await db.update(users).set({ lastSeenAt: sql`(datetime('now'))` }).where(eq(users.id, id));
   }

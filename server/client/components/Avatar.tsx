@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { avatarHue, initials } from "../lib/avatar";
 
 /** What an avatar needs to know about its account; the account, a review's author and a user list all have it. */
@@ -14,10 +14,13 @@ export interface AvatarSubject {
  * small file is used up to 64 pixels across, the large one above that.
  */
 export function Avatar({ user, size = 32, className = "" }: { user: AvatarSubject; size?: number; className?: string }) {
-  // Remembered per address, so a new picture is tried again rather than staying on the initials
+  // The address that failed to load, so the initials show instead
   const [failed, setFailed] = useState<string | null>(null);
   const name = user.display_name ?? user.username;
   const src = user.avatar ? (size <= 64 ? user.avatar.small : user.avatar.large) : null;
+  // Forgotten whenever the address changes, to null included: the same picture removed and put up again has the same
+  // address, and deserves another try
+  useEffect(() => setFailed(null), [src]);
   const box = { width: size, height: size };
 
   if (src && failed !== src) {

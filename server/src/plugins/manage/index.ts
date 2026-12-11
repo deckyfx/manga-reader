@@ -62,7 +62,7 @@ import { hasUnpublishedEdits } from "@/services/page-history";
 import { publishWhenFit } from "@/services/draft-publish";
 import { withPageLock } from "@/queue/page-queue";
 import { CoverTooLargeError, deleteCover, saveCover } from "@/services/library-covers";
-import { removeAvatarFiles } from "@/services/avatars";
+import { clearAvatar, discardAvatar, withAvatarLock } from "@/services/avatars";
 import { displayNameValue } from "@/shared/account-rules";
 import { CoverStore } from "@/stores/cover-store";
 import { copyPageIntoChapter } from "@/services/page-copy";
@@ -933,11 +933,15 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
     "/users/:id",
     async ({ params, principal, status }) => {
       if (principal?.user.id === params.id) return status(409, { error: "you can't delete your own account" });
-      const result = await UserStore.deleteGuardingLastAdmin(params.id);
+      // Under the picture's lock, so an upload running beside it can't save a picture after the row has gone
+      const result = await withAvatarLock(params.id, async () => {
+        const outcome = await UserStore.deleteGuardingLastAdmin(params.id);
+        // The row is gone, so nothing names the picture any more
+        if (outcome.outcome === "deleted") await discardAvatar(outcome.avatar);
+        return outcome;
+      });
       if (result.outcome === "missing") return status(404, { error: "user not found" });
       if (result.outcome === "last-admin") return status(409, { error: "this is the last admin" });
-      // The row is gone, so nothing names the picture any more
-      await removeAvatarFiles(result.avatar);
       log.info({ userId: params.id }, "Account deleted");
       return { deleted: true };
     },
@@ -948,10 +952,8 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
   .delete(
     "/users/:id/avatar",
     async ({ params, status }) => {
-      const swapped = await UserStore.swapAvatar(params.id, null);
-      if (!swapped) return status(404, { error: "user not found" });
-      await removeAvatarFiles(swapped.previous);
-      if (swapped.previous) log.info({ userId: params.id }, "Account picture removed by an admin");
+      if (!(await clearAvatar(params.id))) return status(404, { error: "user not found" });
+      log.info({ userId: params.id }, "Account picture removed by an admin");
       const updated = await UserStore.findById(params.id);
       return updated ? toUser(updated) : status(404, { error: "user not found" });
     },

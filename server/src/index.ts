@@ -21,6 +21,16 @@ async function migrateDb(): Promise<void> {
   // Folders of deleted pages whose cleanup failed last time
   const swept = await PageStore.sweepDeletedPageFolders();
   if (swept > 0) bootLog.info(`Removed ${swept} leftover folder(s) of deleted pages`);
+  // Account pictures nobody names any more (a removal that failed), now and once a day
+  const { sweepAvatars } = await import("@/services/avatars");
+  const sweepPictures = async (): Promise<void> => {
+    const pictures = await sweepAvatars();
+    if (pictures > 0) bootLog.info(`Removed ${pictures} leftover account picture file(s)`);
+  };
+  await sweepPictures();
+  setInterval(() => {
+    sweepPictures().catch((err: unknown) => bootLog.error({ err }, "Sweeping the avatars folder failed"));
+  }, 24 * 60 * 60_000).unref();
 
   // Sessions and sign-in challenges that ran out while the server was down, then every so often while it runs:
   // nothing else removes a challenge somebody abandoned halfway through signing in

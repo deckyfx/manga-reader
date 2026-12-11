@@ -5,12 +5,13 @@
  */
 import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { chmod, mkdir, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import sharp from "sharp";
 import { ruleFor } from "@/plugins/auth/guard";
 import { createApiKey, SESSION_COOKIE } from "@/services/auth";
-import { avatarsDir, MAX_AVATAR_BYTES } from "@/services/avatars";
+import { avatarsDir, MAX_AVATAR_BYTES, sweepAvatars } from "@/services/avatars";
+import { UserStore } from "@/stores/user-store";
 import { app, call, png, signedIn } from "./harness";
 
 type Urls = { large: string; small: string } | null;
@@ -268,5 +269,102 @@ describe("pictures beside reviews", () => {
     expect(signedInView.body.reviews[0]).toMatchObject({ user_id: author.id, avatar });
     const guestView = await call<Reviews>("GET", `/read/api/series/${seriesId}/reviews`);
     expect(guestView.body.reviews[0]).toMatchObject({ user_id: author.id, avatar: null });
+  });
+});
+
+describe("a picture's files and its row agree, whatever goes wrong or runs at once", () => {
+  /** The row's stem, and whether both its files are there. */
+  async function state(id: number): Promise<{ stem: string | null; files: boolean }> {
+    const stem = (await UserStore.findById(id))?.avatar ?? null;
+    return { stem, files: stem !== null && existsSync(join(avatarsDir(), `${stem}.webp`)) && existsSync(join(avatarsDir(), `${stem}-64.webp`)) };
+  }
+  const mine = (id: number) => (existsSync(avatarsDir()) ? readdirSync(avatarsDir()).filter((file) => file.startsWith(`${id}-`)) : []);
+
+  test("the same picture uploaded again beside a removal never leaves the row naming files that are gone", async () => {
+    const { id, cookie } = await signedIn("reader");
+    const picture = await png("#225588");
+    await upload(cookie, picture);
+
+    // The upload's swap is held back until the removal has cleared the row, or a short while if the removal is
+    // waiting its turn: without one critical section the removal then deletes the files the upload put back
+    const real = UserStore.swapAvatar;
+    let removal: Promise<unknown> | null = null;
+    let cleared!: () => void;
+    const rowCleared = new Promise<void>((resolve) => { cleared = resolve; });
+    UserStore.swapAvatar = async (userId: number, stem: string | null) => {
+      if (userId !== id) return real(userId, stem);
+      if (stem === null) {
+        const answer = await real(userId, stem);
+        cleared();
+        return answer;
+      }
+      removal = call("DELETE", "/auth/api/avatar", undefined, { cookie });
+      await Promise.race([rowCleared, Bun.sleep(300)]);
+      return real(userId, stem);
+    };
+    try {
+      expect((await upload(cookie, picture)).status).toBe(200);
+      expect((await removal!) as { status: number }).toMatchObject({ status: 200 });
+    } finally {
+      UserStore.swapAvatar = real;
+    }
+    const after = await state(id);
+    if (after.stem !== null) expect(after.files).toBe(true);
+    // The removal came second, so nothing is left: no row, no files
+    expect(after).toEqual({ stem: null, files: false });
+    expect(mine(id)).toEqual([]);
+  });
+
+  test("a failed save of the row leaves the new picture's files behind for nobody, and keeps the old one", async () => {
+    const { id, cookie } = await signedIn("reader");
+    const old = (await upload(cookie, await png("#101010"))).body.user.avatar!;
+    const real = UserStore.swapAvatar;
+    UserStore.swapAvatar = async (userId: number, stem: string | null) => {
+      if (userId === id) throw new Error("the disk is full");
+      return real(userId, stem);
+    };
+    try {
+      // A different picture: its files go again
+      expect((await upload(cookie, await png("#fafafa"))).status).toBe(500);
+      expect(mine(id).sort()).toEqual([fileOf(old.large), fileOf(old.small)].map((path) => path.split("/").pop()!).sort());
+      // The same picture as the one it has: those files are the row's, and stay
+      expect((await upload(cookie, await png("#101010"))).status).toBe(500);
+      expect(await state(id)).toEqual({ stem: fileOf(old.large).split("/").pop()!.replace(".webp", ""), files: true });
+    } finally {
+      UserStore.swapAvatar = real;
+    }
+  });
+
+  test("files a removal couldn't delete are still removed later, by the sweep, and the removal itself stands", async () => {
+    const { id, cookie } = await signedIn("reader");
+    const keep = await signedIn("reader");
+    const kept = (await upload(keep.cookie, await png("#00aa00"))).body.user.avatar!;
+    const lost = (await upload(cookie, await png("#aa0000"))).body.user.avatar!;
+
+    // A folder that can't be written to: its files can't be unlinked
+    await chmod(avatarsDir(), 0o555);
+    let removed: { status: number; body: UserBody };
+    try {
+      removed = await call<UserBody>("DELETE", "/auth/api/avatar", undefined, { cookie });
+    } finally {
+      await chmod(avatarsDir(), 0o755);
+    }
+    expect(removed.status).toBe(200);
+    expect(removed.body.user.avatar).toBeNull();
+    // Left behind, and nothing names them any more
+    expect(existsSync(fileOf(lost.large))).toBe(true);
+
+    // Too new for the sweep's default, which spares an upload whose row isn't saved yet
+    await sweepAvatars();
+    expect(existsSync(fileOf(lost.large))).toBe(true);
+    const anHourAgo = new Date(Date.now() - 2 * 60 * 60_000);
+    for (const url of [lost.large, lost.small, kept.large, kept.small]) await utimes(fileOf(url), anHourAgo, anHourAgo);
+    expect(await sweepAvatars()).toBeGreaterThanOrEqual(2);
+    expect(existsSync(fileOf(lost.large))).toBe(false);
+    expect(existsSync(fileOf(lost.small))).toBe(false);
+    expect(mine(id)).toEqual([]);
+    // What a row names stays, however old
+    expect(existsSync(fileOf(kept.large))).toBe(true);
+    expect(existsSync(fileOf(kept.small))).toBe(true);
   });
 });

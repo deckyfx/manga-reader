@@ -67,7 +67,7 @@ import { authenticationOptions, registrationOptions, saveRegistration, verifyAss
 import { USER_ROLES, type User, type UserRole } from "@/db/schema";
 import { serverPolicy } from "@/services/server-settings";
 import { displayNameValue, emailValue, PASSWORD_RULE, USERNAME_RULE } from "@/shared/account-rules";
-import { AVATAR_FILE, avatarsDir, AvatarRejected, avatarUrls, removeAvatarFiles, storeAvatar } from "@/services/avatars";
+import { AVATAR_FILE, avatarsDir, AvatarRejected, avatarUrls, clearAvatar, setAvatar } from "@/services/avatars";
 import { join } from "node:path";
 import { createFirstAdmin } from "@/services/first-admin";
 import { currentSetupKey, setupKeyMatches } from "@/setup/setup-key";
@@ -364,21 +364,15 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
     "/avatar",
     async ({ body, principal, status }) => {
       if (!principal) return status(401, { error: AUTH_FAILED });
-      let stem: string;
       try {
-        stem = await storeAvatar(principal.user.id, new Uint8Array(await body.avatar.arrayBuffer()));
+        // The account went while the picture was being made: its files are gone again with it
+        if (!(await setAvatar(principal.user.id, new Uint8Array(await body.avatar.arrayBuffer())))) {
+          return status(401, { error: AUTH_FAILED });
+        }
       } catch (err) {
         if (err instanceof AvatarRejected) return status(err.status, { error: err.message });
         throw err;
       }
-      const swapped = await UserStore.swapAvatar(principal.user.id, stem);
-      // The account went while the picture was being made: nothing will ever name these files
-      if (!swapped) {
-        await removeAvatarFiles(stem);
-        return status(401, { error: AUTH_FAILED });
-      }
-      // The same picture again has the same name: its files are the new ones, not leftovers
-      if (swapped.previous !== stem) await removeAvatarFiles(swapped.previous);
       const updated = await UserStore.findById(principal.user.id);
       return { user: toUser(updated ?? principal.user) };
     },
@@ -392,8 +386,7 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
     "/avatar",
     async ({ principal, status }) => {
       if (!principal) return status(401, { error: AUTH_FAILED });
-      const swapped = await UserStore.swapAvatar(principal.user.id, null);
-      await removeAvatarFiles(swapped?.previous);
+      await clearAvatar(principal.user.id);
       const updated = await UserStore.findById(principal.user.id);
       return { user: toUser(updated ?? principal.user) };
     },

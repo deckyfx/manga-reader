@@ -6,10 +6,14 @@
  * A picture's files are named `<user id>-<hash of the picture>`, the stem the account row keeps. A new picture is a
  * new name, so its address changes and the year-long cache the route gives it never shows the old one.
  */
-import { mkdir, rename, rm } from "node:fs/promises";
+import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import sharp from "@/lib/sharp";
+import { childLogger } from "@/lib/logger";
 import { env } from "@/env";
+import { UserStore } from "@/stores/user-store";
+
+const log = childLogger("avatars");
 
 /** Where the pictures live. Read when asked, so a test's data folder is the one used. */
 export const avatarsDir = (): string => join(env.DATA_DIR, "avatars");
@@ -68,8 +72,8 @@ function square(input: Buffer, side: number): Promise<Buffer> {
 }
 
 /**
- * Stores an uploaded picture for an account and answers the stem to save on its row. Refuses, before anything is
- * written, what is too large, isn't an image or is an image of a kind not taken.
+ * Stores an uploaded picture's files and answers their stem. Refuses, before anything is written, what is too large,
+ * isn't an image or is an image of a kind not taken. Use {@link setAvatar}, which also puts it on the account.
  */
 export async function storeAvatar(userId: number, bytes: Uint8Array): Promise<string> {
   if (bytes.byteLength > MAX_AVATAR_BYTES) {
@@ -115,4 +119,107 @@ export async function storeAvatar(userId: number, bytes: Uint8Array): Promise<st
 export async function removeAvatarFiles(stem: string | null | undefined): Promise<void> {
   if (!stem || !STEM.test(stem)) return;
   await Promise.all(filesOf(stem).map((file) => rm(file, { force: true })));
+}
+
+/**
+ * Removes the files of a picture no row names any more, after the change that let it go has been saved. A failure
+ * is logged rather than thrown: the change stands, and {@link sweepAvatars} removes what was left, at the next start
+ * and once a day, since nothing else would ever name those files again.
+ */
+async function discard(stem: string | null | undefined): Promise<void> {
+  try {
+    await removeAvatarFiles(stem);
+  } catch (err) {
+    log.warn({ err, stem }, "An account picture's files couldn't be removed; the sweep will try again");
+  }
+}
+
+const locks = new Map<number, Promise<void>>();
+
+/**
+ * Runs one change to an account's picture at a time: writing files, swapping the row and removing the files let go.
+ * The same picture uploaded again has the same name, so without this a removal running beside it could delete the
+ * files the upload had just put back on the row. Account deletion takes it too.
+ */
+export function withAvatarLock<T>(userId: number, task: () => Promise<T>): Promise<T> {
+  const result = (locks.get(userId) ?? Promise.resolve()).then(task);
+  const settled = result.then(() => {}, () => {});
+  locks.set(userId, settled);
+  void settled.then(() => {
+    if (locks.get(userId) === settled) locks.delete(userId);
+  });
+  return result;
+}
+
+/**
+ * Puts an uploaded picture on an account, removing the one it replaces. Answers false when there is no such account
+ * (it went while the picture was being made). Throws {@link AvatarRejected} for an upload that isn't taken.
+ */
+export function setAvatar(userId: number, bytes: Uint8Array): Promise<boolean> {
+  return withAvatarLock(userId, async () => {
+    const before = (await UserStore.findById(userId))?.avatar ?? null;
+    const stem = await storeAvatar(userId, bytes);
+    let swapped: { previous: string | null } | null;
+    try {
+      swapped = await UserStore.swapAvatar(userId, stem);
+    } catch (err) {
+      // Nothing was saved, so the row still names `before`: the new files are nobody's, unless they are its own
+      if (stem !== before) await discard(stem);
+      throw err;
+    }
+    if (!swapped) {
+      await discard(stem);
+      return false;
+    }
+    // The same picture again has the same name: its files are the new ones, not leftovers
+    if (swapped.previous !== stem) await discard(swapped.previous);
+    return true;
+  });
+}
+
+/** Takes an account's picture off and removes its files. Answers false when there is no such account. */
+export function clearAvatar(userId: number): Promise<boolean> {
+  return withAvatarLock(userId, async () => {
+    const swapped = await UserStore.swapAvatar(userId, null);
+    if (!swapped) return false;
+    await discard(swapped.previous);
+    return true;
+  });
+}
+
+/** Removes a deleted account's picture: its row is gone, so nothing names it. */
+export const discardAvatar = (stem: string | null | undefined): Promise<void> => discard(stem);
+
+/** How old a file must be before the sweep takes it: an upload writes its files before its row names them. */
+const SWEEP_MIN_AGE_MS = 60 * 60_000;
+
+/**
+ * Removes from the avatars folder whatever no account's row names: the files of a picture whose removal failed, and
+ * anything else left there. Only files older than `minAgeMs`, so an upload between writing its files and saving its
+ * row keeps them. Answers how many files went.
+ */
+export async function sweepAvatars(minAgeMs = SWEEP_MIN_AGE_MS): Promise<number> {
+  let names: string[];
+  try {
+    names = await readdir(avatarsDir());
+  } catch {
+    return 0;
+  }
+  const named = await UserStore.avatarStems();
+  const now = Date.now();
+  let removed = 0;
+  for (const name of names) {
+    const stem = AVATAR_FILE.test(name) ? name.replace(/(?:-64)?\.webp$/, "") : null;
+    if (stem !== null && named.has(stem)) continue;
+    const path = join(avatarsDir(), name);
+    try {
+      const info = await stat(path);
+      if (!info.isFile() || now - info.mtimeMs < minAgeMs) continue;
+      await rm(path, { force: true });
+      removed++;
+    } catch (err) {
+      log.warn({ err, name }, "A leftover in the avatars folder couldn't be removed");
+    }
+  }
+  return removed;
 }

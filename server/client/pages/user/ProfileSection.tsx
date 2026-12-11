@@ -59,16 +59,21 @@ export function ProfileSection({ account }: { account: Account }) {
 type Me = Awaited<ReturnType<typeof getMe>>;
 
 /**
- * Writes the profile fields an answer carries into the signed-in account, and only those: a switch saving at the same
- * time keeps what it saved.
+ * Writes the fields one card owns into the signed-in account, and only those: the picture card its `avatar`, the name
+ * card its `display_name` and `email`. An answer also carries the fields it read before another card saved, and
+ * writing those back would undo that card's save, whichever finished first.
  */
-function setProfile(qc: QueryClient, answer: Pick<Account, "display_name" | "email" | "avatar">): void {
-  qc.setQueryData<Me>(["me"], (me) => (me?.user
-    ? { ...me, user: { ...me.user, display_name: answer.display_name, email: answer.email, avatar: answer.avatar } }
-    : me));
+function setProfile(qc: QueryClient, fields: Partial<Pick<Account, "display_name" | "email" | "avatar">>): void {
+  qc.setQueryData<Me>(["me"], (me) => (me?.user ? { ...me, user: { ...me.user, ...fields } } : me));
   // Reviews show the name and picture beside them
   void qc.invalidateQueries({ queryKey: ["reviews"] });
 }
+
+/**
+ * Before a save: a read of the account already on its way would answer with what it was before the save, and land
+ * over it. The switches below do the same.
+ */
+const holdAccountReads = (qc: QueryClient): Promise<void> => qc.cancelQueries({ queryKey: ["me"], exact: true });
 
 /** The account's picture, and the buttons that set, change and remove it. */
 function PictureCard({ account }: { account: Account }) {
@@ -79,14 +84,20 @@ function PictureCard({ account }: { account: Account }) {
 
   const upload = useMutation({
     mutationFn: (file: File) => uploadAvatar(file),
-    onMutate: () => setProblem(null),
-    onSuccess: (answer) => setProfile(qc, answer.user),
+    onMutate: async () => {
+      setProblem(null);
+      await holdAccountReads(qc);
+    },
+    onSuccess: (answer) => setProfile(qc, { avatar: answer.user.avatar }),
     onError: (error) => setProblem(error.message),
   });
   const remove = useMutation({
     mutationFn: removeAvatar,
-    onMutate: () => setProblem(null),
-    onSuccess: (answer) => setProfile(qc, answer.user),
+    onMutate: async () => {
+      setProblem(null);
+      await holdAccountReads(qc);
+    },
+    onSuccess: (answer) => setProfile(qc, { avatar: answer.user.avatar }),
     onError: (error) => setProblem(error.message),
   });
   const busy = upload.isPending || remove.isPending;
@@ -171,9 +182,12 @@ function ProfileForm({ account }: { account: Account }) {
 
   const save = useMutation({
     mutationFn: () => updateProfile({ display_name: name, email }),
-    onMutate: () => setSaved(false),
+    onMutate: async () => {
+      setSaved(false);
+      await holdAccountReads(qc);
+    },
     onSuccess: (answer) => {
-      setProfile(qc, answer.user);
+      setProfile(qc, { display_name: answer.user.display_name, email: answer.user.email });
       // What the server kept (trimmed, the address lower-cased), so the fields show it
       setName(answer.user.display_name ?? "");
       setEmail(answer.user.email ?? "");
@@ -194,7 +208,7 @@ function ProfileForm({ account }: { account: Account }) {
         <span className="text-xs text-gray-400">Display name</span>
         <input
           value={name}
-          onChange={(event) => { setName(event.target.value); setSaved(false); }}
+          onChange={(event) => { setName(event.target.value); setSaved(false); save.reset(); }}
           placeholder={account.username}
           maxLength={DISPLAY_NAME_MAX * 2}
           autoComplete="nickname"
@@ -209,7 +223,7 @@ function ProfileForm({ account }: { account: Account }) {
         <input
           type="email"
           value={email}
-          onChange={(event) => { setEmail(event.target.value); setSaved(false); }}
+          onChange={(event) => { setEmail(event.target.value); setSaved(false); save.reset(); }}
           placeholder="not set"
           maxLength={EMAIL_MAX}
           autoComplete="email"
