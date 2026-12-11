@@ -35,7 +35,7 @@ export function ApiKeyNotice({ className = "" }: { className?: string }) {
   // Read on every render rather than once: the account may load, or change, after this first renders
   const [hiddenNow, setHiddenNow] = useState<number | null>(null);
   const dismissed = account !== null && (hiddenNow === account.id || wasDismissed(account.id));
-  const keysQ = useQuery({ queryKey: ["api-keys"], queryFn: listApiKeys, enabled: eligible && !dismissed });
+  const keysQ = useQuery({ queryKey: ["api-keys", account?.id], queryFn: listApiKeys, enabled: eligible && !dismissed });
 
   // Nothing while the list loads or can't be read: a notice that is wrong is worse than one a moment late
   if (!eligible || dismissed || !keysQ.data) return null;
