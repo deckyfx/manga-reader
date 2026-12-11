@@ -23,6 +23,12 @@ const POLICY: { prefix: string; needs: UserRole | "public"; sessionOnly?: boolea
   { prefix: "/read/api/progress", needs: "reader", sessionOnly: true },
   // Reading is open to everyone, signed in or not
   { prefix: "/read/api", needs: "public" },
+  // What a browser asks of the site itself, before or beside any page: the redirect from / to /home and the favicon
+  // (routeRoot in route-spa.ts). The SPA's pages and bundled files are Bun's static routes and never reach this table;
+  // these two are Elysia's, so without a rule they fell to the closed default — a guest sent to sign in from /, a
+  // reader refused the favicon. Exact, so nothing under them is opened with them
+  { prefix: "/", needs: "public", exact: true },
+  { prefix: "/favicon.ico", needs: "public", exact: true },
   // Signing in, setting up, registering and asking who you are. Listed one by one rather than as all of /auth/api,
   // so an account route added later falls to the closed default instead of being public. Exact paths, for the same
   // reason: nothing nested under a public route inherits it.
