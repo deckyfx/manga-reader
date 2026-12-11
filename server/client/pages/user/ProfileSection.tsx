@@ -154,8 +154,12 @@ function PictureCard({ account }: { account: Account }) {
 /** The display name and email, edited together and saved with one button. */
 function ProfileForm({ account }: { account: Account }) {
   const qc = useQueryClient();
-  const [name, setName] = useState(account.display_name ?? "");
-  const [email, setEmail] = useState(account.email ?? "");
+  // What was typed into each field, or null for a field nobody has touched: that one shows the account as it is now,
+  // so a refreshed account (saved in another tab, renamed by an admin) shows here and isn't sent back as an edit
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
+  const [emailDraft, setEmailDraft] = useState<string | null>(null);
+  const name = nameDraft ?? account.display_name ?? "";
+  const email = emailDraft ?? account.email ?? "";
   const [saved, setSaved] = useState(false);
 
   const nameCheck = displayNameValue(name);
@@ -171,9 +175,9 @@ function ProfileForm({ account }: { account: Account }) {
     },
     onSuccess: async (answer) => {
       await publishProfile(qc, answer.user.id, { display_name: answer.user.display_name, email: answer.user.email });
-      // What the server kept (trimmed, the address lower-cased), so the fields show it
-      setName(answer.user.display_name ?? "");
-      setEmail(answer.user.email ?? "");
+      // Untouched again: the fields show what the server kept (trimmed, the address lower-cased)
+      setNameDraft(null);
+      setEmailDraft(null);
       setSaved(true);
     },
   });
@@ -191,7 +195,7 @@ function ProfileForm({ account }: { account: Account }) {
         <span className="text-xs text-gray-400">Display name</span>
         <input
           value={name}
-          onChange={(event) => { setName(event.target.value); setSaved(false); save.reset(); }}
+          onChange={(event) => { setNameDraft(event.target.value); setSaved(false); save.reset(); }}
           placeholder={account.username}
           maxLength={DISPLAY_NAME_MAX * 2}
           autoComplete="nickname"
@@ -206,7 +210,7 @@ function ProfileForm({ account }: { account: Account }) {
         <input
           type="email"
           value={email}
-          onChange={(event) => { setEmail(event.target.value); setSaved(false); save.reset(); }}
+          onChange={(event) => { setEmailDraft(event.target.value); setSaved(false); save.reset(); }}
           placeholder="not set"
           maxLength={EMAIL_MAX}
           autoComplete="email"

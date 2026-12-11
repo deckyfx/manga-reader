@@ -335,35 +335,50 @@ describe("a picture's files and its row agree, whatever goes wrong or runs at on
     }
   });
 
-  test("files a removal couldn't delete are still removed later, by the sweep, and the removal itself stands", async () => {
+  /** A picture left behind as a failed removal leaves it: the row no longer names it, and its files are still there. */
+  async function leftBehind(cookie: string, id: number, colour: string): Promise<{ large: string; small: string }> {
+    const avatar = (await upload(cookie, await png(colour))).body.user.avatar!;
+    await UserStore.swapAvatar(id, null);
+    return avatar;
+  }
+  const anHourAgo = () => new Date(Date.now() - 2 * 60 * 60_000);
+
+  // A folder that can't be written to makes the unlink fail, except to root (which ignores the mode) and on Windows
+  test.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
+    "a removal that couldn't delete the files still stands, and leaves them to the sweep",
+    async () => {
+      const { cookie } = await signedIn("reader");
+      const lost = (await upload(cookie, await png("#aa0000"))).body.user.avatar!;
+      await chmod(avatarsDir(), 0o555);
+      let removed: { status: number; body: UserBody };
+      try {
+        removed = await call<UserBody>("DELETE", "/auth/api/avatar", undefined, { cookie });
+      } finally {
+        await chmod(avatarsDir(), 0o755);
+      }
+      expect(removed.status).toBe(200);
+      expect(removed.body.user.avatar).toBeNull();
+      expect(existsSync(fileOf(lost.large))).toBe(true);
+      for (const url of [lost.large, lost.small]) await utimes(fileOf(url), anHourAgo(), anHourAgo());
+      await sweepAvatars();
+      expect(existsSync(fileOf(lost.large))).toBe(false);
+    },
+  );
+
+  test("the sweep removes files nobody names once they are old, and keeps what a row names, however old", async () => {
     const { id, cookie } = await signedIn("reader");
     const keep = await signedIn("reader");
     const kept = (await upload(keep.cookie, await png("#00aa00"))).body.user.avatar!;
-    const lost = (await upload(cookie, await png("#aa0000"))).body.user.avatar!;
-
-    // A folder that can't be written to: its files can't be unlinked
-    await chmod(avatarsDir(), 0o555);
-    let removed: { status: number; body: UserBody };
-    try {
-      removed = await call<UserBody>("DELETE", "/auth/api/avatar", undefined, { cookie });
-    } finally {
-      await chmod(avatarsDir(), 0o755);
-    }
-    expect(removed.status).toBe(200);
-    expect(removed.body.user.avatar).toBeNull();
-    // Left behind, and nothing names them any more
-    expect(existsSync(fileOf(lost.large))).toBe(true);
+    const lost = await leftBehind(cookie, id, "#aa0000");
 
     // Too new for the sweep's default, which spares an upload whose row isn't saved yet
     await sweepAvatars();
     expect(existsSync(fileOf(lost.large))).toBe(true);
-    const anHourAgo = new Date(Date.now() - 2 * 60 * 60_000);
-    for (const url of [lost.large, lost.small, kept.large, kept.small]) await utimes(fileOf(url), anHourAgo, anHourAgo);
+    for (const url of [lost.large, lost.small, kept.large, kept.small]) await utimes(fileOf(url), anHourAgo(), anHourAgo());
     expect(await sweepAvatars()).toBeGreaterThanOrEqual(2);
     expect(existsSync(fileOf(lost.large))).toBe(false);
     expect(existsSync(fileOf(lost.small))).toBe(false);
     expect(mine(id)).toEqual([]);
-    // What a row names stays, however old
     expect(existsSync(fileOf(kept.large))).toBe(true);
     expect(existsSync(fileOf(kept.small))).toBe(true);
   });
@@ -371,14 +386,7 @@ describe("a picture's files and its row agree, whatever goes wrong or runs at on
   test("the sweep doesn't take a leftover's name from the same picture being put back up while it runs", async () => {
     const { id, cookie } = await signedIn("reader");
     const picture = await png("#4466aa");
-    const avatar = (await upload(cookie, picture)).body.user.avatar!;
-    // Left behind by a removal that couldn't delete them, and old
-    await chmod(avatarsDir(), 0o555);
-    try {
-      await call("DELETE", "/auth/api/avatar", undefined, { cookie });
-    } finally {
-      await chmod(avatarsDir(), 0o755);
-    }
+    const avatar = await leftBehind(cookie, id, "#4466aa");
     const anHourAgo = new Date(Date.now() - 2 * 60 * 60_000);
     for (const url of [avatar.large, avatar.small]) await utimes(fileOf(url), anHourAgo, anHourAgo);
 
