@@ -27,6 +27,7 @@ export const spaRoutes = {
   "/admin/*": index,
   "/user": index,
   "/user/*": index,
+  "/about": index,
 };
 
 /** `/` sends browsers to the landing page that links to the Studio and the reader; there's no favicon yet. */

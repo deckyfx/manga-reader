@@ -22,8 +22,10 @@ RUN bun install --frozen-lockfile
 COPY . .
 # Empty means package.json's version; a release passes the tag's (build.ts refuses anything not shaped like 1.2.3)
 ARG SERVER_VERSION=""
+# The commit, which the executable reports on its About page: there is no .git in this folder for build.ts to ask
+ARG REVISION=""
 # Embeds the migrations, type-checks, then compiles to dist/app with its libraries in dist/lib
-RUN bun run build ${SERVER_VERSION:+"--version=$SERVER_VERSION"}
+RUN bun run build ${SERVER_VERSION:+"--version=$SERVER_VERSION"} ${REVISION:+"--revision=$REVISION"}
 
 # Trixie, like the Bun image the executable was built on, so the two agree about glibc
 FROM debian:trixie-slim

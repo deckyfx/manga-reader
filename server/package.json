@@ -1,6 +1,6 @@
 {
   "name": "manga-reader-server",
-  "version": "0.1.0",
+  "version": "0.1.3",
   "description": "manga-reader server: OCR, translation, page pipeline and the Studio (Bun, Elysia, Drizzle, onnxruntime-node)",
   "module": "src/index.ts",
   "type": "module",

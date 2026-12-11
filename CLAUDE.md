@@ -176,6 +176,21 @@ without both. DeepL gets none; syncing it to a DeepL glossary is still to do.
 
 **Resource measurement** (`src/lib/resource-probe.ts`, `src/services/resource-monitor.ts`): each stage is sampled while it runs and logged with what it used (processor, resident memory and what the stage added, GPU where sysfs can report it, and the language model's own llama-server process, read from `/proc/<pid>` for the pid `llama-server.ts` registers with `watchCompanion`; null where there is no /proc). `/api/resources/events` streams the same readings to the monitor (`client/studio/ResourceHud.tsx`, which shows the language model as a figure of its own), sampling only while somebody watches. The layout mounts the monitor on every page for an account that may read the stream (contributors and admins) and hasn't switched it off on its account page (`users.show_resource_monitor`, `PATCH /auth/api/me` `resource_monitor`); on the reader's pages it sits above the reader's bottom bar.
 
+**Profiles and pictures**: an account edits its own display name and email through `PATCH /auth/api/me` (rules in
+`src/shared/account-rules.ts`, shared with the client; the email is lower-cased, unique — 409 — shown to the account and to admins,
+and read by nothing else: no sign-in, no mail). Its picture (`PUT`/`DELETE /auth/api/avatar`, `src/services/avatars.ts`) is judged by its
+bytes, cropped square and kept as 256 and 64 pixel WebP in `<DATA_DIR>/avatars/<id>-<hash>`, the stem on
+`users.avatar`; a new picture is a new name, so `/auth/api/avatars/:file` (any signed-in account) caches for a year.
+Changing either is a browser session's only (the guard's table). An admin can take a picture down
+(`DELETE /manage/api/users/:id/avatar`) but not put one up, and deleting an account removes its files. One change to a
+picture runs at a time per account (`withAvatarLock`); files a failed removal left are swept, at start and daily,
+once nothing names them and they are an hour old (`sweepAvatars`). A guest is
+given no picture beside reviews (it couldn't fetch one); the client draws initials on a colour from the account's id.
+
+**About** (`/about`, `client/pages/AboutPage.tsx`) is made from `/health`, open to anyone like it: `version.revision`
+is the commit `build.ts` stamped (`--revision`, else the checkout's HEAD with `-dirty`; the Dockerfile and the
+release pass it), null from source.
+
 **Checks before publishing** (`src/services/page-checks.ts`, routes in `src/plugins/studio/checks.ts`): what on a page is
 probably wrong — text, lettering (judged by the shared typesetter through `src/shared/lettering-plan.ts`, as the
 Studio's preview is), and stage and cleaning state — worked out on every request, never stored. Only dismissals are

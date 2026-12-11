@@ -20,6 +20,10 @@
  * POST /auth/api/recovery        replace the recovery codes
  * POST /auth/api/logout    end this session
  * POST /auth/api/password  change your own password (every other session is signed out)
+ * PATCH  /auth/api/me            your display name, email and switches (in a browser)
+ * PUT    /auth/api/avatar        set or replace your picture (multipart `avatar`)
+ * DELETE /auth/api/avatar        remove it, back to your initials
+ * GET    /auth/api/avatars/:file a picture, for any signed-in account
  * GET/POST/DELETE /auth/api/keys  your API keys for the extension and the desktop app
  * GET    /auth/api/sessions     where this account is signed in
  * DELETE /auth/api/sessions/:id sign one of them out
@@ -62,7 +66,9 @@ import { newTotpSecret, otpauthUri, verifyTotp } from "@/services/totp";
 import { authenticationOptions, registrationOptions, saveRegistration, verifyAssertion } from "@/services/passkeys";
 import { USER_ROLES, type User, type UserRole } from "@/db/schema";
 import { serverPolicy } from "@/services/server-settings";
-import { PASSWORD_RULE, USERNAME_RULE } from "@/shared/account-rules";
+import { displayNameValue, emailValue, PASSWORD_RULE, USERNAME_RULE } from "@/shared/account-rules";
+import { AVATAR_FILE, avatarsDir, AvatarRejected, avatarUrls, clearAvatar, setAvatar } from "@/services/avatars";
+import { join } from "node:path";
 import { createFirstAdmin } from "@/services/first-admin";
 import { currentSetupKey, setupKeyMatches } from "@/setup/setup-key";
 
@@ -70,6 +76,9 @@ const log = childLogger("auth");
 
 const Username = t.String({ ...USERNAME_RULE });
 const Password = t.String({ ...PASSWORD_RULE });
+
+/** Where an account's picture is served, at 256 and 64 pixels; null for an account that has none. */
+export const AvatarSchema = t.Nullable(t.Object({ large: t.String(), small: t.String() }));
 
 export const UserSchema = t.Object({
   id: t.Integer(),
@@ -82,6 +91,8 @@ export const UserSchema = t.Object({
   resource_monitor: t.Boolean(),
   disabled: t.Boolean(),
   email: t.Nullable(t.String()),
+  /** The account's picture at two sizes (256 and 64 pixels), or null: the client draws initials instead. */
+  avatar: AvatarSchema,
   last_seen_at: t.Nullable(t.String()),
   created_at: t.String(),
 });
@@ -93,6 +104,7 @@ export const toUser = (user: User) => ({
   role: (USER_ROLES as readonly string[]).includes(user.role) ? (user.role as UserRole) : ("reader" as const),
   disabled: user.disabledAt !== null,
   email: user.email,
+  avatar: avatarUrls(user.avatar),
   show_adult: user.showAdult,
   resource_monitor: user.showResourceMonitor,
   last_seen_at: user.lastSeenAt,
@@ -307,17 +319,33 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
     "/me",
     async ({ body, principal, status }) => {
       if (!principal) return status(401, { error: AUTH_FAILED });
+      // Checked, all of them, before anything is written: a bad email doesn't half-save the name beside it
+      const name = body.display_name === undefined ? undefined : displayNameValue(body.display_name);
+      const email = body.email === undefined ? undefined : emailValue(body.email);
+      if (name?.problem !== undefined) return status(422, { error: name.problem });
+      if (email?.problem !== undefined) return status(422, { error: email.problem });
+
       // Only what was sent changes: each switch on the account page saves on its own
       const changes = {
         ...(body.show_adult === undefined ? {} : { showAdult: body.show_adult }),
         ...(body.resource_monitor === undefined ? {} : { showResourceMonitor: body.resource_monitor }),
       };
-      if (Object.keys(changes).length > 0) await UserStore.update(principal.user.id, changes);
+      const profile = {
+        ...(name === undefined ? {} : { displayName: name.value }),
+        ...(email === undefined ? {} : { email: email.value }),
+      };
+      if ((await UserStore.updateProfile(principal.user.id, { ...profile, ...changes })) === "email-taken") {
+        return status(409, { error: "another account already uses that email address" });
+      }
       const updated = await UserStore.findById(principal.user.id);
       return { user: updated ? toUser(updated) : toUser(principal.user) };
     },
     {
       body: t.Object({
+        /** What others see you as; "" or null takes it off, and your username shows instead. */
+        display_name: t.Optional(t.Nullable(t.String({ maxLength: 1000 }))),
+        /** Shown on your profile only: no sign-in reads it and nothing is sent to it. "" or null takes it off. */
+        email: t.Optional(t.Nullable(t.String({ maxLength: 1000 }))),
         /** Whether the reader shows adult series to this account. Off by default, and never on for a guest. */
         show_adult: t.Optional(t.Boolean()),
         /**
@@ -326,8 +354,62 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
          */
         resource_monitor: t.Optional(t.Boolean()),
       }),
-      response: { 200: t.Object({ user: UserSchema }), 401: ErrBody },
+      response: { 200: t.Object({ user: UserSchema }), 401: ErrBody, 409: ErrBody, 422: ErrBody },
     },
+  )
+
+  // Your own picture. The guard's table keeps these to a signed-in browser; an admin removes somebody else's from the
+  // account list (/manage/api/users/:id/avatar)
+  .put(
+    "/avatar",
+    async ({ body, principal, status }) => {
+      if (!principal) return status(401, { error: AUTH_FAILED });
+      try {
+        // The account went while the picture was being made: its files are gone again with it
+        if (!(await setAvatar(principal.user.id, new Uint8Array(await body.avatar.arrayBuffer())))) {
+          return status(401, { error: AUTH_FAILED });
+        }
+      } catch (err) {
+        if (err instanceof AvatarRejected) return status(err.status, { error: err.message });
+        throw err;
+      }
+      const updated = await UserStore.findById(principal.user.id);
+      return { user: toUser(updated ?? principal.user) };
+    },
+    {
+      body: t.Object({ avatar: t.File() }),
+      response: { 200: t.Object({ user: UserSchema }), 401: ErrBody, 413: ErrBody, 415: ErrBody, 422: ErrBody },
+    },
+  )
+
+  .delete(
+    "/avatar",
+    async ({ principal, status }) => {
+      if (!principal) return status(401, { error: AUTH_FAILED });
+      await clearAvatar(principal.user.id);
+      const updated = await UserStore.findById(principal.user.id);
+      return { user: toUser(updated ?? principal.user) };
+    },
+    { response: { 200: t.Object({ user: UserSchema }), 401: ErrBody } },
+  )
+
+  // A picture, for any signed-in account: they appear beside reviews and in lists. The name changes with the picture,
+  // so a browser may keep one for a year without asking again; `private`, since it took an account to see it
+  .get(
+    "/avatars/:file",
+    async ({ params, status }) => {
+      if (!AVATAR_FILE.test(params.file)) return status(404, { error: "no such picture" });
+      const file = Bun.file(join(avatarsDir(), params.file));
+      if (!(await file.exists())) return status(404, { error: "no such picture" });
+      return new Response(file, {
+        headers: {
+          "content-type": "image/webp",
+          "cache-control": "private, max-age=31536000, immutable",
+          "x-content-type-options": "nosniff",
+        },
+      });
+    },
+    { params: t.Object({ file: t.String({ maxLength: 64 }) }), response: { 404: ErrBody } },
   )
 
   .get(
@@ -363,11 +445,13 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
       // Whoever reaches an empty server could otherwise make themselves its admin: the key the server logged at boot
       // (and wrote to <DATA_DIR>/setup-key) says it is the person who started it
       if (!setupKeyMatches(body.setup_key, currentSetupKey())) return status(403, { error: "the setup key doesn't match — use the one the server printed when it started" });
+      const name = displayNameValue(body.display_name ?? null);
+      if (name.problem !== undefined) return status(422, { error: name.problem });
       // Only ever available on an empty install; afterwards accounts are made by an admin. The check and the insert
       // are one transaction, so a second request racing this one is refused rather than given its own admin.
       const user = await createFirstAdmin({
         username: body.username,
-        displayName: body.display_name ?? null,
+        displayName: name.value,
         passwordHash: await hashPassword(body.password),
       });
       if (!user) return status(409, { error: "this server already has an account" });
@@ -384,7 +468,7 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
         /** The setup key the server logged at boot while it had no accounts. */
         setup_key: t.String({ minLength: 1, maxLength: 200 }),
       }),
-      response: { 200: UserSchema, 403: ErrBody, 409: ErrBody, 429: ErrBody },
+      response: { 200: UserSchema, 403: ErrBody, 409: ErrBody, 422: ErrBody, 429: ErrBody },
     },
   )
 
@@ -395,12 +479,14 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
       // Off by default: while it is off, accounts come from an admin
       if (!policy.registrationEnabled) return status(403, { error: "this server isn't taking new accounts" });
       if (await needsSetup()) return status(409, { error: "this server hasn't been set up yet" });
+      const name = displayNameValue(body.display_name ?? null);
+      if (name.problem !== undefined) return status(422, { error: name.problem });
       if (!accountsPerAddress.take(clientAddress(request, server))) return status(429, { error: "too many new accounts from here — wait a while and try again" });
       if (await UserStore.findByUsername(body.username)) return status(409, { error: "that username is taken" });
 
       const user = await UserStore.insertIfFree({
         username: body.username,
-        displayName: body.display_name ?? null,
+        displayName: name.value,
         passwordHash: await hashPassword(body.password),
         role: policy.defaultRole,
       });
@@ -414,7 +500,7 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
     },
     {
       body: t.Object({ username: Username, password: Password, display_name: t.Optional(t.Nullable(t.String({ maxLength: 80 }))) }),
-      response: { 200: UserSchema, 403: ErrBody, 409: ErrBody, 429: ErrBody },
+      response: { 200: UserSchema, 403: ErrBody, 409: ErrBody, 422: ErrBody, 429: ErrBody },
     },
   )
 

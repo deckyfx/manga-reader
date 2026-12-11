@@ -143,6 +143,16 @@ export const setShowAdult = (show: boolean) => unwrap(api.auth.api.me.patch({ sh
 /** Whether the server resource monitor is on this account's pages. */
 export const setResourceMonitor = (show: boolean) => unwrap(api.auth.api.me.patch({ resource_monitor: show }));
 
+/** Your display name and email; "" takes either off. Refused with 409 when another account has the email. */
+export const updateProfile = (body: { display_name?: string | null; email?: string | null }) =>
+  unwrap(api.auth.api.me.patch(body));
+
+/** Sets or replaces your picture: PNG, JPEG, WebP or GIF, 5 MB at most; the server crops and resizes it. */
+export const uploadAvatar = (avatar: File) => unwrap(api.auth.api.avatar.put({ avatar }));
+
+/** Takes your picture off; your initials show instead. */
+export const removeAvatar = () => unwrap(api.auth.api.avatar.delete());
+
 /** Changes your own password; every other session is signed out. */
 export const changePassword = (body: { current: string; next: string }) => unwrap(api.auth.api.password.post(body));
 
@@ -239,6 +249,8 @@ export const updateUser = (id: number, body: { role?: UserRole; display_name?: s
   unwrap(api.manage.api.users({ id }).put(body));
 
 export const deleteUser = (id: number) => unwrap(api.manage.api.users({ id }).delete());
+/** Takes somebody's picture down (admin): they can put up another, but this one is gone. */
+export const removeUserAvatar = (id: number) => unwrap(api.manage.api.users({ id }).avatar.delete());
 
 // Sessions
 

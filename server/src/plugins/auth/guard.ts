@@ -23,9 +23,18 @@ const POLICY: { prefix: string; needs: UserRole | "public"; sessionOnly?: boolea
   { prefix: "/read/api/progress", needs: "reader", sessionOnly: true },
   // Reading is open to everyone, signed in or not
   { prefix: "/read/api", needs: "public" },
+  // What a browser asks of the site itself, before or beside any page: the redirect from / to /home and the favicon
+  // (routeRoot in route-spa.ts). The SPA's pages and bundled files are Bun's static routes and never reach this table;
+  // these two are Elysia's, so without a rule they fell to the closed default — a guest sent to sign in from /, a
+  // reader refused the favicon. Exact, so nothing under them is opened with them
+  { prefix: "/", needs: "public", exact: true },
+  { prefix: "/favicon.ico", needs: "public", exact: true },
   // Signing in, setting up, registering and asking who you are. Listed one by one rather than as all of /auth/api,
   // so an account route added later falls to the closed default instead of being public. Exact paths, for the same
   // reason: nothing nested under a public route inherits it.
+  // Changing your own profile is a person's, in a browser: a tool's key reads who it is (below) but changes nothing.
+  // Listed first, since the public rule under it would otherwise take the change too
+  { prefix: "/auth/api/me", needs: "reader", sessionOnly: true, exact: true, changes: true },
   { prefix: "/auth/api/me", needs: "public", exact: true },
   { prefix: "/auth/api/setup", needs: "public", exact: true },
   { prefix: "/auth/api/register", needs: "public", exact: true },
@@ -41,6 +50,10 @@ const POLICY: { prefix: string; needs: UserRole | "public"; sessionOnly?: boolea
   { prefix: "/auth/api/totp", needs: "reader", sessionOnly: true },
   { prefix: "/auth/api/passkeys", needs: "reader", sessionOnly: true },
   { prefix: "/auth/api/sessions", needs: "reader", sessionOnly: true },
+  // Your own picture, set and removed in a browser; exact, so nothing nested under it is opened with it
+  { prefix: "/auth/api/avatar", needs: "reader", sessionOnly: true, exact: true },
+  // Anybody's picture, for any account: they show beside reviews and in lists. A guest is given initials instead
+  { prefix: "/auth/api/avatars", needs: "reader" },
   // Listing is open to every account (a reader sees the section, disabled); creating one checks for a contributor
   { prefix: "/auth/api/keys", needs: "reader", sessionOnly: true },
   // Readiness, so a client can tell "still loading models" from "needs a key"

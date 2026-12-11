@@ -149,6 +149,8 @@ The server binds to `127.0.0.1` by default. Set `HOST=0.0.0.0` to reach it from 
 
 `data/secret.key` appears on first start and encrypts the authenticator secrets. Back it up with the database: without it, enrolled authenticator apps stop working and have to be set up again.
 
+Account pictures are kept in `data/avatars/` (256 and 64 pixel WebP files named after the account), beside `data/covers/` and the page folders, so a backup of the data folder carries them. An account's own page sets its display name, email and picture; the email is shown on that page and to admins in the account list, and nothing signs in with it or sends to it. An admin can take a picture down from `/admin`, and deleting an account removes its picture.
+
 ### Choosing a reader
 
 **Settings → Models** chooses what turns a crop into text. A reader whose model isn't here yet is downloaded first,
@@ -403,6 +405,9 @@ says the tag's version, and fails if `--doctor` finds an error, something that w
 once its models are downloaded; its `version.server` and `--doctor`'s header read the same value as `--version`
 (`src/lib/server-version.ts`), which `test/server-version.test.ts` pins. A tag that isn't `server-v` and a semver version (`1.2.3`, or `1.2.3-rc.1`, with no leading
 zeros, so not `01.2.3`) fails before anything is published. The image also carries OCI labels for its source, version and commit.
+Both are stamped with the commit too (`--revision=<sha>`, `--build-arg REVISION=<sha>`), which `/health`'s `version.revision`
+and the About page (`/about`) show; a local `bun run build` takes its checkout's `HEAD`, marked `-dirty` when it has
+uncommitted changes, and a run from source has none.
 
 The image needs two repository secrets, which nothing else uses:
 

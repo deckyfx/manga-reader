@@ -1,8 +1,11 @@
 import { useState } from "react";
-import { Navigate, NavLink, Outlet, useLocation, useNavigate } from "react-router";
+import { useQuery } from "@tanstack/react-query";
+import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { ResourceMonitor } from "../studio/ResourceHud";
-import { BookOpen, FolderCog, Layers, LogIn, LogOut, PanelLeftClose, PanelLeftOpen, Settings, ShieldCheck, UserRound } from "lucide-react";
+import { BookOpen, FolderCog, Layers, LogIn, LogOut, PanelLeftClose, PanelLeftOpen, Settings, ShieldCheck } from "lucide-react";
+import { getHealth } from "../api";
 import { useAuth } from "../auth/AuthProvider";
+import { Avatar } from "./Avatar";
 import { ThemeToggle } from "./ThemeToggle";
 import { useToast } from "./Toast";
 
@@ -31,6 +34,21 @@ function NavItem({ to, icon, label, expanded }: { to: string; icon: React.ReactN
       <span className="shrink-0">{icon}</span>
       {expanded && <span className="truncate">{label}</span>}
     </NavLink>
+  );
+}
+
+/**
+ * The server's version under the app's name, linking to the About page. Read from `/health`, which answers anyone;
+ * until it has, there is nothing to show rather than a placeholder.
+ */
+function VersionLabel() {
+  const healthQ = useQuery({ queryKey: ["health"], queryFn: getHealth, staleTime: 5 * 60_000 });
+  const version = healthQ.data?.version.server;
+  if (!version) return null;
+  return (
+    <Link to="/about" title="About this server" className="block truncate text-[11px] leading-tight text-gray-500 hover:text-gray-300">
+      v{version}
+    </Link>
   );
 }
 
@@ -65,7 +83,12 @@ export function Layout() {
         }`}
       >
         <div className={`flex items-center mb-2 ${expanded ? "justify-between pl-2" : "justify-center"}`}>
-          {expanded && <NavLink to="/home" className="text-sm font-semibold text-gray-300 hover:text-gray-50">Manga Reader</NavLink>}
+          {expanded && (
+            <div className="min-w-0">
+              <NavLink to="/home" className="block text-sm font-semibold text-gray-300 hover:text-gray-50">Manga Reader</NavLink>
+              <VersionLabel />
+            </div>
+          )}
           <button
             onClick={toggle}
             title={expanded ? "Collapse sidebar" : "Expand sidebar"}
@@ -85,7 +108,7 @@ export function Layout() {
           {can("contributor") && <NavItem to="/settings" icon={<Settings size={20} />} label="Settings" expanded={expanded} />}
           {account ? (
             <>
-              <NavItem to="/user" icon={<UserRound size={20} />} label={account.display_name ?? account.username} expanded={expanded} />
+              <NavItem to="/user" icon={<Avatar user={account} size={20} />} label={account.display_name ?? account.username} expanded={expanded} />
               <button
                 disabled={signingOut}
                 onClick={() => {

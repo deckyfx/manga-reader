@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Loader2, Plus, Trash2, UserCog } from "lucide-react";
-import { createUser, deleteUser, listUsers, updateUser, type AccountSummary, type UserRole } from "../../api";
+import { ImageOff, Loader2, Plus, Trash2 } from "lucide-react";
+import { createUser, deleteUser, listUsers, removeUserAvatar, updateUser, type AccountSummary, type UserRole } from "../../api";
+import { Avatar } from "../../components/Avatar";
 import { useConfirm } from "../../components/ConfirmDialog";
 import { SecretInput } from "../../components/SecretInput";
 import { fieldClass } from "../../lib/styles";
@@ -36,6 +37,27 @@ export function UsersSection({ myId }: { myId: number }) {
     onSuccess: refresh,
   });
   const deleteM = useMutation({ mutationFn: (id: number) => deleteUser(id), onSuccess: refresh });
+  const pictureM = useMutation({
+    mutationFn: (id: number) => removeUserAvatar(id),
+    onSuccess: (_answer, id) => {
+      refresh();
+      // Your own picture: the sidebar and your account page read it from the signed-in account
+      if (id === myId) void qc.invalidateQueries({ queryKey: ["me"] });
+      // Reviews show it too
+      void qc.invalidateQueries({ queryKey: ["reviews"] });
+    },
+  });
+
+  // For a picture that shouldn't be shown: an admin takes it down, and only its owner can put one up again
+  const takeDown = async (user: AccountSummary) => {
+    const ok = await confirm({
+      title: `Remove ${user.username}'s picture?`,
+      message: "Their initials show in its place. They can upload another one.",
+      confirmLabel: "Remove picture",
+      danger: true,
+    });
+    if (ok) pictureM.mutate(user.id);
+  };
 
   const remove = async (user: AccountSummary) => {
     const ok = await confirm({
@@ -48,7 +70,7 @@ export function UsersSection({ myId }: { myId: number }) {
   };
 
   const users = usersQ.data ?? [];
-  const error = addM.error ?? updateM.error ?? deleteM.error;
+  const error = addM.error ?? updateM.error ?? deleteM.error ?? pictureM.error;
 
   return (
     <div>
@@ -60,9 +82,10 @@ export function UsersSection({ myId }: { myId: number }) {
         <ul className="divide-y divide-gray-800 overflow-hidden rounded-lg border border-gray-800">
           {users.map((user) => (
             <li key={user.id} className="flex flex-wrap items-center gap-2 bg-gray-950 px-3 py-2">
-              <UserCog size={14} className="text-gray-500" />
+              <Avatar user={user} size={24} />
               <span className="text-sm">{user.display_name ?? user.username}</span>
               <span className="text-xs text-gray-500">{user.username}</span>
+              {user.email && <span className="text-xs text-gray-500">{user.email}</span>}
               {user.disabled && <span className="rounded bg-red-900/60 px-1.5 py-0.5 text-[11px] text-red-300">suspended</span>}
               {user.id === myId && <span className="rounded bg-indigo-900/60 px-1.5 py-0.5 text-[11px] text-indigo-200">you</span>}
 
@@ -86,6 +109,18 @@ export function UsersSection({ myId }: { myId: number }) {
               >
                 {user.disabled ? "Restore" : "Suspend"}
               </button>
+
+              {user.avatar && (
+                <button
+                  onClick={() => void takeDown(user)}
+                  disabled={pictureM.isPending}
+                  title="Remove this account's picture"
+                  aria-label={`Remove ${user.username}'s picture`}
+                  className="rounded p-1 text-gray-500 hover:bg-gray-800 hover:text-red-300 disabled:opacity-40"
+                >
+                  <ImageOff size={13} />
+                </button>
+              )}
 
               <button
                 onClick={() => setResetting({ id: user.id, value: "" })}

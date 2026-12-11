@@ -2,6 +2,7 @@ import { Navigate } from "react-router";
 import { KeyRound, Loader2, MonitorSmartphone, ScanText, Shield, TerminalSquare, UserRound } from "lucide-react";
 import { useAuth } from "../auth/AuthProvider";
 import { LoadFailure } from "../components/LoadFailure";
+import { Avatar } from "../components/Avatar";
 import { SectionedPage, type PageSection } from "../components/SectionedPage";
 import { ApiKeySection } from "./user/ApiKeySection";
 import { PasskeySection } from "./user/PasskeySection";
@@ -26,7 +27,7 @@ export function UserPage() {
       label: "Profile",
       icon: <UserRound size={16} />,
       title: account.display_name ?? account.username,
-      description: "Your account, as this server has it. An admin changes these.",
+      description: "Your picture, name and email, which you change here, and your role, which an admin decides.",
       render: () => <ProfileSection account={account} />,
     },
     {
@@ -70,6 +71,7 @@ export function UserPage() {
 
   return (
     <SectionedPage
+      badge={<Avatar user={account} size={40} />}
       heading={account.display_name ?? account.username}
       subheading={`Signed in as ${account.username}`}
       basePath="/user"

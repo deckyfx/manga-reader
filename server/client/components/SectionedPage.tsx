@@ -18,11 +18,14 @@ export interface PageSection {
  * Each section has its own URL, so a pane can be linked to, reloaded and stepped back out of.
  */
 export function SectionedPage({
+  badge,
   heading,
   subheading,
   basePath,
   sections,
 }: {
+  /** Shown before the heading, such as the account's picture on its own page. */
+  badge?: React.ReactNode;
   heading: string;
   subheading?: string;
   /** Path the sections sit under, without a trailing slash, e.g. "/user". */
@@ -41,9 +44,12 @@ export function SectionedPage({
         aria-label={heading}
         className="shrink-0 border-b border-gray-800 bg-gray-900 p-3 md:w-60 md:overflow-y-auto md:border-r md:border-b-0"
       >
-        <div className="hidden px-2 pb-3 md:block">
-          <h1 className="text-sm font-semibold text-gray-100">{heading}</h1>
-          {subheading && <p className="mt-1 text-xs text-gray-400">{subheading}</p>}
+        <div className="hidden items-center gap-3 px-2 pb-3 md:flex">
+          {badge}
+          <div className="min-w-0">
+            <h1 className="truncate text-sm font-semibold text-gray-100">{heading}</h1>
+            {subheading && <p className="mt-1 text-xs text-gray-400">{subheading}</p>}
+          </div>
         </div>
         <ul className="flex gap-1 overflow-x-auto md:flex-col md:overflow-x-visible">
           {sections.map((entry) => (

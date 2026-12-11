@@ -17,6 +17,7 @@ import { isReleaseVersion } from "./src/shared/client-compat";
  *   bun run build --target=macos-arm64 somebody else's machine (see the note on cross-building below)
  *   bun run build --archive            …and a tar.gz of the result, named for its target
  *   bun run build --version=1.2.3      stamped 1.2.3 rather than package.json's version (what a release does)
+ *   bun run build --revision=<sha>     stamped with that commit rather than the checkout's (an image builds without git)
  */
 
 /** What a target is called here, what Bun calls it, and which of this machine's libraries suit it. */
@@ -79,6 +80,34 @@ if (givenVersion !== undefined && !isReleaseVersion(givenVersion)) {
 const version = givenVersion ?? pkg.version;
 
 /**
+ * The commit the binary says it was built from (`/health`, the About page): the one given, else this checkout's HEAD
+ * with `-dirty` when it has uncommitted changes, else none. An image is built from a folder with no `.git` in it, so
+ * the Dockerfile hands over its REVISION argument; a build with neither simply doesn't say.
+ */
+const givenRevision = argument("revision");
+if (givenRevision !== undefined && givenRevision !== "" && !/^[0-9a-f]{7,40}$/.test(givenRevision)) {
+  console.error(`--revision=${givenRevision} won't do: it should be a commit's hexadecimal id`);
+  process.exit(1);
+}
+
+/** HEAD of the checkout this runs in, or "" when there is no git or no repository. */
+function checkoutRevision(): string {
+  try {
+    const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { stderr: "ignore" });
+    if (head.exitCode !== 0) return "";
+    const sha = head.stdout.toString().trim();
+    if (!/^[0-9a-f]{40}$/.test(sha)) return "";
+    const changes = Bun.spawnSync(["git", "status", "--porcelain", "--untracked-files=no"], { stderr: "ignore" });
+    return changes.exitCode === 0 && changes.stdout.toString().trim() !== "" ? `${sha}-dirty` : sha;
+  } catch {
+    // No git on this machine
+    return "";
+  }
+}
+
+const revision = givenRevision || checkoutRevision();
+
+/**
  * Whether this machine's native libraries suit the target. Cross-building the JavaScript is Bun's business and it
  * does it happily; the libraries are ours, and we only have the ones that were installed here. A binary for
  * another platform therefore comes out incomplete, and says so rather than looking finished.
@@ -109,6 +138,8 @@ const result = await Bun.build({
     "process.env.NODE_ENV": JSON.stringify("production"),
     // Read by src/lib/server-version.ts; a run from source leaves it undeclared and falls back to package.json
     MANGA_READER_VERSION: JSON.stringify(version),
+    // Read by src/lib/server-version.ts too; "" means the build couldn't tell
+    MANGA_READER_REVISION: JSON.stringify(revision),
   },
 });
 
@@ -170,7 +201,7 @@ if (archive) {
   console.log(`Archived → ${out} (${(Bun.file(out).size / 1_048_576).toFixed(0)} MB)`);
 }
 
-console.log(`Build complete → ${join(OUT_DIR, target.binary)} for ${requested}, version ${version}`);
+console.log(`Build complete → ${join(OUT_DIR, target.binary)} for ${requested}, version ${version}${revision ? ` (${revision})` : ""}`);
 if (nativeMatches) console.log(`  ${copied} shared libraries in ${libDir}, loaded by the binary itself`);
 else {
   const why = libDirs.length === 0
