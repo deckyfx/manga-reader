@@ -19,6 +19,20 @@ see it relettered in English, right where it was.
   right, picking up where you left off.
 - **Choose your translator**: a built-in model, DeepL, Sugoi, or a language model running on your own machine.
 
+## Screenshots
+
+**The Studio:** each detected line with its Japanese and its translation, ready to correct before it is published.
+
+![The Studio, editing a page](showcases/studio.png)
+
+**Manage:** a chapter's pages, translated in one go and published to the reader.
+
+![Managing a chapter](showcases/manage.png)
+
+**Read:** the finished page in the built-in reader.
+
+![Reading a translated page](showcases/read.png)
+
 ## Two ways to use it
 
 **The extension on its own.** Install it, and it reads and translates text in your browser, with nothing else to set
