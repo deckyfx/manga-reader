@@ -458,3 +458,30 @@ describe("switching models", () => {
     }
   });
 });
+
+describe("another reader chosen while the old one reads", () => {
+  test("the old one goes when its last use ends, even when idle models are kept", async () => {
+    const { holdModel } = await import("@/services/model-memory");
+    holdSetting("MODEL_IDLE_MINUTES", "0");
+    let unloads = 0;
+    try {
+      const old = holdModel("text_seg", { name: "Old reader", load: async () => ({ id: 1 }), unload: () => void unloads++ });
+      let finish: () => void = () => {};
+      const reading = old.use(() => new Promise<void>((resolve) => { finish = resolve; }));
+      await Bun.sleep(0);
+      // Replaced while it reads: never let go under the crop it is reading
+      holdModel("text_seg", { name: "New reader", load: async () => ({ id: 2 }) });
+      await Bun.sleep(0);
+      expect(old.state).toBe("loaded");
+      expect(unloads).toBe(0);
+      finish();
+      await reading;
+      await Bun.sleep(0);
+      // …and gone once it is done, though idle models are kept
+      expect(old.state).toBe("unloaded");
+      expect(unloads).toBe(1);
+    } finally {
+      holdSetting("MODEL_IDLE_MINUTES", undefined);
+    }
+  });
+});

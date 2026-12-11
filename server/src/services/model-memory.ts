@@ -42,11 +42,12 @@ export interface HoldOptions<T> {
  * The holder of one part's model. A load that fails is recorded, so the part is reported not ready with the reason,
  * and one that succeeds clears it; neither stops work being sent to it.
  *
- * Made again for a part that already has one (an engine switched by a test, say), the old one is let go.
+ * Made again for a part that already has one (another OCR reader chosen), the old one is let go: now when idle, or as
+ * soon as the use running now ends, whatever the idle time (which may be "keep").
  */
 export function holdModel<T>(part: ModelPart, options: HoldOptions<T>): LazyModel<T> {
   const before = held.get(part);
-  if (before) void before.release();
+  if (before) void before.releaseWhenIdle();
   const holder = new LazyModel<T>({
     ...options,
     idleMs: () => runtime.MODEL_IDLE_MINUTES * 60_000,

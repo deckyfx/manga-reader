@@ -1,8 +1,9 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Loader2, XCircle } from "lucide-react";
-import { useId, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { patchRuntime, testBackend, type getSettings } from "../../api";
 import { useConfirm } from "../../components/ConfirmDialog";
+import { afterSave } from "../../lib/setting-draft";
 import { fieldClass } from "../../lib/styles";
 
 type Settings = Awaited<ReturnType<typeof getSettings>>;
@@ -66,11 +67,14 @@ export function SettingField({
   const dirty = draft !== null && draft !== shown;
   const editing = !value.secret || replacing || !value.set;
 
-  // What was typed after a save was sent is kept: only the draft that was saved is cleared
+  // What was typed after a save was sent is kept, and the field with it: only the draft that was saved is cleared
+  const latest = useRef(draft);
+  latest.current = draft;
   const commit = (next: string) => save.mutate({ [name]: next }, {
     onSuccess: () => {
-      setDraft((now) => (now === null || now === next ? null : now));
-      setReplacing(false);
+      const after = afterSave(latest.current, next);
+      setDraft(after.draft);
+      setReplacing(after.editing);
     },
   });
   const clear = async () => {

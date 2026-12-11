@@ -31,6 +31,9 @@ describe("the devices llama.cpp can use", () => {
     // A name with parentheses of its own is kept whole
     expect(deviceFrom("using device Vulkan0 (AMD Radeon Graphics (RADV PHOENIX)) - 17660 MiB free\nload_tensors: ok\n", [], at).gpu).toBe("AMD Radeon Graphics (RADV PHOENIX)");
     expect(deviceFrom("using device Vulkan0 (AMD Radeon Graphics (RADV PHOENIX))\n", [], at).gpu).toBe("AMD Radeon Graphics (RADV PHOENIX)");
+    // Followed by the device's PCI address, which is no part of its name
+    expect(deviceFrom("using device Vulkan0 (AMD Radeon Graphics (RADV PHOENIX)) (0000:c5:00.0) - 17660 MiB free\n", [], at).gpu).toBe("AMD Radeon Graphics (RADV PHOENIX)");
+    expect(deviceFrom("using device CUDA0 (NVIDIA GeForce RTX 4070) (0000:01:00.0) - 11000 MiB free\n", [], at).gpu).toBe("NVIDIA GeForce RTX 4070");
     // Listed, but nothing went there: the processor did the work
     expect(deviceFrom("load_tensors: offloaded 0/41 layers to GPU\n", listed, at)).toMatchObject({ gpu: null, offloaded: "0/41" });
     expect(deviceFrom("srv load_model: loading model 'x.gguf'\n", [], at).gpu).toBeNull();
@@ -43,6 +46,12 @@ describe("the doctor's settings", () => {
     expect(redacted("http://me:secret@llm.lan/v1")).not.toContain("secret");
     expect(redacted("http://127.0.0.1:14366")).toBe("http://127.0.0.1:14366");
     expect(redacted("hayai")).toBe("hayai");
+    // A form the URL parser takes, and Settings with it, without the "//"
+    const loose = redacted("https:backend.example/v1?token=private-marker");
+    expect(loose).not.toContain("private-marker");
+    expect(loose).toContain("backend.example/v1?token=");
+    // Not an address of a server to call: left as it is
+    expect(redacted("mailto:me@example.test?subject=x")).toBe("mailto:me@example.test?subject=x");
   });
 });
 

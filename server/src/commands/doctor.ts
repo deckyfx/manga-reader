@@ -218,18 +218,20 @@ function runtimeSettings(): Check[] {
  * hide) are hidden. What the server uses is left as it is.
  */
 export function redacted(value: string): string {
-  if (!/^https?:\/\//i.test(value)) return value;
+  // Parsed first: the parser takes forms a pattern would miss ("https:host/v1"), and only an http(s) one is touched
+  let url: URL;
   try {
-    const url = new URL(value);
-    if (url.username || url.password) {
-      url.username = "…";
-      url.password = "";
-    }
-    for (const key of [...url.searchParams.keys()]) url.searchParams.set(key, "…");
-    return url.toString().replace(/\/$/, value.endsWith("/") ? "/" : "");
+    url = new URL(value);
   } catch {
     return value;
   }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return value;
+  if (url.username || url.password) {
+    url.username = "…";
+    url.password = "";
+  }
+  for (const key of [...url.searchParams.keys()]) url.searchParams.set(key, "…");
+  return url.toString().replace(/\/$/, value.endsWith("/") ? "/" : "");
 }
 
 /**
