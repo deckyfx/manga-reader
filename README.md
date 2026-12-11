@@ -25,8 +25,10 @@ see it relettered in English, right where it was.
 up. Good for picking out a line or a word.
 
 **The extension with your own server.** The server does the heavy work: whole-page translation, the Studio, the
-library and reader, and better translators. It runs on your computer or one at home. Nothing you read leaves it,
-unless you choose DeepL as the translator, which then receives the text.
+library and reader, and better translators. It runs on your computer or one at home, and what you read stays there.
+The one exception is the text it translates, which goes to the translator you choose: the built-in one and a
+language model on the same machine keep it there, while DeepL, or a Sugoi or language-model server somewhere else,
+receives it.
 
 ## Get the extension
 
@@ -85,7 +87,8 @@ network, start it with `-p 3579:3579` instead of `-p 127.0.0.1:3579:3579`, and u
 `http://192.168.1.20:3579`.
 
 Over plain `http`, anyone on the same network can read what passes between you and the server, your API key
-included. That is fine on a home network you trust. Anywhere else, put it behind https.
+included, and the extension asks before it sends the key that way. Plain `http` is for trying it out on a network you
+trust; to keep it running, put it behind https.
 
 ### Update it
 
