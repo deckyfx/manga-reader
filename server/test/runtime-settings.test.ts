@@ -485,3 +485,36 @@ describe("another reader chosen while the old one reads", () => {
     }
   });
 });
+
+describe("another reader chosen while the old one still loads", () => {
+  test("it loads, finishes its crop, and only then goes: once", async () => {
+    const { holdModel } = await import("@/services/model-memory");
+    holdSetting("MODEL_IDLE_MINUTES", "0");
+    let unloads = 0;
+    let loaded: () => void = () => {};
+    try {
+      const old = holdModel("text_seg", {
+        name: "Slow reader",
+        load: () => new Promise<{ id: number }>((resolve) => { loaded = () => resolve({ id: 1 }); }),
+        unload: () => void unloads++,
+      });
+      let finish: () => void = () => {};
+      const reading = old.use(() => new Promise<void>((resolve) => { finish = resolve; }));
+      await Bun.sleep(0);
+      expect(old.state).toBe("loading");
+      holdModel("text_seg", { name: "New reader", load: async () => ({ id: 2 }) });
+      loaded();
+      await Bun.sleep(0);
+      // Loaded, and in use: kept
+      expect(old.state).toBe("loaded");
+      expect(unloads).toBe(0);
+      finish();
+      await reading;
+      await Bun.sleep(0);
+      expect(old.state).toBe("unloaded");
+      expect(unloads).toBe(1);
+    } finally {
+      holdSetting("MODEL_IDLE_MINUTES", undefined);
+    }
+  });
+});
