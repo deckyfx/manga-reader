@@ -20,7 +20,7 @@ import { ensureContentScript } from "./inject";
 import { fetchResultImage, serveStreams, submitPageTranslation } from "./server-relay";
 import { engineTranslation, translationRoute } from "./translation-route";
 import { hasTranslator, translateHere } from "./browser-translator";
-import { jobsAfterScan, scanIdFor } from "./scan-jobs";
+import { jobsAfterScan, pageUrlForScan, scanIdFor, translateBody } from "./scan-jobs";
 
 // Registered at once, as a woken worker only hears about ports and messages it was already listening for
 serveStreams();
@@ -195,7 +195,7 @@ chrome.runtime.onMessage.addListener((
   if ((msg as PopupModeMsg).type === "popup-mode") {
     void handlePopupMode((msg as PopupModeMsg).mode);
   } else if (msg.type === "selection-complete" && tabId !== undefined) {
-    void handleSelection(msg.rect, tabId);
+    void handleSelection(msg.rect, tabId, sender.tab?.url);
   } else if (msg.type === "ocr-local-done" && tabId !== undefined) {
     void handleLocalDone(msg, tabId);
   } else if (msg.type === "explain-request" && tabId !== undefined) {
@@ -210,7 +210,8 @@ chrome.runtime.onMessage.addListener((
 
 // ── Selection → route by engine ───────────────────────────────────────────────
 
-async function handleSelection(rect: SelectionRect, tabId: number): Promise<void> {
+/** `tabUrl`: the page the region was selected on, which a scan the server reads is told (see `pageUrlForScan`). */
+async function handleSelection(rect: SelectionRect, tabId: number, tabUrl: string | undefined): Promise<void> {
   const settings = await loadSettings();
 
   let dataUrl: string;
@@ -226,7 +227,7 @@ async function handleSelection(rect: SelectionRect, tabId: number): Promise<void
   if (settings.ocrEngine === "tesseract") {
     await runTesseractFlow(croppedB64, settings, tabId);
   } else {
-    await runServerFlow(croppedB64, settings, tabId);
+    await runServerFlow(croppedB64, settings, tabId, pageUrlForScan(tabUrl));
   }
 }
 
@@ -291,6 +292,7 @@ async function runServerFlow(
   imageB64: string,
   settings: Settings,
   tabId: number,
+  pageUrl: string | null,
 ): Promise<void> {
   if (!settings.serverUrl) {
     sendToTab(tabId, { type: "ocr-error", message: "No server URL configured. Open settings." });
@@ -306,6 +308,8 @@ async function runServerFlow(
     const { data, error } = await serverApi(settings.serverUrl, usableApiKey(settings)).ocr.post({
       image: `data:image/jpeg;base64,${imageB64}`,
       translate: false,
+      // The scans before it on the same page are what its translation will be told
+      ...(pageUrl !== null ? { page_url: pageUrl } : {}),
     });
 
     if (error) {
@@ -336,38 +340,41 @@ async function runServerFlow(
 
   await Promise.all([
     pending && (async () => {
-      const { translation, translationNote } = await serverTranslation(settings, read.text, read.scanId);
-      sendToTab(tabId, { type: "translation-result", pending, translation, translationNote, elapsed_ms: Date.now() - start } satisfies ToContentMsg);
+      const { translation, translationNote, cached } = await serverTranslation(settings, read.text, read.scanId);
+      sendToTab(tabId, { type: "translation-result", pending, translation, translationNote, cached, elapsed_ms: Date.now() - start } satisfies ToContentMsg);
     })(),
     explaining && handleExplain(read.text, tabId, explaining),
   ]);
 }
 
 /**
- * Translate pressed in the result panel of a scan the server read: by the server, with its own engine, naming the
- * scan so its log entry gets the translation. (A scan read in this browser translates by itself, as it always has.)
+ * Translate (or Translate again) pressed in the result panel of a scan the server read: by the server, with its own
+ * engine, naming the scan so its log entry gets the translation. (A scan read in this browser translates by itself, as
+ * it always has.)
  */
-async function handleTranslateRequest({ text, scanId, scanServer, pending }: TranslateRequestMsg, tabId: number): Promise<void> {
+async function handleTranslateRequest({ text, scanId, scanServer, pending, fresh }: TranslateRequestMsg, tabId: number): Promise<void> {
   const settings = await loadSettings();
   // The scan's log entry is on the server that read it: another, chosen since, gets the text alone
-  const answer = await serverTranslation(settings, text, scanIdFor({ scanId, server: scanServer }, settings.serverUrl));
+  const answer = await serverTranslation(settings, text, scanIdFor({ scanId, server: scanServer }, settings.serverUrl), fresh === true);
   sendToTab(tabId, { type: "translation-result", pending, ...answer } satisfies ToContentMsg);
 }
 
 /**
  * The server's translation of a text, or why there is none. `scanId` is the scan it was read by, whose entry in the
- * account's activity log the server writes the translation to as well.
+ * account's activity log the server writes the translation to as well; `fresh` asks for it to be translated again
+ * rather than answered from the server's cache. `cached` says the server answered from it (a server from before it
+ * kept one says nothing, and is taken to have translated).
  */
-async function serverTranslation(settings: Settings, text: string, scanId: number | null): Promise<{ translation: string | null; translationNote: string | null }> {
+async function serverTranslation(settings: Settings, text: string, scanId: number | null, fresh = false): Promise<{ translation: string | null; translationNote: string | null; cached: boolean }> {
   const { data, error } = await serverApi(settings.serverUrl, usableApiKey(settings))
-    .translate.post({ text, ...(scanId !== null ? { scan_id: scanId } : {}) })
+    .translate.post(translateBody(text, scanId, fresh))
     .catch((e: unknown) => ({ data: null, error: e }));
-  if (!error) return { translation: data?.translation ?? null, translationNote: null };
+  if (!error) return { translation: data?.translation ?? null, translationNote: null, cached: data?.cached === true };
   console.warn("Translation failed:", error);
   const why = typeof error === "object" && error !== null && "status" in error && "value" in error
     ? errorMessage(error as { status: unknown; value: unknown })
     : errMsg(error);
-  return { translation: null, translationNote: `your server didn't translate it (${why})` };
+  return { translation: null, translationNote: `your server didn't translate it (${why})`, cached: false };
 }
 
 // ── Explain flow (server-only) ────────────────────────────────────────────────

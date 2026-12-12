@@ -9,7 +9,9 @@ import { ErrBody } from "@/lib/schemas";
 import { join } from "path";
 import { env } from "@/env";
 import { resolveTranslationEngine } from "@/services/translation-engine";
-import { translateTexts, translatorNotReady } from "@/services/translator";
+import { scanContext, scanTakenNow } from "@/services/scan-context";
+import { translateOne, translatorNotReady } from "@/services/translator";
+import { normalisePageUrl } from "@/shared/page-url";
 import { PAGE_JOBS_DIR } from "@/stores/page-store";
 import { authContext } from "@/plugins/auth/index";
 
@@ -60,10 +62,13 @@ export const routeOcr = new Elysia()
         { text: string; processingTimeMs: number }
       >("ocr", { imageBuffer: imageBytes });
 
+      // Where the scan was taken, when the client said: the scans before it there are what its translation is told
+      const pageUrl = normalisePageUrl(body.page_url);
       let translation: string | null = null;
       if (engine !== "none" && ocrResult.text) {
         try {
-          translation = (await translateTexts({ texts: [ocrResult.text], engine })).translations[0] ?? null;
+          const context = principal ? await scanContext(scanTakenNow(principal.user.id, pageUrl), ocrResult.text) : undefined;
+          translation = (await translateOne({ text: ocrResult.text, engine, context })).translation || null;
         } catch (err) {
           // The reading succeeded and is worth having: a translator that is down or refusing costs the
           // translation, not the text. The caller gets null, which is what "no translation" has always looked like.
@@ -89,6 +94,7 @@ export const routeOcr = new Elysia()
           translatedText: translation,
           translateEngine: engine,
           elapsedMs: ocrResult.processingTimeMs,
+          pageUrl,
         }).catch((err: unknown) => {
           log.warn({ err }, "The scan couldn't be logged");
           return null;
@@ -110,6 +116,8 @@ export const routeOcr = new Elysia()
         /** What older clients sent instead; "none" means don't translate, any engine name means do. */
         translate_engine: t.Optional(t.String()),
         track_job: t.Optional(t.Boolean()),
+        /** The web page the region was scanned on; kept without its fragment, http(s) only. */
+        page_url: t.Optional(t.String({ maxLength: 8192 })),
       }),
       response: {
         200: t.Object({

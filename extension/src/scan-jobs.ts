@@ -4,6 +4,7 @@
  * options page says to start them as soon as the text is in. The two don't wait for each other. (A scan read in this
  * browser translates by itself, as it always has, and has no Explain.)
  */
+import { normalisePageUrl } from "../../server/src/shared/page-url";
 import type { Settings } from "./types";
 
 /** The jobs to start by themselves after a scan the server read. */
@@ -31,4 +32,22 @@ function sameServer(a: string, b: string): boolean {
 export function jobsAfterScan(settings: Pick<Settings, "autoTranslate" | "autoExplain">, text: string): AfterScan {
   const hasText = text.trim() !== "";
   return { translate: hasText && settings.autoTranslate, explain: hasText && settings.autoExplain };
+}
+
+/**
+ * The address of the page a scan was taken on, as the server is told it (`page_url`): the scans before it on the same
+ * page are what its translation is told about. Written as the server keeps it (server/src/shared/page-url.ts): a web
+ * page's only, without its fragment, and none at all when it is longer than the server keeps — the address is extra,
+ * and one the server would refuse must never cost the scan.
+ */
+export function pageUrlForScan(tabUrl: string | undefined): string | null {
+  return normalisePageUrl(tabUrl);
+}
+
+/**
+ * The body of POST /translate for a scan's text: naming the scan when there is one to name (see {@link scanIdFor}), and
+ * asking for it to be translated again rather than answered from the server's cache when `fresh`.
+ */
+export function translateBody(text: string, scanId: number | null, fresh = false): { text: string; scan_id?: number; fresh?: true } {
+  return { text, ...(scanId !== null ? { scan_id: scanId } : {}), ...(fresh ? { fresh: true as const } : {}) };
 }

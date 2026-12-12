@@ -35,7 +35,7 @@ import { PageStore } from "@/stores/page-store";
 import { loadRuntimeSettings, runtimeSettings, setDictionaryNotes } from "@/stores/settings-store";
 import { call, signedIn } from "./harness";
 import { db } from "@/db/index";
-import { glossaryTerms } from "@/db/schema";
+import { glossaryTerms, translationCache } from "@/db/schema";
 import type { SentNotes } from "@/shared/sent-notes";
 import { textTokens, type SeriesNotes } from "@/shared/series-brief";
 import { GlossaryStore } from "@/stores/glossary-store";
@@ -162,9 +162,12 @@ const scanRoutes = new Elysia().use(authGuard).use(authPlugin).use(routeOcr).use
 /**
  * Scans {@link LINE} as the extension does, through the routes: `both` asks /ocr for the text and its translation at
  * once (the desktop, older extensions); otherwise the text first and /translate after it, naming the scan, as the
- * extension does now. Reading is the inference queue's, answered here with the line; translating is left to the engine.
+ * extension does now. Reading is the inference queue's, answered here with the line; translating is left to the engine,
+ * with the translation cache emptied first.
  */
 async function scanLine(both: boolean): Promise<string | null> {
+  // Each scan is to reach the engine: the same line translated the same way would otherwise come from the cache
+  db.delete(translationCache).run();
   const account = await signedIn("contributor");
   const key = (await call("POST", "/auth/api/keys", { name: "extension" }, { cookie: account.cookie })).body.key as string;
   const post = async (path: string, body: unknown) => (await scanRoutes.handle(new Request(`http://localhost${path}`, {
@@ -637,6 +640,32 @@ describe("the language model", () => {
       expect(question).not.toContain("筆おろし (ふでおろし)");
       expect(question).toContain(LINE);
     }
+  });
+
+  const RELATED = "Glossary entries that may be relevant";
+
+  test("glossary entries the text may have in another spelling go as maybes, after the notes, and are recorded", async () => {
+    // The line writes 筆おろし; the glossary has the other spelling
+    GlossaryStore.add({ ja: "筆下ろし", en: "losing his virginity", note: null });
+    GlossaryStore.add({ ja: "動画", en: "video clip", note: null });
+    const { told } = await translateTexts({ texts: [LINE] });
+    expect(told?.glossary.map((entry) => entry.ja)).toEqual(["動画"]);
+    expect(told?.related).toEqual([{ ja: "筆下ろし", en: "losing his virginity", note: null }]);
+    const question = asked[0]!.at(-1)!.content;
+    expect(question).toContain(RELATED);
+    expect(question).toContain("\n- 筆下ろし = losing his virginity\n");
+    // Certain things first: the word-for-word entries, then the dictionary's notes, then the maybes
+    expect(question.indexOf(GLOSSARY)).toBeLessThan(question.indexOf(NOTES));
+    expect(question.indexOf(NOTES)).toBeLessThan(question.indexOf(RELATED));
+    // A maybe isn't the word for certain, so the dictionary's note on it still goes
+    expect(question).toContain("筆おろし (ふでおろし)");
+  });
+
+  test("a page records what went as maybes, and reads back a record from before there were any", async () => {
+    GlossaryStore.add({ ja: "筆下ろし", en: "losing his virginity", note: null });
+    const { id } = await translatedPage([block(1, LINE)]);
+    expect((await recorded(id))?.related).toEqual([{ ja: "筆下ろし", en: "losing his virginity", note: null }]);
+    expect(PageStore.sentNotesOf({ translationNotesJson: JSON.stringify({ glossary: [], dictionary: [] }) })).toEqual({ glossary: [], dictionary: [] });
   });
 
   test("a text without a page goes without them when they are switched off", async () => {

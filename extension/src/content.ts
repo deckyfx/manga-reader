@@ -382,9 +382,12 @@ function showResult(msg: OcrResultMsg): void {
       <button class="socr-rescan">Re-scan</button>
     </div>
     ${msg.translation ? `
-      <div class="socr-text-label">Translation</div>
+      <div class="socr-text-label">Translation${msg.translationCached ? ` <span class="socr-cached" title="Your server translated this text the same way before, and answered from what it kept">cached</span>` : ""}</div>
       <div class="socr-text">${escHtml(msg.translation)}</div>
-      <button class="socr-copy" data-text="${escAttr(msg.translation)}">Copy Translation</button>
+      <div class="socr-actions">
+        <button class="socr-copy" data-text="${escAttr(msg.translation)}">Copy Translation</button>
+        ${msg.serverless ? "" : `<button class="socr-translate-again" title="Have your server translate it again, rather than answer from what it kept">Translate again</button>`}
+      </div>
     ` : msg.translationPending && hasText ? `
       <div class="socr-text-label">Translation</div>
       <div class="socr-note socr-translation-pending">Translating…</div>
@@ -423,7 +426,10 @@ function inlineExplainHtml(msg: OcrResultMsg): string {
 function showTranslation(msg: TranslationResultMsg): void {
   if (!lastOcrResult || lastOcrResult.translationPending !== msg.pending) return;
   const { translationPending: _done, ...shown } = lastOcrResult;
-  lastOcrResult = { ...shown, translation: msg.translation, translationNote: msg.translationNote, elapsed_ms: msg.elapsed_ms ?? shown.elapsed_ms };
+  // A Translate again that failed is asked again as one: the plain Translate the panel offers then would be answered
+  // from the cache with the translation it meant to replace
+  const retryFresh = shown.retryFresh === true && !msg.translation;
+  lastOcrResult = { ...shown, translation: msg.translation, translationNote: msg.translationNote, translationCached: msg.cached === true, retryFresh, elapsed_ms: msg.elapsed_ms ?? shown.elapsed_ms };
   if (showingResult()) redrawResult();
 }
 
@@ -710,6 +716,23 @@ function repositionPanel(panel: HTMLElement, selX: number, selY: number, selW: n
   panel.style.setProperty("z-index", "2147483647", "important");
 }
 
+/**
+ * Asks the server to translate the scan on screen: Translate, or Translate again (`fresh`), which isn't answered from
+ * the server's cache and replaces the translation shown.
+ */
+function requestTranslation(fresh: boolean): void {
+  if (!lastOcrResult || lastOcrResult.translationPending) return;
+  // Shown as on its way at once, so the button can't be pressed twice; the answer carries the same token
+  const pending = crypto.randomUUID();
+  lastOcrResult = { ...lastOcrResult, translation: null, translationCached: false, translationPending: pending, translationNote: null, retryFresh: fresh };
+  redrawResult();
+  const msg: TranslateRequestMsg = {
+    type: "translate-request", text: lastOcrResult.text, scanId: lastOcrResult.scanId ?? null, scanServer: lastOcrResult.scanServer ?? null, pending,
+    ...(fresh ? { fresh: true } : {}),
+  };
+  chrome.runtime.sendMessage(msg as unknown as FromContentMsg).catch(console.error);
+}
+
 function wirePanelButtons(panel: HTMLElement): void {
   panel.querySelector(".socr-close")?.addEventListener("click", () => cleanup());
 
@@ -720,17 +743,8 @@ function wirePanelButtons(panel: HTMLElement): void {
 
   panel.querySelector<HTMLButtonElement>(".socr-back")?.addEventListener("click", () => redrawResult());
 
-  panel.querySelector<HTMLButtonElement>(".socr-translate")?.addEventListener("click", () => {
-    if (!lastOcrResult || lastOcrResult.translationPending) return;
-    // Shown as on its way at once, so the button can't be pressed twice; the answer carries the same token
-    const pending = crypto.randomUUID();
-    lastOcrResult = { ...lastOcrResult, translationPending: pending, translationNote: null };
-    redrawResult();
-    const msg: TranslateRequestMsg = {
-      type: "translate-request", text: lastOcrResult.text, scanId: lastOcrResult.scanId ?? null, scanServer: lastOcrResult.scanServer ?? null, pending,
-    };
-    chrome.runtime.sendMessage(msg as unknown as FromContentMsg).catch(console.error);
-  });
+  panel.querySelector<HTMLButtonElement>(".socr-translate")?.addEventListener("click", () => requestTranslation(lastOcrResult?.retryFresh === true));
+  panel.querySelector<HTMLButtonElement>(".socr-translate-again")?.addEventListener("click", () => requestTranslation(true));
 
   // The words the panel lists itself are only the first: the rest in the Explain view, already looked up
   panel.querySelector<HTMLButtonElement>(".socr-more-words")?.addEventListener("click", () => {

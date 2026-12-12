@@ -14,6 +14,7 @@ import { dictionaryService } from "@/services/dictionary-service";
 import { holdModel, markPresent } from "@/services/model-memory";
 import type { TranslateManyInput } from "@/services/translate-service";
 import { resolveTranslationEngine } from "@/services/translation-engine";
+import { GlossaryStore } from "@/stores/glossary-store";
 import { runtimeSettings } from "@/stores/settings-store";
 
 const log = childLogger("dictionary");
@@ -63,16 +64,17 @@ export function withDictionary<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Runs a translation with the dictionary in memory when it is to get dictionary notes: texts going to the language
- * model (a page's or a scan's), with notes switched on (services/translator.ts makes the notes; they are made synchronously, so
- * the dictionary has to be there before). Otherwise, as most translations are, it just runs.
+ * Runs a translation with the dictionary in memory when the language model is to be told about its words: texts going to
+ * it (a page's or a scan's) with dictionary notes switched on, or with a glossary to look for words of in another
+ * spelling or form (services/glossary-related.ts, which needs the tokenizer). services/translator.ts makes both
+ * synchronously, so the dictionary has to be there before. Otherwise, as most translations are, it just runs.
  *
  * A dictionary that won't load costs the page its notes, never the page: it is translated without them, as on a server
  * that has no dictionary.
  */
 export async function withDictionaryForNotes<T>(input: TranslateManyInput, task: () => Promise<T>): Promise<T> {
-  if (!runtimeSettings.dictionaryNotes || !bootState.dictionaryReady) return task();
-  if (resolveTranslationEngine(input.engine) !== "llm") return task();
+  if (!bootState.dictionaryReady || resolveTranslationEngine(input.engine) !== "llm") return task();
+  if (!runtimeSettings.dictionaryNotes && !hasGlossary()) return task();
   let started = false;
   try {
     return await dictionary.use(() => {
@@ -83,5 +85,14 @@ export async function withDictionaryForNotes<T>(input: TranslateManyInput, task:
     if (started) throw err;
     log.warn({ err }, "The dictionary couldn't be loaded; translating without notes");
     return task();
+  }
+}
+
+/** Whether the server glossary has any entries; one that can't be read is taken to have none. */
+function hasGlossary(): boolean {
+  try {
+    return GlossaryStore.count() > 0;
+  } catch {
+    return false;
   }
 }

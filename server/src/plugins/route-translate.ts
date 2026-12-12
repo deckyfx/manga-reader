@@ -7,7 +7,8 @@ import { childLogger } from "@/lib/logger";
 const log = childLogger("translate-route");
 import { ErrBody } from "@/lib/schemas";
 import { resolveTranslationEngine } from "@/services/translation-engine";
-import { translateTexts, translatorNotReady } from "@/services/translator";
+import { scanContext } from "@/services/scan-context";
+import { translateOne, translatorNotReady } from "@/services/translator";
 import { TRANSLATION_ENGINES } from "@/stores/settings-store";
 
 export const routeTranslate = new Elysia()
@@ -28,8 +29,13 @@ export const routeTranslate = new Elysia()
       const notReady = translatorNotReady(finalEngine);
       if (notReady) return error(503, { error: notReady });
 
-      const result = await translateTexts({ texts: [text], engine: finalEngine });
-      const translation = result.translations[0] ?? "";
+      // A scan's text is translated with what was read before it on the same page, and its series' notes when the page
+      // is a chapter in the library (services/scan-context.ts); only the asker's own scan says where it was taken
+      const scan = body.scan_id !== undefined && principal ? await ScanStore.find(body.scan_id, principal.user.id).catch(() => null) : null;
+      const context = scan ? await scanContext(scan, text) : undefined;
+      const fresh = body.fresh === true;
+      const result = await translateOne({ text, engine: finalEngine, context, fresh });
+      const translation = result.translation;
 
       OcrStore.insertTranslateLog({
         sourceText: text,
@@ -40,9 +46,11 @@ export const routeTranslate = new Elysia()
         processingTimeMs: result.processingTimeMs,
       }).catch(() => {});
       // A scan read first and translated after it, as the extension asks so the text shows at once: its log gets the
-      // translation too. Only the asker's own scan; like the log above, a failure here never fails the translation
-      if (body.scan_id !== undefined && principal) {
-        await ScanStore.fillTranslation(body.scan_id, principal.user.id, translation, result.engine).catch((err: unknown) => {
+      // translation too, and "Translate again" replaces it. Only the asker's own scan; like the log above, a failure here
+      // never fails the translation
+      // An empty answer is no translation: it never replaces one, and leaves an empty entry for a later one to fill
+      if (body.scan_id !== undefined && principal && translation.trim()) {
+        await ScanStore.fillTranslation(body.scan_id, principal.user.id, translation, result.engine, { replace: fresh }).catch((err: unknown) => {
           log.warn({ err }, "The scan's translation couldn't be logged");
         });
       }
@@ -51,6 +59,7 @@ export const routeTranslate = new Elysia()
         translation,
         engine: result.engine,
         elapsed_ms: result.processingTimeMs,
+        cached: result.cached,
       };
     },
     {
@@ -59,12 +68,16 @@ export const routeTranslate = new Elysia()
         translate_engine: t.Optional(t.String()),
         /** The scan this text was read by (`scan_id` from POST /ocr), whose log entry is to get the translation. */
         scan_id: t.Optional(t.Integer({ minimum: 1 })),
+        /** "Translate again": not from the cache, and the new translation replaces the cached one and the scan's. */
+        fresh: t.Optional(t.Boolean()),
       }),
       response: {
         200: t.Object({
           translation: t.String(),
           engine: t.String(),
           elapsed_ms: t.Integer(),
+          /** Answered from the cache: the same text, translated the same way, before. */
+          cached: t.Boolean(),
         }),
         400: ErrBody,
         503: ErrBody,

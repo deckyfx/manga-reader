@@ -82,9 +82,20 @@ const stored = new Map<RuntimeSettingName, string>();
  * stand a setting up without a database row. `undefined` forgets it.
  */
 export function holdSetting(name: RuntimeSettingName, value: string | undefined): void {
+  if ((value === undefined ? stored.has(name) : stored.get(name) !== value)) settingsChanges += 1;
   if (value === undefined) stored.delete(name);
   else stored.set(name, value);
 }
+
+/** How many times a setting has changed since the start; every change goes through {@link holdSetting}. */
+let settingsChanges = 0;
+
+/**
+ * A number that moves whenever a setting changes. Work that reads settings at two times — a translation cached under
+ * the model it was keyed with, done by the model it ran with — compares it before and after, and keeps nothing when it
+ * moved: a change and a change back leave the settings as they were, but not this.
+ */
+export const settingsGeneration = (): number => settingsChanges;
 
 /** What a setting's row holds, opened; undefined without one. */
 export const heldSetting = (name: RuntimeSettingName): string | undefined => stored.get(name);

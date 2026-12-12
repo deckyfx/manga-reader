@@ -78,13 +78,18 @@ async function migrateDb(): Promise<void> {
   const { loadRuntimeSettings } = await import("@/stores/settings-store");
   await loadRuntimeSettings();
 
-  // The scan log keeps only what the admin's retention allows, swept now and once a day after that
+  // The scan log keeps only what the admin's retention allows, and the translation cache a month, swept now and once a
+  // day after that
   const { ScanStore } = await import("@/stores/scan-store");
   const { serverPolicy } = await import("@/services/server-settings");
+  const { TRANSLATION_CACHE_DAYS, TranslationCacheStore } = await import("@/stores/translation-cache-store");
   const sweepScans = async (): Promise<void> => {
     const { scanLogDays } = await serverPolicy();
     const removed = await ScanStore.purgeOlderThan(scanLogDays);
     if (removed > 0) bootLog.info(`Removed ${removed} region scan(s) older than ${scanLogDays} days`);
+    // Cached translations of scans go by age too, whatever the scan log keeps
+    const cached = TranslationCacheStore.purgeOlderThan(TRANSLATION_CACHE_DAYS);
+    if (cached > 0) bootLog.info(`Removed ${cached} cached translation(s) older than ${TRANSLATION_CACHE_DAYS} days`);
   };
   await sweepScans();
   setInterval(() => {

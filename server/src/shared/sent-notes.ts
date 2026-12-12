@@ -25,17 +25,25 @@ export interface SentDictionaryNote {
 export interface SentNotes {
   glossary: SentGlossaryEntry[];
   dictionary: SentDictionaryNote[];
+  /**
+   * Glossary entries sent as maybes: for words the page may have in another spelling or form. Absent from what was
+   * recorded before they were sent.
+   */
+  related?: SentGlossaryEntry[];
 }
 
 /** Whether anything went at all: a translation that sent nothing records nothing. */
 export const sentAnything = (sent: SentNotes | null | undefined): sent is SentNotes =>
-  !!sent && (sent.glossary.length > 0 || sent.dictionary.length > 0);
+  !!sent && (sent.glossary.length > 0 || sent.dictionary.length > 0 || (sent.related?.length ?? 0) > 0);
 
-/** Both lists together, each entry once: what several requests for one page sent between them. */
+/** The lists together, each entry once: what several requests for one page sent between them. */
 export function mergeSent(into: SentNotes, more: SentNotes): SentNotes {
   const glossary = [...into.glossary];
   for (const entry of more.glossary) if (!glossary.some((e) => e.ja === entry.ja)) glossary.push(entry);
   const dictionary = [...into.dictionary];
   for (const note of more.dictionary) if (!dictionary.some((n) => n.word === note.word)) dictionary.push(note);
-  return { glossary, dictionary };
+  // A maybe that another request sent as certain is certain
+  const related = (into.related ?? []).filter((entry) => !glossary.some((e) => e.ja === entry.ja));
+  for (const entry of more.related ?? []) if (!related.some((e) => e.ja === entry.ja) && !glossary.some((e) => e.ja === entry.ja)) related.push(entry);
+  return related.length > 0 ? { glossary, dictionary, related } : { glossary, dictionary };
 }

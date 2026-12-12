@@ -38,6 +38,11 @@ export class GlossaryStore {
     return db.select().from(glossaryTerms).where(where).orderBy(asc(glossaryTerms.ja)).all().map(toItem);
   }
 
+  /** Every entry, as the translator takes them: the Japanese, the English and the note. */
+  static entries(): GlossaryEntry[] {
+    return db.select({ ja: glossaryTerms.ja, en: glossaryTerms.en, note: glossaryTerms.note }).from(glossaryTerms).all();
+  }
+
   static count(): number {
     return db.select({ n: sql<number>`count(*)` }).from(glossaryTerms).get()?.n ?? 0;
   }
@@ -94,11 +99,11 @@ export class GlossaryStore {
    * where two start at the same place). Spaces and line breaks in a text are not counted: OCR puts a line break where a
    * bubble's column ended, which can fall in the middle of a word.
    */
-  static matching(texts: readonly string[]): GlossaryEntry[] {
+  static matching(texts: readonly string[], entries: readonly GlossaryEntry[] = GlossaryStore.entries()): GlossaryEntry[] {
     const flat = texts.map((text) => text.replace(/\s+/g, ""));
     if (!flat.some(Boolean)) return [];
     const found: { entry: GlossaryEntry; text: number; at: number }[] = [];
-    for (const row of db.select({ ja: glossaryTerms.ja, en: glossaryTerms.en, note: glossaryTerms.note }).from(glossaryTerms).all()) {
+    for (const row of entries) {
       const word = row.ja.replace(/\s+/g, "");
       if (!word) continue;
       for (const [text, line] of flat.entries()) {

@@ -265,6 +265,8 @@ const SentNotesSchema = t.Object({
     marked: t.Array(t.Object({ labels: t.Array(t.String()), gloss: t.String() })),
     plain: t.Array(t.String()),
   })),
+  /** Entries sent as maybes, for words the page may have in another spelling or form; absent when none went. */
+  related: t.Optional(t.Array(t.Object({ ja: t.String(), en: t.String(), note: t.Nullable(t.String()) }))),
 });
 
 const PageDetail = t.Object({
