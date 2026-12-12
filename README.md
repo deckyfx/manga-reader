@@ -23,17 +23,23 @@ see it relettered in English, right where it was.
 
 ## Screenshots
 
-**The Studio:** each detected line with its Japanese and its translation, ready to correct before it is published.
-
-![The Studio, editing a page](showcases/studio.png)
-
-**Manage:** a chapter's pages, translated in one go and published to the reader.
-
-![Managing a chapter](showcases/manage.png)
-
-**Read:** the finished page in the built-in reader.
-
-![Reading a translated page](showcases/read.png)
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <a href="showcases/studio.png"><img src="showcases/studio.png" alt="The Studio, editing a page"></a>
+      <br><b>The Studio:</b> each detected line with its Japanese and its translation, ready to correct before it is
+      published.
+    </td>
+    <td width="33%" valign="top">
+      <a href="showcases/manage.png"><img src="showcases/manage.png" alt="Managing a chapter"></a>
+      <br><b>Manage:</b> a chapter's pages, translated in one go and published to the reader.
+    </td>
+    <td width="33%" valign="top">
+      <a href="showcases/read.png"><img src="showcases/read.png" alt="Reading a translated page"></a>
+      <br><b>Read:</b> the finished page in the built-in reader.
+    </td>
+  </tr>
+</table>
 
 ## Two ways to use it
 
