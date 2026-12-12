@@ -32,3 +32,29 @@ export function jobsAfterScan(settings: Pick<Settings, "autoTranslate" | "autoEx
   const hasText = text.trim() !== "";
   return { translate: hasText && settings.autoTranslate, explain: hasText && settings.autoExplain };
 }
+
+/**
+ * The address of the page a scan was taken on, as the server is told it (`page_url`): the scans before it on the same
+ * page are what its translation is told about. Only a web page's, and without its fragment, which marks a place on a
+ * page rather than another page; nothing for the browser's own pages or a local file, which the server has no use for.
+ */
+export function pageUrlForScan(tabUrl: string | undefined): string | null {
+  if (!tabUrl) return null;
+  let url: URL;
+  try {
+    url = new URL(tabUrl);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  url.hash = "";
+  return url.href;
+}
+
+/**
+ * The body of POST /translate for a scan's text: naming the scan when there is one to name (see {@link scanIdFor}), and
+ * asking for it to be translated again rather than answered from the server's cache when `fresh`.
+ */
+export function translateBody(text: string, scanId: number | null, fresh = false): { text: string; scan_id?: number; fresh?: true } {
+  return { text, ...(scanId !== null ? { scan_id: scanId } : {}), ...(fresh ? { fresh: true as const } : {}) };
+}

@@ -138,6 +138,22 @@
   margin-top: 0 !important;
 }
 
+/* A translation the server answered from its cache, beside the label */
+.socr-cached {
+  all: initial;
+  display: inline-block;
+  font-family: system-ui, -apple-system, sans-serif !important;
+  font-size: 10px !important;
+  font-weight: 500 !important;
+  text-transform: none !important;
+  letter-spacing: 0 !important;
+  color: #a6adc8 !important;
+  background: #313244 !important;
+  border-radius: 3px !important;
+  padding: 0 4px !important;
+  margin-left: 4px !important;
+}
+
 /* OCR/translation text */
 .socr-text {
   all: initial;
@@ -251,8 +267,8 @@
   margin-bottom: 2px !important;
 }
 
-/* Explain, Translate and "more words" buttons */
-.socr-explain, .socr-translate, .socr-more-words {
+/* Explain, Translate, Translate again and "more words" buttons */
+.socr-explain, .socr-translate, .socr-translate-again, .socr-more-words {
   all: initial;
   display: inline-block;
   font-family: system-ui, -apple-system, sans-serif !important;
@@ -267,10 +283,10 @@
   transition: background 0.15s !important;
   box-sizing: border-box !important;
 }
-.socr-explain:hover, .socr-translate:hover, .socr-more-words:hover {
+.socr-explain:hover, .socr-translate:hover, .socr-translate-again:hover, .socr-more-words:hover {
   background: #45475a !important;
 }
-.socr-translate {
+.socr-translate, .socr-translate-again {
   color: #89b4fa !important;
 }
 .socr-more-words {
