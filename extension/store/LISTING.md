@@ -25,8 +25,9 @@ Japanese text, translates it and letters the English back into the page. The ext
 WHAT IT DOES
 • Translate image: click a manga page on any site and it is replaced, in place, by the page with English lettered into
   its speech bubbles.
-• Region scan: draw a box round a panel or a line of text to read it, then translate it or look its words up with a
-  click — or have either happen by itself after every scan (options → After a scan).
+• Region scan: draw a box round a panel or a line of text to read it and see its translation beside it. With your
+  server, the text shows first, and Translate and Explain are a click away (or happen by themselves: options →
+  Remote server → After a scan).
 • Import a chapter: send the chapter you are reading to your server, to read it later in its reader or to edit the
   translation in its Studio.
 • Right-click any page or image for the same three.
@@ -97,8 +98,7 @@ The dashboard's test instructions field, if it is offered:
 
 ```
 Everything below works without a server. Open the extension's options and choose "This browser". Under "Read text with", choose "Manga OCR" and click "Download (122 MB)". Under "Translate with", choose "This browser" and click "Download Japanese → English" if Chrome offers it (Chrome 138+ on a desktop; if the first click is refused, wait a minute and click again while Chrome fetches its translation component). Click "Save settings".
-Then open an ordinary web page with Japanese text, such as https://ja.wikipedia.org/wiki/漫画 (not the Chrome Web Store, a new tab or the PDF viewer: Chrome lets no extension into those), click the toolbar icon → Region scan, and draw a box round some Japanese text. The panel shows the Japanese; click Translate for its English (or tick
-"Translate automatically after a scan" under "After a scan" in the options, and it appears by itself).
+Then open an ordinary web page with Japanese text, such as https://ja.wikipedia.org/wiki/漫画 (not the Chrome Web Store, a new tab or the PDF viewer: Chrome lets no extension into those), click the toolbar icon → Region scan, and draw a box round some Japanese text. The panel shows the Japanese and its English translation.
 Translate image, chapter import and Explain need a Manga Reader server, so in this mode they are shown greyed out.
 ```
 

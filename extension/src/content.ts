@@ -71,7 +71,6 @@ function init(): void {
     else if (msg.type === "start-ocr-local")  startLocalOcr(msg);
     else if (msg.type === "ocr-result")       showScan(msg);
     else if (msg.type === "translation-result") showTranslation(msg);
-    else if (msg.type === "translate-local")  translateInEngine(msg.pending, msg.text);
     else if (msg.type === "ocr-error")        showError(msg.message);
     else if (msg.type === "explain-result" && msg.inline) showInlineExplain(msg.inline, msg.tokens, msg.definitions, msg.mode, msg.glossary ?? []);
     else if (msg.type === "explain-result")   showExplain(msg.tokens, msg.definitions, msg.mode, msg.glossary ?? []);
@@ -135,13 +134,11 @@ function init(): void {
         elapsed_ms: elapsed,
       };
       chrome.runtime.sendMessage(doneMsg as unknown as FromContentMsg).catch(console.error);
-      // Panel stays in loading state until background sends back ocr-result (translated by then, when that starts by itself)
-      updateProgress("Almost done…", 1);
+      // Panel stays in loading state until background sends back ocr-result (with optional translation)
+      updateProgress("Translating…", 1);
     } else if (msg.type === "ocr-error" && msg.requestId === activeRequestId) {
       activeRequestId = null;
       showError(msg.message);
-    } else if (msg.type === "translate-result") {
-      showTranslation({ type: "translation-result", pending: msg.requestId, translation: msg.translation, translationNote: msg.translationNote });
     }
   });
 }
@@ -366,8 +363,9 @@ function showResult(msg: OcrResultMsg): void {
   lastOcrResult = msg;
   const { x, y, w, h } = selectionRect;
   const hasText = msg.text.trim().length > 0;
-  // Translate is offered until there is a translation, or one on its way; a failed one may be tried again
-  const offerTranslate = hasText && !msg.translation && !msg.translationPending;
+  // Translate is offered for a scan the server read, until there is a translation or one on its way; a failed one may be
+  // tried again. A scan read in this browser has translated by itself already
+  const offerTranslate = hasText && !msg.serverless && !msg.translation && !msg.translationPending;
 
   setInnerContent(resultPanelEl, `
     <button class="socr-close" aria-label="Close">×</button>
@@ -427,19 +425,6 @@ function showTranslation(msg: TranslationResultMsg): void {
   const { translationPending: _done, ...shown } = lastOcrResult;
   lastOcrResult = { ...shown, translation: msg.translation, translationNote: msg.translationNote, elapsed_ms: msg.elapsed_ms ?? shown.elapsed_ms };
   if (showingResult()) redrawResult();
-}
-
-/** Asks the engine iframe to translate a text already read: Translate pressed where only the iframe has Chrome's translator. */
-function translateInEngine(pending: string, text: string): void {
-  const send = (): void => {
-    const req: ToEngineMsg = { type: "translate-request", requestId: pending, text };
-    engineFrame!.contentWindow!.postMessage(req, "*");
-  };
-  if (engineFrame && engineReady) send();
-  else {
-    ensureEngineFrame();
-    pendingEngineRequest = send;
-  }
 }
 
 /** The words of an Explain that started by itself, shown in the result panel when it is the one on screen. */
@@ -741,9 +726,7 @@ function wirePanelButtons(panel: HTMLElement): void {
     const pending = crypto.randomUUID();
     lastOcrResult = { ...lastOcrResult, translationPending: pending, translationNote: null };
     redrawResult();
-    const msg: TranslateRequestMsg = {
-      type: "translate-request", text: lastOcrResult.text, scanId: lastOcrResult.scanId ?? null, pending, byServer: !lastOcrResult.serverless,
-    };
+    const msg: TranslateRequestMsg = { type: "translate-request", text: lastOcrResult.text, scanId: lastOcrResult.scanId ?? null, pending };
     chrome.runtime.sendMessage(msg as unknown as FromContentMsg).catch(console.error);
   });
 

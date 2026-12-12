@@ -47,10 +47,11 @@ export interface Settings {
   tesseractLang: string;
   tesseractQuality: TesseractQuality;
 
-  // After a scan: what starts by itself once the text is read. Off, each waits for its button
-  /** Translate the text as soon as it is read, by the translator `translateWith` says. */
+  // After a scan the server read: what starts by itself once the text is in. Off, each waits for its button. A scan
+  // read in this browser translates by itself, as it always has, and has no Explain
+  /** Translate the text as soon as it is read, by the server's engine. */
   autoTranslate: boolean;
-  /** Explain the text as soon as it is read, in the result panel; only when the server read it (Explain is the server's). */
+  /** Explain the text as soon as it is read, in the result panel. */
   autoExplain: boolean;
 }
 
@@ -132,8 +133,6 @@ export interface OcrResultMsg       { type: "ocr-result"; text: string; translat
  * whole scan's when the translation followed the reading by itself; a translation asked for later leaves it as it was.
  */
 export interface TranslationResultMsg { type: "translation-result"; pending: string; translation: string | null; translationNote: string | null; elapsed_ms?: number }
-/** Asks the engine iframe to translate a text already read, with Chrome's translator, for a Translate pressed later. */
-export interface TranslateLocalMsg  { type: "translate-local"; pending: string; text: string }
 /** One of the server glossary's entries: what that server has decided a word is in English. */
 export interface GlossaryEntry      { ja: string; en: string; note: string | null }
 export interface OcrErrorMsg        { type: "ocr-error"; message: string }
@@ -162,7 +161,6 @@ export type ToContentMsg =
   | StartOcrLocalMsg
   | OcrResultMsg
   | TranslationResultMsg
-  | TranslateLocalMsg
   | OcrErrorMsg
   | ExplainResultMsg
   | ExplainErrorMsg
@@ -188,9 +186,8 @@ export interface OcrLocalDoneMsg       {
   elapsed_ms: number;
 }
 export interface ExplainRequestMsg     { type: "explain-request"; text: string }
-/** Translate pressed in the result panel: the answer comes back as a TranslationResultMsg carrying `pending`. */
-/** `byServer`: the server read it, and translates it, as a scan it read has always been; otherwise `translateWith` says. */
-export interface TranslateRequestMsg   { type: "translate-request"; text: string; scanId: number | null; pending: string; byServer: boolean }
+/** Translate pressed for a scan the server read: the answer comes back as a TranslationResultMsg carrying `pending`. */
+export interface TranslateRequestMsg   { type: "translate-request"; text: string; scanId: number | null; pending: string }
 /** Relays a manga-reader:image-updated postMessage from the Studio page to background. */
 export interface ImageUpdatedRelayMsg  { type: "image-updated-relay"; jobId: string; resultUrl: string }
 
@@ -290,9 +287,5 @@ export interface EngineProgressMsg   { type: "ocr-progress"; requestId: string; 
 export interface EngineResultMsg     { type: "ocr-result";   requestId: string; text: string; translation: string | null; translationNote: string | null }
 export interface EngineErrorMsg      { type: "ocr-error";    requestId: string; message: string }
 
-/** Translate a text already read, with Chrome's translator here: for Translate pressed after a scan read in this browser. */
-export interface EngineTranslateRequestMsg { type: "translate-request"; requestId: string; text: string }
-export interface EngineTranslateResultMsg  { type: "translate-result"; requestId: string; translation: string | null; translationNote: string | null }
-
-export type ToEngineMsg   = EngineOcrRequestMsg | EngineTranslateRequestMsg;
-export type FromEngineMsg = EngineReadyMsg | EngineProgressMsg | EngineResultMsg | EngineErrorMsg | EngineTranslateResultMsg;
+export type ToEngineMsg   = EngineOcrRequestMsg;
+export type FromEngineMsg = EngineReadyMsg | EngineProgressMsg | EngineResultMsg | EngineErrorMsg;

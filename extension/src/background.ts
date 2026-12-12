@@ -250,8 +250,7 @@ async function runTesseractFlow(
     reader: settings.localReader,
     lang: settings.tesseractLang,
     quality: settings.tesseractQuality,
-    // The engine translates as it reads only when translating starts by itself, and only when the worker can't
-    translate: settings.autoTranslate && translationRoute(settings).by === "browser" && !hasTranslator(),
+    translate: translationRoute(settings).by === "browser" && !hasTranslator(),
     requestId,
   } satisfies ToContentMsg);
   // Result comes back via "ocr-local-done" message from content script
@@ -266,8 +265,8 @@ async function handleLocalDone(msg: OcrLocalDoneMsg, tabId: number): Promise<voi
 
   let translation: string | null = null;
   let translationNote: string | null = null;
-  if (!jobsAfterScan(settings, { text, byServer: false }).translate) {
-    // Nothing read, or translating waits for its button
+  if (!text.trim()) {
+    // Nothing read, nothing to translate
   } else if (route.by === "browser") {
     if (hasTranslator()) {
       const answer = await translateHere(text);
@@ -321,7 +320,7 @@ async function runServerFlow(
   }
 
   // Translating and explaining wait for their buttons, unless the options say to start them now; both at once if so
-  const jobs = jobsAfterScan(settings, { text: read.text, byServer: true });
+  const jobs = jobsAfterScan(settings, read.text);
   const pending = jobs.translate ? crypto.randomUUID() : undefined;
   const explaining = jobs.explain ? crypto.randomUUID() : undefined;
   sendToTab(tabId, {
@@ -344,27 +343,12 @@ async function runServerFlow(
 }
 
 /**
- * Translate pressed in the result panel: by whoever would have translated it by itself — the server for a scan it
- * read, otherwise whoever `translateWith` says. The server writes it to the scan's log entry when there is one. Chrome's translator in the engine
- * iframe is the content script's to ask, when this worker has none.
+ * Translate pressed in the result panel of a scan the server read: by the server, with its own engine, naming the
+ * scan so its log entry gets the translation. (A scan read in this browser translates by itself, as it always has.)
  */
-async function handleTranslateRequest({ text, scanId, pending, byServer }: TranslateRequestMsg, tabId: number): Promise<void> {
+async function handleTranslateRequest({ text, scanId, pending }: TranslateRequestMsg, tabId: number): Promise<void> {
   const settings = await loadSettings();
-  // A scan the server read is the server's to translate, as it is when that starts by itself
-  const route = byServer ? { by: "server" as const } : translationRoute(settings);
-  let answer: { translation: string | null; translationNote: string | null };
-  if (route.by === "server") {
-    answer = await serverTranslation(settings, text, scanId);
-  } else if (route.by === "browser") {
-    if (!hasTranslator()) {
-      sendToTab(tabId, { type: "translate-local", pending, text } satisfies ToContentMsg);
-      return;
-    }
-    const here = await translateHere(text);
-    answer = "translation" in here ? { translation: here.translation, translationNote: null } : { translation: null, translationNote: here.reason };
-  } else {
-    answer = { translation: null, translationNote: route.reason };
-  }
+  const answer = await serverTranslation(settings, text, scanId);
   sendToTab(tabId, { type: "translation-result", pending, ...answer } satisfies ToContentMsg);
 }
 
