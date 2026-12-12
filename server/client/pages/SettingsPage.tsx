@@ -1,8 +1,10 @@
-import { Activity, BookA, Boxes, Languages } from "lucide-react";
+import { Activity, BookA, BookOpen, Boxes, Eraser, Languages } from "lucide-react";
 import { SectionedPage, type PageSection } from "../components/SectionedPage";
 import { HealthSection } from "./settings/HealthSection";
 import { ModelsSection } from "./settings/ModelsSection";
 import { GlossarySection } from "./settings/GlossarySection";
+import { CleaningSection } from "./settings/CleaningSection";
+import { DictionarySection } from "./settings/DictionarySection";
 import { TranslationSection } from "./settings/TranslationSection";
 
 const SECTIONS: PageSection[] = [
@@ -25,8 +27,22 @@ const SECTIONS: PageSection[] = [
     id: "translation",
     label: "Translation",
     icon: <Languages size={16} />,
-    description: "Which engine translates, the keys and addresses it needs, and how pages are cleaned.",
+    description: "Which engine translates, and what that engine needs set up.",
     render: () => <TranslationSection />,
+  },
+  {
+    id: "dictionary",
+    label: "Dictionary",
+    icon: <BookOpen size={16} />,
+    description: "The notes the language model is told about slang and crude words, and which Jitendex build the dictionary is.",
+    render: () => <DictionarySection />,
+  },
+  {
+    id: "cleaning",
+    label: "Cleaning",
+    icon: <Eraser size={16} />,
+    description: "How text is cleaned off a page, and how many sound effects go with it.",
+    render: () => <CleaningSection />,
   },
   {
     id: "glossary",

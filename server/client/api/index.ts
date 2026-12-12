@@ -222,6 +222,13 @@ export type Review = ReviewPage["reviews"][number];
 // ── Publish backfill (admin) ─────────────────────────────────────────────────
 
 /** How many chapter pages hold a burn that was never published. */
+/** Which Jitendex build the dictionary is, the newest release last seen, and an update's state. Admin, in a browser. */
+export const getJitendex = () => unwrap(api.api.settings.jitendex.get());
+/** Asks GitHub for the newest Jitendex release; a failure comes back in `check_error`. */
+export const checkJitendex = () => unwrap(api.api.settings.jitendex.check.get());
+/** Starts putting the newest Jitendex release in; follow it with {@link getJitendex}. */
+export const updateJitendex = () => unwrap(api.api.settings.jitendex.update.post());
+export type JitendexStatus = Awaited<ReturnType<typeof getJitendex>>;
 export const publishBackfillPending = () => unwrap(api.manage.api["publish-backfill"].get());
 
 /** Publishes those pages, so the reader never has to fall back to a burn. */
