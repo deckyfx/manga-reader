@@ -138,10 +138,13 @@ refused while a page under it is queued or running, about to start over, or in a
 
 **How it is cleaned** (`src/services/inpaint-service.ts`): letters on a plain background are filled with its colour, letters on a smooth shading with that shading continued across them (a quadratic per channel fitted to the ring round the letters, `lib/surface-fit.ts`, taken only when nearly all of the ring is within `gradient_tolerance` of it — which screentone and busy art never are), and the rest is redrawn by LaMa. In between, `lettering-surround.ts` looks at what is round the letters: an outline of their own is removed with them (LaMa would spread it over the art), a small box they stand on is kept and filled. What somebody painted is removed as painted, and no outline is looked for round it; what they erased from the mask is no lettering. Both are subject to the mask's growth (4 pixels by default), like the detector's own strokes: a painted area is removed a little past its edge, and an erased pixel beside a stroke that is still marked can be cleaned with it. Each block's `clean` records the method and how much ink is left (`clean-check.ts`).
 
-**Translation** (`src/services/translate-service.ts`, `translation-engine.ts`): one resolver decides the engine (built-in ONNX, DeepL, a self-hosted Sugoi at the address in Settings, or a language model) for every route and the pipeline alike — clients say *whether* to translate, never *how*. A page's blocks go in one request (50 at a time for DeepL, 64 for Sugoi, 1 for the built-in model, which has no round trip to save); a wrong-length answer is an error, since position is all that ties a translation to its block. Every request also carries what the page says around its texts (`translation-context.ts`: the page's lines in reading order and the last few of the page before it, excluded blocks left out), even when one block is translated alone; DeepL gets it as `context`, with the source language and its better model, and the other engines ignore it. A single text (`/ocr`, `/translate`) has no page and is sent bare. Transient failures (429, 5xx, a container still loading) are retried with backoff (`src/lib/retry.ts`); a malformed answer is not.
+**Translation** (`src/services/translate-service.ts`, `translation-engine.ts`): one resolver decides the engine (built-in ONNX, DeepL, a self-hosted Sugoi at the address in Settings, or a language model) for every route and the pipeline alike — clients say *whether* to translate, never *how*. An engine chosen in Settings is the answer whether or not it is set up: DeepL without a key or Sugoi without an address is refused with what it needs (`engineNotSetUp`, through `translatorNotReady`: `/translate`, `/ocr` when it is to translate, page runs), never swapped for another; only `auto` picks among the engines set up (Sugoi, DeepL, the built-in model). Settings → Translation lets every engine be chosen and shows only the chosen one's setup (with `auto`, each engine it may use and its status). A page's blocks go in one request (50 at a time for DeepL, 64 for Sugoi, 1 for the built-in model, which has no round trip to save); a wrong-length answer is an error, since position is all that ties a translation to its block. Every request also carries what the page says around its texts (`translation-context.ts`: the page's lines in reading order and the last few of the page before it, excluded blocks left out), even when one block is translated alone; DeepL gets it as `context`, with the source language and its better model, and the other engines ignore it. A single text (`/ocr`, `/translate`) has no page and is sent without one; the language model still gets the glossary's entries and the dictionary's notes for it (below). A region scan from the extension asks `/ocr` with `translate: false`, shows the text, then asks `/translate` with the `scan_id` `/ocr` returned, which writes the translation onto that scan's log entry (the asker's own, not yet translated); the desktop's `translate: true` is served in one request as before. The scan log (`region_scans`, `ScanStore`) is read
+at `/manage/api/scans` and deleted from by id or by the list's search (`DELETE /manage/api/scans/:id`,
+`POST /manage/api/scans/delete`, `GET .../count` first): the account's own only, anyone's for an admin, a browser's only.
+Nothing refers to a scan; `ocr_logs` / `translate_logs` keep unlinked copies of the text and are left alone. Transient failures (429, 5xx, a container still loading) are retried with backoff (`src/lib/retry.ts`); a malformed answer is not.
 
-**Dictionary notes** (`src/services/translation-notes.ts`): before a page's texts go to the language model, its
-words are looked up in Jitendex, and those with a slang, vulgar, X-rated or Internet-field sense (生配信) — or a sexual
+**Dictionary notes** (`src/services/translation-notes.ts`): before a page's texts (or a single text, a scan's) go to
+the language model, its words are looked up in Jitendex, and those with a slang, vulgar, X-rated or Internet-field sense (生配信) — or a sexual
 sense behind an innocent first one, which the dictionary doesn't mark (筆おろし) — go along as notes, the marked senses
 first; colloquial is a category too, off by default because it is mostly the grammar of speech. Words are found as runs
 of up to four tokens, since kuromoji cuts 筆おろし in two; a single token's entry must be the kind of word the tokenizer
@@ -149,11 +152,21 @@ took it for, except a verb's 連用形 standing as a noun (推しの), a depende
 common word counts only when a marked sense is among its first two. They go in the page's
 question, never the system message. DeepL gets none: tried against it, a note in `context` made it romanise the word
 ("'fude-oroshi' video") where it had translated it without one; its fixed renderings belong in a DeepL glossary.
-A text without a page gets none, and without the tokenizer or index a page goes without. Admins switch them and choose the categories in Settings (`/api/settings/dictionary-notes`); the index cache carries a
+A text without a page gets them beside it rather than in a page's context (`withReference` in `translator.ts`), and without the tokenizer or index a page goes without. Admins switch them and choose the categories in Settings → Dictionary (`/api/settings/dictionary-notes`); the index cache carries a
 version (`INDEX_VERSION` in `dictionary-service.ts`), raised whenever what is indexed changes.
 What went with a page's latest language-model translation is kept on the page (`pages.translation_notes_json`,
 `shared/sent-notes.ts`): replaced by every translation of it, null after one by an engine that takes none or with
 nothing to tell. The Studio's page editor lists it ("Dictionary notes sent with this page"), read-only.
+
+**Jitendex updates** (`src/services/jitendex-update.ts`, routes `/api/settings/jitendex`, admin in a browser, shown in
+Settings → Dictionary): the build installed is recorded beside the zip (`jitendex.json`: the release's tag, read from
+the address the "latest" link redirects to; a zip without one, or with a record of another size, is an unknown build).
+Check asks GitHub's releases API (`JITENDEX_RELEASE_API`), and its failure is in the answer, not thrown. An update, one
+at a time, downloads beside the old zip, builds the new index (`indexJitendex`, which is also what proves it is a
+dictionary), swaps the zip and then its index in, records the tag, and lets the dictionary in memory go once nothing
+uses it (`releaseModelWhenIdle`). A download that is no dictionary leaves the old one as it was. Explain (`/analyze`)
+answers with the server glossary's entries for its text too (`glossary`), shown above the dictionary's words in the
+extension and in the SPA's `ExplainPanel` (My scans, the admin's scans, the Studio's block editor).
 
 **The server glossary** (`glossary_terms`, `src/stores/glossary-store.ts`, routes in `src/plugins/route-glossary.ts`
 under `/api/settings/glossary`, edited at `/settings/glossary`): one English rendering per Japanese word, for every
@@ -161,7 +174,7 @@ series. Contributors read and export it; only an admin, in a browser, changes it
 changes only (`changes: true`) for that. Files are CSV (`japanese,english,note`) or GalTransl / LinguaGacha JSON
 (`[{"name", "message"}]`, `message` the English alone and the note in a `note` key of its own; `shared/glossary.ts`); an
 import is all or nothing, and a word already there is kept or replaced as asked. For the language model only: the
-entries whose Japanese a page's texts have (spaces ignored) go in that page's question, never the system message; a
+entries whose Japanese a page's texts (or a single text, a scan's) have (spaces ignored) go in that page's question, never the system message; a
 series' own glossary entry for the word wins (it is in the system message already), and a glossary entry wins over the
 dictionary's note on the same word. Entries and notes share `NOTES_TOKENS`, glossary first, and a page too long goes
 without both. DeepL gets none; syncing it to a DeepL glossary is still to do.
@@ -220,7 +233,9 @@ MV3 extension; a region scan is read either in the browser or by the server:
     Permissions-Policy reaches it); without it there, the engine iframe does (`allow="translator"`). Availability is
     per origin, so the options page (the same extension origin) makes the first translator from a click, which
     downloads Chrome's model; a content script, in the site's origin, would never find it ready.
-- **Remote server**: calls the Bun server's routes through a typed Eden client (`src/api.ts`). Every request to the
+- **Remote server**: calls the Bun server's routes through a typed Eden client (`src/api.ts`). A region scan shows the
+  text as soon as `/ocr` has read it and fills the translation in from a second request (`/translate` with `scan_id`),
+  since a language model can take seconds; a failed translation leaves the text with the reason. Every request to the
   user's server goes through `serverFetch` (`src/server-fetch.ts`), which adds `X-Client: extension/<manifest
   version>` and refuses redirects; nothing else (Hugging Face, tessdata, the sites read) gets the header. The options
   page's Test Connection and the popup in server mode read `/health` and show a banner from `compatVerdict`
