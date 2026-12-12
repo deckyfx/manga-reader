@@ -426,7 +426,10 @@ function inlineExplainHtml(msg: OcrResultMsg): string {
 function showTranslation(msg: TranslationResultMsg): void {
   if (!lastOcrResult || lastOcrResult.translationPending !== msg.pending) return;
   const { translationPending: _done, ...shown } = lastOcrResult;
-  lastOcrResult = { ...shown, translation: msg.translation, translationNote: msg.translationNote, translationCached: msg.cached === true, elapsed_ms: msg.elapsed_ms ?? shown.elapsed_ms };
+  // A Translate again that failed is asked again as one: the plain Translate the panel offers then would be answered
+  // from the cache with the translation it meant to replace
+  const retryFresh = shown.retryFresh === true && !msg.translation;
+  lastOcrResult = { ...shown, translation: msg.translation, translationNote: msg.translationNote, translationCached: msg.cached === true, retryFresh, elapsed_ms: msg.elapsed_ms ?? shown.elapsed_ms };
   if (showingResult()) redrawResult();
 }
 
@@ -721,7 +724,7 @@ function requestTranslation(fresh: boolean): void {
   if (!lastOcrResult || lastOcrResult.translationPending) return;
   // Shown as on its way at once, so the button can't be pressed twice; the answer carries the same token
   const pending = crypto.randomUUID();
-  lastOcrResult = { ...lastOcrResult, translation: null, translationCached: false, translationPending: pending, translationNote: null };
+  lastOcrResult = { ...lastOcrResult, translation: null, translationCached: false, translationPending: pending, translationNote: null, retryFresh: fresh };
   redrawResult();
   const msg: TranslateRequestMsg = {
     type: "translate-request", text: lastOcrResult.text, scanId: lastOcrResult.scanId ?? null, scanServer: lastOcrResult.scanServer ?? null, pending,
@@ -740,7 +743,7 @@ function wirePanelButtons(panel: HTMLElement): void {
 
   panel.querySelector<HTMLButtonElement>(".socr-back")?.addEventListener("click", () => redrawResult());
 
-  panel.querySelector<HTMLButtonElement>(".socr-translate")?.addEventListener("click", () => requestTranslation(false));
+  panel.querySelector<HTMLButtonElement>(".socr-translate")?.addEventListener("click", () => requestTranslation(lastOcrResult?.retryFresh === true));
   panel.querySelector<HTMLButtonElement>(".socr-translate-again")?.addEventListener("click", () => requestTranslation(true));
 
   // The words the panel lists itself are only the first: the rest in the Explain view, already looked up

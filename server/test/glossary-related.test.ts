@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { analyzeService } from "@/services/analyze-service";
 import { forgetRelatedKeys, hiragana, MAX_RELATED, relatedGlossary, type Tokenize } from "@/services/glossary-related";
 import type { GlossaryEntry } from "@/shared/glossary";
+import { mergeSent } from "@/shared/sent-notes";
 
 const before = Bun.env.KUROMOJI_DICT_DIR;
 beforeAll(async () => {
@@ -100,5 +101,15 @@ describe("each entry's reading", () => {
     // いぬ was dropped when the glossary no longer had it, so it is read again
     relatedGlossary(["ねこ"], [entry("いぬ")], [], tokenize);
     expect(asked).toEqual(["いぬ", "ねこ"]);
+  });
+});
+
+describe("what several requests sent between them", () => {
+  test("lists an entry once: as certain when any request sent it so, as a maybe only when none did", () => {
+    const cat = { ja: "猫", en: "cat", note: null };
+    const dog = { ja: "犬", en: "dog", note: null };
+    const merged = mergeSent({ glossary: [], dictionary: [], related: [cat, dog] }, { glossary: [cat], dictionary: [] });
+    expect(merged).toEqual({ glossary: [cat], dictionary: [], related: [dog] });
+    expect(mergeSent({ glossary: [cat], dictionary: [] }, { glossary: [], dictionary: [], related: [cat] })).toEqual({ glossary: [cat], dictionary: [] });
   });
 });

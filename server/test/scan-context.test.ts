@@ -312,6 +312,13 @@ describe("the cache's key", () => {
     expect(await key("それで", "llm", { reference: { related: [entry] } })).not.toBe(await key("それで", "llm", { reference: { glossary: [entry] } }));
     expect(await key("それで", "llm", { reference: { dictionary: [{ word: "それ", reading: "それ", marked: [], plain: ["that"] }] } })).not.toBe(plain);
   });
+
+  test("counts the glossary a scan's context carries, and any beside it, as the translator may put it either way", async () => {
+    const entry = { ja: "それ", en: "that", note: null };
+    const withLines = await key("それで", "llm", { context: context(["まえ"]) });
+    expect(await key("それで", "llm", { context: { ...context(["まえ"]), glossary: [entry] } })).not.toBe(withLines);
+    expect(await key("それで", "llm", { context: context(["まえ"]), reference: { glossary: [entry] } })).not.toBe(withLines);
+  });
 });
 
 describe("with the language model", () => {

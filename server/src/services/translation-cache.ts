@@ -51,14 +51,14 @@ export interface Told {
 async function surroundings(engine: TranslationEngine, { context, reference }: Told): Promise<unknown> {
   if (engine === "deepl") return context ? { previous: context.previous, page: context.page } : null;
   if (engine !== "llm") return null;
-  const told = context ?? reference;
+  // The translator puts them in the context when there is one and beside the text when there isn't; both are read, so
+  // no way of telling them can leave one out of the key
+  const both = <T>(pick: (from: Told["reference"]) => T[] | undefined): T[] => [...(pick(context) ?? []), ...(pick(reference) ?? [])];
   return {
-    previous: context?.previous ?? [],
-    settled: context?.story?.settled ?? [],
-    notes: (await context?.story?.notes()) ?? null,
-    glossary: told?.glossary ?? [],
-    related: told?.related ?? [],
-    dictionary: told?.dictionary ?? [],
+    context: context ? { previous: context.previous, settled: context.story?.settled ?? [], notes: (await context.story?.notes()) ?? null } : null,
+    glossary: both((from) => from?.glossary),
+    related: both((from) => from?.related),
+    dictionary: both((from) => from?.dictionary),
   };
 }
 

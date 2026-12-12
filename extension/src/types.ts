@@ -128,8 +128,11 @@ export interface StartOcrLocalMsg   {
  * alone knows that id. `explainPending`: an Explain started by itself
  * is on its way, and comes as an inline {@link ExplainResultMsg} carrying this same token.
  */
-/** `translationCached`: the server answered the translation from its cache (the same text, translated the same way, before). */
-export interface OcrResultMsg       { type: "ocr-result"; text: string; translation: string | null; translationNote?: string | null; elapsed_ms: number; serverless?: boolean; translationPending?: string; scanId?: number | null; scanServer?: string; explainPending?: string; translationCached?: boolean }
+/**
+ * `translationCached`: the server answered the translation from its cache (the same text, translated the same way,
+ * before). `retryFresh`: the last translation asked for was Translate again and failed, so asking again is one too.
+ */
+export interface OcrResultMsg       { type: "ocr-result"; text: string; translation: string | null; translationNote?: string | null; elapsed_ms: number; serverless?: boolean; translationPending?: string; scanId?: number | null; scanServer?: string; explainPending?: string; translationCached?: boolean; retryFresh?: boolean }
 /**
  * The translation of a text already shown, for the scan whose `translationPending` was `pending`. `elapsed_ms` is the
  * whole scan's when the translation followed the reading by itself; a translation asked for later leaves it as it was.

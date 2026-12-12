@@ -42,7 +42,8 @@ export function mergeSent(into: SentNotes, more: SentNotes): SentNotes {
   for (const entry of more.glossary) if (!glossary.some((e) => e.ja === entry.ja)) glossary.push(entry);
   const dictionary = [...into.dictionary];
   for (const note of more.dictionary) if (!dictionary.some((n) => n.word === note.word)) dictionary.push(note);
-  const related = [...(into.related ?? [])];
+  // A maybe that another request sent as certain is certain
+  const related = (into.related ?? []).filter((entry) => !glossary.some((e) => e.ja === entry.ja));
   for (const entry of more.related ?? []) if (!related.some((e) => e.ja === entry.ja) && !glossary.some((e) => e.ja === entry.ja)) related.push(entry);
   return related.length > 0 ? { glossary, dictionary, related } : { glossary, dictionary };
 }
