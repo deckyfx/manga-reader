@@ -145,6 +145,13 @@ describe("the scans before it on the page", () => {
     expect(context.previous).toEqual(["二", "三", "四", "五", "六"]);
     expect(context.story?.settled.map((line) => [line.place, line.ja])).toEqual([[1, "二"], [3, "四"], [4, "五"], [5, "六"]]);
     expect(context.story?.places).toEqual([6]);
+
+    // Alone on its page but for a scan from seven hours before: that is another reading, and says nothing
+    const page = "https://manga.example/read-yesterday";
+    const yesterday = await ScanStore.insert({ userId: me.id, username: "me", sourceText: "昨日", translatedText: "yesterday", translateEngine: "local", elapsedMs: 1, pageUrl: page });
+    await db.update(regionScans).set({ createdAt: sql`datetime('now', '-7 hours')` }).where(eq(regionScans.id, yesterday.id));
+    const today = await ScanStore.insert({ userId: me.id, username: "me", sourceText: "今日", translatedText: null, translateEngine: "none", elapsedMs: 1, pageUrl: page });
+    expect(await scanContext(today, "今日")).toBeUndefined();
   });
 
   test("none for a scan with no page, or the first on its page: translated as a text alone", async () => {
