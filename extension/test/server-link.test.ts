@@ -8,6 +8,13 @@ describe("the Open server link", () => {
     expect(serverHomeUrl("  https://example.org:3579/  ")).toBe("https://example.org:3579/");
   });
 
+  test("is the server's base: a sub-path kept and ended with a slash, a query or fragment left off", () => {
+    expect(serverHomeUrl("https://example.org/manga")).toBe("https://example.org/manga/");
+    expect(serverHomeUrl("https://example.org/manga/")).toBe("https://example.org/manga/");
+    expect(serverHomeUrl("http://192.168.0.102:32600/?tab=1#top")).toBe("http://192.168.0.102:32600/");
+    expect(serverHomeUrl("HTTP://Manga-Reader.Home.Lan")).toBe("http://manga-reader.home.lan/");
+  });
+
   test("isn't there for an empty, half-typed or non-web address", () => {
     for (const raw of ["", "   ", "manga-reader.home.lan", "http://", "javascript:alert(1)", "file:///etc/passwd", "ftp://example.org"]) {
       expect(serverHomeUrl(raw)).toBeNull();

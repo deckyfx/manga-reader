@@ -1,6 +1,11 @@
 /**
- * The address the options page's "Open server" link goes to: the server's own pages, as typed in Server address. Only
- * a web address; anything else (half typed, another scheme) gives no link rather than one that goes nowhere.
+ * The address the options page's "Open server" link goes to: the server's own pages, at the base Server address
+ * names. That base is what every request is made under (`serverApi` puts the routes after it), so a server behind a
+ * reverse proxy at `/manga` opens at `/manga/`, not at the proxy's root. What only a page has — a query, a fragment —
+ * is left off, and the path ends in `/` so the server's pages resolve under it.
+ *
+ * Only a web address gives a link; anything else (half typed, another scheme, credentials in it) gives none rather
+ * than one that goes nowhere or hands a password to the address bar.
  */
 export function serverHomeUrl(raw: string): string | null {
   const typed = raw.trim();
@@ -12,7 +17,8 @@ export function serverHomeUrl(raw: string): string | null {
     return null;
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-  // Credentials in an address would be handed to the browser's address bar; a server of this kind never needs them
   if (url.username || url.password) return null;
-  return url.href;
+  const home = new URL(url.origin);
+  home.pathname = url.pathname.endsWith("/") ? url.pathname : `${url.pathname}/`;
+  return home.href;
 }
