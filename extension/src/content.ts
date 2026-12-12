@@ -6,7 +6,10 @@ import type {
   ExplainRequestMsg,
   TokenInfo,
   JishoEntry,
+  GlossaryEntry,
   OcrResultMsg,
+  TranslationResultMsg,
+  TranslateRequestMsg,
   ImageUpdatedRelayMsg,
   ToEngineMsg,
   FromEngineMsg,
@@ -39,7 +42,16 @@ let explainItems: ExplainItem[] = [];
 let explainPage = 0;
 let explainMode: "local" | "jisho" = "jisho";
 let lastOcrResult: OcrResultMsg | null = null;
+/** Whether an Explain request is out: the result panel, drawn again meanwhile, keeps its button waiting. */
+let explainPending = false;
+/** The server glossary's entries for the text being explained, shown before the dictionary's words. */
+let explainGlossary: GlossaryEntry[] = [];
 const EXPLAIN_PAGE_SIZE = 3;
+/** The Explain that started by itself after the scan, shown under the translation: its words, or why there are none. */
+let inlineExplain: { items: ExplainItem[]; glossary: GlossaryEntry[]; mode: "local" | "jisho" } | null = null;
+let inlineExplainError: string | null = null;
+/** How many words the result panel lists itself; the rest are in the full Explain view, a click away. */
+const INLINE_WORDS = 6;
 
 // Engine iframe state
 let engineFrame: HTMLIFrameElement | null = null;
@@ -57,9 +69,12 @@ function init(): void {
     if      (msg.type === "start-selection")  startSelection();
     else if (msg.type === "start-image-mode") startImageMode();
     else if (msg.type === "start-ocr-local")  startLocalOcr(msg);
-    else if (msg.type === "ocr-result")       showResult(msg);
+    else if (msg.type === "ocr-result")       showScan(msg);
+    else if (msg.type === "translation-result") showTranslation(msg);
     else if (msg.type === "ocr-error")        showError(msg.message);
-    else if (msg.type === "explain-result")   showExplain(msg.tokens, msg.definitions, msg.mode);
+    else if (msg.type === "explain-result" && msg.inline) showInlineExplain(msg.inline, msg.tokens, msg.definitions, msg.mode, msg.glossary ?? []);
+    else if (msg.type === "explain-result")   showExplain(msg.tokens, msg.definitions, msg.mode, msg.glossary ?? []);
+    else if (msg.type === "explain-error" && msg.inline) showInlineExplainError(msg.inline, msg.message);
     else if (msg.type === "explain-error")    showExplainError(msg.message);
     else if (msg.type === "image-updated") showRevision(msg.jobId, msg.resultUrl);
   });
@@ -324,11 +339,33 @@ function loadingHtml(label: string, progress: number): string {
 
 // ── Result panel ──────────────────────────────────────────────────────────────
 
+/** A scan's text, as it was read: what is pending for it starts from what the scan says. */
+function showScan(msg: OcrResultMsg): void {
+  explainPending = !!msg.explainPending;
+  inlineExplain = null;
+  inlineExplainError = null;
+  showResult(msg);
+}
+
+/** The result panel drawn again where it is now: somebody may have moved or resized it since it was first shown. */
+function redrawResult(): void {
+  if (!resultPanelEl || !lastOcrResult) return;
+  const geometry = ["top", "left", "width", "height"].map((name) => [name, resultPanelEl!.style.getPropertyValue(name)] as const);
+  showResult(lastOcrResult);
+  for (const [name, value] of geometry) if (value) resultPanelEl?.style.setProperty(name, value, "important");
+}
+
+/** Whether the result panel shows the scan (rather than the Explain view). */
+const showingResult = (): boolean => !!resultPanelEl?.querySelector(".socr-rescan");
+
 function showResult(msg: OcrResultMsg): void {
   if (!resultPanelEl || !selectionRect) return;
   lastOcrResult = msg;
   const { x, y, w, h } = selectionRect;
   const hasText = msg.text.trim().length > 0;
+  // Translate is offered for a scan the server read, until there is a translation or one on its way; a failed one may be
+  // tried again. A scan read in this browser has translated by itself already
+  const offerTranslate = hasText && !msg.serverless && !msg.translation && !msg.translationPending;
 
   setInnerContent(resultPanelEl, `
     <button class="socr-close" aria-label="Close">×</button>
@@ -336,24 +373,74 @@ function showResult(msg: OcrResultMsg): void {
     <div class="socr-text">${escHtml(msg.text || "(no text recognized)")}</div>
     <div class="socr-actions">
       <button class="socr-copy" data-text="${escAttr(msg.text)}">Copy</button>
-      ${hasText ? (msg.serverless
+      ${offerTranslate ? `<button class="socr-translate">Translate</button>` : ""}
+      ${hasText && !inlineExplain ? (msg.serverless
         ? `<button class="socr-explain" disabled title="Explain looks words up through your server: choose Remote server in the options">Explain</button>`
-        : `<button class="socr-explain" data-text="${escAttr(msg.text)}">Explain</button>`) : ""}
+        : explainPending
+          ? `<button class="socr-explain" data-text="${escAttr(msg.text)}" disabled>Loading…</button>`
+          : `<button class="socr-explain" data-text="${escAttr(msg.text)}">Explain</button>`) : ""}
       <button class="socr-rescan">Re-scan</button>
     </div>
     ${msg.translation ? `
       <div class="socr-text-label">Translation</div>
       <div class="socr-text">${escHtml(msg.translation)}</div>
       <button class="socr-copy" data-text="${escAttr(msg.translation)}">Copy Translation</button>
+    ` : msg.translationPending && hasText ? `
+      <div class="socr-text-label">Translation</div>
+      <div class="socr-note socr-translation-pending">Translating…</div>
     ` : msg.translationNote && hasText ? `
       <div class="socr-text-label">Translation</div>
       <div class="socr-note">Not translated: ${escHtml(msg.translationNote)}.</div>
     ` : ""}
+    ${hasText ? inlineExplainHtml(msg) : ""}
     <div class="socr-elapsed">${msg.elapsed_ms} ms</div>
   `);
 
   repositionPanel(resultPanelEl, x, y, w, h);
   wirePanelButtons(resultPanelEl);
+}
+
+/** The words an Explain that started by itself found, under the translation; nothing when none was started. */
+function inlineExplainHtml(msg: OcrResultMsg): string {
+  if (!msg.explainPending) return "";
+  if (inlineExplainError) return `<div class="socr-text-label">Words</div><div class="socr-note">Not explained: ${escHtml(inlineExplainError)}</div>`;
+  if (!inlineExplain) return `<div class="socr-text-label">Words</div><div class="socr-note">Explaining…</div>`;
+  const { items, glossary, mode } = inlineExplain;
+  if (items.length === 0 && glossary.length === 0) return `<div class="socr-text-label">Words</div><div class="socr-note">No dictionary entries found.</div>`;
+  const shown = items.slice(0, INLINE_WORDS);
+  const more = items.length - shown.length;
+  return `
+    <div class="socr-text-label">Words</div>
+    <div class="socr-token-list">${glossary.map(glossaryCardHtml).join("")}${shown.map((item) => wordCardHtml(item, mode)).join("")}</div>
+    ${more > 0 ? `<button class="socr-more-words">${more} more word${more === 1 ? "" : "s"}…</button>` : ""}
+  `;
+}
+
+/**
+ * The translation of the text already shown, which came after it. Only for the scan it belongs to: one started since
+ * has a token of its own. Shown at once when the text is on screen; when Explain is, it is there for "← Back".
+ */
+function showTranslation(msg: TranslationResultMsg): void {
+  if (!lastOcrResult || lastOcrResult.translationPending !== msg.pending) return;
+  const { translationPending: _done, ...shown } = lastOcrResult;
+  lastOcrResult = { ...shown, translation: msg.translation, translationNote: msg.translationNote, elapsed_ms: msg.elapsed_ms ?? shown.elapsed_ms };
+  if (showingResult()) redrawResult();
+}
+
+/** The words of an Explain that started by itself, shown in the result panel when it is the one on screen. */
+function showInlineExplain(token: string, tokens: TokenInfo[], definitions: (JishoEntry | null)[], mode: "local" | "jisho", glossary: GlossaryEntry[]): void {
+  // Only for the scan it was started for: one scanned since has a token of its own, or none
+  if (lastOcrResult?.explainPending !== token || inlineExplain) return;
+  explainPending = false;
+  inlineExplain = { items: explainItemsOf(tokens, definitions), glossary, mode };
+  if (showingResult()) redrawResult();
+}
+
+function showInlineExplainError(token: string, message: string): void {
+  if (lastOcrResult?.explainPending !== token || inlineExplain) return;
+  explainPending = false;
+  inlineExplainError = message;
+  if (showingResult()) redrawResult();
 }
 
 /** Replace all <img> tags on the page whose src matches the server result URL for this job. */
@@ -486,12 +573,21 @@ function showError(message: string): void {
 
 // ── Explain panel ─────────────────────────────────────────────────────────────
 
-function showExplain(tokens: TokenInfo[], definitions: (JishoEntry | null)[], mode: "local" | "jisho"): void {
+function showExplain(tokens: TokenInfo[], definitions: (JishoEntry | null)[], mode: "local" | "jisho", glossary: GlossaryEntry[]): void {
+  explainPending = false;
   if (!resultPanelEl) return;
   explainMode = mode;
+  explainGlossary = glossary;
 
+  explainItems = explainItemsOf(tokens, definitions);
+  explainPage = 0;
+  renderExplainPage();
+}
+
+/** The words the dictionary has an entry for, each once, in the order the text has them. */
+function explainItemsOf(tokens: TokenInfo[], definitions: (JishoEntry | null)[]): ExplainItem[] {
   const seen = new Set<string>();
-  explainItems = tokens
+  return tokens
     .map((token, i) => ({ token, def: definitions[i] ?? null }))
     .filter((x): x is ExplainItem => {
       if (x.def === null) return false;
@@ -500,9 +596,6 @@ function showExplain(tokens: TokenInfo[], definitions: (JishoEntry | null)[], mo
       seen.add(key);
       return true;
     });
-
-  explainPage = 0;
-  renderExplainPage();
 }
 
 function renderExplainPage(): void {
@@ -510,10 +603,13 @@ function renderExplainPage(): void {
   const total = explainItems.length;
   const totalPages = Math.ceil(total / EXPLAIN_PAGE_SIZE);
 
-  if (total === 0) {
+  if (total === 0 && explainGlossary.length === 0) {
     setInnerContent(resultPanelEl, `
       <button class="socr-close" aria-label="Close">×</button>
-      <div class="socr-text-label">Explain</div>
+      <div class="socr-text-label">
+        ${lastOcrResult ? `<button class="socr-back">← Back</button>` : ""}
+        Explain
+      </div>
       <div class="socr-text">No dictionary entries found.</div>
     `);
     wirePanelButtons(resultPanelEl);
@@ -523,23 +619,9 @@ function renderExplainPage(): void {
   const start = explainPage * EXPLAIN_PAGE_SIZE;
   const pageItems = explainItems.slice(start, start + EXPLAIN_PAGE_SIZE);
 
-  const cardsHtml = pageItems.map(({ token, def }) => {
-    const jlptText = explainMode === "jisho" && def.jlpt ? def.jlpt.replace("jlpt-", "").toUpperCase() : "";
-    const jlptBadge = jlptText ? `<span class="socr-token-jlpt">${escHtml(jlptText)}</span>` : "";
-    const commonBadge = explainMode === "jisho" && def.is_common ? `<span class="socr-token-common">common</span>` : "";
-    const reading = def.romaji ? `<span class="socr-token-reading">${escHtml(def.romaji)}</span>` : "";
-    const meaningsHtml = def.meanings.slice(0, 2)
-      .map(m => `<div class="socr-token-meaning">${escHtml(formatMeaning(m, explainMode))}</div>`)
-      .join("");
-
-    return `<div class="socr-token-card">
-      <div class="socr-token-header">
-        <span class="socr-token-word">${escHtml(def.word || token.surface)}</span>
-        ${reading}${jlptBadge}${commonBadge}
-      </div>
-      <div class="socr-token-meanings">${meaningsHtml || '<div class="socr-token-meaning socr-muted">—</div>'}</div>
-    </div>`;
-  }).join("");
+  const cardsHtml = pageItems.map((item) => wordCardHtml(item, explainMode)).join("");
+  // What the server has decided its words are, before what the dictionary says they might be: on the first page only
+  const glossaryHtml = explainPage === 0 ? explainGlossary.map(glossaryCardHtml).join("") : "";
 
   const pagerHtml = totalPages > 1 ? `
     <div class="socr-pager">
@@ -555,13 +637,47 @@ function renderExplainPage(): void {
       ${lastOcrResult ? `<button class="socr-back">← Back</button>` : ""}
       Explain — ${total} word${total === 1 ? "" : "s"}
     </div>
-    <div class="socr-token-list">${cardsHtml}</div>
+    <div class="socr-token-list">${glossaryHtml}${cardsHtml}</div>
     ${pagerHtml}
   `);
   wirePanelButtons(resultPanelEl);
 }
 
+/** One word with what the dictionary says it is: its reading, level and first two senses. */
+function wordCardHtml({ token, def }: ExplainItem, mode: "local" | "jisho"): string {
+  const jlptText = mode === "jisho" && def.jlpt ? def.jlpt.replace("jlpt-", "").toUpperCase() : "";
+  const jlptBadge = jlptText ? `<span class="socr-token-jlpt">${escHtml(jlptText)}</span>` : "";
+  const commonBadge = mode === "jisho" && def.is_common ? `<span class="socr-token-common">common</span>` : "";
+  const reading = def.romaji ? `<span class="socr-token-reading">${escHtml(def.romaji)}</span>` : "";
+  const meaningsHtml = def.meanings.slice(0, 2)
+    .map(m => `<div class="socr-token-meaning">${escHtml(formatMeaning(m, mode))}</div>`)
+    .join("");
+
+  return `<div class="socr-token-card">
+    <div class="socr-token-header">
+      <span class="socr-token-word">${escHtml(def.word || token.surface)}</span>
+      ${reading}${jlptBadge}${commonBadge}
+    </div>
+    <div class="socr-token-meanings">${meaningsHtml || '<div class="socr-token-meaning socr-muted">—</div>'}</div>
+  </div>`;
+}
+
+/** One of the server glossary's entries: what the server has decided a word is. */
+function glossaryCardHtml(entry: GlossaryEntry): string {
+  return `<div class="socr-token-card socr-glossary-card">
+    <div class="socr-token-header">
+      <span class="socr-token-word">${escHtml(entry.ja)}</span>
+      <span class="socr-token-common">glossary</span>
+    </div>
+    <div class="socr-token-meanings">
+      <div class="socr-token-meaning">${escHtml(entry.en)}</div>
+      ${entry.note ? `<div class="socr-token-meaning socr-muted">${escHtml(entry.note)}</div>` : ""}
+    </div>
+  </div>`;
+}
+
 function showExplainError(message: string): void {
+  explainPending = false;
   if (!resultPanelEl) return;
   const btn = resultPanelEl.querySelector<HTMLButtonElement>(".socr-explain");
   if (btn) {
@@ -602,8 +718,28 @@ function wirePanelButtons(panel: HTMLElement): void {
     startSelection();
   });
 
-  panel.querySelector<HTMLButtonElement>(".socr-back")?.addEventListener("click", () => {
-    if (lastOcrResult) showResult(lastOcrResult);
+  panel.querySelector<HTMLButtonElement>(".socr-back")?.addEventListener("click", () => redrawResult());
+
+  panel.querySelector<HTMLButtonElement>(".socr-translate")?.addEventListener("click", () => {
+    if (!lastOcrResult || lastOcrResult.translationPending) return;
+    // Shown as on its way at once, so the button can't be pressed twice; the answer carries the same token
+    const pending = crypto.randomUUID();
+    lastOcrResult = { ...lastOcrResult, translationPending: pending, translationNote: null };
+    redrawResult();
+    const msg: TranslateRequestMsg = {
+      type: "translate-request", text: lastOcrResult.text, scanId: lastOcrResult.scanId ?? null, scanServer: lastOcrResult.scanServer ?? null, pending,
+    };
+    chrome.runtime.sendMessage(msg as unknown as FromContentMsg).catch(console.error);
+  });
+
+  // The words the panel lists itself are only the first: the rest in the Explain view, already looked up
+  panel.querySelector<HTMLButtonElement>(".socr-more-words")?.addEventListener("click", () => {
+    if (!inlineExplain) return;
+    explainItems = inlineExplain.items;
+    explainGlossary = inlineExplain.glossary;
+    explainMode = inlineExplain.mode;
+    explainPage = 0;
+    renderExplainPage();
   });
 
   panel.querySelectorAll<HTMLButtonElement>(".socr-copy").forEach((btn) => {
@@ -624,6 +760,7 @@ function wirePanelButtons(panel: HTMLElement): void {
       if (!text.trim()) return;
       explainBtn.textContent = "Loading…";
       explainBtn.disabled = true;
+      explainPending = true;
       const msg: ExplainRequestMsg = { type: "explain-request", text };
       chrome.runtime.sendMessage(msg as unknown as FromContentMsg).catch(console.error);
     });
@@ -649,6 +786,10 @@ function cleanup(): void {
   exitImageMode();
   selectionRect = null;
   explainItems = [];
+  explainGlossary = [];
+  explainPending = false;
+  inlineExplain = null;
+  inlineExplainError = null;
   explainPage = 0;
   lastOcrResult = null;
   activeRequestId = null;

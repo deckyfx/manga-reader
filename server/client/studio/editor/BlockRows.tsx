@@ -4,9 +4,10 @@
  */
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { CheckCircle2, Languages, Loader2, PencilLine, ScanText, Trash2, TriangleAlert } from "lucide-react";
+import { BookOpen, CheckCircle2, Languages, Loader2, PencilLine, ScanText, Trash2, TriangleAlert } from "lucide-react";
 import { runStage, type TextStyle, type StudioBlock, type StudioPageDetail } from "../../api";
 import { Toggle } from "../../components/Toggle";
+import { ExplainPanel } from "../../components/ExplainPanel";
 import { isTyping } from "../canvas/config";
 import { useSaveBlock } from "./block-save";
 import { StyleEditor, IconButton } from "./StyleEditor";
@@ -60,6 +61,8 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
   const translateKey = `block:${block.id}:translate`;
   const source = useSavedText(block.source_text ?? "");
   const translation = useSavedText(block.translated_text ?? "");
+  /** The Japanese's words, explained under it; looked up only while shown. */
+  const [explaining, setExplaining] = useState(false);
   const saveBlock = useSaveBlock(pageId);
   const saveM = useMutation({
     mutationFn: (text: { source_text: string } | { translated_text: string }) => "source_text" in text
@@ -105,6 +108,9 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
           <IconButton title="Translate again" disabled={locked || queued.has(translateKey) || !source.text.trim()} onClick={() => afterSaves(translateKey, () => runM.mutate("translate"))}>
             <Languages size={13} />
           </IconButton>
+          <IconButton title={explaining ? "Hide what the words mean" : "Explain the Japanese: what its words mean"} disabled={!(block.source_text ?? "").trim()} onClick={() => setExplaining(!explaining)}>
+            <BookOpen size={13} />
+          </IconButton>
           <IconButton title="Delete this region" disabled={locked} onClick={onDelete}>
             <Trash2 size={13} />
           </IconButton>
@@ -119,6 +125,8 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
         placeholder="Source text"
         className="w-full resize-y bg-gray-950/60 border border-gray-800 rounded-md px-2 py-1 text-sm text-gray-400 focus:outline-none focus:border-indigo-500"
       />
+      {/* The text as saved, not as typed: a lookup at every key would be one request a character */}
+      {explaining && (block.source_text ?? "").trim() && <ExplainPanel text={block.source_text ?? ""} />}
       <textarea
         value={translation.text}
         disabled={locked}

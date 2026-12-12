@@ -5,6 +5,11 @@ import { cleanMangaText, splitSentences } from "@/lib/sanitizer";
 import { analyzeService, type TokenInfo } from "@/services/analyze-service";
 import { dictionaryService, type Definition } from "@/services/dictionary-service";
 import { dictionaryFailedToLoad, withDictionary } from "@/services/dictionary-memory";
+import { childLogger } from "@/lib/logger";
+import { GlossaryStore } from "@/stores/glossary-store";
+import type { GlossaryEntry } from "@/shared/glossary";
+
+const log = childLogger("analyze");
 
 /** Caps concurrent lookups so Jisho mode doesn't fan out one HTTP call per token at once. */
 const LOOKUP_CONCURRENCY = 5;
@@ -35,6 +40,19 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
   return results;
 }
 
+/**
+ * The server glossary's entries for words of the text, so Explain can say what this server has decided they are before
+ * what the dictionary says they might be. A glossary that can't be read costs the answer its entries, never the answer.
+ */
+function glossaryFor(text: string): GlossaryEntry[] {
+  try {
+    return GlossaryStore.matching([text]);
+  } catch (err) {
+    log.warn({ err }, "The glossary couldn't be read; explaining without it");
+    return [];
+  }
+}
+
 export const routeAnalyze = new Elysia().post(
   "/analyze",
   async ({ body, status: error }) => {
@@ -62,6 +80,7 @@ export const routeAnalyze = new Elysia().post(
     const { tokens, definitions } = found;
 
     return {
+      glossary: glossaryFor(sanitized),
       original: body.text,
       sanitized,
       sentences: splitSentences(sanitized),
@@ -86,6 +105,8 @@ export const routeAnalyze = new Elysia().post(
         // and a plugin-level `normalize` option is ignored once mounted. Shape is enforced by the
         // handler's `Definition | null` type instead.
         definitions: t.Array(t.Nullable(t.Any())),
+        /** The server glossary's entries whose Japanese the text has: what this server has decided those words are. */
+        glossary: t.Array(t.Object({ ja: t.String(), en: t.String(), note: t.Nullable(t.String()) })),
         elapsed_ms: t.Integer(),
       }),
       400: ErrBody,

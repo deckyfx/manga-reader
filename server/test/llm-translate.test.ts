@@ -478,7 +478,7 @@ describe("a model having a bad moment", () => {
   test("that says nothing is given up on once, after the time it has", async () => {
     holdSetting("LLM_TIMEOUT_MS", "60");
     script = [() => new Promise<Response>(() => {})];
-    await expect(translate(await loosePage([block(1, "一")]))).rejects.toThrow(/took longer than 0s \(Settings → Translation, Time limits\)/);
+    await expect(translate(await loosePage([block(1, "一")]))).rejects.toThrow(/took longer than 0s \(Settings → Translation, with the language model chosen\)/);
     expect(asked).toHaveLength(1);
   });
 

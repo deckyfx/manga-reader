@@ -8,8 +8,12 @@ import type { NoteCategory } from "@/shared/dictionary-notes";
 
 const log = childLogger("dict");
 
-const ZIP_NAME = "jitendex-yomitan.zip";
-const CACHE_NAME = "jitendex-index.json";
+/** The Jitendex build in DICT_DIR, as published for Yomitan. */
+export const JITENDEX_ZIP = "jitendex-yomitan.zip";
+/** The index made from it, kept beside it so a load doesn't parse 280,000 entries again. */
+export const JITENDEX_INDEX = "jitendex-index.json";
+const ZIP_NAME = JITENDEX_ZIP;
+const CACHE_NAME = JITENDEX_INDEX;
 const MAX_GLOSSES = 6;
 /** Jitendex tags priority (common) terms with ★ rather than JMdict's news1/ichi1 codes. */
 const COMMON_TAG = "★";
@@ -207,6 +211,58 @@ async function fetchJisho(word: string): Promise<Definition | null> {
   }
 }
 
+/**
+ * Builds the index of a Jitendex zip and writes its cache beside it, at `cachePath`, made for that zip as it is now (its
+ * size and time), so a load of it finds the cache current. Throws when the zip isn't one: no term banks, or nothing in
+ * them. Used by a load that finds no current cache, and by an update, which builds the new zip's before it is swapped in.
+ */
+export async function indexJitendex(zipPath: string, cachePath: string): Promise<Map<string, IndexEntry>> {
+  // The zip as it was before it was read, to compare with after: an update may swap another in meanwhile
+  const before = statSync(zipPath);
+  const zip = await Bun.file(zipPath).bytes();
+
+  // List term banks without inflating, then inflate one at a time to cap peak memory.
+  const names: string[] = [];
+  unzipSync(zip, { filter: (f) => { if (/^term_bank_\d+\.json$/.test(f.name)) names.push(f.name); return false; } });
+  if (names.length === 0) throw new Error(`No term_bank_*.json files in ${zipPath}`);
+
+  const decoder = new TextDecoder();
+  const index = new Map<string, IndexEntry>();
+  for (const name of names) {
+    const rows = JSON.parse(decoder.decode(unzipSync(zip, { filter: (f) => f.name === name })[name])) as TermRow[];
+    for (const [expression, reading, defTags, rules, rawScore, definitions, , termTags] of rows) {
+      if (!expression) continue;
+      const score = typeof rawScore === "number" ? rawScore : 0;
+      const prev = index.get(expression);
+      if (prev && prev.score >= score) continue;
+
+      const glosses: string[] = [];
+      collectGlossaries(definitions, glosses);
+      if (glosses.length === 0) continue;
+
+      const tags = `${defTags ?? ""} ${termTags ?? ""}`.split(" ");
+      const senses = markedSenses(definitions);
+      const inflects = senses && inflectionOf(rules ?? "");
+      index.set(expression, {
+        reading, common: tags.includes(COMMON_TAG), glosses: glosses.slice(0, MAX_GLOSSES), score,
+        ...(senses ? { senses } : {}), ...(inflects ? { inflects } : {}),
+      });
+    }
+  }
+  if (index.size === 0) throw new Error(`No usable entries in ${zipPath}`);
+  // The cache is said to be of the zip that was read. When another took its place while it was (an update's swap),
+  // which one was read can't be told, so none is written: the entries are still good for now, and the next load
+  // builds the cache of the zip that is there
+  const after = statSync(zipPath);
+  if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ino !== before.ino) {
+    log.info("The Jitendex zip was replaced while it was indexed; its cache is left for the next load to make");
+    return index;
+  }
+  const cache: IndexCache = { version: INDEX_VERSION, source: { size: before.size, mtimeMs: before.mtimeMs }, entries: Object.fromEntries(index) };
+  await Bun.write(cachePath, JSON.stringify(cache));
+  return index;
+}
+
 /** Offline Jitendex lookups with a Jisho API fallback. The parsed index is cached next to the zip. */
 class DictionaryService {
   private index = new Map<string, IndexEntry>();
@@ -234,44 +290,8 @@ class DictionaryService {
     }
 
     const start = Date.now();
-    this.index = await this.buildIndex(zipPath);
-    const cache: IndexCache = { version: INDEX_VERSION, source: { size, mtimeMs }, entries: Object.fromEntries(this.index) };
-    await Bun.write(cachePath, JSON.stringify(cache));
+    this.index = await indexJitendex(zipPath, cachePath);
     log.info(`Indexed ${this.index.size} expressions in ${Date.now() - start}ms.`);
-  }
-
-  private async buildIndex(zipPath: string): Promise<Map<string, IndexEntry>> {
-    const zip = await Bun.file(zipPath).bytes();
-
-    // List term banks without inflating, then inflate one at a time to cap peak memory.
-    const names: string[] = [];
-    unzipSync(zip, { filter: (f) => { if (/^term_bank_\d+\.json$/.test(f.name)) names.push(f.name); return false; } });
-    if (names.length === 0) throw new Error(`No term_bank_*.json files in ${zipPath}`);
-
-    const decoder = new TextDecoder();
-    const index = new Map<string, IndexEntry>();
-    for (const name of names) {
-      const rows = JSON.parse(decoder.decode(unzipSync(zip, { filter: (f) => f.name === name })[name])) as TermRow[];
-      for (const [expression, reading, defTags, rules, rawScore, definitions, , termTags] of rows) {
-        if (!expression) continue;
-        const score = typeof rawScore === "number" ? rawScore : 0;
-        const prev = index.get(expression);
-        if (prev && prev.score >= score) continue;
-
-        const glosses: string[] = [];
-        collectGlossaries(definitions, glosses);
-        if (glosses.length === 0) continue;
-
-        const tags = `${defTags ?? ""} ${termTags ?? ""}`.split(" ");
-        const senses = markedSenses(definitions);
-        const inflects = senses && inflectionOf(rules ?? "");
-        index.set(expression, {
-          reading, common: tags.includes(COMMON_TAG), glosses: glosses.slice(0, MAX_GLOSSES), score,
-          ...(senses ? { senses } : {}), ...(inflects ? { inflects } : {}),
-        });
-      }
-    }
-    return index;
   }
 
   /** Lets the index go; {@link init} brings it back (from its cache, which it keeps up to date). */

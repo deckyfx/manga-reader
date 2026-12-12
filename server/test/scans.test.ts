@@ -100,3 +100,71 @@ describe("what the log keeps", () => {
     expect(left.map((scan) => scan.sourceText)).toEqual(["新しい"]);
   });
 });
+
+describe("deleting scans", () => {
+  const exists = async (id: number) => (await db.select().from(regionScans).where(sql`${regionScans.id} = ${id}`)).length === 1;
+
+  test("one at a time: your own, never somebody else's, which is as not found; an admin's any", async () => {
+    const me = await signedIn("contributor");
+    const them = await signedIn("contributor");
+    const admin = await signedIn("admin");
+    const mine = await scanned(me.id, me.username, "私の");
+    const theirs = await scanned(them.id, them.username, "誰かの");
+
+    expect((await call("DELETE", `/manage/api/scans/${theirs.id}`, undefined, { cookie: me.cookie })).status).toBe(404);
+    expect(await exists(theirs.id)).toBe(true);
+    expect((await call("DELETE", `/manage/api/scans/${mine.id}`, undefined, { cookie: me.cookie })).body).toEqual({ deleted: 1 });
+    expect(await exists(mine.id)).toBe(false);
+    expect((await call("DELETE", `/manage/api/scans/${theirs.id}`, undefined, { cookie: admin.cookie })).body).toEqual({ deleted: 1 });
+    expect(await exists(theirs.id)).toBe(false);
+  });
+
+  test("chosen ones: only your own among them go", async () => {
+    const me = await signedIn("contributor");
+    const them = await signedIn("contributor");
+    const a = await scanned(me.id, me.username, "一");
+    const b = await scanned(me.id, me.username, "二");
+    const kept = await scanned(me.id, me.username, "三");
+    const theirs = await scanned(them.id, them.username, "四");
+
+    const done = await call("POST", "/manage/api/scans/delete", { ids: [a.id, b.id, theirs.id] }, { cookie: me.cookie });
+    expect(done.body).toEqual({ deleted: 2 });
+    expect([await exists(a.id), await exists(b.id), await exists(kept.id), await exists(theirs.id)]).toEqual([false, false, true, true]);
+  });
+
+  test("every one a search matches, or all of yours with none; an admin's over everyone's, or one account's", async () => {
+    const me = await signedIn("contributor");
+    const them = await signedIn("contributor");
+    const admin = await signedIn("admin");
+    const cat = await scanned(me.id, me.username, "ねこ", "a cat");
+    const dog = await scanned(me.id, me.username, "いぬ");
+    const theirCat = await scanned(them.id, them.username, "ねこ");
+
+    // What a delete of them all would take is counted first, over everyone's only for an admin
+    expect((await call("GET", "/manage/api/scans/count?q=" + encodeURIComponent("ねこ"), undefined, { cookie: me.cookie })).body).toEqual({ count: 1 });
+    expect((await call("GET", "/manage/api/scans/count?q=" + encodeURIComponent("ねこ"), undefined, { cookie: admin.cookie })).body.count).toBeGreaterThanOrEqual(2);
+    expect((await call("POST", "/manage/api/scans/delete", { matching: { q: "cat" } }, { cookie: me.cookie })).body).toEqual({ deleted: 1 });
+    expect([await exists(cat.id), await exists(dog.id), await exists(theirCat.id)]).toEqual([false, true, true]);
+    // Naming another account changes nothing for anyone but an admin
+    expect((await call("POST", "/manage/api/scans/delete", { matching: { user: them.id } }, { cookie: me.cookie })).body).toEqual({ deleted: 1 });
+    expect([await exists(dog.id), await exists(theirCat.id)]).toEqual([false, true]);
+
+    const other = await scanned(me.id, me.username, "ねこ");
+    expect((await call("POST", "/manage/api/scans/delete", { matching: { q: "ねこ", user: them.id } }, { cookie: admin.cookie })).body).toEqual({ deleted: 1 });
+    expect([await exists(theirCat.id), await exists(other.id)]).toEqual([false, true]);
+  });
+
+  test("a body that names nothing deletes nothing, and a tool's key may not delete", async () => {
+    const me = await signedIn("contributor");
+    const scan = await scanned(me.id, me.username, "残る");
+    expect((await call("POST", "/manage/api/scans/delete", {}, { cookie: me.cookie })).status).toBe(422);
+    // No ids is none, never everything
+    expect((await call("POST", "/manage/api/scans/delete", { ids: [] }, { cookie: me.cookie })).body).toEqual({ deleted: 0 });
+    expect(await exists(scan.id)).toBe(true);
+    const key = (await call("POST", "/auth/api/keys", { name: "tool" }, { cookie: me.cookie })).body.key as string;
+    expect((await call("DELETE", `/manage/api/scans/${scan.id}`, undefined, { key })).status).toBe(403);
+    expect(await exists(scan.id)).toBe(true);
+    // Reading stays open to the key, as it was
+    expect((await call("GET", "/manage/api/scans", undefined, { key })).status).toBe(200);
+  });
+});

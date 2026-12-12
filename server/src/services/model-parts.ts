@@ -7,6 +7,7 @@
  * routes stop sending it work. The OCR reader is one part whose model depends on a second setting, the engine: a new
  * engine is downloaded while the old one goes on reading, and takes over once its files are in.
  */
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { bootState, type ModelPart } from "@/boot-state";
 import { env } from "@/env";
@@ -69,10 +70,23 @@ export function notePartError(part: ModelPart, err: unknown): void {
   activity.set(part, { busy: null, progress: null, error: err instanceof Error ? err.message : String(err) });
 }
 
+/** Forgets why a part couldn't be made ready, once something else has made it ready: nothing is left to say. */
+export function clearPartError(part: ModelPart): void {
+  if (!activity.get(part)?.busy) activity.delete(part);
+}
+
 /** Downloads what a part needs and isn't there. Files already here and whole are recognised, not fetched again. */
 export async function installPart(part: ModelPart): Promise<void> {
   if (part === "dictionary") {
-    await downloadFile(env.JITENDEX_ZIP_URL, join(env.DICT_DIR, "jitendex-yomitan.zip"), "Dict/jitendex-yomitan.zip");
+    const zip = join(env.DICT_DIR, "jitendex-yomitan.zip");
+    if (!existsSync(zip)) {
+      // Which release it is, so Settings can tell whether a newer one is out: read from the redirect that names it,
+      // since the address the download ends at (a storage host) doesn't
+      const { recordBuild, resolveJitendexDownload } = await import("@/services/jitendex-update");
+      const { url, tag } = await resolveJitendexDownload(env.JITENDEX_ZIP_URL);
+      // Only what this call downloaded: an update may have put a newer one in meanwhile, and its record is its own
+      if (await downloadFile(url, zip, "Dict/jitendex-yomitan.zip")) await recordBuild(tag);
+    }
     const { KUROMOJI_DICT_FILES } = await import("@/services/analyze-service");
     for (const file of KUROMOJI_DICT_FILES) {
       await downloadFile(`${env.KUROMOJI_DICT_URL}/${file}`, join(env.KUROMOJI_DICT_DIR, file), `Kuromoji/${file}`);

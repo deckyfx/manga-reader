@@ -26,6 +26,7 @@ export function enginesNotReady(): string | null {
   // A server translating through DeepL or Sugoi is ready to work on pages whether or not it ever loaded a model
   const engine = resolveTranslationEngine();
   const notReady = translatorNotReady(engine);
-  // The language model has its own reasons, and the person reading this is the one who can do something about them
-  return notReady && (engine === "llm" ? notReady : "Server not ready — models still loading");
+  // The language model, DeepL and Sugoi have their own reasons, and the person reading this is the one who can do
+  // something about them; only the built-in model is a matter of waiting
+  return notReady && (engine === "local" ? "Server not ready — models still loading" : notReady);
 }

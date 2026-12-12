@@ -63,15 +63,15 @@ export function withDictionary<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Runs a translation with the dictionary in memory when it is to get dictionary notes: a page's texts, going to the
- * language model, with notes switched on (services/translator.ts makes the notes; they are made synchronously, so
+ * Runs a translation with the dictionary in memory when it is to get dictionary notes: texts going to the language
+ * model (a page's or a scan's), with notes switched on (services/translator.ts makes the notes; they are made synchronously, so
  * the dictionary has to be there before). Otherwise, as most translations are, it just runs.
  *
  * A dictionary that won't load costs the page its notes, never the page: it is translated without them, as on a server
  * that has no dictionary.
  */
 export async function withDictionaryForNotes<T>(input: TranslateManyInput, task: () => Promise<T>): Promise<T> {
-  if (!input.context || !runtimeSettings.dictionaryNotes || !bootState.dictionaryReady) return task();
+  if (!runtimeSettings.dictionaryNotes || !bootState.dictionaryReady) return task();
   if (resolveTranslationEngine(input.engine) !== "llm") return task();
   let started = false;
   try {

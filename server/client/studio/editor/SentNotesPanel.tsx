@@ -28,7 +28,7 @@ export function SentNotesPanel({ sent }: { sent: SentNotes | null }) {
         <div className="space-y-2 text-xs">
           <p className="text-gray-500">
             With its last translation by the language model. They come from the dictionary automatically, and are switched
-            in <Link to="/settings/translation" className="text-indigo-300 hover:text-indigo-200">Settings → Translation</Link>;
+            in <Link to="/settings/dictionary" className="text-indigo-300 hover:text-indigo-200">Settings → Dictionary</Link>;
             glossary entries come from the <Link to="/settings/glossary" className="text-indigo-300 hover:text-indigo-200">Glossary</Link>.
           </p>
           {sent.glossary.length > 0 && (

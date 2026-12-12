@@ -25,7 +25,9 @@ Japanese text, translates it and letters the English back into the page. The ext
 WHAT IT DOES
 • Translate image: click a manga page on any site and it is replaced, in place, by the page with English lettered into
   its speech bubbles.
-• Region scan: draw a box round a panel or a line of text to read it and see its translation beside it.
+• Region scan: draw a box round a panel or a line of text to read it and see its translation beside it. With your
+  server, the text shows first, and Translate and Explain are a click away (or happen by themselves: options →
+  Remote server → After a scan).
 • Import a chapter: send the chapter you are reading to your server, to read it later in its reader or to edit the
   translation in its Studio.
 • Right-click any page or image for the same three.

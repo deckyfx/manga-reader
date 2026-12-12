@@ -10,6 +10,7 @@ import type {
   ImageUpdatedRelayMsg,
   ImageUpdatedMsg,
   OcrLocalDoneMsg,
+  TranslateRequestMsg,
 } from "./types";
 import { DEFAULT_SETTINGS } from "./types";
 import { loadSettings, usableApiKey } from "./settings-store";
@@ -19,6 +20,7 @@ import { ensureContentScript } from "./inject";
 import { fetchResultImage, serveStreams, submitPageTranslation } from "./server-relay";
 import { engineTranslation, translationRoute } from "./translation-route";
 import { hasTranslator, translateHere } from "./browser-translator";
+import { jobsAfterScan, scanIdFor } from "./scan-jobs";
 
 // Registered at once, as a woken worker only hears about ports and messages it was already listening for
 serveStreams();
@@ -197,7 +199,9 @@ chrome.runtime.onMessage.addListener((
   } else if (msg.type === "ocr-local-done" && tabId !== undefined) {
     void handleLocalDone(msg, tabId);
   } else if (msg.type === "explain-request" && tabId !== undefined) {
-    void handleExplain(msg.text, tabId);
+    void handleExplain(msg.text, tabId, null);
+  } else if (msg.type === "translate-request" && tabId !== undefined) {
+    void handleTranslateRequest(msg, tabId);
   } else if ((msg as ImageUpdatedRelayMsg).type === "image-updated-relay") {
     void handleImageUpdated(msg as unknown as ImageUpdatedRelayMsg);
   }
@@ -273,17 +277,7 @@ async function handleLocalDone(msg: OcrLocalDoneMsg, tabId: number): Promise<voi
       ({ translation, translationNote } = engineTranslation(msg));
     }
   } else if (route.by === "server") {
-    const { data, error } = await serverApi(settings.serverUrl, usableApiKey(settings))
-      .translate.post({ text })
-      .catch((e: unknown) => ({ data: null, error: e }));
-    if (error) {
-      console.warn("Translation failed:", error);
-      const why = typeof error === "object" && error !== null && "status" in error && "value" in error
-        ? errorMessage(error as { status: unknown; value: unknown })
-        : errMsg(error);
-      translationNote = `your server didn't translate it (${why})`;
-    }
-    translation = data?.translation ?? null;
+    ({ translation, translationNote } = await serverTranslation(settings, text, null));
   } else {
     translationNote = route.reason;
   }
@@ -305,34 +299,88 @@ async function runServerFlow(
 
   const start = Date.now();
 
+  // The text first, shown as soon as it is read, and its translation after it: reading takes a fraction of a second,
+  // while a language model can take several to translate, and the text is worth having meanwhile
+  let read: { text: string; scanId: number | null };
   try {
     const { data, error } = await serverApi(settings.serverUrl, usableApiKey(settings)).ocr.post({
       image: `data:image/jpeg;base64,${imageB64}`,
-      translate: true,
+      translate: false,
     });
 
     if (error) {
       sendToTab(tabId, { type: "ocr-error", message: errorMessage(error) });
       return;
     }
-
-    sendToTab(tabId, {
-      type: "ocr-result",
-      text: data.text,
-      translation: data.translation,
-      elapsed_ms: Date.now() - start,
-    } satisfies ToContentMsg);
+    // A server from before scans were translated afterwards sends no id; the translation just isn't logged on the scan
+    read = { text: data.text, scanId: data.scan_id ?? null };
   } catch (e) {
     sendToTab(tabId, { type: "ocr-error", message: errMsg(e) });
+    return;
   }
+
+  // Translating and explaining wait for their buttons, unless the options say to start them now; both at once if so
+  const jobs = jobsAfterScan(settings, read.text);
+  const pending = jobs.translate ? crypto.randomUUID() : undefined;
+  const explaining = jobs.explain ? crypto.randomUUID() : undefined;
+  sendToTab(tabId, {
+    type: "ocr-result",
+    text: read.text,
+    translation: null,
+    elapsed_ms: Date.now() - start,
+    scanId: read.scanId,
+    scanServer: settings.serverUrl,
+    ...(pending ? { translationPending: pending } : {}),
+    ...(explaining ? { explainPending: explaining } : {}),
+  } satisfies ToContentMsg);
+
+  await Promise.all([
+    pending && (async () => {
+      const { translation, translationNote } = await serverTranslation(settings, read.text, read.scanId);
+      sendToTab(tabId, { type: "translation-result", pending, translation, translationNote, elapsed_ms: Date.now() - start } satisfies ToContentMsg);
+    })(),
+    explaining && handleExplain(read.text, tabId, explaining),
+  ]);
+}
+
+/**
+ * Translate pressed in the result panel of a scan the server read: by the server, with its own engine, naming the
+ * scan so its log entry gets the translation. (A scan read in this browser translates by itself, as it always has.)
+ */
+async function handleTranslateRequest({ text, scanId, scanServer, pending }: TranslateRequestMsg, tabId: number): Promise<void> {
+  const settings = await loadSettings();
+  // The scan's log entry is on the server that read it: another, chosen since, gets the text alone
+  const answer = await serverTranslation(settings, text, scanIdFor({ scanId, server: scanServer }, settings.serverUrl));
+  sendToTab(tabId, { type: "translation-result", pending, ...answer } satisfies ToContentMsg);
+}
+
+/**
+ * The server's translation of a text, or why there is none. `scanId` is the scan it was read by, whose entry in the
+ * account's activity log the server writes the translation to as well.
+ */
+async function serverTranslation(settings: Settings, text: string, scanId: number | null): Promise<{ translation: string | null; translationNote: string | null }> {
+  const { data, error } = await serverApi(settings.serverUrl, usableApiKey(settings))
+    .translate.post({ text, ...(scanId !== null ? { scan_id: scanId } : {}) })
+    .catch((e: unknown) => ({ data: null, error: e }));
+  if (!error) return { translation: data?.translation ?? null, translationNote: null };
+  console.warn("Translation failed:", error);
+  const why = typeof error === "object" && error !== null && "status" in error && "value" in error
+    ? errorMessage(error as { status: unknown; value: unknown })
+    : errMsg(error);
+  return { translation: null, translationNote: `your server didn't translate it (${why})` };
 }
 
 // ── Explain flow (server-only) ────────────────────────────────────────────────
 
-async function handleExplain(text: string, tabId: number): Promise<void> {
+/**
+ * Explains `text` through the server: in the result panel's own place, or under the translation for the scan whose
+ * Explain started by itself, `inline` being its token.
+ */
+async function handleExplain(text: string, tabId: number, inline: string | null): Promise<void> {
   const settings = await loadSettings();
+  const flag = inline ? { inline } : {};
   if (!settings.serverUrl) {
-    sendToTab(tabId, { type: "explain-error", message: "Explain requires a configured server." });
+    sendToTab(tabId, { type: "explain-error", message: "Explain requires a configured server.", ...flag });
     return;
   }
 
@@ -340,7 +388,7 @@ async function handleExplain(text: string, tabId: number): Promise<void> {
     const { data, error } = await serverApi(settings.serverUrl, usableApiKey(settings)).analyze.post({ text, sanitize: true, mode: settings.dictMode });
 
     if (error) {
-      sendToTab(tabId, { type: "explain-error", message: errorMessage(error) });
+      sendToTab(tabId, { type: "explain-error", message: errorMessage(error), ...flag });
       return;
     }
 
@@ -349,9 +397,11 @@ async function handleExplain(text: string, tabId: number): Promise<void> {
       tokens: data.tokens,
       definitions: data.definitions,
       mode: settings.dictMode,
+      glossary: data.glossary ?? [],
+      ...flag,
     } satisfies ToContentMsg);
   } catch (e) {
-    sendToTab(tabId, { type: "explain-error", message: errMsg(e) });
+    sendToTab(tabId, { type: "explain-error", message: errMsg(e), ...flag });
   }
 }
 

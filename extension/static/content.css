@@ -251,8 +251,8 @@
   margin-bottom: 2px !important;
 }
 
-/* Explain button */
-.socr-explain {
+/* Explain, Translate and "more words" buttons */
+.socr-explain, .socr-translate, .socr-more-words {
   all: initial;
   display: inline-block;
   font-family: system-ui, -apple-system, sans-serif !important;
@@ -267,8 +267,15 @@
   transition: background 0.15s !important;
   box-sizing: border-box !important;
 }
-.socr-explain:hover {
+.socr-explain:hover, .socr-translate:hover, .socr-more-words:hover {
   background: #45475a !important;
+}
+.socr-translate {
+  color: #89b4fa !important;
+}
+.socr-more-words {
+  color: #cdd6f4 !important;
+  margin-bottom: 6px !important;
 }
 .socr-explain:disabled {
   opacity: 0.6 !important;
@@ -315,6 +322,10 @@
   padding: 8px 10px !important;
   margin-bottom: 5px !important;
   box-sizing: border-box !important;
+}
+/* The server glossary's entry for a word: what the server decided it is, set apart from the dictionary's guesses */
+.socr-glossary-card {
+  border-left: 3px solid #f9e2af !important;
 }
 
 .socr-token-header {

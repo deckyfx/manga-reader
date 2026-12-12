@@ -9,6 +9,12 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { zipSync, strToU8 } from "fflate";
+import { Elysia } from "elysia";
+import { bootState } from "@/boot-state";
+import { authGuard } from "@/plugins/auth/guard";
+import { authPlugin } from "@/plugins/auth/index";
+import { routeOcr } from "@/plugins/route-ocr";
+import { routeTranslate } from "@/plugins/route-translate";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -139,6 +145,50 @@ async function loaded(): Promise<void> {
   await dictionaryService.init();
 }
 const LINE = "でも昨日の筆おろし動画最高やったな〜";
+
+/**
+ * The glossary entry a live server had for the word, when a scan of {@link LINE} still came back "'penis-cutting'
+ * video" from the language model: a scan's text went to it bare, without the glossary or the notes.
+ */
+const FUDEOROSHI = {
+  ja: "筆おろし",
+  en: "losing his virginity",
+  note: "slang: a man's first time with a woman (literally 'breaking in a new brush'), often with an older woman",
+};
+
+/** The routes a region scan goes through, as src/api.ts mounts them, behind the guard. */
+const scanRoutes = new Elysia().use(authGuard).use(authPlugin).use(routeOcr).use(routeTranslate);
+
+/**
+ * Scans {@link LINE} as the extension does, through the routes: `both` asks /ocr for the text and its translation at
+ * once (the desktop, older extensions); otherwise the text first and /translate after it, naming the scan, as the
+ * extension does now. Reading is the inference queue's, answered here with the line; translating is left to the engine.
+ */
+async function scanLine(both: boolean): Promise<string | null> {
+  const account = await signedIn("contributor");
+  const key = (await call("POST", "/auth/api/keys", { name: "extension" }, { cookie: account.cookie })).body.key as string;
+  const post = async (path: string, body: unknown) => (await scanRoutes.handle(new Request(`http://localhost${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-api-key": key },
+    body: JSON.stringify(body),
+  }))).json() as Promise<{ text?: string; translation: string | null; scan_id?: number | null; error?: string }>;
+  const enqueue = inferenceQueue.enqueue.bind(inferenceQueue);
+  const reading = spyOn(inferenceQueue, "enqueue").mockImplementation(((kind: Parameters<typeof enqueue>[0], payload: unknown) =>
+    kind === "ocr" ? Promise.resolve({ text: LINE, processingTimeMs: 1 }) : enqueue(kind, payload)) as typeof inferenceQueue.enqueue);
+  const wasOcrReady = bootState.ocrReady;
+  bootState.ocrReady = true;
+  try {
+    const read = await post("/ocr", { image: "aGVsbG8=", translate: both });
+    if (read.error) throw new Error(read.error);
+    if (both) return read.translation;
+    const translated = await post("/translate", { text: read.text, scan_id: read.scan_id });
+    if (translated.error) throw new Error(translated.error);
+    return translated.translation;
+  } finally {
+    reading.mockRestore();
+    bootState.ocrReady = wasOcrReady;
+  }
+}
 
 test("without a tokenizer and a dictionary there are no notes, and nothing fails", () => {
   // Before either is loaded, as on a server whose dictionary didn't download
@@ -284,7 +334,7 @@ const clearGlossary = () => db.delete(glossaryTerms).run();
 
 // ── DeepL ────────────────────────────────────────────────────────────────────
 
-interface DeepLBody { text: string[]; context?: string }
+interface DeepLBody { text: string[]; context?: string; target_lang?: string }
 
 describe("DeepL", () => {
   beforeAll(loaded);
@@ -330,6 +380,19 @@ describe("DeepL", () => {
       expect(said).toBe("Translated 3 text blocks (deepl)");
     } finally {
       queued.mockRestore();
+      clearGlossary();
+    }
+  });
+
+  test("a scan of the slang line is told neither the glossary nor the dictionary, read and translated at once or after", async () => {
+    GlossaryStore.add(FUDEOROSHI);
+    try {
+      for (const both of [true, false]) {
+        asked = [];
+        expect(await scanLine(both)).toBe(`[${LINE}]`);
+        expect(asked).toEqual([{ text: [LINE], target_lang: "EN" }]);
+      }
+    } finally {
       clearGlossary();
     }
   });
@@ -546,7 +609,38 @@ describe("the language model", () => {
     }
   });
 
-  test("a text without a page gets none", async () => {
+  test("a text without a page, a scan's, gets them too, with the glossary's entries", async () => {
+    GlossaryStore.add({ ja: "動画", en: "video clip", note: null });
+    const { notes, told } = await translateTexts({ texts: [LINE] });
+    expect(notes).toBeGreaterThan(0);
+    expect(told?.glossary.map((entry) => entry.ja)).toEqual(["動画"]);
+    const question = asked[0]!.at(-1)!.content;
+    expect(question).toContain(NOTES);
+    expect(question).toContain("\n- 動画 = video clip\n");
+  });
+
+  test("a scan of the slang line takes the glossary's entry and the dictionary's note, read and translated at once or after", async () => {
+    // Without a glossary entry, the dictionary's note on the word goes
+    for (const both of [true, false]) {
+      asked = [];
+      expect(await scanLine(both)).toBe("translated");
+      expect(asked[0]!.at(-1)!.content).toContain(NOTES);
+      expect(asked[0]!.at(-1)!.content).toContain("筆おろし (ふでおろし)");
+    }
+    GlossaryStore.add(FUDEOROSHI);
+    for (const both of [true, false]) {
+      asked = [];
+      expect(await scanLine(both)).toBe("translated");
+      const question = asked[0]!.at(-1)!.content;
+      expect(question).toContain(`\n- 筆おろし = losing his virginity (${FUDEOROSHI.note})\n`);
+      // The glossary says what the word is, so the dictionary's note on the same word goes unsaid; the rest stay
+      expect(question).not.toContain("筆おろし (ふでおろし)");
+      expect(question).toContain(LINE);
+    }
+  });
+
+  test("a text without a page goes without them when they are switched off", async () => {
+    await setDictionaryNotes({ enabled: false, categories: ALL });
     expect((await translateTexts({ texts: [LINE] })).notes).toBe(0);
     expect(asked[0]!.at(-1)!.content).not.toContain(NOTES);
   });

@@ -13,22 +13,30 @@ import { runtimeSettings } from "@/stores/settings-store";
 export type TranslationEngine = "sugoi" | "deepl" | "local" | "llm";
 
 /**
- * What the request asked for when that engine is configured, otherwise the runtime setting, otherwise whatever is
- * there. A request for an engine nobody set up falls through rather than failing — a page still gets translated,
- * just not by the engine that isn't there.
+ * The engine the setting names, set up or not; otherwise, for `auto`, the first that is set up: Sugoi, then DeepL,
+ * then the built-in model.
  *
- * The language model is the exception at both ends. It takes gigabytes of memory, so `auto` never picks it and a single
- * request can't start it: only the setting can. And once the setting says so it is the answer, installed or not, because
- * somebody chose it over the others: a page quietly translated by one of those would not be what they asked for. Whether
- * it can work yet is `llmNotReady`'s to say.
+ * An engine somebody chose is the answer whether or not it is set up: a page quietly translated by another would not
+ * be what they asked for, and they'd never learn their key was missing. Whether it can work yet is
+ * `translatorNotReady`'s to say, and the work is refused with that, as the language model always was. `auto` never
+ * picks the language model: it takes gigabytes of memory, and only the setting can start it.
+ *
+ * What a request asks for (older clients name an engine) is taken only when that engine is set up; otherwise the
+ * setting decides, as above. A request can never ask for the language model.
  */
 export function resolveTranslationEngine(requested?: string): TranslationEngine {
   const available = { sugoi: !!runtime.SUGOI_URL, deepl: !!runtime.DEEPL_API_KEY, local: true } as const;
   const setting = runtimeSettings.preferredTranslationEngine;
   const asked = requested?.toLowerCase();
-  const wanted = asked && asked !== "auto" && asked !== "llm" ? asked : setting;
-  if (wanted === "local") return "local";
-  if ((wanted === "sugoi" || wanted === "deepl") && available[wanted]) return wanted;
-  if (setting === "llm") return "llm";
+  if (asked === "local") return "local";
+  if ((asked === "sugoi" || asked === "deepl") && available[asked]) return asked;
+  if (setting === "llm" || setting === "sugoi" || setting === "deepl" || setting === "local") return setting;
   return available.sugoi ? "sugoi" : available.deepl ? "deepl" : "local";
+}
+
+/** Why an engine that was chosen isn't set up, in words that say where to set it up; null when it is. */
+export function engineNotSetUp(engine: TranslationEngine): string | null {
+  if (engine === "deepl" && !runtime.DEEPL_API_KEY) return "DeepL needs an API key (Settings → Translation)";
+  if (engine === "sugoi" && !runtime.SUGOI_URL) return "Sugoi needs its server's address (Settings → Translation)";
+  return null;
 }

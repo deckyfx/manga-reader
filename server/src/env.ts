@@ -126,6 +126,11 @@ class EnvConfig {
     return Bun.env.JITENDEX_ZIP_URL
       || "https://github.com/stephenmk/stephenmk.github.io/releases/latest/download/jitendex-yomitan.zip";
   }
+  /** Where an admin's "check for updates" asks which Jitendex release is the newest (GitHub's API for that repository). */
+  get JITENDEX_RELEASE_API(): string {
+    return Bun.env.JITENDEX_RELEASE_API
+      || "https://api.github.com/repos/stephenmk/stephenmk.github.io/releases/latest";
+  }
   /** kuromoji IPADIC tokenizer dictionary (used by /analyze). */
   get KUROMOJI_DICT_DIR(): string { return Bun.env.KUROMOJI_DICT_DIR ?? `${this.DATA_DIR}/models/kuromoji`; }
   /** Base URL serving the kuromoji *.dat.gz files; pinned to the installed @patdx/kuromoji version. */

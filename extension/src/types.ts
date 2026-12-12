@@ -46,6 +46,13 @@ export interface Settings {
   translateWith: TranslateWith;
   tesseractLang: string;
   tesseractQuality: TesseractQuality;
+
+  // After a scan the server read: what starts by itself once the text is in. Off, each waits for its button. A scan
+  // read in this browser translates by itself, as it always has, and has no Explain
+  /** Translate the text as soon as it is read, by the server's engine. */
+  autoTranslate: boolean;
+  /** Explain the text as soon as it is read, in the result panel. */
+  autoExplain: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -60,6 +67,9 @@ export const DEFAULT_SETTINGS: Settings = {
   // Most manga bubbles are vertical, and jpn_vert read them far better than jpn (docs: the 2026-12 bench)
   tesseractLang: "jpn_vert",
   tesseractQuality: "4.0.0",
+  // Both wait for their button: a scan is often only to see what something says
+  autoTranslate: false,
+  autoExplain: false,
 };
 
 // ── Token / dictionary types ──────────────────────────────────────────────────
@@ -108,10 +118,32 @@ export interface StartOcrLocalMsg   {
 }
 /** `translationNote` says why there is no translation, when there could have been one. */
 /** `serverless`: read in this browser, where Explain (the server's dictionary) isn't offered. */
-export interface OcrResultMsg       { type: "ocr-result"; text: string; translation: string | null; translationNote?: string | null; elapsed_ms: number; serverless?: boolean }
+/**
+ * `translationPending`: the translation is still being made, and comes in a {@link TranslationResultMsg} carrying this
+ * same token — the text is shown at once rather than waiting for it.
+ */
+/**
+ * `scanId`: the scan's entry in the server's log, which a translation asked for later is written to; null when the
+ * server keeps none (an older one) or the scan was read in this browser. `scanServer`: the server that read it, which
+ * alone knows that id. `explainPending`: an Explain started by itself
+ * is on its way, and comes as an inline {@link ExplainResultMsg} carrying this same token.
+ */
+export interface OcrResultMsg       { type: "ocr-result"; text: string; translation: string | null; translationNote?: string | null; elapsed_ms: number; serverless?: boolean; translationPending?: string; scanId?: number | null; scanServer?: string; explainPending?: string }
+/**
+ * The translation of a text already shown, for the scan whose `translationPending` was `pending`. `elapsed_ms` is the
+ * whole scan's when the translation followed the reading by itself; a translation asked for later leaves it as it was.
+ */
+export interface TranslationResultMsg { type: "translation-result"; pending: string; translation: string | null; translationNote: string | null; elapsed_ms?: number }
+/** One of the server glossary's entries: what that server has decided a word is in English. */
+export interface GlossaryEntry      { ja: string; en: string; note: string | null }
 export interface OcrErrorMsg        { type: "ocr-error"; message: string }
-export interface ExplainResultMsg   { type: "explain-result"; tokens: TokenInfo[]; definitions: (JishoEntry | null)[]; mode: "local" | "jisho" }
-export interface ExplainErrorMsg    { type: "explain-error"; message: string }
+/** `glossary`: the server glossary's entries for the text's words; a server from before it was sent gives none. */
+/**
+ * `inline`: the token of an Explain that started by itself, for the scan whose `explainPending` it is, shown in the
+ * result panel under the translation rather than in place of it.
+ */
+export interface ExplainResultMsg   { type: "explain-result"; tokens: TokenInfo[]; definitions: (JishoEntry | null)[]; mode: "local" | "jisho"; glossary: GlossaryEntry[]; inline?: string }
+export interface ExplainErrorMsg    { type: "explain-error"; message: string; inline?: string }
 
 export interface StartImageModeMsg  { type: "start-image-mode" }
 /** A step of a page read as it happens, so the popup can show "reading page 37 of 120" instead of waiting silently. */
@@ -129,6 +161,7 @@ export type ToContentMsg =
   | StartSelectionMsg
   | StartOcrLocalMsg
   | OcrResultMsg
+  | TranslationResultMsg
   | OcrErrorMsg
   | ExplainResultMsg
   | ExplainErrorMsg
@@ -154,6 +187,9 @@ export interface OcrLocalDoneMsg       {
   elapsed_ms: number;
 }
 export interface ExplainRequestMsg     { type: "explain-request"; text: string }
+/** Translate pressed for a scan the server read: the answer comes back as a TranslationResultMsg carrying `pending`. */
+/** `scanServer`: the server that read the scan and gave it `scanId`; the id goes only to that one. */
+export interface TranslateRequestMsg   { type: "translate-request"; text: string; scanId: number | null; scanServer: string | null; pending: string }
 /** Relays a manga-reader:image-updated postMessage from the Studio page to background. */
 export interface ImageUpdatedRelayMsg  { type: "image-updated-relay"; jobId: string; resultUrl: string }
 
@@ -225,6 +261,7 @@ export type FromContentMsg =
   | SelectionCompleteMsg
   | OcrLocalDoneMsg
   | ExplainRequestMsg
+  | TranslateRequestMsg
   | ImageUpdatedRelayMsg
   | PopupModeMsg
   | FetchImageMsg

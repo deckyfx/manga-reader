@@ -111,6 +111,6 @@ test("a page with hearts and accents is measured on what is drawn", async () => 
 test("a coordinate a hair over a whole number is still a number: past a NaN, a renderer draws nothing", () => {
   const path = new Path();
   path.commands = [{ type: "M", x: 100.00000000000001, y: 2.0000000000000004 }, { type: "Q", x1: -3.00000000000001, y1: 0.126, x: 7, y: 1e-9 }, { type: "Z" }];
-  expect(path.toPathData(2)).toContain("NaN");
+  // opentype.js 2.0.0's own toPathData wrote NaN for these (fixed in 2.0.1); ours must never have to rely on that
   expect(pathData(path)).toBe("M100 2Q-3 0.13 7 0Z");
 });

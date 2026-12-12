@@ -222,10 +222,27 @@ export type Review = ReviewPage["reviews"][number];
 // ── Publish backfill (admin) ─────────────────────────────────────────────────
 
 /** How many chapter pages hold a burn that was never published. */
+/** Which Jitendex build the dictionary is, the newest release last seen, and an update's state. Admin, in a browser. */
+export const getJitendex = () => unwrap(api.api.settings.jitendex.get());
+/** Asks GitHub for the newest Jitendex release; a failure comes back in `check_error`. */
+export const checkJitendex = () => unwrap(api.api.settings.jitendex.check.get());
+/** Starts putting the newest Jitendex release in; follow it with {@link getJitendex}. */
+export const updateJitendex = () => unwrap(api.api.settings.jitendex.update.post());
+export type JitendexStatus = Awaited<ReturnType<typeof getJitendex>>;
 export const publishBackfillPending = () => unwrap(api.manage.api["publish-backfill"].get());
 
 /** Publishes those pages, so the reader never has to fall back to a burn. */
 export const runPublishBackfill = () => unwrap(api.manage.api["publish-backfill"].post());
+
+// ── Explain ───────────────────────────────────────────────────────────────────
+
+/**
+ * What a Japanese text's words are: its tokens, the dictionary's entry for each (null for one it skips or doesn't
+ * have), and the server glossary's entries for its words. The server's own dictionary, Jisho only while it isn't
+ * loaded. Contributors and admins.
+ */
+export const explainText = (text: string) => unwrap(api.analyze.post({ text, sanitize: true, mode: "local" }));
+export type Explained = Awaited<ReturnType<typeof explainText>>;
 
 // ── Region scans (your own; everyone's for an admin) ─────────────────────────
 
@@ -270,6 +287,36 @@ export type AccountSummary = Awaited<ReturnType<typeof listUsers>>[number];
 export type Account = NonNullable<Me["user"]>;
 export type Authenticator = Awaited<ReturnType<typeof listAuthenticators>>[number];
 export type RegionScan = Awaited<ReturnType<typeof listScans>>[number];
+
+/** How many scans a search matches over every page (all of them with none): what deleting them all would take. */
+export const countScans = (query: { user?: number; q?: string } = {}) =>
+  unwrap(api.manage.api.scans.count.get({
+    query: { ...(query.user !== undefined ? { user: query.user } : {}), ...(query.q ? { q: query.q } : {}) },
+  }));
+
+/** Deletes one scan: your own, or anyone's for an admin. */
+export const deleteScan = (id: number) => unwrap(api.manage.api.scans({ id }).delete());
+
+/** The most ids one delete request may name: the server's limit. */
+export const SCAN_DELETE_BATCH = 1000;
+
+/**
+ * Deletes these scans, or every one a search matches (`matching: {}` is every scan you may delete). More ids than one
+ * request may name go in batches, one after another; a batch that fails stops there, and says how many went before it.
+ */
+export async function deleteScans(which: { ids: number[] } | { matching: { q?: string; user?: number } }): Promise<{ deleted: number }> {
+  if ("matching" in which) return unwrap(api.manage.api.scans.delete.post(which));
+  let deleted = 0;
+  for (let at = 0; at < which.ids.length; at += SCAN_DELETE_BATCH) {
+    try {
+      deleted += (await unwrap(api.manage.api.scans.delete.post({ ids: which.ids.slice(at, at + SCAN_DELETE_BATCH) }))).deleted;
+    } catch (err) {
+      if (deleted === 0) throw err;
+      throw new ApiError(`${deleted} deleted, then: ${err instanceof Error ? err.message : String(err)}`, err instanceof ApiError ? err.status : 0);
+    }
+  }
+  return { deleted };
+}
 export type Passkey = Awaited<ReturnType<typeof listPasskeys>>[number];
 export type ApiKeySummary = Awaited<ReturnType<typeof listApiKeys>>[number];
 export type ServerPolicy = Awaited<ReturnType<typeof getServerPolicy>>;

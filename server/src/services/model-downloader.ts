@@ -19,22 +19,26 @@ const IDLE_MS = 60_000;
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
-/** Download a single file from any HTTPS URL. Skips if dest already exists. */
-export async function downloadFile(url: string, dest: string, label: string): Promise<void> {
+/**
+ * Download a single file from any HTTPS URL. Skips if dest already exists. The address it came from in the end (after
+ * redirects), or null when it was there already.
+ */
+export async function downloadFile(url: string, dest: string, label: string): Promise<string | null> {
   if (existsSync(dest)) {
     log.debug(`${label} already present — skipping`);
-    return;
+    return null;
   }
-  await fetchFile(url, dest, label);
+  return fetchFile(url, dest, label);
 }
 
 /**
  * Downloads to a temporary file beside `dest`, lets `verify` refuse it, and only then gives it its name. `size` is for
- * the progress bar, when it is known better than the response's own header knows it.
+ * the progress bar, when it is known better than the response's own header knows it. Answers with the address the
+ * file came from in the end, after redirects: a "latest" link says there which release it was.
  */
 export async function fetchFile(
   url: string, dest: string, label: string, options: { size?: number; verify?: (path: string) => Promise<void> } = {},
-): Promise<void> {
+): Promise<string> {
   mkdirSync(dirname(dest), { recursive: true });
   log.info({ dest }, `Downloading ${label}`);
 
@@ -45,10 +49,12 @@ export async function fetchFile(
 
   let done = 0;
   let printed = false;
+  let from = url;
   let writer: Bun.FileSink | undefined;
   try {
     const res = await fetch(url, { signal: idle.signal });
     if (!res.ok || !res.body) throw new Error(`HTTP ${res.status} fetching ${url}`);
+    if (res.url) from = res.url;
     const total = options.size ?? Number(res.headers.get("content-length") ?? 0);
 
     writer = Bun.file(temporary).writer();
@@ -85,6 +91,7 @@ export async function fetchFile(
     if (printed) process.stdout.write("\n");
   }
   log.info(`${label} done (${formatBytes(done)})`);
+  return from;
 }
 
 export function formatBytes(bytes: number): string {

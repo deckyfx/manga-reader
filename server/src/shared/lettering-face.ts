@@ -150,8 +150,9 @@ function transform(commands: readonly PathCommand[], point: (x: number, y: numbe
 }
 
 /**
- * An outline as SVG path data, to a hundredth of a pixel. opentype.js's own rounding goes through exponent notation and
- * gives `NaN` for a coordinate a hair over a whole number, where the renderer stops: the rest of the block is missing.
+ * An outline as SVG path data, to a hundredth of a pixel. opentype.js 2.0.0's own rounding went through exponent
+ * notation and gave `NaN` for a coordinate a hair over a whole number, where the renderer stops: the rest of the block
+ * was missing. 2.0.1 fixed it; this keeps the lettering independent of which one is installed.
  */
 export function pathData(path: Path): string {
   const at = (...coordinates: number[]): string => coordinates.map((value) => Math.round(value * 100) / 100).join(" ");

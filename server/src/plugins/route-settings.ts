@@ -33,6 +33,7 @@ import { resolveTranslationEngine } from "@/services/translation-engine";
 import { NOTE_CATEGORIES } from "@/shared/dictionary-notes";
 import { notesAvailable } from "@/services/translation-notes";
 import { routeGlossary } from "@/plugins/route-glossary";
+import { routeJitendex } from "@/plugins/route-jitendex";
 import { API_VERSION } from "@/shared/client-compat";
 
 const LlmSchema = t.Object({
@@ -325,6 +326,7 @@ export const routeSettings = new Elysia({ prefix: "/api/settings" })
   // For `principal`: the guard decides who may read and change; this only decides how much of a key to show
   .use(authContext)
   .use(routeGlossary)
+  .use(routeJitendex)
   .get("/", ({ principal }) => currentSettings(adminInBrowser(principal)), { response: { 200: SettingsSchema } })
   .patch(
     "/engine",

@@ -76,6 +76,8 @@ const POLICY: { prefix: string; needs: UserRole | "public"; sessionOnly?: boolea
   // So is saying a line is wrong; the Studio's list of them is a contributor's (under /studio/api)
   { prefix: "/manage/api/reports", needs: "reader", sessionOnly: true },
 
+  // Deleting from one's scan log is the account's own business, like its other changes: a person, in a browser
+  { prefix: "/manage/api/scans", needs: "contributor", sessionOnly: true, changes: true },
   // Building the library and editing pages
   { prefix: "/manage/api", needs: "contributor" },
   { prefix: "/studio/api", needs: "contributor" },
@@ -97,6 +99,8 @@ const POLICY: { prefix: string; needs: UserRole | "public"; sessionOnly?: boolea
   { prefix: "/api/settings/llm", needs: "admin", sessionOnly: true },
   { prefix: "/api/settings/sfx-level", needs: "admin", sessionOnly: true },
   { prefix: "/api/settings/dictionary-notes", needs: "admin", sessionOnly: true },
+  // Which dictionary build this server has, and replacing it with a newer one from GitHub
+  { prefix: "/api/settings/jitendex", needs: "admin", sessionOnly: true },
   // The server's glossary goes with every series' pages: an admin edits it, in a browser; a contributor may read and
   // export it (the general rule below)
   { prefix: "/api/settings/glossary", needs: "admin", sessionOnly: true, changes: true },
