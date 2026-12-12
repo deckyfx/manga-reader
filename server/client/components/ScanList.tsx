@@ -47,7 +47,13 @@ export function ScanList({ userId, showWho }: { userId?: number; showWho?: boole
 
   const translateM = useMutation({
     mutationFn: ({ scan, fresh }: { scan: RegionScan; fresh: boolean }) => translateScan(scan, fresh),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["scans"] }),
+    // The server answers 200 even when nothing reached the scan: an empty translation isn't kept, and a failed write
+    // is only logged there, so both are said here rather than left as a row that didn't change
+    onSuccess: ({ translation, scan_saved }) => {
+      if (!translation.trim()) toast.error("Not translated: the translator gave back nothing for this text");
+      else if (scan_saved === false) toast.error("Translated, but the translation couldn't be saved to the scan");
+      return qc.invalidateQueries({ queryKey: ["scans"] });
+    },
     onError: (err) => toast.error(`Not translated: ${err.message}`),
   });
   const translating = (scan: RegionScan): boolean => translateM.isPending && translateM.variables?.scan.id === scan.id;

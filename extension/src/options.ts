@@ -466,10 +466,13 @@ loadSettings()
       tesseractVerified = true;
       setInlineStatus(checkLangStatus, `Previously saved: ${s.tesseractLang}`, "ok");
     }
-    if (s.ocrEngine === "server" && s.serverUrl) {
-      serverVerified = true;
+    // A saved address can be opened whichever reader is chosen: it is the one the extension sends its requests to
+    if (s.serverUrl) {
       answeringServer = s.serverUrl;
       updateOpenServerLink();
+    }
+    if (s.ocrEngine === "server" && s.serverUrl) {
+      serverVerified = true;
       setInlineStatus(testBtnStatus, "Previously saved — re-test if URL changed", "ok");
     }
 

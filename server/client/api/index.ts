@@ -300,7 +300,7 @@ export const deleteScan = (id: number) => unwrap(api.manage.api.scans({ id }).de
 /**
  * Translates one of your own scans with the server's engine, and writes it to the scan: an untranslated one gets its
  * first translation (from the cache when the same text was translated the same way), and `fresh` ("Translate again")
- * translates it anew and replaces what it had.
+ * translates it anew and replaces what it had. `scan_saved` in the answer says whether the scan holds a translation now.
  */
 export const translateScan = (scan: Pick<RegionScan, "id" | "source_text">, fresh: boolean) =>
   unwrap(api.translate.post({ text: scan.source_text, scan_id: scan.id, ...(fresh ? { fresh: true } : {}) }));

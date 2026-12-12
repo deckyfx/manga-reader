@@ -75,6 +75,7 @@ describe("a scan translated after it was read", () => {
     const translated = await ask("/translate", { text: "ねこ", scan_id: scanId }, me.key);
     expect(translated.status).toBe(200);
     expect(translated.body.translation).toBe("EN:ねこ");
+    expect(translated.body.scan_saved).toBe(true);
     expect(await logged(scanId)).toMatchObject({ translatedText: "EN:ねこ", translateEngine: "local" });
   });
 
@@ -85,6 +86,7 @@ describe("a scan translated after it was read", () => {
 
     const translated = await ask("/translate", { text: "ねこ", scan_id: scan.id }, other.key);
     expect(translated.status).toBe(200);
+    expect(translated.body.scan_saved).toBe(false);
     expect((await logged(scan.id))!.translatedText).toBeNull();
   });
 
@@ -92,8 +94,29 @@ describe("a scan translated after it was read", () => {
     const me = await contributor();
     const scan = await ScanStore.insert({ userId: me.id, username: "me", sourceText: "ねこ", translatedText: "a cat", translateEngine: "deepl", elapsedMs: 5 });
 
-    await ask("/translate", { text: "ねこ", scan_id: scan.id }, me.key);
+    const translated = await ask("/translate", { text: "ねこ", scan_id: scan.id }, me.key);
+    // Not written, but the scan has a translation: nothing for the asker to be told
+    expect(translated.body.scan_saved).toBe(true);
     expect(await logged(scan.id)).toMatchObject({ translatedText: "a cat", translateEngine: "deepl" });
+  });
+
+  test("a write that fails is said in the answer, and the translation still comes back", async () => {
+    const me = await contributor();
+    const scan = await ScanStore.insert({ userId: me.id, username: "me", sourceText: "ねこ", translatedText: null, translateEngine: "none", elapsedMs: 5 });
+    const fill = spyOn(ScanStore, "fillTranslation").mockRejectedValueOnce(new Error("disk full"));
+    try {
+      const translated = await ask("/translate", { text: "ねこ", scan_id: scan.id }, me.key);
+      expect(translated.status).toBe(200);
+      expect(translated.body).toMatchObject({ translation: "EN:ねこ", scan_saved: false });
+    } finally {
+      fill.mockRestore();
+    }
+  });
+
+  test("without a scan the answer says nothing of one", async () => {
+    const me = await contributor();
+    const translated = await ask("/translate", { text: "ねこ" }, me.key);
+    expect(translated.body).not.toHaveProperty("scan_saved");
   });
 
   test("a client that asks for both at once, as the desktop does, still gets and logs both in one go", async () => {
