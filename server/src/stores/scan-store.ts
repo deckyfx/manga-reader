@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db/index";
 import { regionScans, type NewRegionScan, type RegionScan } from "@/db/schema";
 
@@ -17,8 +17,23 @@ export interface ScanQuery {
 
 const MAX_LIMIT = 200;
 
+/** Which scans a delete takes: these ids, or every one the list's filter matches; either way only `userId`'s when it is given. */
+export interface ScanDeletion {
+  /** Only this account's. Anyone who isn't an admin is pinned to their own id. */
+  userId?: number;
+  ids?: readonly number[];
+  /** Matches the source or the translation, as the list's search does; with no ids and no search, every scan. */
+  search?: string;
+}
+
 /** `%` and `_` are wildcards in LIKE: somebody searching for "100%" means the text, not "anything after 100". */
 const likePattern = (term: string): string => `%${term.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
+
+/** The scans whose source or translation has `term` in it, as typed. */
+const matching = (term: string): SQL | undefined => or(
+  sql`${regionScans.sourceText} LIKE ${likePattern(term)} ESCAPE '\\'`,
+  sql`${regionScans.translatedText} LIKE ${likePattern(term)} ESCAPE '\\'`,
+);
 
 export class ScanStore {
   /** One scan, as it happened. Failures are the caller's to swallow: a log must never break the scan it records. */
@@ -49,12 +64,7 @@ export class ScanStore {
     const limit = Math.min(Math.max(query.limit ?? 50, 1), MAX_LIMIT);
     const filters = [
       query.userId !== undefined ? eq(regionScans.userId, query.userId) : undefined,
-      query.search
-        ? or(
-          sql`${regionScans.sourceText} LIKE ${likePattern(query.search)} ESCAPE '\\'`,
-          sql`${regionScans.translatedText} LIKE ${likePattern(query.search)} ESCAPE '\\'`,
-        )
-        : undefined,
+      query.search ? matching(query.search) : undefined,
       query.beforeId !== undefined ? lt(regionScans.id, query.beforeId) : undefined,
     ].filter((filter) => filter !== undefined);
 
@@ -64,6 +74,24 @@ export class ScanStore {
       .where(filters.length > 0 ? and(...filters) : undefined)
       .orderBy(desc(regionScans.id))
       .limit(limit);
+  }
+
+  /**
+   * Deletes scans, and says how many went. Nothing else refers to a scan, so only its own row goes. With `ids`, only
+   * those (and only `userId`'s among them); without, every scan the search matches, or every one at all.
+   */
+  static async delete(which: ScanDeletion): Promise<number> {
+    if (which.ids !== undefined && which.ids.length === 0) return 0;
+    const filters: SQL[] = [
+      which.userId !== undefined ? eq(regionScans.userId, which.userId) : undefined,
+      which.ids !== undefined ? inArray(regionScans.id, [...which.ids]) : undefined,
+      which.search ? matching(which.search) : undefined,
+    ].filter((filter) => filter !== undefined);
+    const gone = await db
+      .delete(regionScans)
+      .where(filters.length > 0 ? and(...filters) : undefined)
+      .returning({ id: regionScans.id });
+    return gone.length;
   }
 
   /** Drops scans older than `days`, and returns how many went. Zero days keeps them for ever. */

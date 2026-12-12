@@ -34,6 +34,8 @@
  * PUT    /manage/api/reviews/:target/:id        rate a series or chapter, with optional words (any account)
  * DELETE /manage/api/reviews/:target/:id/:reviewId  remove your own review; an admin may remove anyone's
  * GET    /manage/api/scans                      region scans: your own, or everyone's for an admin
+ * DELETE /manage/api/scans/:id                  delete one of your scans; an admin may delete anyone's (browser)
+ * POST   /manage/api/scans/delete               delete these ids, or every scan the search matches (browser)
  * GET    /manage/api/settings                   server policy: registration, default role (admin)
  * PUT    /manage/api/settings                   change it (admin)
  * GET    /manage/api/sessions                   every signed-in session (admin)
@@ -1225,5 +1227,46 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
         limit: t.Optional(t.Integer({ minimum: 1, maximum: 200 })),
       }),
       response: { 200: t.Array(ScanSchema), 401: ErrBody },
+    },
+  )
+  .delete(
+    "/scans/:id",
+    async ({ params, principal, status }) => {
+      if (!principal) return status(401, { error: "sign in to delete a scan" });
+      // Somebody else's scan is as not found to anyone but an admin: whether it exists is theirs too
+      const admin = principal.user.role === "admin";
+      const deleted = await ScanStore.delete({ ids: [params.id], ...(admin ? {} : { userId: principal.user.id }) });
+      if (deleted === 0) return status(404, { error: "scan not found" });
+      return { deleted };
+    },
+    { params: t.Object({ id: IdParam }), response: { 200: t.Object({ deleted: t.Integer() }), 401: ErrBody, 404: ErrBody } },
+  )
+  .post(
+    "/scans/delete",
+    async ({ body, principal, status }) => {
+      if (!principal) return status(401, { error: "sign in to delete scans" });
+      const admin = principal.user.role === "admin";
+      // As the list: anyone else deletes among their own scans only, whatever they name; an admin may narrow to one account
+      const userId = admin ? body.matching?.user : principal.user.id;
+      if (body.ids === undefined && body.matching === undefined) return status(422, { error: "say which scans: ids, or matching" });
+      if (body.ids !== undefined && body.matching !== undefined) return status(422, { error: "ids or matching, not both" });
+      const deleted = await ScanStore.delete({
+        ...(userId !== undefined ? { userId } : {}),
+        ...(body.ids !== undefined ? { ids: body.ids } : {}),
+        ...(body.matching?.q ? { search: body.matching.q } : {}),
+      });
+      return { deleted };
+    },
+    {
+      body: t.Object({
+        ids: t.Optional(t.Array(t.Integer({ minimum: 1 }), { maxItems: 1000 })),
+        /** Every scan the list would show for this search (all of them with none): `matching: {}` is everything. */
+        matching: t.Optional(t.Object({
+          q: t.Optional(t.String({ maxLength: 200 })),
+          /** Admins only, as in the list. */
+          user: t.Optional(t.Integer({ minimum: 1 })),
+        })),
+      }),
+      response: { 200: t.Object({ deleted: t.Integer() }), 401: ErrBody, 422: ErrBody },
     },
   );

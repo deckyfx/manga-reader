@@ -76,6 +76,8 @@ const POLICY: { prefix: string; needs: UserRole | "public"; sessionOnly?: boolea
   // So is saying a line is wrong; the Studio's list of them is a contributor's (under /studio/api)
   { prefix: "/manage/api/reports", needs: "reader", sessionOnly: true },
 
+  // Deleting from one's scan log is the account's own business, like its other changes: a person, in a browser
+  { prefix: "/manage/api/scans", needs: "contributor", sessionOnly: true, changes: true },
   // Building the library and editing pages
   { prefix: "/manage/api", needs: "contributor" },
   { prefix: "/studio/api", needs: "contributor" },
