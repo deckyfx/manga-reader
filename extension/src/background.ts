@@ -273,17 +273,7 @@ async function handleLocalDone(msg: OcrLocalDoneMsg, tabId: number): Promise<voi
       ({ translation, translationNote } = engineTranslation(msg));
     }
   } else if (route.by === "server") {
-    const { data, error } = await serverApi(settings.serverUrl, usableApiKey(settings))
-      .translate.post({ text })
-      .catch((e: unknown) => ({ data: null, error: e }));
-    if (error) {
-      console.warn("Translation failed:", error);
-      const why = typeof error === "object" && error !== null && "status" in error && "value" in error
-        ? errorMessage(error as { status: unknown; value: unknown })
-        : errMsg(error);
-      translationNote = `your server didn't translate it (${why})`;
-    }
-    translation = data?.translation ?? null;
+    ({ translation, translationNote } = await serverTranslation(settings, text, null));
   } else {
     translationNote = route.reason;
   }
@@ -305,26 +295,54 @@ async function runServerFlow(
 
   const start = Date.now();
 
+  // The text first, shown as soon as it is read, and its translation after it: reading takes a fraction of a second,
+  // while a language model can take several to translate, and the text is worth having meanwhile
+  let read: { text: string; scanId: number | null };
   try {
     const { data, error } = await serverApi(settings.serverUrl, usableApiKey(settings)).ocr.post({
       image: `data:image/jpeg;base64,${imageB64}`,
-      translate: true,
+      translate: false,
     });
 
     if (error) {
       sendToTab(tabId, { type: "ocr-error", message: errorMessage(error) });
       return;
     }
-
-    sendToTab(tabId, {
-      type: "ocr-result",
-      text: data.text,
-      translation: data.translation,
-      elapsed_ms: Date.now() - start,
-    } satisfies ToContentMsg);
+    // A server from before scans were translated afterwards sends no id; the translation just isn't logged on the scan
+    read = { text: data.text, scanId: data.scan_id ?? null };
   } catch (e) {
     sendToTab(tabId, { type: "ocr-error", message: errMsg(e) });
+    return;
   }
+
+  const pending = read.text.trim() ? crypto.randomUUID() : undefined;
+  sendToTab(tabId, {
+    type: "ocr-result",
+    text: read.text,
+    translation: null,
+    elapsed_ms: Date.now() - start,
+    ...(pending ? { translationPending: pending } : {}),
+  } satisfies ToContentMsg);
+  if (!pending) return;
+
+  const { translation, translationNote } = await serverTranslation(settings, read.text, read.scanId);
+  sendToTab(tabId, { type: "translation-result", pending, translation, translationNote, elapsed_ms: Date.now() - start } satisfies ToContentMsg);
+}
+
+/**
+ * The server's translation of a text, or why there is none. `scanId` is the scan it was read by, whose entry in the
+ * account's activity log the server writes the translation to as well.
+ */
+async function serverTranslation(settings: Settings, text: string, scanId: number | null): Promise<{ translation: string | null; translationNote: string | null }> {
+  const { data, error } = await serverApi(settings.serverUrl, usableApiKey(settings))
+    .translate.post({ text, ...(scanId !== null ? { scan_id: scanId } : {}) })
+    .catch((e: unknown) => ({ data: null, error: e }));
+  if (!error) return { translation: data?.translation ?? null, translationNote: null };
+  console.warn("Translation failed:", error);
+  const why = typeof error === "object" && error !== null && "status" in error && "value" in error
+    ? errorMessage(error as { status: unknown; value: unknown })
+    : errMsg(error);
+  return { translation: null, translationNote: `your server didn't translate it (${why})` };
 }
 
 // ── Explain flow (server-only) ────────────────────────────────────────────────
@@ -349,6 +367,7 @@ async function handleExplain(text: string, tabId: number): Promise<void> {
       tokens: data.tokens,
       definitions: data.definitions,
       mode: settings.dictMode,
+      glossary: data.glossary ?? [],
     } satisfies ToContentMsg);
   } catch (e) {
     sendToTab(tabId, { type: "explain-error", message: errMsg(e) });

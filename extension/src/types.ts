@@ -108,9 +108,18 @@ export interface StartOcrLocalMsg   {
 }
 /** `translationNote` says why there is no translation, when there could have been one. */
 /** `serverless`: read in this browser, where Explain (the server's dictionary) isn't offered. */
-export interface OcrResultMsg       { type: "ocr-result"; text: string; translation: string | null; translationNote?: string | null; elapsed_ms: number; serverless?: boolean }
+/**
+ * `translationPending`: the translation is still being made, and comes in a {@link TranslationResultMsg} carrying this
+ * same token — the text is shown at once rather than waiting for it.
+ */
+export interface OcrResultMsg       { type: "ocr-result"; text: string; translation: string | null; translationNote?: string | null; elapsed_ms: number; serverless?: boolean; translationPending?: string }
+/** The translation of a text already shown, for the scan whose `translationPending` was `pending`. */
+export interface TranslationResultMsg { type: "translation-result"; pending: string; translation: string | null; translationNote: string | null; elapsed_ms: number }
+/** One of the server glossary's entries: what that server has decided a word is in English. */
+export interface GlossaryEntry      { ja: string; en: string; note: string | null }
 export interface OcrErrorMsg        { type: "ocr-error"; message: string }
-export interface ExplainResultMsg   { type: "explain-result"; tokens: TokenInfo[]; definitions: (JishoEntry | null)[]; mode: "local" | "jisho" }
+/** `glossary`: the server glossary's entries for the text's words; a server from before it was sent gives none. */
+export interface ExplainResultMsg   { type: "explain-result"; tokens: TokenInfo[]; definitions: (JishoEntry | null)[]; mode: "local" | "jisho"; glossary: GlossaryEntry[] }
 export interface ExplainErrorMsg    { type: "explain-error"; message: string }
 
 export interface StartImageModeMsg  { type: "start-image-mode" }
@@ -129,6 +138,7 @@ export type ToContentMsg =
   | StartSelectionMsg
   | StartOcrLocalMsg
   | OcrResultMsg
+  | TranslationResultMsg
   | OcrErrorMsg
   | ExplainResultMsg
   | ExplainErrorMsg

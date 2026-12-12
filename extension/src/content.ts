@@ -6,7 +6,9 @@ import type {
   ExplainRequestMsg,
   TokenInfo,
   JishoEntry,
+  GlossaryEntry,
   OcrResultMsg,
+  TranslationResultMsg,
   ImageUpdatedRelayMsg,
   ToEngineMsg,
   FromEngineMsg,
@@ -39,6 +41,8 @@ let explainItems: ExplainItem[] = [];
 let explainPage = 0;
 let explainMode: "local" | "jisho" = "jisho";
 let lastOcrResult: OcrResultMsg | null = null;
+/** The server glossary's entries for the text being explained, shown before the dictionary's words. */
+let explainGlossary: GlossaryEntry[] = [];
 const EXPLAIN_PAGE_SIZE = 3;
 
 // Engine iframe state
@@ -58,8 +62,9 @@ function init(): void {
     else if (msg.type === "start-image-mode") startImageMode();
     else if (msg.type === "start-ocr-local")  startLocalOcr(msg);
     else if (msg.type === "ocr-result")       showResult(msg);
+    else if (msg.type === "translation-result") showTranslation(msg);
     else if (msg.type === "ocr-error")        showError(msg.message);
-    else if (msg.type === "explain-result")   showExplain(msg.tokens, msg.definitions, msg.mode);
+    else if (msg.type === "explain-result")   showExplain(msg.tokens, msg.definitions, msg.mode, msg.glossary ?? []);
     else if (msg.type === "explain-error")    showExplainError(msg.message);
     else if (msg.type === "image-updated") showRevision(msg.jobId, msg.resultUrl);
   });
@@ -345,6 +350,9 @@ function showResult(msg: OcrResultMsg): void {
       <div class="socr-text-label">Translation</div>
       <div class="socr-text">${escHtml(msg.translation)}</div>
       <button class="socr-copy" data-text="${escAttr(msg.translation)}">Copy Translation</button>
+    ` : msg.translationPending && hasText ? `
+      <div class="socr-text-label">Translation</div>
+      <div class="socr-note socr-translation-pending">Translating…</div>
     ` : msg.translationNote && hasText ? `
       <div class="socr-text-label">Translation</div>
       <div class="socr-note">Not translated: ${escHtml(msg.translationNote)}.</div>
@@ -354,6 +362,17 @@ function showResult(msg: OcrResultMsg): void {
 
   repositionPanel(resultPanelEl, x, y, w, h);
   wirePanelButtons(resultPanelEl);
+}
+
+/**
+ * The translation of the text already shown, which came after it. Only for the scan it belongs to: one started since
+ * has a token of its own. Shown at once when the text is on screen; when Explain is, it is there for "← Back".
+ */
+function showTranslation(msg: TranslationResultMsg): void {
+  if (!lastOcrResult || lastOcrResult.translationPending !== msg.pending) return;
+  const { translationPending: _done, ...shown } = lastOcrResult;
+  lastOcrResult = { ...shown, translation: msg.translation, translationNote: msg.translationNote, elapsed_ms: msg.elapsed_ms };
+  if (resultPanelEl?.querySelector(".socr-translation-pending")) showResult(lastOcrResult);
 }
 
 /** Replace all <img> tags on the page whose src matches the server result URL for this job. */
@@ -486,9 +505,10 @@ function showError(message: string): void {
 
 // ── Explain panel ─────────────────────────────────────────────────────────────
 
-function showExplain(tokens: TokenInfo[], definitions: (JishoEntry | null)[], mode: "local" | "jisho"): void {
+function showExplain(tokens: TokenInfo[], definitions: (JishoEntry | null)[], mode: "local" | "jisho", glossary: GlossaryEntry[]): void {
   if (!resultPanelEl) return;
   explainMode = mode;
+  explainGlossary = glossary;
 
   const seen = new Set<string>();
   explainItems = tokens
@@ -510,7 +530,7 @@ function renderExplainPage(): void {
   const total = explainItems.length;
   const totalPages = Math.ceil(total / EXPLAIN_PAGE_SIZE);
 
-  if (total === 0) {
+  if (total === 0 && explainGlossary.length === 0) {
     setInnerContent(resultPanelEl, `
       <button class="socr-close" aria-label="Close">×</button>
       <div class="socr-text-label">Explain</div>
@@ -541,6 +561,18 @@ function renderExplainPage(): void {
     </div>`;
   }).join("");
 
+  // What the server has decided its words are, before what the dictionary says they might be: on the first page only
+  const glossaryHtml = explainPage === 0 ? explainGlossary.map((entry) => `<div class="socr-token-card socr-glossary-card">
+      <div class="socr-token-header">
+        <span class="socr-token-word">${escHtml(entry.ja)}</span>
+        <span class="socr-token-common">glossary</span>
+      </div>
+      <div class="socr-token-meanings">
+        <div class="socr-token-meaning">${escHtml(entry.en)}</div>
+        ${entry.note ? `<div class="socr-token-meaning socr-muted">${escHtml(entry.note)}</div>` : ""}
+      </div>
+    </div>`).join("") : "";
+
   const pagerHtml = totalPages > 1 ? `
     <div class="socr-pager">
       <button class="socr-pager-btn" data-dir="-1"${explainPage === 0 ? " disabled" : ""}>←</button>
@@ -555,7 +587,7 @@ function renderExplainPage(): void {
       ${lastOcrResult ? `<button class="socr-back">← Back</button>` : ""}
       Explain — ${total} word${total === 1 ? "" : "s"}
     </div>
-    <div class="socr-token-list">${cardsHtml}</div>
+    <div class="socr-token-list">${glossaryHtml}${cardsHtml}</div>
     ${pagerHtml}
   `);
   wirePanelButtons(resultPanelEl);
@@ -649,6 +681,7 @@ function cleanup(): void {
   exitImageMode();
   selectionRect = null;
   explainItems = [];
+  explainGlossary = [];
   explainPage = 0;
   lastOcrResult = null;
   activeRequestId = null;

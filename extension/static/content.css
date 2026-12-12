@@ -316,6 +316,10 @@
   margin-bottom: 5px !important;
   box-sizing: border-box !important;
 }
+/* The server glossary's entry for a word: what the server decided it is, set apart from the dictionary's guesses */
+.socr-glossary-card {
+  border-left: 3px solid #f9e2af !important;
+}
 
 .socr-token-header {
   all: initial;
