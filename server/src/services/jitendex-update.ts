@@ -20,7 +20,7 @@ import { JITENDEX_INDEX, JITENDEX_ZIP, indexJitendex } from "@/services/dictiona
 import { fetchFile, flush } from "@/services/model-downloader";
 import { releaseModelWhenIdle } from "@/services/model-memory";
 import { loadDictionary } from "@/services/dictionary-memory";
-import { installPart, partEnabled } from "@/services/model-parts";
+import { clearPartError, installPart, partEnabled } from "@/services/model-parts";
 
 const log = childLogger("jitendex");
 
@@ -280,6 +280,8 @@ async function afterSwap(): Promise<string | null> {
     // Switched off while those downloaded: not made ready against the admin's wish
     if (!partEnabled("dictionary")) return null;
     await loadDictionary();
+    // What the boot said when its download failed is no longer so
+    clearPartError("dictionary");
     return null;
   } catch (err) {
     log.warn({ err }, "The new Jitendex is in, but the dictionary isn't ready");

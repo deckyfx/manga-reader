@@ -70,6 +70,11 @@ export function notePartError(part: ModelPart, err: unknown): void {
   activity.set(part, { busy: null, progress: null, error: err instanceof Error ? err.message : String(err) });
 }
 
+/** Forgets why a part couldn't be made ready, once something else has made it ready: nothing is left to say. */
+export function clearPartError(part: ModelPart): void {
+  if (!activity.get(part)?.busy) activity.delete(part);
+}
+
 /** Downloads what a part needs and isn't there. Files already here and whole are recognised, not fetched again. */
 export async function installPart(part: ModelPart): Promise<void> {
   if (part === "dictionary") {

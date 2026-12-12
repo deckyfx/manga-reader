@@ -27,6 +27,11 @@ describe("the scan id a later translation names", () => {
     expect(scanIdFor(scan, "http://a.example:3579")).toBe(7);
   });
 
+  test("to the same server written with a trailing slash, as the options may keep it", () => {
+    expect(scanIdFor(scan, "http://a.example:3579/")).toBe(7);
+    expect(scanIdFor({ scanId: 7, server: "http://a.example:3579/" }, "http://a.example:3579")).toBe(7);
+  });
+
   test("not to another chosen since, which has its own entry of that number", () => {
     expect(scanIdFor(scan, "http://b.example:3579")).toBeNull();
   });

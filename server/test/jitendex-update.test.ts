@@ -12,7 +12,7 @@ import { analyzeService } from "@/services/analyze-service";
 import { dictionaryService, indexJitendex, JITENDEX_INDEX, JITENDEX_ZIP } from "@/services/dictionary-service";
 import { loadDictionary, withDictionary } from "@/services/dictionary-memory";
 import { JITENDEX_RECORD, recordBuild, resetJitendexUpdate, resolveJitendexDownload, settledJitendexUpdate, tagFromUrl } from "@/services/jitendex-update";
-import { installPart } from "@/services/model-parts";
+import { installPart, notePartError, partActivity } from "@/services/model-parts";
 import { heldSetting, holdSetting } from "@/runtime-config";
 import { modelLoaded, releaseModel } from "@/services/model-memory";
 import { call, signedIn } from "./harness";
@@ -279,11 +279,14 @@ describe("putting it in", () => {
       await releaseModel("dictionary");
       rmSync(join(dir, JITENDEX_ZIP));
       bootState.dictionaryReady = false;
+      notePartError("dictionary", new Error("the first download failed"));
       Bun.env.KUROMOJI_DICT_DIR = empty;
       await call("POST", "/api/settings/jitendex/update", undefined, { cookie });
       await settledJitendexUpdate();
       expect((await call("GET", "/api/settings/jitendex", undefined, { cookie })).body.update.error).toBeNull();
       expect(bootState.dictionaryReady).toBe(true);
+      // Settings no longer shows the boot's failure beside a dictionary that works
+      expect(partActivity("dictionary").error).toBeNull();
       expect(await meaning("新しい")).toEqual(["new"]);
     } finally {
       await releaseModel("dictionary");
@@ -298,12 +301,15 @@ describe("putting it in", () => {
     try {
       await releaseModel("dictionary");
       bootState.dictionaryReady = false;
+      notePartError("dictionary", new Error("the first download failed"));
       Bun.env.KUROMOJI_DICT_DIR = empty;
       kuromojiServed = false;
       await call("POST", "/api/settings/jitendex/update", undefined, { cookie });
       await settledJitendexUpdate();
       expect((await call("GET", "/api/settings/jitendex", undefined, { cookie })).body.update.error).toContain(`${TAG} is in, but the dictionary isn't ready`);
       expect(bootState.dictionaryReady).toBe(false);
+      // A failed repair keeps saying why
+      expect(partActivity("dictionary").error).toBe("the first download failed");
     } finally {
       Bun.env.KUROMOJI_DICT_DIR = KUROMOJI_REAL;
       rmSync(empty, { recursive: true, force: true });

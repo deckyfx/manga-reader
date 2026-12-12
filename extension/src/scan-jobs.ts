@@ -18,7 +18,13 @@ export interface AfterScan {
  * would be given this text's translation. Without the id it is translated all the same, and logged nowhere.
  */
 export function scanIdFor(scan: { scanId: number | null; server: string | null }, server: string): number | null {
-  return scan.scanId !== null && scan.server !== null && scan.server === server ? scan.scanId : null;
+  return scan.scanId !== null && scan.server !== null && sameServer(scan.server, server) ? scan.scanId : null;
+}
+
+/** One server however its address was typed: the options keep a trailing slash that `serverApi` drops. */
+function sameServer(a: string, b: string): boolean {
+  const bare = (url: string) => url.trim().replace(/\/+$/, "");
+  return bare(a) === bare(b);
 }
 
 /** Which jobs start by themselves for a scan the server read as `text`; nothing does for a scan that read nothing. */
