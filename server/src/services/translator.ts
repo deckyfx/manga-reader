@@ -26,6 +26,9 @@ const log = childLogger("translate");
  * error, whichever engine gave it: position is all that ties a translation to its text, so there is no telling which.
  */
 export async function translateTexts(input: TranslateManyInput): Promise<TranslateManyOutput> {
+  // Refused here as well as by the routes, so every caller (the command line's too) is told what the engine needs
+  const notSetUp = engineNotSetUp(resolveTranslationEngine(input.engine));
+  if (notSetUp) throw new Error(notSetUp);
   // The notes are made from the dictionary, which is in memory only while something uses it
   const out = await withDictionaryForNotes(input, () => translatedBy(withReference(input)));
   if (out.translations.length !== input.texts.length)

@@ -19,6 +19,8 @@ import { childLogger } from "@/lib/logger";
 import { JITENDEX_INDEX, JITENDEX_ZIP, indexJitendex } from "@/services/dictionary-service";
 import { fetchFile, flush } from "@/services/model-downloader";
 import { releaseModelWhenIdle } from "@/services/model-memory";
+import { loadDictionary } from "@/services/dictionary-memory";
+import { partEnabled } from "@/services/model-parts";
 
 const log = childLogger("jitendex");
 
@@ -35,6 +37,11 @@ export interface JitendexBuild {
   size: number;
   /** When it was installed (the record), or the zip's own time when there is none; ISO. */
   installed_at: string;
+}
+
+/** The record as kept beside the zip: the build, and the zip's time, which with its size says it is the same file. */
+interface BuildRecord extends JitendexBuild {
+  mtime_ms: number;
 }
 
 /** The newest release, as GitHub lists it. */
@@ -85,9 +92,11 @@ export async function installedBuild(): Promise<JitendexBuild | null> {
   const record = Bun.file(join(env.DICT_DIR, JITENDEX_RECORD));
   if (await record.exists()) {
     try {
-      const kept = (await record.json()) as Partial<JitendexBuild>;
-      // A record of another zip (one replaced by hand since) says nothing about this one
-      if (kept.size === size && typeof kept.installed_at === "string") return { tag: kept.tag ?? null, size, installed_at: kept.installed_at };
+      const kept = (await record.json()) as Partial<BuildRecord>;
+      // A record of another zip (one replaced by hand since, even one of the same length) says nothing about this one.
+      // A rename keeps a file's time, so the update's swap doesn't count as a replacement
+      if (kept.size === size && kept.mtime_ms === mtime.getTime() && typeof kept.installed_at === "string")
+        return { tag: kept.tag ?? null, size, installed_at: kept.installed_at };
     } catch (err) {
       log.warn({ err }, "The Jitendex record is unreadable; the build is unknown");
     }
@@ -99,8 +108,36 @@ export async function installedBuild(): Promise<JitendexBuild | null> {
 export async function recordBuild(tag: string | null): Promise<void> {
   const zip = join(env.DICT_DIR, JITENDEX_ZIP);
   if (!existsSync(zip)) return;
-  const build: JitendexBuild = { tag, size: statSync(zip).size, installed_at: new Date().toISOString() };
+  const { size, mtime } = statSync(zip);
+  const build: BuildRecord = { tag, size, mtime_ms: mtime.getTime(), installed_at: new Date().toISOString() };
   await Bun.write(join(env.DICT_DIR, JITENDEX_RECORD), `${JSON.stringify(build, null, 2)}\n`);
+}
+
+/** How many redirects are followed looking for a release's own address. GitHub's "latest" link takes one. */
+const MAX_HOPS = 3;
+
+/**
+ * The address a Jitendex download link leads to that names its release (…/releases/download/<tag>/…), and that tag;
+ * the link itself and no tag when none of its redirects does. GitHub's "latest" link redirects to the release's own
+ * address and that to a storage host whose address says nothing of the release, so the redirects are followed by hand
+ * and only as far as the first that names it. Asked without a body; a failure costs only the tag.
+ */
+export async function resolveJitendexDownload(url: string): Promise<{ url: string; tag: string | null }> {
+  let at = url;
+  try {
+    for (let hop = 0; hop <= MAX_HOPS; hop++) {
+      const tag = tagFromUrl(at);
+      if (tag) return { url: at, tag };
+      if (hop === MAX_HOPS) break;
+      const res = await fetch(at, { method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) });
+      const next = res.headers.get("location");
+      if (res.status < 300 || res.status >= 400 || !next) break;
+      at = new URL(next, at).href;
+    }
+  } catch (err) {
+    log.warn({ err }, "Couldn't tell which Jitendex release the download is; it is recorded as an unknown build");
+  }
+  return { url, tag: null };
 }
 
 /** The newest release, as GitHub's API lists it. Throws with what went wrong. */
@@ -164,14 +201,18 @@ export function startJitendexUpdate(): boolean {
       state = { running: false, step: null, progress: null, error: null, finished_at: new Date().toISOString() };
     },
     (err: unknown) => {
-      log.warn({ err }, "Updating Jitendex failed; the dictionary is as it was");
+      log.warn({ err }, "Updating Jitendex failed");
       state = { running: false, step: null, progress: null, error: err instanceof Error ? err.message : String(err), finished_at: new Date().toISOString() };
     },
   );
   return true;
 }
 
-/** The update itself: download, index, swap, record, and let the old dictionary go. */
+/**
+ * The update itself: download, index, swap, record, and let the old dictionary go. A failure before the swap leaves
+ * the dictionary as it was, and says so; once the new zip is in, the old dictionary is let go and made ready whatever
+ * happens to the record, and a failed record is said as what it is.
+ */
 async function runUpdate(): Promise<void> {
   const release = await latestRelease();
   lastCheck = { latest: release, at: new Date().toISOString(), error: null };
@@ -180,6 +221,7 @@ async function runUpdate(): Promise<void> {
   const index = join(dir, JITENDEX_INDEX);
   const newZip = `${zip}.new`;
   const newIndex = `${index}.new`;
+  let swapped = false;
   try {
     // Indexed before it gets the name: a download that is no dictionary is refused, and the old one is never touched
     downloadLabel = `Dict/${JITENDEX_ZIP} ${release.tag}`;
@@ -195,17 +237,31 @@ async function runUpdate(): Promise<void> {
     // The zip first, its index after: a load between the two finds the index made for another zip and builds its own,
     // which is slow but right; the other order could pair the new index with the old zip's size by chance only
     renameSync(newZip, zip);
+    swapped = true;
     renameSync(newIndex, index);
+  } catch (err) {
+    if (swapped) throw err;
+    throw new Error(`${err instanceof Error ? err.message : String(err)} — the dictionary is as it was`);
   } finally {
     rmSync(newZip, { force: true });
     rmSync(newIndex, { force: true });
     if (downloadLabel) bootState.clearDownloadProgress(downloadLabel);
     downloadLabel = null;
   }
-  await recordBuild(release.tag);
+  try {
+    await recordBuild(release.tag);
+  } catch (err) {
+    log.warn({ err }, "The new Jitendex is in, but which build it is couldn't be recorded");
+    throw new Error(`${release.tag} is in, but which build it is couldn't be recorded: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    // Never mid-use: a lookup running now finishes on the old index, and the next one loads the new
+    await releaseModelWhenIdle("dictionary");
+    // A server whose first download failed had no dictionary; now it has one, unless an admin switched it off
+    if (partEnabled("dictionary") && !bootState.dictionaryReady) {
+      await loadDictionary().catch((err: unknown) => log.warn({ err }, "The new Jitendex is in, but the dictionary isn't ready"));
+    }
+  }
   log.info({ tag: release.tag }, "Jitendex updated; the dictionary loads it at its next use");
-  // Never mid-use: a lookup running now finishes on the old index, and the next one loads the new
-  await releaseModelWhenIdle("dictionary");
 }
 
 /** For tests: forgets the last check and any update's outcome. */

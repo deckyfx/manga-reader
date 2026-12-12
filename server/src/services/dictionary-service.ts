@@ -217,6 +217,8 @@ async function fetchJisho(word: string): Promise<Definition | null> {
  * them. Used by a load that finds no current cache, and by an update, which builds the new zip's before it is swapped in.
  */
 export async function indexJitendex(zipPath: string, cachePath: string): Promise<Map<string, IndexEntry>> {
+  // The zip as it was before it was read, to compare with after: an update may swap another in meanwhile
+  const before = statSync(zipPath);
   const zip = await Bun.file(zipPath).bytes();
 
   // List term banks without inflating, then inflate one at a time to cap peak memory.
@@ -248,8 +250,15 @@ export async function indexJitendex(zipPath: string, cachePath: string): Promise
     }
   }
   if (index.size === 0) throw new Error(`No usable entries in ${zipPath}`);
-  const { size, mtimeMs } = statSync(zipPath);
-  const cache: IndexCache = { version: INDEX_VERSION, source: { size, mtimeMs }, entries: Object.fromEntries(index) };
+  // The cache is said to be of the zip that was read. When another took its place while it was (an update's swap),
+  // which one was read can't be told, so none is written: the entries are still good for now, and the next load
+  // builds the cache of the zip that is there
+  const after = statSync(zipPath);
+  if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ino !== before.ino) {
+    log.info("The Jitendex zip was replaced while it was indexed; its cache is left for the next load to make");
+    return index;
+  }
+  const cache: IndexCache = { version: INDEX_VERSION, source: { size: before.size, mtimeMs: before.mtimeMs }, entries: Object.fromEntries(index) };
   await Bun.write(cachePath, JSON.stringify(cache));
   return index;
 }

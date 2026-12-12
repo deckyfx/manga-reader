@@ -297,9 +297,26 @@ export const countScans = (query: { user?: number; q?: string } = {}) =>
 /** Deletes one scan: your own, or anyone's for an admin. */
 export const deleteScan = (id: number) => unwrap(api.manage.api.scans({ id }).delete());
 
-/** Deletes these scans, or every one a search matches (`matching: {}` is every scan you may delete). */
-export const deleteScans = (which: { ids: number[] } | { matching: { q?: string; user?: number } }) =>
-  unwrap(api.manage.api.scans.delete.post(which));
+/** The most ids one delete request may name: the server's limit. */
+export const SCAN_DELETE_BATCH = 1000;
+
+/**
+ * Deletes these scans, or every one a search matches (`matching: {}` is every scan you may delete). More ids than one
+ * request may name go in batches, one after another; a batch that fails stops there, and says how many went before it.
+ */
+export async function deleteScans(which: { ids: number[] } | { matching: { q?: string; user?: number } }): Promise<{ deleted: number }> {
+  if ("matching" in which) return unwrap(api.manage.api.scans.delete.post(which));
+  let deleted = 0;
+  for (let at = 0; at < which.ids.length; at += SCAN_DELETE_BATCH) {
+    try {
+      deleted += (await unwrap(api.manage.api.scans.delete.post({ ids: which.ids.slice(at, at + SCAN_DELETE_BATCH) }))).deleted;
+    } catch (err) {
+      if (deleted === 0) throw err;
+      throw new ApiError(`${deleted} deleted, then: ${err instanceof Error ? err.message : String(err)}`, err instanceof ApiError ? err.status : 0);
+    }
+  }
+  return { deleted };
+}
 export type Passkey = Awaited<ReturnType<typeof listPasskeys>>[number];
 export type ApiKeySummary = Awaited<ReturnType<typeof listApiKeys>>[number];
 export type ServerPolicy = Awaited<ReturnType<typeof getServerPolicy>>;

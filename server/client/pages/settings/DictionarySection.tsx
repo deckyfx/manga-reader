@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, BookA, Loader2, RefreshCw } from "lucide-react";
 import { Link } from "react-router";
@@ -127,9 +128,19 @@ function JitendexBuild() {
     // Only while an update runs
     refetchInterval: (query) => (query.state.data?.update.running ? 1000 : false),
   });
-  const put = (status: JitendexStatus) => qc.setQueryData(["jitendex"], status);
-  const checkM = useMutation({ mutationFn: checkJitendex, onSuccess: put });
-  const updateM = useMutation({ mutationFn: updateJitendex, onSuccess: put });
+  // A check's answer was made before it was given: an update started meanwhile is still running, whatever it says, and
+  // the polling that follows the update corrects it once it ends
+  const putChecked = (checked: JitendexStatus) => qc.setQueryData<JitendexStatus>(["jitendex"], (old) =>
+    old?.update.running && !checked.update.running ? { ...checked, update: old.update } : checked);
+  const checkM = useMutation({ mutationFn: checkJitendex, onSuccess: putChecked });
+  const updateM = useMutation({
+    mutationFn: updateJitendex,
+    onSuccess: (started) => qc.setQueryData(["jitendex"], started),
+    // An answer that was lost may still have started the update: the status says whether it did
+    onSettled: () => qc.invalidateQueries({ queryKey: ["jitendex"] }),
+  });
+  /** The update's confirmation is open: no check may start under it. */
+  const [confirming, setConfirming] = useState(false);
   const status = statusQ.data;
 
   if (statusQ.isLoading) return <Loader2 size={14} className="animate-spin text-gray-500" />;
@@ -142,13 +153,15 @@ function JitendexBuild() {
   }
   const { installed, latest, update } = status;
   const update_ = async () => {
+    setConfirming(true);
     const confirmed = await confirm({
       title: `Update the dictionary to ${latest?.tag ?? "the newest build"}?`,
       message: `The server downloads${latest?.size ? ` ${downloadSize(latest.size)}` : " it"}, builds its index (a minute or so, and some memory), and puts it in. Explain and the notes go on using the old one until then.`,
       confirmLabel: "Update",
-    });
+    }).finally(() => setConfirming(false));
     if (confirmed) updateM.mutate();
   };
+  const busy = checkM.isPending || updateM.isPending || update.running || confirming;
 
   return (
     <div className="flex flex-col gap-2 rounded-lg bg-gray-800 px-3 py-2">
@@ -172,7 +185,7 @@ function JitendexBuild() {
           <button
             type="button"
             onClick={() => checkM.mutate()}
-            disabled={checkM.isPending || update.running}
+            disabled={busy}
             className="flex items-center gap-1.5 rounded-lg border border-gray-700 px-3 py-1.5 text-sm font-medium text-gray-300 hover:bg-gray-700 disabled:opacity-50"
           >
             {checkM.isPending ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />} Check for updates
@@ -181,7 +194,7 @@ function JitendexBuild() {
             <button
               type="button"
               onClick={() => void update_()}
-              disabled={updateM.isPending || update.running}
+              disabled={busy}
               className="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
             >
               Update
@@ -198,7 +211,8 @@ function JitendexBuild() {
       {!update.running && update.finished_at && !update.error && (
         <p className="text-xs text-emerald-400">Updated {when(update.finished_at)}; the next use of the dictionary loads it.</p>
       )}
-      {update.error && <p className="text-xs text-red-400">The update failed, and the dictionary is as it was: {update.error}</p>}
+      {/* The server says whether the dictionary is as it was: a failure before the swap leaves it, one after doesn't */}
+      {update.error && <p className="text-xs text-red-400">The update failed: {update.error}</p>}
       {status.check_error && <p className="text-xs text-amber-300">{status.check_error}</p>}
       {(checkM.error ?? updateM.error) && <p className="text-xs text-red-400">{(checkM.error ?? updateM.error)!.message}</p>}
     </div>

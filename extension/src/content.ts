@@ -41,6 +41,8 @@ let explainItems: ExplainItem[] = [];
 let explainPage = 0;
 let explainMode: "local" | "jisho" = "jisho";
 let lastOcrResult: OcrResultMsg | null = null;
+/** Whether an Explain request is out: the result panel, drawn again meanwhile, keeps its button waiting. */
+let explainPending = false;
 /** The server glossary's entries for the text being explained, shown before the dictionary's words. */
 let explainGlossary: GlossaryEntry[] = [];
 const EXPLAIN_PAGE_SIZE = 3;
@@ -343,7 +345,9 @@ function showResult(msg: OcrResultMsg): void {
       <button class="socr-copy" data-text="${escAttr(msg.text)}">Copy</button>
       ${hasText ? (msg.serverless
         ? `<button class="socr-explain" disabled title="Explain looks words up through your server: choose Remote server in the options">Explain</button>`
-        : `<button class="socr-explain" data-text="${escAttr(msg.text)}">Explain</button>`) : ""}
+        : explainPending
+          ? `<button class="socr-explain" data-text="${escAttr(msg.text)}" disabled>Loading…</button>`
+          : `<button class="socr-explain" data-text="${escAttr(msg.text)}">Explain</button>`) : ""}
       <button class="socr-rescan">Re-scan</button>
     </div>
     ${msg.translation ? `
@@ -510,6 +514,7 @@ function showError(message: string): void {
 // ── Explain panel ─────────────────────────────────────────────────────────────
 
 function showExplain(tokens: TokenInfo[], definitions: (JishoEntry | null)[], mode: "local" | "jisho", glossary: GlossaryEntry[]): void {
+  explainPending = false;
   if (!resultPanelEl) return;
   explainMode = mode;
   explainGlossary = glossary;
@@ -537,7 +542,10 @@ function renderExplainPage(): void {
   if (total === 0 && explainGlossary.length === 0) {
     setInnerContent(resultPanelEl, `
       <button class="socr-close" aria-label="Close">×</button>
-      <div class="socr-text-label">Explain</div>
+      <div class="socr-text-label">
+        ${lastOcrResult ? `<button class="socr-back">← Back</button>` : ""}
+        Explain
+      </div>
       <div class="socr-text">No dictionary entries found.</div>
     `);
     wirePanelButtons(resultPanelEl);
@@ -598,6 +606,7 @@ function renderExplainPage(): void {
 }
 
 function showExplainError(message: string): void {
+  explainPending = false;
   if (!resultPanelEl) return;
   const btn = resultPanelEl.querySelector<HTMLButtonElement>(".socr-explain");
   if (btn) {
@@ -660,6 +669,7 @@ function wirePanelButtons(panel: HTMLElement): void {
       if (!text.trim()) return;
       explainBtn.textContent = "Loading…";
       explainBtn.disabled = true;
+      explainPending = true;
       const msg: ExplainRequestMsg = { type: "explain-request", text };
       chrome.runtime.sendMessage(msg as unknown as FromContentMsg).catch(console.error);
     });
@@ -686,6 +696,7 @@ function cleanup(): void {
   selectionRect = null;
   explainItems = [];
   explainGlossary = [];
+  explainPending = false;
   explainPage = 0;
   lastOcrResult = null;
   activeRequestId = null;

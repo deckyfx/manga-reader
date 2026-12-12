@@ -45,7 +45,12 @@ export function ScanList({ userId, showWho }: { userId?: number; showWho?: boole
     return qc.invalidateQueries({ queryKey: ["scans"] });
   };
   const deleteOneM = useMutation({ mutationFn: deleteScan, onSuccess: ({ deleted }) => afterDelete(deleted) });
-  const deleteManyM = useMutation({ mutationFn: deleteScans, onSuccess: ({ deleted }) => afterDelete(deleted) });
+  // A failure part-way through a large selection still deleted some: the list is read again either way
+  const deleteManyM = useMutation({
+    mutationFn: deleteScans,
+    onSuccess: ({ deleted }) => afterDelete(deleted),
+    onError: () => void qc.invalidateQueries({ queryKey: ["scans"] }),
+  });
   const deleting = deleteOneM.isPending || deleteManyM.isPending;
   const deleteError = deleteOneM.error ?? deleteManyM.error;
 

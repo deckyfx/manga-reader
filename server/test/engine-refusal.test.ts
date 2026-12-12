@@ -16,7 +16,8 @@ import { inferenceQueue } from "@/queue/inference-queue";
 import { heldSetting, holdSetting } from "@/runtime-config";
 import { enginesNotReady } from "@/services/page-engines";
 import { resolveTranslationEngine } from "@/services/translation-engine";
-import { translatorNotReady } from "@/services/translator";
+import { translateTexts, translatorNotReady } from "@/services/translator";
+import { registerTranslateHandler, type TranslateInput, type TranslateOutput } from "@/services/translate-service";
 import { runtimeSettings } from "@/stores/settings-store";
 import { call, signedIn } from "./harness";
 
@@ -77,6 +78,27 @@ describe("which engine", () => {
 });
 
 describe("the work is refused with the reason", () => {
+  test("by every caller, the command line's and the queue's too, never sent to an address that isn't there", async () => {
+    setUp({});
+    runtimeSettings.preferredTranslationEngine = "sugoi";
+    registerTranslateHandler();
+    const sent = spyOn(globalThis, "fetch");
+    try {
+      // Refused before it is queued, where it would wait its turn behind every model's work only to be refused
+      const queued = spyOn(inferenceQueue, "enqueue");
+      try {
+        await expect(translateTexts({ texts: ["ねこ"] })).rejects.toThrow("Sugoi needs its server's address (Settings → Translation)");
+        expect(queued).not.toHaveBeenCalled();
+      } finally {
+        queued.mockRestore();
+      }
+      await expect(inferenceQueue.enqueue<TranslateInput, TranslateOutput>("translate", { text: "ねこ" })).rejects.toThrow("Sugoi needs its server's address");
+      expect(sent).not.toHaveBeenCalled();
+    } finally {
+      sent.mockRestore();
+    }
+  });
+
   const app = new Elysia().use(authGuard).use(authPlugin).use(routeOcr).use(routeTranslate);
   async function ask(path: string, body: unknown): Promise<{ status: number; body: { error?: string; text?: string } }> {
     const account = await signedIn("contributor");

@@ -7,6 +7,7 @@
  * routes stop sending it work. The OCR reader is one part whose model depends on a second setting, the engine: a new
  * engine is downloaded while the old one goes on reading, and takes over once its files are in.
  */
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { bootState, type ModelPart } from "@/boot-state";
 import { env } from "@/env";
@@ -72,11 +73,14 @@ export function notePartError(part: ModelPart, err: unknown): void {
 /** Downloads what a part needs and isn't there. Files already here and whole are recognised, not fetched again. */
 export async function installPart(part: ModelPart): Promise<void> {
   if (part === "dictionary") {
-    const from = await downloadFile(env.JITENDEX_ZIP_URL, join(env.DICT_DIR, "jitendex-yomitan.zip"), "Dict/jitendex-yomitan.zip");
-    // Which release it was, so Settings can tell whether a newer one is out: the "latest" link redirects to the release's own
-    if (from) {
-      const { recordBuild, tagFromUrl } = await import("@/services/jitendex-update");
-      await recordBuild(tagFromUrl(from));
+    const zip = join(env.DICT_DIR, "jitendex-yomitan.zip");
+    if (!existsSync(zip)) {
+      // Which release it is, so Settings can tell whether a newer one is out: read from the redirect that names it,
+      // since the address the download ends at (a storage host) doesn't
+      const { recordBuild, resolveJitendexDownload } = await import("@/services/jitendex-update");
+      const { url, tag } = await resolveJitendexDownload(env.JITENDEX_ZIP_URL);
+      await downloadFile(url, zip, "Dict/jitendex-yomitan.zip");
+      await recordBuild(tag);
     }
     const { KUROMOJI_DICT_FILES } = await import("@/services/analyze-service");
     for (const file of KUROMOJI_DICT_FILES) {

@@ -103,7 +103,8 @@ export function TranslationSection() {
           ))}
         </ul>
       ) : (
-        <EngineSetup engine={chosen} settings={settings} mayChange={mayChange} />
+        // Keyed by the engine, so a draft typed in one engine's field never carries into another's in the same place
+        <EngineSetup key={chosen} engine={chosen} settings={settings} mayChange={mayChange} />
       )}
 
       {!mayChange && <p className="text-xs text-gray-500">Only an admin can change which engine this server uses.</p>}
