@@ -1,7 +1,8 @@
 /* The options page: header, the choice of where text is read, its sections as tabs, the save bar and the toast. */
 
-/* What the script hides stays hidden, whatever display its class gives it (.btn is inline-flex) */
-[hidden] { display: none !important; }
+/* What the script hides stays hidden, whatever display its class gives it (.btn is inline-flex). A tab panel hidden
+   until found is left to the browser, which keeps it findable: display: none would hide it from find-in-page too */
+[hidden]:not([hidden="until-found"]) { display: none !important; }
 
 /* How wide the page grows: the save bar lines up with it */
 :root { --page-max: 1080px; }
