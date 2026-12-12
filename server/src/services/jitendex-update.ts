@@ -223,45 +223,55 @@ async function runUpdate(): Promise<void> {
   const newIndex = `${index}.new`;
   let swapped = false;
   try {
-    // Indexed before it gets the name: a download that is no dictionary is refused, and the old one is never touched
-    downloadLabel = `Dict/${JITENDEX_ZIP} ${release.tag}`;
-    await fetchFile(release.url, newZip, downloadLabel, {
-      ...(release.size > 0 ? { size: release.size } : {}),
-      verify: async (downloaded) => {
-        state = { ...state, step: "indexing" };
-        await indexJitendex(downloaded, newIndex);
-        flush(newIndex);
-      },
-    });
-    state = { ...state, step: "swapping" };
-    // The zip first, its index after: a load between the two finds the index made for another zip and builds its own,
-    // which is slow but right; the other order could pair the new index with the old zip's size by chance only
-    renameSync(newZip, zip);
-    swapped = true;
-    renameSync(newIndex, index);
-  } catch (err) {
-    if (swapped) throw err;
-    throw new Error(`${err instanceof Error ? err.message : String(err)} — the dictionary is as it was`);
-  } finally {
-    rmSync(newZip, { force: true });
-    rmSync(newIndex, { force: true });
-    if (downloadLabel) bootState.clearDownloadProgress(downloadLabel);
-    downloadLabel = null;
-  }
-  try {
-    await recordBuild(release.tag);
-  } catch (err) {
-    log.warn({ err }, "The new Jitendex is in, but which build it is couldn't be recorded");
-    throw new Error(`${release.tag} is in, but which build it is couldn't be recorded: ${err instanceof Error ? err.message : String(err)}`);
-  } finally {
-    // Never mid-use: a lookup running now finishes on the old index, and the next one loads the new
-    await releaseModelWhenIdle("dictionary");
-    // A server whose first download failed had no dictionary; now it has one, unless an admin switched it off
-    if (partEnabled("dictionary") && !bootState.dictionaryReady) {
-      await loadDictionary().catch((err: unknown) => log.warn({ err }, "The new Jitendex is in, but the dictionary isn't ready"));
+    try {
+      // Indexed before it gets the name: a download that is no dictionary is refused, and the old one is never touched
+      downloadLabel = `Dict/${JITENDEX_ZIP} ${release.tag}`;
+      await fetchFile(release.url, newZip, downloadLabel, {
+        ...(release.size > 0 ? { size: release.size } : {}),
+        verify: async (downloaded) => {
+          state = { ...state, step: "indexing" };
+          await indexJitendex(downloaded, newIndex);
+          flush(newIndex);
+        },
+      });
+      state = { ...state, step: "swapping" };
+      // The zip first, its index after: a load between the two finds the index made for another zip and builds its
+      // own, which is slow but right; the other order could pair the new index with the old zip's size by chance only
+      renameSync(newZip, zip);
+      swapped = true;
+      renameSync(newIndex, index);
+    } catch (err) {
+      if (swapped) throw err;
+      throw new Error(`${err instanceof Error ? err.message : String(err)} — the dictionary is as it was`);
+    } finally {
+      rmSync(newZip, { force: true });
+      rmSync(newIndex, { force: true });
+      if (downloadLabel) bootState.clearDownloadProgress(downloadLabel);
+      downloadLabel = null;
     }
+    try {
+      await recordBuild(release.tag);
+    } catch (err) {
+      log.warn({ err }, "The new Jitendex is in, but which build it is couldn't be recorded");
+      throw new Error(`${release.tag} is in, but which build it is couldn't be recorded: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    log.info({ tag: release.tag }, "Jitendex updated; the dictionary loads it at its next use");
+  } finally {
+    // Whatever failed after the new zip got its name (its index's rename, the record), the old dictionary must go
+    if (swapped) await afterSwap();
   }
-  log.info({ tag: release.tag }, "Jitendex updated; the dictionary loads it at its next use");
+}
+
+/**
+ * After the new zip is in, whatever went wrong after it (its index's rename, the record): the old dictionary is let
+ * go — never mid-use, a lookup running now finishes on the old index — and a switched-on dictionary that wasn't ready,
+ * on a server whose first download failed, is made ready.
+ */
+async function afterSwap(): Promise<void> {
+  await releaseModelWhenIdle("dictionary");
+  if (partEnabled("dictionary") && !bootState.dictionaryReady) {
+    await loadDictionary().catch((err: unknown) => log.warn({ err }, "The new Jitendex is in, but the dictionary isn't ready"));
+  }
 }
 
 /** For tests: forgets the last check and any update's outcome. */

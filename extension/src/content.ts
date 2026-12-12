@@ -73,9 +73,9 @@ function init(): void {
     else if (msg.type === "translation-result") showTranslation(msg);
     else if (msg.type === "translate-local")  translateInEngine(msg.pending, msg.text);
     else if (msg.type === "ocr-error")        showError(msg.message);
-    else if (msg.type === "explain-result" && msg.inline) showInlineExplain(msg.tokens, msg.definitions, msg.mode, msg.glossary ?? []);
+    else if (msg.type === "explain-result" && msg.inline) showInlineExplain(msg.inline, msg.tokens, msg.definitions, msg.mode, msg.glossary ?? []);
     else if (msg.type === "explain-result")   showExplain(msg.tokens, msg.definitions, msg.mode, msg.glossary ?? []);
-    else if (msg.type === "explain-error" && msg.inline) showInlineExplainError(msg.message);
+    else if (msg.type === "explain-error" && msg.inline) showInlineExplainError(msg.inline, msg.message);
     else if (msg.type === "explain-error")    showExplainError(msg.message);
     else if (msg.type === "image-updated") showRevision(msg.jobId, msg.resultUrl);
   });
@@ -443,15 +443,16 @@ function translateInEngine(pending: string, text: string): void {
 }
 
 /** The words of an Explain that started by itself, shown in the result panel when it is the one on screen. */
-function showInlineExplain(tokens: TokenInfo[], definitions: (JishoEntry | null)[], mode: "local" | "jisho", glossary: GlossaryEntry[]): void {
-  if (!lastOcrResult?.explainPending) return;
+function showInlineExplain(token: string, tokens: TokenInfo[], definitions: (JishoEntry | null)[], mode: "local" | "jisho", glossary: GlossaryEntry[]): void {
+  // Only for the scan it was started for: one scanned since has a token of its own, or none
+  if (lastOcrResult?.explainPending !== token || inlineExplain) return;
   explainPending = false;
   inlineExplain = { items: explainItemsOf(tokens, definitions), glossary, mode };
   if (showingResult()) redrawResult();
 }
 
-function showInlineExplainError(message: string): void {
-  if (!lastOcrResult?.explainPending) return;
+function showInlineExplainError(token: string, message: string): void {
+  if (lastOcrResult?.explainPending !== token || inlineExplain) return;
   explainPending = false;
   inlineExplainError = message;
   if (showingResult()) redrawResult();

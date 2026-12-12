@@ -124,9 +124,9 @@ export interface StartOcrLocalMsg   {
 /**
  * `scanId`: the scan's entry in the server's log, which a translation asked for later is written to; null when the
  * server keeps none (an older one) or the scan was read in this browser. `explainPending`: an Explain started by itself
- * is on its way, and comes as an inline {@link ExplainResultMsg}.
+ * is on its way, and comes as an inline {@link ExplainResultMsg} carrying this same token.
  */
-export interface OcrResultMsg       { type: "ocr-result"; text: string; translation: string | null; translationNote?: string | null; elapsed_ms: number; serverless?: boolean; translationPending?: string; scanId?: number | null; explainPending?: boolean }
+export interface OcrResultMsg       { type: "ocr-result"; text: string; translation: string | null; translationNote?: string | null; elapsed_ms: number; serverless?: boolean; translationPending?: string; scanId?: number | null; explainPending?: string }
 /**
  * The translation of a text already shown, for the scan whose `translationPending` was `pending`. `elapsed_ms` is the
  * whole scan's when the translation followed the reading by itself; a translation asked for later leaves it as it was.
@@ -138,9 +138,12 @@ export interface TranslateLocalMsg  { type: "translate-local"; pending: string; 
 export interface GlossaryEntry      { ja: string; en: string; note: string | null }
 export interface OcrErrorMsg        { type: "ocr-error"; message: string }
 /** `glossary`: the server glossary's entries for the text's words; a server from before it was sent gives none. */
-/** `inline`: an Explain that started by itself, shown in the result panel under the translation rather than in place of it. */
-export interface ExplainResultMsg   { type: "explain-result"; tokens: TokenInfo[]; definitions: (JishoEntry | null)[]; mode: "local" | "jisho"; glossary: GlossaryEntry[]; inline?: boolean }
-export interface ExplainErrorMsg    { type: "explain-error"; message: string; inline?: boolean }
+/**
+ * `inline`: the token of an Explain that started by itself, for the scan whose `explainPending` it is, shown in the
+ * result panel under the translation rather than in place of it.
+ */
+export interface ExplainResultMsg   { type: "explain-result"; tokens: TokenInfo[]; definitions: (JishoEntry | null)[]; mode: "local" | "jisho"; glossary: GlossaryEntry[]; inline?: string }
+export interface ExplainErrorMsg    { type: "explain-error"; message: string; inline?: string }
 
 export interface StartImageModeMsg  { type: "start-image-mode" }
 /** A step of a page read as it happens, so the popup can show "reading page 37 of 120" instead of waiting silently. */

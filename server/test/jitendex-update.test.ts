@@ -14,7 +14,7 @@ import { loadDictionary, withDictionary } from "@/services/dictionary-memory";
 import { JITENDEX_RECORD, recordBuild, resetJitendexUpdate, resolveJitendexDownload, settledJitendexUpdate, tagFromUrl } from "@/services/jitendex-update";
 import { installPart } from "@/services/model-parts";
 import { heldSetting, holdSetting } from "@/runtime-config";
-import { releaseModel } from "@/services/model-memory";
+import { modelLoaded, releaseModel } from "@/services/model-memory";
 import { call, signedIn } from "./harness";
 
 /** A one-entry Jitendex term bank: `word` meaning `gloss`. */
@@ -225,6 +225,21 @@ describe("putting it in", () => {
     expect(update.error).toContain(`${TAG} is in, but`);
     expect(update.error).not.toContain("as it was");
     expect(await meaning("新しい")).toEqual(["new"]);
+  });
+
+  test("an index that can't be put in after the zip was: the old dictionary is let go all the same", async () => {
+    const { cookie } = await signedIn("admin");
+    expect(await meaning("古い")).toEqual(["old"]);
+    expect(modelLoaded("dictionary")).toBe(true);
+    // A rename onto a folder with something in it fails, after the zip's has succeeded
+    rmSync(join(dir, JITENDEX_INDEX), { force: true });
+    mkdirSync(join(dir, JITENDEX_INDEX, "blocker"), { recursive: true });
+    await call("POST", "/api/settings/jitendex/update", undefined, { cookie });
+    await settledJitendexUpdate();
+    const { update } = (await call("GET", "/api/settings/jitendex", undefined, { cookie })).body;
+    expect(update.error).not.toContain("as it was");
+    expect(await Bun.file(join(dir, JITENDEX_ZIP)).bytes()).toEqual(NEW_ZIP);
+    expect(modelLoaded("dictionary")).toBe(false);
   });
 
   test("a server that had no dictionary has one after an update, unless it is switched off", async () => {

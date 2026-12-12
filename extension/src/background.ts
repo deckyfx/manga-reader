@@ -199,7 +199,7 @@ chrome.runtime.onMessage.addListener((
   } else if (msg.type === "ocr-local-done" && tabId !== undefined) {
     void handleLocalDone(msg, tabId);
   } else if (msg.type === "explain-request" && tabId !== undefined) {
-    void handleExplain(msg.text, tabId, false);
+    void handleExplain(msg.text, tabId, null);
   } else if (msg.type === "translate-request" && tabId !== undefined) {
     void handleTranslateRequest(msg, tabId);
   } else if ((msg as ImageUpdatedRelayMsg).type === "image-updated-relay") {
@@ -323,6 +323,7 @@ async function runServerFlow(
   // Translating and explaining wait for their buttons, unless the options say to start them now; both at once if so
   const jobs = jobsAfterScan(settings, { text: read.text, byServer: true });
   const pending = jobs.translate ? crypto.randomUUID() : undefined;
+  const explaining = jobs.explain ? crypto.randomUUID() : undefined;
   sendToTab(tabId, {
     type: "ocr-result",
     text: read.text,
@@ -330,7 +331,7 @@ async function runServerFlow(
     elapsed_ms: Date.now() - start,
     scanId: read.scanId,
     ...(pending ? { translationPending: pending } : {}),
-    ...(jobs.explain ? { explainPending: true } : {}),
+    ...(explaining ? { explainPending: explaining } : {}),
   } satisfies ToContentMsg);
 
   await Promise.all([
@@ -338,7 +339,7 @@ async function runServerFlow(
       const { translation, translationNote } = await serverTranslation(settings, read.text, read.scanId);
       sendToTab(tabId, { type: "translation-result", pending, translation, translationNote, elapsed_ms: Date.now() - start } satisfies ToContentMsg);
     })(),
-    jobs.explain && handleExplain(read.text, tabId, true),
+    explaining && handleExplain(read.text, tabId, explaining),
   ]);
 }
 
@@ -385,10 +386,13 @@ async function serverTranslation(settings: Settings, text: string, scanId: numbe
 
 // ── Explain flow (server-only) ────────────────────────────────────────────────
 
-/** Explains `text` through the server: in the result panel's own place, or `inline` under the translation. */
-async function handleExplain(text: string, tabId: number, inline: boolean): Promise<void> {
+/**
+ * Explains `text` through the server: in the result panel's own place, or under the translation for the scan whose
+ * Explain started by itself, `inline` being its token.
+ */
+async function handleExplain(text: string, tabId: number, inline: string | null): Promise<void> {
   const settings = await loadSettings();
-  const flag = inline ? { inline: true } : {};
+  const flag = inline ? { inline } : {};
   if (!settings.serverUrl) {
     sendToTab(tabId, { type: "explain-error", message: "Explain requires a configured server.", ...flag });
     return;
