@@ -7,6 +7,7 @@ import { errorMessage, serverApi } from "./api";
 import { showCompatFor, showCompatNotice } from "./compat-banner";
 import { refusalMessage } from "./server-compat";
 import { setUpSectionTabs } from "./section-tabs";
+import { serverHomeUrl } from "./server-link";
 
 // ── Elements ──────────────────────────────────────────────────────────────────
 
@@ -46,6 +47,7 @@ const insecureField              = document.getElementById("insecureField")     
 const dictModeSelect             = document.getElementById("dictMode")                as HTMLSelectElement;
 const testBtn                    = document.getElementById("testBtn")                 as HTMLButtonElement;
 const testBtnStatus              = document.getElementById("testBtnStatus")!;
+const openServerLink             = document.getElementById("openServerLink")          as HTMLAnchorElement;
 const compatBanner               = document.getElementById("compatBanner")!;
 
 const autoTranslateInput         = document.getElementById("autoTranslate")           as HTMLInputElement;
@@ -300,6 +302,14 @@ function updateInsecureVisibility(): void {
   insecureField.style.display = isPlainHttpOverNetwork(serverUrlInput.value.trim()) ? "block" : "none";
 }
 
+/** "Open server" goes to the address typed, and is there only once it is one. */
+function updateOpenServerLink(): void {
+  const href = serverHomeUrl(serverUrlInput.value);
+  openServerLink.hidden = href === null;
+  if (href) openServerLink.href = href;
+  else openServerLink.removeAttribute("href");
+}
+
 allowInsecureInput.addEventListener("change", () => {
   serverVerified = false;
   setInlineStatus(testBtnStatus, "", "");
@@ -315,6 +325,7 @@ serverApiKeyInput.addEventListener("input", () => {
 
 serverUrlInput.addEventListener("input", () => {
   updateInsecureVisibility();
+  updateOpenServerLink();
   // Said of the server tested last, which may not be the one this address names
   showCompatNotice(compatBanner, null);
   serverTranslateHint.hidden = activeTranslate !== "server" || serverUrlInput.value.trim() !== "";
@@ -430,6 +441,7 @@ loadSettings()
     serverApiKeyInput.value     = s.serverApiKey;
     allowInsecureInput.checked  = s.allowInsecureServer;
     updateInsecureVisibility();
+    updateOpenServerLink();
     dictModeSelect.value        = s.dictMode;
     autoTranslateInput.checked  = s.autoTranslate;
     autoExplainInput.checked    = s.autoExplain;

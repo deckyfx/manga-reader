@@ -227,6 +227,11 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
                 Test connection
               </button>
+              <!-- The server's own pages, once an address is typed: a link, since it opens a page -->
+              <a class="btn" id="openServerLink" target="_blank" rel="noopener noreferrer" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>
+                Open server
+              </a>
               <div class="inline-status" id="testBtnStatus"></div>
             </div>
             <!-- Filled by compat-banner.ts once a test has read the server's /health -->

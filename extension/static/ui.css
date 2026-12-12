@@ -156,6 +156,8 @@ select {
   color: var(--text);
   cursor: pointer;
   white-space: nowrap;
+  /* A link drawn as a button (Open server) reads as one too */
+  text-decoration: none;
   transition: background-color 0.15s, border-color 0.15s, translate 0.15s var(--ease), opacity 0.15s;
 
   &:hover:not(:disabled) { background: var(--surface-3); }
