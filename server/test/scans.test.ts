@@ -158,6 +158,9 @@ describe("deleting scans", () => {
     const me = await signedIn("contributor");
     const scan = await scanned(me.id, me.username, "残る");
     expect((await call("POST", "/manage/api/scans/delete", {}, { cookie: me.cookie })).status).toBe(422);
+    // No ids is none, never everything
+    expect((await call("POST", "/manage/api/scans/delete", { ids: [] }, { cookie: me.cookie })).body).toEqual({ deleted: 0 });
+    expect(await exists(scan.id)).toBe(true);
     const key = (await call("POST", "/auth/api/keys", { name: "tool" }, { cookie: me.cookie })).body.key as string;
     expect((await call("DELETE", `/manage/api/scans/${scan.id}`, undefined, { key })).status).toBe(403);
     expect(await exists(scan.id)).toBe(true);

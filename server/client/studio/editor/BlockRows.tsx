@@ -108,7 +108,7 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
           <IconButton title="Translate again" disabled={locked || queued.has(translateKey) || !source.text.trim()} onClick={() => afterSaves(translateKey, () => runM.mutate("translate"))}>
             <Languages size={13} />
           </IconButton>
-          <IconButton title={explaining ? "Hide what the words mean" : "Explain the Japanese: what its words mean"} disabled={!source.text.trim()} onClick={() => setExplaining(!explaining)}>
+          <IconButton title={explaining ? "Hide what the words mean" : "Explain the Japanese: what its words mean"} disabled={!(block.source_text ?? "").trim()} onClick={() => setExplaining(!explaining)}>
             <BookOpen size={13} />
           </IconButton>
           <IconButton title="Delete this region" disabled={locked} onClick={onDelete}>
@@ -125,7 +125,8 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
         placeholder="Source text"
         className="w-full resize-y bg-gray-950/60 border border-gray-800 rounded-md px-2 py-1 text-sm text-gray-400 focus:outline-none focus:border-indigo-500"
       />
-      {explaining && source.text.trim() && <ExplainPanel text={source.text} />}
+      {/* The text as saved, not as typed: a lookup at every key would be one request a character */}
+      {explaining && (block.source_text ?? "").trim() && <ExplainPanel text={block.source_text ?? ""} />}
       <textarea
         value={translation.text}
         disabled={locked}

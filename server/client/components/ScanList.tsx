@@ -88,7 +88,11 @@ export function ScanList({ userId, showWho }: { userId?: number; showWho?: boole
       confirmLabel: "Delete",
       danger: true,
     });
-    if (ok) deleteOneM.mutate(scan.id);
+    if (ok) {
+      // Only the latest delete's failure is worth showing
+      deleteManyM.reset();
+      deleteOneM.mutate(scan.id);
+    }
   };
   const deleteSelected = async () => {
     const ok = await confirm({
@@ -97,7 +101,10 @@ export function ScanList({ userId, showWho }: { userId?: number; showWho?: boole
       confirmLabel: "Delete",
       danger: true,
     });
-    if (ok) deleteManyM.mutate({ ids: shownSelected });
+    if (ok) {
+      deleteOneM.reset();
+      deleteManyM.mutate({ ids: shownSelected });
+    }
   };
   const deleteMatching = async () => {
     const filter = { ...(userId !== undefined ? { user: userId } : {}), ...(search ? { q: search } : {}) };
@@ -120,7 +127,10 @@ export function ScanList({ userId, showWho }: { userId?: number; showWho?: boole
       confirmLabel: search ? "Delete matching" : "Delete all",
       danger: true,
     });
-    if (ok) deleteManyM.mutate({ matching: filter });
+    if (ok) {
+      deleteOneM.reset();
+      deleteManyM.mutate({ matching: filter });
+    }
   };
 
   return (

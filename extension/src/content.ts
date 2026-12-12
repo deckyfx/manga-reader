@@ -372,7 +372,11 @@ function showTranslation(msg: TranslationResultMsg): void {
   if (!lastOcrResult || lastOcrResult.translationPending !== msg.pending) return;
   const { translationPending: _done, ...shown } = lastOcrResult;
   lastOcrResult = { ...shown, translation: msg.translation, translationNote: msg.translationNote, elapsed_ms: msg.elapsed_ms };
-  if (resultPanelEl?.querySelector(".socr-translation-pending")) showResult(lastOcrResult);
+  if (!resultPanelEl?.querySelector(".socr-translation-pending")) return;
+  // Shown where the panel is now: somebody may have moved or resized it while the translation was made
+  const geometry = ["top", "left", "width", "height"].map((name) => [name, resultPanelEl!.style.getPropertyValue(name)] as const);
+  showResult(lastOcrResult);
+  for (const [name, value] of geometry) if (value) resultPanelEl?.style.setProperty(name, value, "important");
 }
 
 /** Replace all <img> tags on the page whose src matches the server result URL for this job. */
