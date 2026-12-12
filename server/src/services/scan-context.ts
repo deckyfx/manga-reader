@@ -8,7 +8,7 @@
  * what a page's settled lines are (services/llm-translate.ts). A scan with no page, or the first on its page, with no
  * series either, is translated exactly as a text alone always was.
  */
-import { and, eq, isNotNull, or, sql } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { db } from "@/db/index";
 import { chapters, workspaces, type RegionScan } from "@/db/schema";
 import { childLogger } from "@/lib/logger";
@@ -35,17 +35,21 @@ export const scanTakenNow = (userId: number, pageUrl: string | null): ScanPlace 
 
 /**
  * The series a web page is a chapter of: one imported from that address into a workspace that works on a chapter of a
- * series. Matched on the address alone, without its fragment, as the import kept it; nothing guessed.
+ * series. Matched on the address alone, as {@link normalisePageUrl} writes it on both sides; nothing guessed.
+ *
+ * An import keeps the address as it was given (`https://manga.example`, a host in capitals, a fragment), which is the
+ * same page as the scan's normalised one, so the database only narrows it to imports from the same host — SQLite's LIKE
+ * ignores ASCII case, as host names do — and each is normalised here before it is compared.
  */
 export async function seriesOfPageUrl(pageUrl: string): Promise<number | null> {
-  // Imports keep the address as the browser had it; a fragment on it is the only difference allowed
+  const host = new URL(pageUrl).hostname;
   const rows = await db
     .select({ sourceUrl: workspaces.sourceUrl, seriesId: chapters.seriesId })
     .from(workspaces)
     .innerJoin(chapters, eq(chapters.id, workspaces.chapterId))
-    .where(and(isNotNull(workspaces.chapterId), or(eq(workspaces.sourceUrl, pageUrl), sql`${workspaces.sourceUrl} LIKE ${`${pageUrl.replace(/[\\%_]/g, (c) => `\\${c}`)}#%`} ESCAPE '\\'`)))
+    .where(and(isNotNull(workspaces.chapterId), sql`${workspaces.sourceUrl} LIKE ${`%${host.replace(/[\\%_]/g, (c) => `\\${c}`)}%`} ESCAPE '\\'`))
     .all();
-  const match = rows.find((row) => normalisePageUrl(row.sourceUrl) === pageUrl && row.seriesId !== null);
+  const match = rows.find((row) => row.seriesId !== null && normalisePageUrl(row.sourceUrl) === pageUrl);
   return match?.seriesId ?? null;
 }
 

@@ -4,6 +4,7 @@
  * options page says to start them as soon as the text is in. The two don't wait for each other. (A scan read in this
  * browser translates by itself, as it always has, and has no Explain.)
  */
+import { normalisePageUrl } from "../../server/src/shared/page-url";
 import type { Settings } from "./types";
 
 /** The jobs to start by themselves after a scan the server read. */
@@ -35,20 +36,12 @@ export function jobsAfterScan(settings: Pick<Settings, "autoTranslate" | "autoEx
 
 /**
  * The address of the page a scan was taken on, as the server is told it (`page_url`): the scans before it on the same
- * page are what its translation is told about. Only a web page's, and without its fragment, which marks a place on a
- * page rather than another page; nothing for the browser's own pages or a local file, which the server has no use for.
+ * page are what its translation is told about. Written as the server keeps it (server/src/shared/page-url.ts): a web
+ * page's only, without its fragment, and none at all when it is longer than the server keeps — the address is extra,
+ * and one the server would refuse must never cost the scan.
  */
 export function pageUrlForScan(tabUrl: string | undefined): string | null {
-  if (!tabUrl) return null;
-  let url: URL;
-  try {
-    url = new URL(tabUrl);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-  url.hash = "";
-  return url.href;
+  return normalisePageUrl(tabUrl);
 }
 
 /**

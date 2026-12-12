@@ -48,7 +48,8 @@ export const routeTranslate = new Elysia()
       // A scan read first and translated after it, as the extension asks so the text shows at once: its log gets the
       // translation too, and "Translate again" replaces it. Only the asker's own scan; like the log above, a failure here
       // never fails the translation
-      if (body.scan_id !== undefined && principal) {
+      // An empty answer is no translation: it never replaces one, and leaves an empty entry for a later one to fill
+      if (body.scan_id !== undefined && principal && translation.trim()) {
         await ScanStore.fillTranslation(body.scan_id, principal.user.id, translation, result.engine, { replace: fresh }).catch((err: unknown) => {
           log.warn({ err }, "The scan's translation couldn't be logged");
         });

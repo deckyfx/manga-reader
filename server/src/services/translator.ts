@@ -5,7 +5,7 @@
  */
 import { bootState } from "@/boot-state";
 import { env } from "@/env";
-import { runtime } from "@/runtime-config";
+import { runtime, settingsGeneration } from "@/runtime-config";
 import { inferenceQueue } from "@/queue/inference-queue";
 import { installLlm, llmNotReady } from "@/services/llm-install";
 import { withDictionaryForNotes } from "@/services/dictionary-memory";
@@ -141,6 +141,9 @@ export async function translateOne({ text, engine, context, fresh = false }: Tra
   return withDictionaryForNotes(input, async () => {
     const referenced = withReference(input);
     let key: string | null = null;
+    // The key names the model as Settings has it now; one changed while this waits its turn would leave the answer
+    // keyed to a model that didn't write it (services/translation-cache.ts)
+    const generation = settingsGeneration();
     try {
       key = await translationCacheKey(text, resolved, referenced);
       const hit = fresh ? null : TranslationCacheStore.get(key);
@@ -151,7 +154,7 @@ export async function translateOne({ text, engine, context, fresh = false }: Tra
     const out = await translatedBy(referenced);
     if (out.translations.length !== 1) throw new Error(`The ${out.engine} translator answered with ${out.translations.length} translations for 1 text`);
     const translation = out.translations[0] ?? "";
-    if (key && translation.trim()) {
+    if (key && translation.trim() && settingsGeneration() === generation) {
       try {
         TranslationCacheStore.put(key, translation, out.engine);
       } catch (err) {

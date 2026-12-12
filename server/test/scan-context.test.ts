@@ -202,6 +202,11 @@ describe("a page of a chapter in the library", () => {
     expect((await context.story?.notes())?.notes).toBe("Hana is a girl; she speaks roughly.");
   });
 
+  test("however the import wrote the address: a bare host, in capitals, is the page the scan names", async () => {
+    const seriesId = await imported("HTTPS://Manga.Example");
+    expect(await seriesOfPageUrl(normalisePageUrl("https://manga.example")!)).toBe(seriesId);
+  });
+
   test("but not when the import isn't tied to a chapter, or the address only looks alike", async () => {
     await imported("https://manga.example/series/8/chapter-1", { chapter: false });
     expect(await seriesOfPageUrl("https://manga.example/series/8/chapter-1")).toBeNull();
@@ -250,6 +255,37 @@ describe("the translation cache", () => {
     await ask("/translate", { text: "人の", scan_id: row.id, fresh: true }, other.key);
     expect((await logged(row.id)).translatedText).toBe("theirs");
     expect(lastContext()).toBeUndefined();
+  });
+
+  test("an empty translation never replaces a scan's, and leaves an untranslated one for a later translation", async () => {
+    const me = await contributor();
+    const empty = (async () => ({ translations: [""], engine: "local", processingTimeMs: 1 })) as unknown as typeof inferenceQueue.enqueue;
+    const kept = await ScanStore.insert({ userId: me.id, username: "me", sourceText: "残す", translatedText: "kept", translateEngine: "local", elapsedMs: 1 });
+    queue.mockImplementationOnce(empty);
+    await ask("/translate", { text: "残す", scan_id: kept.id, fresh: true }, me.key);
+    expect((await logged(kept.id)).translatedText).toBe("kept");
+
+    const open = await ScanStore.insert({ userId: me.id, username: "me", sourceText: "空く", translatedText: null, translateEngine: "none", elapsedMs: 1 });
+    queue.mockImplementationOnce(empty);
+    await ask("/translate", { text: "空く", scan_id: open.id }, me.key);
+    expect((await logged(open.id)).translatedText).toBeNull();
+    await ask("/translate", { text: "空く", scan_id: open.id }, me.key);
+    expect((await logged(open.id)).translatedText).toStartWith("EN");
+  });
+
+  test("a translation made while Settings changed isn't kept, even when the change was undone", async () => {
+    const me = await contributor();
+    const was = heldSetting("SUGOI_URL");
+    queue.mockImplementationOnce((async (_kind: string, payload: unknown) => {
+      // Another model chosen and the first chosen again while this was translated: the key says the first, but which
+      // one wrote the answer can't be told
+      holdSetting("SUGOI_URL", "http://127.0.0.1:9/changed");
+      holdSetting("SUGOI_URL", was);
+      return { translations: (payload as TranslateManyInput).texts.map(() => "made meanwhile"), engine: "local", processingTimeMs: 1 };
+    }) as unknown as typeof inferenceQueue.enqueue);
+    const answer = await ask("/translate", { text: "変わる" }, me.key);
+    expect(answer.body).toMatchObject({ translation: "made meanwhile", cached: false });
+    expect(db.select().from(translationCache).all()).toEqual([]);
   });
 
   test("an empty translation isn't kept", async () => {

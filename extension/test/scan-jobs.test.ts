@@ -53,6 +53,11 @@ describe("the page a scan was taken on", () => {
       expect(pageUrlForScan(url)).toBeNull();
     }
   });
+
+  test("is left out when it is longer than the server keeps, rather than sent for the scan to be refused", () => {
+    const long = `https://manga.example/read?${"q".repeat(8_300)}`;
+    expect(pageUrlForScan(long)).toBeNull();
+  });
 });
 
 describe("a scan's translation asked for", () => {
