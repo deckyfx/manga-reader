@@ -20,7 +20,7 @@ import { JITENDEX_INDEX, JITENDEX_ZIP, indexJitendex } from "@/services/dictiona
 import { fetchFile, flush } from "@/services/model-downloader";
 import { releaseModelWhenIdle } from "@/services/model-memory";
 import { loadDictionary } from "@/services/dictionary-memory";
-import { partEnabled } from "@/services/model-parts";
+import { installPart, partEnabled } from "@/services/model-parts";
 
 const log = childLogger("jitendex");
 
@@ -222,6 +222,7 @@ async function runUpdate(): Promise<void> {
   const newZip = `${zip}.new`;
   const newIndex = `${index}.new`;
   let swapped = false;
+  let failed: unknown;
   try {
     try {
       // Indexed before it gets the name: a download that is no dictionary is refused, and the old one is never touched
@@ -256,21 +257,33 @@ async function runUpdate(): Promise<void> {
       throw new Error(`${release.tag} is in, but which build it is couldn't be recorded: ${err instanceof Error ? err.message : String(err)}`);
     }
     log.info({ tag: release.tag }, "Jitendex updated; the dictionary loads it at its next use");
-  } finally {
-    // Whatever failed after the new zip got its name (its index's rename, the record), the old dictionary must go
-    if (swapped) await afterSwap();
+  } catch (err) {
+    failed = err;
   }
+  // Whatever failed after the new zip got its name (its index's rename, the record), the old dictionary must go
+  const notReady = swapped ? await afterSwap() : null;
+  if (failed !== undefined) throw failed;
+  if (notReady) throw new Error(`${release.tag} is in, but the dictionary isn't ready: ${notReady}`);
 }
 
 /**
  * After the new zip is in, whatever went wrong after it (its index's rename, the record): the old dictionary is let
  * go — never mid-use, a lookup running now finishes on the old index — and a switched-on dictionary that wasn't ready,
- * on a server whose first download failed, is made ready.
+ * on a server whose first download failed, is made ready, with the tokenizer files it lacks. Why it couldn't be, if so.
  */
-async function afterSwap(): Promise<void> {
+async function afterSwap(): Promise<string | null> {
   await releaseModelWhenIdle("dictionary");
-  if (partEnabled("dictionary") && !bootState.dictionaryReady) {
-    await loadDictionary().catch((err: unknown) => log.warn({ err }, "The new Jitendex is in, but the dictionary isn't ready"));
+  if (!partEnabled("dictionary") || bootState.dictionaryReady) return null;
+  try {
+    // What else it needs (the tokenizer's files), which a first download that failed never fetched
+    await installPart("dictionary");
+    // Switched off while those downloaded: not made ready against the admin's wish
+    if (!partEnabled("dictionary")) return null;
+    await loadDictionary();
+    return null;
+  } catch (err) {
+    log.warn({ err }, "The new Jitendex is in, but the dictionary isn't ready");
+    return err instanceof Error ? err.message : String(err);
   }
 }
 

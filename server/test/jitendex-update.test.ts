@@ -35,6 +35,7 @@ const DOWNLOAD = `https://example.test/jitendex/releases/download/${TAG}/${JITEN
 const dir = mkdtempSync(join(tmpdir(), "jitendex-update-"));
 const before = {
   dict: Bun.env.DICT_DIR, kuromoji: Bun.env.KUROMOJI_DICT_DIR, api: Bun.env.JITENDEX_RELEASE_API, zipUrl: Bun.env.JITENDEX_ZIP_URL,
+  kuromojiUrl: Bun.env.KUROMOJI_DICT_URL,
   ready: bootState.dictionaryReady, enabled: heldSetting("DICT_MODEL_ENABLED"),
 };
 /** GitHub's "latest" link, its redirect to the release's own address, and that one's to a storage host. */
@@ -42,14 +43,25 @@ const LATEST = `https://example.test/jitendex/releases/latest/download/${JITENDE
 const STORAGE = "https://storage.example.test/a1b2c3?token=x";
 /** The addresses a HEAD was sent to, in order. */
 let headed: string[] = [];
+/** Where the tokenizer's files are served from here: what is in node_modules, or nothing (`kuromojiServed` false). */
+const KUROMOJI_URL = "https://kuromoji.example.test/dict";
+const KUROMOJI_REAL = join(import.meta.dir, "../node_modules/@patdx/kuromoji/dict");
+let kuromojiServed = true;
+/** Something to do while the first download's release is being worked out: an update racing it, say. */
+let whileResolving: (() => Promise<void>) | null = null;
 
 /** What the stubbed GitHub answers with: the zip a download gets, whether the listing fails, and a gate a download waits at. */
 let served: { zip: Uint8Array; listing: "ok" | "fails"; gate: Promise<void> | null };
 const realFetch = globalThis.fetch;
 const fetchStub = spyOn(globalThis, "fetch").mockImplementation((async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  if (url.startsWith(`${KUROMOJI_URL}/`)) {
+    if (!kuromojiServed) return new Response("gone", { status: 404 });
+    return new Response(Bun.file(join(KUROMOJI_REAL, url.slice(KUROMOJI_URL.length + 1))));
+  }
   if (init?.method === "HEAD") {
     headed.push(url);
+    if (whileResolving) await whileResolving();
     if (url === LATEST) return new Response(null, { status: 302, headers: { location: `/jitendex/releases/download/${TAG}/${JITENDEX_ZIP}` } });
     if (url === DOWNLOAD) return new Response(null, { status: 302, headers: { location: STORAGE } });
     return new Response(null, { status: 404 });
@@ -67,7 +79,8 @@ const fetchStub = spyOn(globalThis, "fetch").mockImplementation((async (input: P
 
 beforeAll(async () => {
   Bun.env.DICT_DIR = dir;
-  Bun.env.KUROMOJI_DICT_DIR = join(import.meta.dir, "../node_modules/@patdx/kuromoji/dict");
+  Bun.env.KUROMOJI_DICT_DIR = KUROMOJI_REAL;
+  Bun.env.KUROMOJI_DICT_URL = KUROMOJI_URL;
   Bun.env.JITENDEX_RELEASE_API = API;
 });
 beforeEach(async () => {
@@ -79,6 +92,9 @@ beforeEach(async () => {
   await loadDictionary();
   served = { zip: NEW_ZIP, listing: "ok", gate: null };
   headed = [];
+  kuromojiServed = true;
+  whileResolving = null;
+  Bun.env.KUROMOJI_DICT_DIR = KUROMOJI_REAL;
   holdSetting("DICT_MODEL_ENABLED", "true");
   resetJitendexUpdate();
 });
@@ -88,7 +104,7 @@ afterAll(async () => {
   analyzeService.unload();
   dictionaryService.unload();
   holdSetting("DICT_MODEL_ENABLED", before.enabled);
-  for (const [name, value] of [["DICT_DIR", before.dict], ["KUROMOJI_DICT_DIR", before.kuromoji], ["JITENDEX_RELEASE_API", before.api], ["JITENDEX_ZIP_URL", before.zipUrl]] as const) {
+  for (const [name, value] of [["DICT_DIR", before.dict], ["KUROMOJI_DICT_DIR", before.kuromoji], ["JITENDEX_RELEASE_API", before.api], ["JITENDEX_ZIP_URL", before.zipUrl], ["KUROMOJI_DICT_URL", before.kuromojiUrl]] as const) {
     if (value === undefined) delete Bun.env[name];
     else Bun.env[name] = value;
   }
@@ -137,6 +153,20 @@ describe("which build is installed", () => {
     expect(await Bun.file(join(dir, JITENDEX_ZIP)).bytes()).toEqual(NEW_ZIP);
     const { cookie } = await signedIn("admin");
     expect((await call("GET", "/api/settings/jitendex", undefined, { cookie })).body.installed.tag).toBe(TAG);
+  });
+
+  test("a first download that finds the zip already put in meanwhile records nothing over it", async () => {
+    rmSync(join(dir, JITENDEX_ZIP));
+    Bun.env.JITENDEX_ZIP_URL = LATEST;
+    // An update puts a build in, with its own record, while this one is still finding out which release it fetches
+    whileResolving = async () => {
+      whileResolving = null;
+      await Bun.write(join(dir, JITENDEX_ZIP), OLD_ZIP);
+      await recordBuild("2026.12.05.0");
+    };
+    await installPart("dictionary");
+    const { cookie } = await signedIn("admin");
+    expect((await call("GET", "/api/settings/jitendex", undefined, { cookie })).body.installed.tag).toBe("2026.12.05.0");
   });
 
   test("a link whose redirects name no release is an unknown build, not a failed download", async () => {
@@ -240,6 +270,44 @@ describe("putting it in", () => {
     expect(update.error).not.toContain("as it was");
     expect(await Bun.file(join(dir, JITENDEX_ZIP)).bytes()).toEqual(NEW_ZIP);
     expect(modelLoaded("dictionary")).toBe(false);
+  });
+
+  test("a server whose first download failed gets the tokenizer's files with the update, and a dictionary that works", async () => {
+    const { cookie } = await signedIn("admin");
+    const empty = mkdtempSync(join(tmpdir(), "kuromoji-"));
+    try {
+      await releaseModel("dictionary");
+      rmSync(join(dir, JITENDEX_ZIP));
+      bootState.dictionaryReady = false;
+      Bun.env.KUROMOJI_DICT_DIR = empty;
+      await call("POST", "/api/settings/jitendex/update", undefined, { cookie });
+      await settledJitendexUpdate();
+      expect((await call("GET", "/api/settings/jitendex", undefined, { cookie })).body.update.error).toBeNull();
+      expect(bootState.dictionaryReady).toBe(true);
+      expect(await meaning("新しい")).toEqual(["new"]);
+    } finally {
+      await releaseModel("dictionary");
+      Bun.env.KUROMOJI_DICT_DIR = KUROMOJI_REAL;
+      rmSync(empty, { recursive: true, force: true });
+    }
+  });
+
+  test("an update that can't make the dictionary ready doesn't say it is", async () => {
+    const { cookie } = await signedIn("admin");
+    const empty = mkdtempSync(join(tmpdir(), "kuromoji-"));
+    try {
+      await releaseModel("dictionary");
+      bootState.dictionaryReady = false;
+      Bun.env.KUROMOJI_DICT_DIR = empty;
+      kuromojiServed = false;
+      await call("POST", "/api/settings/jitendex/update", undefined, { cookie });
+      await settledJitendexUpdate();
+      expect((await call("GET", "/api/settings/jitendex", undefined, { cookie })).body.update.error).toContain(`${TAG} is in, but the dictionary isn't ready`);
+      expect(bootState.dictionaryReady).toBe(false);
+    } finally {
+      Bun.env.KUROMOJI_DICT_DIR = KUROMOJI_REAL;
+      rmSync(empty, { recursive: true, force: true });
+    }
   });
 
   test("a server that had no dictionary has one after an update, unless it is switched off", async () => {

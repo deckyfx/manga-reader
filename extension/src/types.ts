@@ -124,10 +124,11 @@ export interface StartOcrLocalMsg   {
  */
 /**
  * `scanId`: the scan's entry in the server's log, which a translation asked for later is written to; null when the
- * server keeps none (an older one) or the scan was read in this browser. `explainPending`: an Explain started by itself
+ * server keeps none (an older one) or the scan was read in this browser. `scanServer`: the server that read it, which
+ * alone knows that id. `explainPending`: an Explain started by itself
  * is on its way, and comes as an inline {@link ExplainResultMsg} carrying this same token.
  */
-export interface OcrResultMsg       { type: "ocr-result"; text: string; translation: string | null; translationNote?: string | null; elapsed_ms: number; serverless?: boolean; translationPending?: string; scanId?: number | null; explainPending?: string }
+export interface OcrResultMsg       { type: "ocr-result"; text: string; translation: string | null; translationNote?: string | null; elapsed_ms: number; serverless?: boolean; translationPending?: string; scanId?: number | null; scanServer?: string; explainPending?: string }
 /**
  * The translation of a text already shown, for the scan whose `translationPending` was `pending`. `elapsed_ms` is the
  * whole scan's when the translation followed the reading by itself; a translation asked for later leaves it as it was.
@@ -187,7 +188,8 @@ export interface OcrLocalDoneMsg       {
 }
 export interface ExplainRequestMsg     { type: "explain-request"; text: string }
 /** Translate pressed for a scan the server read: the answer comes back as a TranslationResultMsg carrying `pending`. */
-export interface TranslateRequestMsg   { type: "translate-request"; text: string; scanId: number | null; pending: string }
+/** `scanServer`: the server that read the scan and gave it `scanId`; the id goes only to that one. */
+export interface TranslateRequestMsg   { type: "translate-request"; text: string; scanId: number | null; scanServer: string | null; pending: string }
 /** Relays a manga-reader:image-updated postMessage from the Studio page to background. */
 export interface ImageUpdatedRelayMsg  { type: "image-updated-relay"; jobId: string; resultUrl: string }
 

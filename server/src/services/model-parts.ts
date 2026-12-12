@@ -79,8 +79,8 @@ export async function installPart(part: ModelPart): Promise<void> {
       // since the address the download ends at (a storage host) doesn't
       const { recordBuild, resolveJitendexDownload } = await import("@/services/jitendex-update");
       const { url, tag } = await resolveJitendexDownload(env.JITENDEX_ZIP_URL);
-      await downloadFile(url, zip, "Dict/jitendex-yomitan.zip");
-      await recordBuild(tag);
+      // Only what this call downloaded: an update may have put a newer one in meanwhile, and its record is its own
+      if (await downloadFile(url, zip, "Dict/jitendex-yomitan.zip")) await recordBuild(tag);
     }
     const { KUROMOJI_DICT_FILES } = await import("@/services/analyze-service");
     for (const file of KUROMOJI_DICT_FILES) {

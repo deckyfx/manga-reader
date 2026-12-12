@@ -726,7 +726,9 @@ function wirePanelButtons(panel: HTMLElement): void {
     const pending = crypto.randomUUID();
     lastOcrResult = { ...lastOcrResult, translationPending: pending, translationNote: null };
     redrawResult();
-    const msg: TranslateRequestMsg = { type: "translate-request", text: lastOcrResult.text, scanId: lastOcrResult.scanId ?? null, pending };
+    const msg: TranslateRequestMsg = {
+      type: "translate-request", text: lastOcrResult.text, scanId: lastOcrResult.scanId ?? null, scanServer: lastOcrResult.scanServer ?? null, pending,
+    };
     chrome.runtime.sendMessage(msg as unknown as FromContentMsg).catch(console.error);
   });
 

@@ -20,7 +20,7 @@ import { ensureContentScript } from "./inject";
 import { fetchResultImage, serveStreams, submitPageTranslation } from "./server-relay";
 import { engineTranslation, translationRoute } from "./translation-route";
 import { hasTranslator, translateHere } from "./browser-translator";
-import { jobsAfterScan } from "./scan-jobs";
+import { jobsAfterScan, scanIdFor } from "./scan-jobs";
 
 // Registered at once, as a woken worker only hears about ports and messages it was already listening for
 serveStreams();
@@ -329,6 +329,7 @@ async function runServerFlow(
     translation: null,
     elapsed_ms: Date.now() - start,
     scanId: read.scanId,
+    scanServer: settings.serverUrl,
     ...(pending ? { translationPending: pending } : {}),
     ...(explaining ? { explainPending: explaining } : {}),
   } satisfies ToContentMsg);
@@ -346,9 +347,10 @@ async function runServerFlow(
  * Translate pressed in the result panel of a scan the server read: by the server, with its own engine, naming the
  * scan so its log entry gets the translation. (A scan read in this browser translates by itself, as it always has.)
  */
-async function handleTranslateRequest({ text, scanId, pending }: TranslateRequestMsg, tabId: number): Promise<void> {
+async function handleTranslateRequest({ text, scanId, scanServer, pending }: TranslateRequestMsg, tabId: number): Promise<void> {
   const settings = await loadSettings();
-  const answer = await serverTranslation(settings, text, scanId);
+  // The scan's log entry is on the server that read it: another, chosen since, gets the text alone
+  const answer = await serverTranslation(settings, text, scanIdFor({ scanId, server: scanServer }, settings.serverUrl));
   sendToTab(tabId, { type: "translation-result", pending, ...answer } satisfies ToContentMsg);
 }
 

@@ -12,6 +12,15 @@ export interface AfterScan {
   explain: boolean;
 }
 
+/**
+ * The scan's id to send with a translation asked for now, when `server` is the server that read it; null otherwise.
+ * The options' server may have changed since the scan: another server's log has an entry of that number too, and
+ * would be given this text's translation. Without the id it is translated all the same, and logged nowhere.
+ */
+export function scanIdFor(scan: { scanId: number | null; server: string | null }, server: string): number | null {
+  return scan.scanId !== null && scan.server !== null && scan.server === server ? scan.scanId : null;
+}
+
 /** Which jobs start by themselves for a scan the server read as `text`; nothing does for a scan that read nothing. */
 export function jobsAfterScan(settings: Pick<Settings, "autoTranslate" | "autoExplain">, text: string): AfterScan {
   const hasText = text.trim() !== "";
