@@ -227,6 +227,16 @@ export const publishBackfillPending = () => unwrap(api.manage.api["publish-backf
 /** Publishes those pages, so the reader never has to fall back to a burn. */
 export const runPublishBackfill = () => unwrap(api.manage.api["publish-backfill"].post());
 
+// ── Explain ───────────────────────────────────────────────────────────────────
+
+/**
+ * What a Japanese text's words are: its tokens, the dictionary's entry for each (null for one it skips or doesn't
+ * have), and the server glossary's entries for its words. The server's own dictionary, Jisho only while it isn't
+ * loaded. Contributors and admins.
+ */
+export const explainText = (text: string) => unwrap(api.analyze.post({ text, sanitize: true, mode: "local" }));
+export type Explained = Awaited<ReturnType<typeof explainText>>;
+
 // ── Region scans (your own; everyone's for an admin) ─────────────────────────
 
 /** A page of scans, newest first. `beforeId` is the id of the last row already shown. */
