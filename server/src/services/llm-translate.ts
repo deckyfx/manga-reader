@@ -49,9 +49,9 @@ export const LLM_BATCH = 40;
 const STORY_TOKENS = 6_000;
 
 /**
- * The most the server glossary's entries and the dictionary's notes on a page may cost together, in tokens as
- * {@link textTokens} counts them: whole lines, glossary first and notes after, each in their order, until the next would
- * go over. An ordinary note is about 50 (筆おろし's is 59), so six of them and the line that introduces them fit; one
+ * The most the server glossary's entries, the dictionary's notes and the glossary's maybes (services/glossary-related.ts)
+ * on a page may cost together, in tokens as {@link textTokens} counts them: whole lines, glossary first, notes after and
+ * maybes last, each in their order, until the next would go over. An ordinary note is about 50 (筆おろし's is 59), so six of them and the line that introduces them fit; one
  * entry with many marked senses can cost 400 on its own, and is what this is for. A glossary entry is ten or twenty, and
  * is first because somebody wrote it for this server on purpose. Like the series brief (SERIES_BRIEF_TOKENS), it is a
  * bound rather than a share: the story gives way when a page doesn't fit, and these go after it, last, so a page that
@@ -128,8 +128,8 @@ const word = (ja: string): string => ja.replace(/\s+/g, "");
 const glossaryLine = (entry: GlossaryEntry): string => `- ${flat(entry.ja)} = ${flat(entry.en)}${entry.note ? ` (${flat(entry.note)})` : ""}`;
 
 /**
- * The glossary's entries and the dictionary's notes as the question lists them: as many whole lines as fit in
- * {@link NOTES_TOKENS} with the lines that introduce them, the glossary's first.
+ * The glossary's entries, the dictionary's notes and the glossary's maybes as the question lists them: as many whole
+ * lines as fit in {@link NOTES_TOKENS} with the lines that introduce them, in that order.
  *
  * Each word is told about once, by whoever knows it best. A series' own glossary entry is in the system message
  * already, so the server's for the same word is left out; and a glossary entry, the series' or the server's, says what

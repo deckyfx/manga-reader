@@ -1,6 +1,6 @@
 # Manga Reader extension: privacy policy
 
-_Last updated: 9 December 2026_
+_Last updated: 12 December 2026_
 
 The Manga Reader extension reads and translates the Japanese text in manga you look at in your browser. It has no
 account with us, shows no ads, and sends nothing to us, the people who make it. This page says what it reads, where
@@ -11,7 +11,9 @@ that goes, and what it keeps.
 The extension does nothing on a page until you use it there.
 
 - **Region scan:** when you select part of the screen, the extension takes a picture of the visible tab and keeps the
-  part you selected.
+  part you selected. When your server reads it, the extension also sends the address of the page you scanned
+  (without anything after a `#`), so the server can translate a bubble with the ones you scanned before it on that
+  page; your server keeps the address with the scan in your scan history. A scan read in this browser sends no address.
 - **Translate image:** when you click an image on a page, the extension downloads that image.
 - **Explain:** when you ask for a line's words to be explained, the extension sends that line's text to your server.
   The server looks the words up in its own dictionary, or at jisho.org when the options say so; the extension itself
