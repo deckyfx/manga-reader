@@ -26,16 +26,29 @@ see it relettered in English, right where it was.
 <table>
   <tr>
     <td width="33%" valign="top">
-      <a href="showcases/studio.png"><img src="showcases/studio.png" alt="The Studio, editing a page"></a>
-      <br><b>The Studio:</b> each detected line with its Japanese and its translation, ready to correct before it is
-      published.
+      <a href="extension/store/screenshots/1-translated.png"><img src="extension/store/screenshots/1-translated.png" alt="A page translated by the extension"></a>
+      <br><b>Translate a page:</b> your server reads, translates, cleans and letters it, then puts it in place of the original.
     </td>
     <td width="33%" valign="top">
-      <a href="showcases/manage.png"><img src="showcases/manage.png" alt="Managing a chapter"></a>
+      <a href="extension/store/screenshots/2-region.png"><img src="extension/store/screenshots/2-region.png" alt="A speech bubble read and translated"></a>
+      <br><b>Read a bubble:</b> drag over it, and its text and a translation appear beside it.
+    </td>
+    <td width="33%" valign="top">
+      <a href="extension/store/screenshots/3-options.png"><img src="extension/store/screenshots/3-options.png" alt="The extension's options"></a>
+      <br><b>Options:</b> read in this browser, or with your own server.
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <a href="extension/store/screenshots/4-studio.png"><img src="extension/store/screenshots/4-studio.png" alt="The Studio, editing a page"></a>
+      <br><b>The Studio:</b> each detected line with its Japanese and its translation, ready to correct before it is published.
+    </td>
+    <td width="33%" valign="top">
+      <a href="extension/store/screenshots/5-manage.png"><img src="extension/store/screenshots/5-manage.png" alt="Managing a chapter"></a>
       <br><b>Manage:</b> a chapter's pages, translated in one go and published to the reader.
     </td>
     <td width="33%" valign="top">
-      <a href="showcases/read.png"><img src="showcases/read.png" alt="Reading a translated page"></a>
+      <a href="extension/store/screenshots/6-read.png"><img src="extension/store/screenshots/6-read.png" alt="Reading a translated page"></a>
       <br><b>Read:</b> the finished page in the built-in reader.
     </td>
   </tr>
