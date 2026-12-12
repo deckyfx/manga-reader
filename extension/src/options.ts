@@ -302,9 +302,16 @@ function updateInsecureVisibility(): void {
   insecureField.style.display = isPlainHttpOverNetwork(serverUrlInput.value.trim()) ? "block" : "none";
 }
 
-/** "Open server" goes to the address typed, and is there only once it is one. */
+/**
+ * The address that last answered Test connection (or was saved, which it had to answer first). "Open server" is there
+ * only while the field still holds it: a server known to answer, so the link never goes nowhere. The key has no say —
+ * the server's own pages sign in by themselves.
+ */
+let answeringServer: string | null = null;
+
 function updateOpenServerLink(): void {
-  const href = serverHomeUrl(serverUrlInput.value);
+  const typed = serverUrlInput.value.trim();
+  const href = typed !== "" && typed === answeringServer ? serverHomeUrl(typed) : null;
   openServerLink.hidden = href === null;
   if (href) openServerLink.href = href;
   else openServerLink.removeAttribute("href");
@@ -356,6 +363,8 @@ async function testConnection(): Promise<void> {
   try {
     const { data, error } = await serverApi(url).health.get({ fetch: { signal: AbortSignal.timeout(5000) } });
     if (!error && serverUrlInput.value.trim() === url) {
+      answeringServer = url;
+      updateOpenServerLink();
       // Whether this server and this extension agree, beside the result: a note, not a reason to refuse the test.
       // Only while the address is still the one tested: one typed meanwhile cleared the banner, and this verdict
       // isn't about it (typed back to the same address, it is again)
@@ -459,6 +468,8 @@ loadSettings()
     }
     if (s.ocrEngine === "server" && s.serverUrl) {
       serverVerified = true;
+      answeringServer = s.serverUrl;
+      updateOpenServerLink();
       setInlineStatus(testBtnStatus, "Previously saved — re-test if URL changed", "ok");
     }
 

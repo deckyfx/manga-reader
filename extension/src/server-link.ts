@@ -1,6 +1,6 @@
 /**
- * The address the options page's "Open server" link goes to: the server's own pages, at the base Server address
- * names. That base is what every request is made under (`serverApi` puts the routes after it), so a server behind a
+ * The address the options page's "Open server" link goes to, once Test connection has reached the server there: the
+ * server's own pages, at the base Server address names. That base is what every request is made under (`serverApi` puts the routes after it), so a server behind a
  * reverse proxy at `/manga` opens at `/manga/`, not at the proxy's root. What only a page has — a query, a fragment —
  * is left off, and the path ends in `/` so the server's pages resolve under it.
  *

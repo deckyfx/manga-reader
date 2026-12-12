@@ -241,6 +241,8 @@ progress {
   display: grid;
 
   & > [role="tabpanel"] { grid-area: 1 / 1; min-inline-size: 0; }
+  /* A hidden panel still covers the cell it shares with the shown one: clicks go through it to what is showing */
+  & > [role="tabpanel"][hidden] { pointer-events: none; }
   & > [role="tabpanel"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius); }
 }
 
