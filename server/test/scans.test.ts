@@ -140,6 +140,9 @@ describe("deleting scans", () => {
     const dog = await scanned(me.id, me.username, "いぬ");
     const theirCat = await scanned(them.id, them.username, "ねこ");
 
+    // What a delete of them all would take is counted first, over everyone's only for an admin
+    expect((await call("GET", "/manage/api/scans/count?q=" + encodeURIComponent("ねこ"), undefined, { cookie: me.cookie })).body).toEqual({ count: 1 });
+    expect((await call("GET", "/manage/api/scans/count?q=" + encodeURIComponent("ねこ"), undefined, { cookie: admin.cookie })).body.count).toBeGreaterThanOrEqual(2);
     expect((await call("POST", "/manage/api/scans/delete", { matching: { q: "cat" } }, { cookie: me.cookie })).body).toEqual({ deleted: 1 });
     expect([await exists(cat.id), await exists(dog.id), await exists(theirCat.id)]).toEqual([false, true, true]);
     // Naming another account changes nothing for anyone but an admin

@@ -76,6 +76,19 @@ export class ScanStore {
       .limit(limit);
   }
 
+  /** How many scans the list's filter matches, over every page of it: what a delete of them all would take. */
+  static async count(query: Pick<ScanQuery, "userId" | "search"> = {}): Promise<number> {
+    const filters = [
+      query.userId !== undefined ? eq(regionScans.userId, query.userId) : undefined,
+      query.search ? matching(query.search) : undefined,
+    ].filter((filter) => filter !== undefined);
+    const [row] = await db
+      .select({ n: sql<number>`count(*)` })
+      .from(regionScans)
+      .where(filters.length > 0 ? and(...filters) : undefined);
+    return row?.n ?? 0;
+  }
+
   /**
    * Deletes scans, and says how many went. Nothing else refers to a scan, so only its own row goes. With `ids`, only
    * those (and only `userId`'s among them); without, every scan the search matches, or every one at all.

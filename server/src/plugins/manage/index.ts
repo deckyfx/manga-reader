@@ -34,6 +34,7 @@
  * PUT    /manage/api/reviews/:target/:id        rate a series or chapter, with optional words (any account)
  * DELETE /manage/api/reviews/:target/:id/:reviewId  remove your own review; an admin may remove anyone's
  * GET    /manage/api/scans                      region scans: your own, or everyone's for an admin
+ * GET    /manage/api/scans/count                how many scans the list's filter matches, over all its pages
  * DELETE /manage/api/scans/:id                  delete one of your scans; an admin may delete anyone's (browser)
  * POST   /manage/api/scans/delete               delete these ids, or every scan the search matches (browser)
  * GET    /manage/api/settings                   server policy: registration, default role (admin)
@@ -1227,6 +1228,18 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
         limit: t.Optional(t.Integer({ minimum: 1, maximum: 200 })),
       }),
       response: { 200: t.Array(ScanSchema), 401: ErrBody },
+    },
+  )
+  .get(
+    "/scans/count",
+    async ({ query, principal, status }) => {
+      if (!principal) return status(401, { error: "sign in to read the scan log" });
+      const userId = principal.user.role === "admin" ? query.user : principal.user.id;
+      return { count: await ScanStore.count({ ...(userId !== undefined ? { userId } : {}), ...(query.q ? { search: query.q } : {}) }) };
+    },
+    {
+      query: t.Object({ user: t.Optional(t.Integer({ minimum: 1 })), q: t.Optional(t.String({ maxLength: 200 })) }),
+      response: { 200: t.Object({ count: t.Integer() }), 401: ErrBody },
     },
   )
   .delete(

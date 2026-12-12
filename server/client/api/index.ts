@@ -287,6 +287,19 @@ export type AccountSummary = Awaited<ReturnType<typeof listUsers>>[number];
 export type Account = NonNullable<Me["user"]>;
 export type Authenticator = Awaited<ReturnType<typeof listAuthenticators>>[number];
 export type RegionScan = Awaited<ReturnType<typeof listScans>>[number];
+
+/** How many scans a search matches over every page (all of them with none): what deleting them all would take. */
+export const countScans = (query: { user?: number; q?: string } = {}) =>
+  unwrap(api.manage.api.scans.count.get({
+    query: { ...(query.user !== undefined ? { user: query.user } : {}), ...(query.q ? { q: query.q } : {}) },
+  }));
+
+/** Deletes one scan: your own, or anyone's for an admin. */
+export const deleteScan = (id: number) => unwrap(api.manage.api.scans({ id }).delete());
+
+/** Deletes these scans, or every one a search matches (`matching: {}` is every scan you may delete). */
+export const deleteScans = (which: { ids: number[] } | { matching: { q?: string; user?: number } }) =>
+  unwrap(api.manage.api.scans.delete.post(which));
 export type Passkey = Awaited<ReturnType<typeof listPasskeys>>[number];
 export type ApiKeySummary = Awaited<ReturnType<typeof listApiKeys>>[number];
 export type ServerPolicy = Awaited<ReturnType<typeof getServerPolicy>>;
