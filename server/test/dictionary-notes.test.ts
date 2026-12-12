@@ -173,7 +173,7 @@ async function scanLine(both: boolean): Promise<string | null> {
     body: JSON.stringify(body),
   }))).json() as Promise<{ text?: string; translation: string | null; scan_id?: number | null; error?: string }>;
   const enqueue = inferenceQueue.enqueue.bind(inferenceQueue);
-  const reading = spyOn(inferenceQueue, "enqueue").mockImplementation(((kind: string, payload: unknown) =>
+  const reading = spyOn(inferenceQueue, "enqueue").mockImplementation(((kind: Parameters<typeof enqueue>[0], payload: unknown) =>
     kind === "ocr" ? Promise.resolve({ text: LINE, processingTimeMs: 1 }) : enqueue(kind, payload)) as typeof inferenceQueue.enqueue);
   const wasOcrReady = bootState.ocrReady;
   bootState.ocrReady = true;
@@ -334,7 +334,7 @@ const clearGlossary = () => db.delete(glossaryTerms).run();
 
 // ── DeepL ────────────────────────────────────────────────────────────────────
 
-interface DeepLBody { text: string[]; context?: string }
+interface DeepLBody { text: string[]; context?: string; target_lang?: string }
 
 describe("DeepL", () => {
   beforeAll(loaded);

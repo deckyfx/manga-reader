@@ -11,7 +11,7 @@ import { installLlm, llmNotReady } from "@/services/llm-install";
 import { withDictionaryForNotes } from "@/services/dictionary-memory";
 import { translateWithLlm } from "@/services/llm-translate";
 import type { TranslateManyInput, TranslateManyOutput } from "@/services/translate-service";
-import { resolveTranslationEngine, type TranslationEngine } from "@/services/translation-engine";
+import { engineNotSetUp, resolveTranslationEngine, type TranslationEngine } from "@/services/translation-engine";
 import { dictionaryNotes } from "@/services/translation-notes";
 import { childLogger } from "@/lib/logger";
 import { GlossaryStore } from "@/stores/glossary-store";
@@ -92,9 +92,13 @@ async function translatedBy(input: ReferencedInput): Promise<TranslateManyOutput
   return { translations, engine: "llm", processingTimeMs: Date.now() - start, notes: told.dictionary.length, told };
 }
 
-/** Why this engine can't translate yet, in words for whoever asked; null when it can. Only two of them are this server's to have ready. */
+/**
+ * Why this engine can't translate yet, in words for whoever asked; null when it can. DeepL and Sugoi need what
+ * Settings asks for; the language model and the built-in one are this server's to have ready.
+ */
 export function translatorNotReady(engine: TranslationEngine): string | null {
   if (engine === "llm") return llmNotReady();
+  if (engine === "deepl" || engine === "sugoi") return engineNotSetUp(engine);
   return engine === "local" && !bootState.translateReady ? "Translate model not ready" : null;
 }
 
