@@ -77,9 +77,11 @@ export const routeOcr = new Elysia()
         modelRepo: env.OCR_MODEL_REPO,
         processingTimeMs: ocrResult.processingTimeMs,
       }).catch(() => {});
-      // The activity log: who scanned, and what came back. Like the log above, a failure here never fails the scan
-      if (principal) {
-        ScanStore.insert({
+      // The activity log: who scanned, and what came back. Like the log above, a failure here never fails the scan. Its
+      // id goes back, so a client that asks for the translation afterwards (POST /translate with `scan_id`) can have it
+      // written here too
+      const scan = principal
+        ? await ScanStore.insert({
           userId: principal.user.id,
           ...(principal.apiKeyId !== undefined ? { apiKeyId: principal.apiKeyId } : {}),
           username: principal.user.username,
@@ -87,13 +89,17 @@ export const routeOcr = new Elysia()
           translatedText: translation,
           translateEngine: engine,
           elapsedMs: ocrResult.processingTimeMs,
-        }).catch(() => {});
-      }
+        }).catch((err: unknown) => {
+          log.warn({ err }, "The scan couldn't be logged");
+          return null;
+        })
+        : null;
 
       return {
         text: ocrResult.text,
         translation,
         elapsed_ms: ocrResult.processingTimeMs,
+        scan_id: scan?.id ?? null,
       };
     },
     {
@@ -110,6 +116,8 @@ export const routeOcr = new Elysia()
           text: t.String(),
           translation: t.Nullable(t.String()),
           elapsed_ms: t.Integer(),
+          /** The scan's entry in the account's activity log, for a translation asked for afterwards; null when none was written. */
+          scan_id: t.Nullable(t.Integer()),
         }),
         400: ErrBody,
         503: ErrBody,

@@ -15,6 +15,8 @@ import { resolveTranslationEngine, type TranslationEngine } from "@/services/tra
 import { dictionaryNotes } from "@/services/translation-notes";
 import { childLogger } from "@/lib/logger";
 import { GlossaryStore } from "@/stores/glossary-store";
+import type { DictionaryNote } from "@/services/translation-notes";
+import type { GlossaryEntry } from "@/shared/glossary";
 import { runtimeSettings } from "@/stores/settings-store";
 
 const log = childLogger("translate");
@@ -46,19 +48,18 @@ export async function translateTexts(input: TranslateManyInput): Promise<Transla
  * "'fude-oroshi' video" with it in its context — it took the note as a name to keep, not a meaning. So DeepL gets none;
  * its fixed renderings are for a glossary. Sugoi and the built-in model have nowhere to put a note.
  *
- * Only a page's texts, the ones that come with a context. A text without a page is a selection in the browser or a
- * region of the screen: it may not be Japanese at all, and the person who asked for it has the same dictionary a click
- * away, sense by sense, in the extension's Explain. And a note is never worth a failed page: whatever goes wrong making
- * them, the page goes without.
+ * A text without a page (a region scan, a selection) gets them too, beside it rather than in a page's context, since it
+ * has none: a scanned 筆おろし is the same word as one on a page. A note is never worth a failed translation: whatever
+ * goes wrong making them, the texts go without.
  */
-function withReference(input: TranslateManyInput): TranslateManyInput {
-  if (!input.context || resolveTranslationEngine(input.engine) !== "llm") return input;
-  const context = { ...input.context };
+function withReference(input: TranslateManyInput): ReferencedInput {
+  if (resolveTranslationEngine(input.engine) !== "llm") return input;
+  const reference: Reference = {};
   if (runtimeSettings.dictionaryNotes) {
     try {
       const dictionary = dictionaryNotes(input.texts, runtimeSettings.noteCategories);
       if (dictionary.length > 0) log.debug({ words: dictionary.map((note) => note.word) }, "Dictionary notes go with the texts");
-      if (dictionary.length > 0) context.dictionary = dictionary;
+      if (dictionary.length > 0) reference.dictionary = dictionary;
     } catch (err) {
       log.warn({ err }, "Dictionary notes failed; translating without them");
     }
@@ -66,17 +67,28 @@ function withReference(input: TranslateManyInput): TranslateManyInput {
   try {
     const glossary = GlossaryStore.matching(input.texts);
     if (glossary.length > 0) log.debug({ words: glossary.map((entry) => entry.ja) }, "Glossary entries go with the texts");
-    if (glossary.length > 0) context.glossary = glossary;
+    if (glossary.length > 0) reference.glossary = glossary;
   } catch (err) {
     log.warn({ err }, "The glossary couldn't be read; translating without it");
   }
-  return { ...input, context };
+  if (!reference.dictionary && !reference.glossary) return input;
+  // A page's go in its context, with the rest of what the page says; a text alone has only these to go with it
+  return input.context ? { ...input, context: { ...input.context, ...reference } } : { ...input, reference };
 }
 
-async function translatedBy(input: TranslateManyInput): Promise<TranslateManyOutput> {
+/** The glossary's entries and the dictionary's notes for texts, as the language model takes them. */
+interface Reference {
+  dictionary?: DictionaryNote[];
+  glossary?: GlossaryEntry[];
+}
+
+/** The input as it reaches the engine: a text without a page may carry its reference beside it. */
+type ReferencedInput = TranslateManyInput & { reference?: Reference };
+
+async function translatedBy(input: ReferencedInput): Promise<TranslateManyOutput> {
   if (resolveTranslationEngine(input.engine) !== "llm") return inferenceQueue.enqueue<TranslateManyInput, TranslateManyOutput>("translate", input);
   const start = Date.now();
-  const { translations, told } = await translateWithLlm(input);
+  const { translations, told } = await translateWithLlm({ ...input, context: input.context ?? input.reference });
   return { translations, engine: "llm", processingTimeMs: Date.now() - start, notes: told.dictionary.length, told };
 }
 

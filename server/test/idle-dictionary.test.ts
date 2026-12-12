@@ -18,6 +18,9 @@ import { modelLoaded, releaseModel } from "@/services/model-memory";
 import { dictionaryNotes } from "@/services/translation-notes";
 import { NOTE_CATEGORIES } from "@/shared/dictionary-notes";
 import { runtimeSettings, setDictionaryNotes } from "@/stores/settings-store";
+import { GlossaryStore } from "@/stores/glossary-store";
+import { db } from "@/db/index";
+import { glossaryTerms } from "@/db/schema";
 
 /** One Jitendex entry, slang: enough for a note. */
 const TERMS = [[
@@ -94,6 +97,18 @@ describe("the dictionary, let go when idle", () => {
     const body = (await res.json()) as { definitions: ({ word: string } | null)[] };
     expect(body.definitions.find((d) => d?.word === "まな板")).toBeDefined();
     expect(modelLoaded("dictionary")).toBe(true);
+  });
+
+  test("Explain says what the server glossary has for the text's words, before the dictionary", async () => {
+    GlossaryStore.add({ ja: "まな板", en: "flat chest", note: "slang" });
+    GlossaryStore.add({ ja: "動画", en: "video clip", note: null });
+    try {
+      const body = (await (await explain("まな 板だ")).json()) as { glossary: { ja: string; en: string; note: string | null }[] };
+      // A line break or a space OCR put inside a word doesn't hide it, and a word the text doesn't have isn't told
+      expect(body.glossary).toEqual([{ ja: "まな板", en: "flat chest", note: "slang" }]);
+    } finally {
+      db.delete(glossaryTerms).run();
+    }
   });
 
   /** A page's one line: a translation that comes with a context, as only a page's do. */

@@ -546,7 +546,18 @@ describe("the language model", () => {
     }
   });
 
-  test("a text without a page gets none", async () => {
+  test("a text without a page, a scan's, gets them too, with the glossary's entries", async () => {
+    GlossaryStore.add({ ja: "動画", en: "video clip", note: null });
+    const { notes, told } = await translateTexts({ texts: [LINE] });
+    expect(notes).toBeGreaterThan(0);
+    expect(told?.glossary.map((entry) => entry.ja)).toEqual(["動画"]);
+    const question = asked[0]!.at(-1)!.content;
+    expect(question).toContain(NOTES);
+    expect(question).toContain("\n- 動画 = video clip\n");
+  });
+
+  test("a text without a page goes without them when they are switched off", async () => {
+    await setDictionaryNotes({ enabled: false, categories: ALL });
     expect((await translateTexts({ texts: [LINE] })).notes).toBe(0);
     expect(asked[0]!.at(-1)!.content).not.toContain(NOTES);
   });

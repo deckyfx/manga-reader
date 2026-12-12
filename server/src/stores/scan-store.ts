@@ -1,4 +1,4 @@
-import { and, desc, eq, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { db } from "@/db/index";
 import { regionScans, type NewRegionScan, type RegionScan } from "@/db/schema";
 
@@ -25,6 +25,20 @@ export class ScanStore {
   static async insert(scan: NewRegionScan): Promise<RegionScan> {
     const [row] = await db.insert(regionScans).values(scan).returning();
     return row;
+  }
+
+  /**
+   * Gives a scan the translation that was asked for after it, as the extension asks: the text first, so it can be shown
+   * at once, and its translation in a second request. Only the account's own scan, and only one not translated yet, so
+   * a scan's id can't be used to write over somebody else's log or a translation already there. Whether it was given.
+   */
+  static async fillTranslation(id: number, userId: number, translation: string, engine: string): Promise<boolean> {
+    const rows = await db
+      .update(regionScans)
+      .set({ translatedText: translation, translateEngine: engine })
+      .where(and(eq(regionScans.id, id), eq(regionScans.userId, userId), isNull(regionScans.translatedText)))
+      .returning({ id: regionScans.id });
+    return rows.length > 0;
   }
 
   /**
