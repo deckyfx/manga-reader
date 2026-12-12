@@ -113,6 +113,22 @@ describe("a scan translated after it was read", () => {
     }
   });
 
+  test("a scan another request translated meanwhile counts as saved", async () => {
+    const me = await contributor();
+    const scan = await ScanStore.insert({ userId: me.id, username: "me", sourceText: "ねこ", translatedText: null, translateEngine: "none", elapsedMs: 5 });
+    // The other tab's write lands first, so this one's conditional update finds the scan taken
+    const fill = spyOn(ScanStore, "fillTranslation").mockImplementationOnce(async () => {
+      await db.update(regionScans).set({ translatedText: "a cat", translateEngine: "deepl" }).where(eq(regionScans.id, scan.id));
+      return false;
+    });
+    try {
+      const translated = await ask("/translate", { text: "ねこ", scan_id: scan.id }, me.key);
+      expect(translated.body.scan_saved).toBe(true);
+    } finally {
+      fill.mockRestore();
+    }
+  });
+
   test("without a scan the answer says nothing of one", async () => {
     const me = await contributor();
     const translated = await ask("/translate", { text: "ねこ" }, me.key);

@@ -303,15 +303,17 @@ function updateInsecureVisibility(): void {
 }
 
 /**
- * The address that last answered Test connection (or was saved, which it had to answer first). "Open server" is there
- * only while the field still holds it: a server known to answer, so the link never goes nowhere. The key has no say —
- * the server's own pages sign in by themselves.
+ * The address that last answered Test connection, and the one saved (the address the extension sends its requests to).
+ * "Open server" is there only while the field holds one of them, so the link never goes somewhere merely typed. The key
+ * has no say — the server's own pages sign in by themselves.
  */
 let answeringServer: string | null = null;
+let savedServer: string | null = null;
 
 function updateOpenServerLink(): void {
   const typed = serverUrlInput.value.trim();
-  const href = typed !== "" && typed === answeringServer ? serverHomeUrl(typed) : null;
+  const known = typed !== "" && (typed === answeringServer || typed === savedServer);
+  const href = known ? serverHomeUrl(typed) : null;
   openServerLink.hidden = href === null;
   if (href) openServerLink.href = href;
   else openServerLink.removeAttribute("href");
@@ -466,11 +468,9 @@ loadSettings()
       tesseractVerified = true;
       setInlineStatus(checkLangStatus, `Previously saved: ${s.tesseractLang}`, "ok");
     }
-    // A saved address can be opened whichever reader is chosen: it is the one the extension sends its requests to
-    if (s.serverUrl) {
-      answeringServer = s.serverUrl;
-      updateOpenServerLink();
-    }
+    // A saved address can be opened whichever reader is chosen
+    savedServer = s.serverUrl || null;
+    updateOpenServerLink();
     if (s.ocrEngine === "server" && s.serverUrl) {
       serverVerified = true;
       setInlineStatus(testBtnStatus, "Previously saved — re-test if URL changed", "ok");
@@ -512,6 +512,8 @@ async function saveSettings(): Promise<void> {
   };
 
   await persistSettings(settings);
+  savedServer = settings.serverUrl || null;
+  updateOpenServerLink();
   showStatus("✅ Settings saved!", "success");
 }
 

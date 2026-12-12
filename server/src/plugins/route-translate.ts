@@ -56,8 +56,12 @@ export const routeTranslate = new Elysia()
           return false;
         });
       }
-      // Not written because another request had already filled it: the scan has a translation all the same
-      if (!scanSaved && !fresh && scan?.translatedText != null) scanSaved = true;
+      // Not written because the scan already had a translation, or another request filled it meanwhile: it has one all
+      // the same, so it is read again rather than trusted from before the translation
+      if (!scanSaved && !fresh && scan && principal && translation.trim()) {
+        const now = await ScanStore.find(scan.id, principal.user.id).catch(() => null);
+        scanSaved = now?.translatedText != null;
+      }
 
       return {
         translation,
