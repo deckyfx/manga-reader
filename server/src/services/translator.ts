@@ -14,7 +14,11 @@ import type { TranslateManyInput, TranslateManyOutput } from "@/services/transla
 import { engineNotSetUp, resolveTranslationEngine, type TranslationEngine } from "@/services/translation-engine";
 import { dictionaryNotes } from "@/services/translation-notes";
 import { childLogger } from "@/lib/logger";
+import { relatedGlossary } from "@/services/glossary-related";
+import { translationCacheKey } from "@/services/translation-cache";
+import type { TranslationContext } from "@/services/translation-context";
 import { GlossaryStore } from "@/stores/glossary-store";
+import { TranslationCacheStore } from "@/stores/translation-cache-store";
 import type { DictionaryNote } from "@/services/translation-notes";
 import type { GlossaryEntry } from "@/shared/glossary";
 import { runtimeSettings } from "@/stores/settings-store";
@@ -68,21 +72,30 @@ function withReference(input: TranslateManyInput): ReferencedInput {
     }
   }
   try {
-    const glossary = GlossaryStore.matching(input.texts);
+    const entries = GlossaryStore.entries();
+    const glossary = GlossaryStore.matching(input.texts, entries);
     if (glossary.length > 0) log.debug({ words: glossary.map((entry) => entry.ja) }, "Glossary entries go with the texts");
     if (glossary.length > 0) reference.glossary = glossary;
+    // Entries for words the texts have in another spelling or form: with the tokenizer only, as maybes
+    const related = relatedGlossary(input.texts, entries, glossary);
+    if (related.length > 0) log.debug({ words: related.map((entry) => entry.ja) }, "Glossary entries that may be relevant go with the texts");
+    if (related.length > 0) reference.related = related;
   } catch (err) {
     log.warn({ err }, "The glossary couldn't be read; translating without it");
   }
-  if (!reference.dictionary && !reference.glossary) return input;
+  if (!reference.dictionary && !reference.glossary && !reference.related) return input;
   // A page's go in its context, with the rest of what the page says; a text alone has only these to go with it
   return input.context ? { ...input, context: { ...input.context, ...reference } } : { ...input, reference };
 }
 
-/** The glossary's entries and the dictionary's notes for texts, as the language model takes them. */
+/**
+ * The glossary's entries and the dictionary's notes for texts, as the language model takes them: `glossary` the entries
+ * the texts have word for word, `related` those they may have in another spelling or form (services/glossary-related.ts).
+ */
 interface Reference {
   dictionary?: DictionaryNote[];
   glossary?: GlossaryEntry[];
+  related?: GlossaryEntry[];
 }
 
 /** The input as it reaches the engine: a text without a page may carry its reference beside it. */
@@ -93,6 +106,60 @@ async function translatedBy(input: ReferencedInput): Promise<TranslateManyOutput
   const start = Date.now();
   const { translations, told } = await translateWithLlm({ ...input, context: input.context ?? input.reference });
   return { translations, engine: "llm", processingTimeMs: Date.now() - start, notes: told.dictionary.length, told };
+}
+
+/** One text to translate, with what is around it (a scan's page: services/scan-context.ts). */
+export interface TranslateOneInput {
+  text: string;
+  /** The engine the route resolved; the server's choice when left out. */
+  engine?: TranslationEngine;
+  context?: TranslationContext;
+  /** "Translate again": don't answer from the cache, and keep what this translation makes in its place. */
+  fresh?: boolean;
+}
+
+export interface TranslateOneOutput {
+  translation: string;
+  engine: string;
+  processingTimeMs: number;
+  /** Whether it was answered from the cache rather than translated now. */
+  cached: boolean;
+}
+
+/**
+ * Translates one text, as a region scan or a selection asks: from the cache when the same text was translated by the
+ * same recipe before (services/translation-cache.ts), otherwise by the engine, and cached for next time. The key is made
+ * from what the engine would really be given — the glossary entries and notes worked out here — so a cached answer is
+ * always one the same request would have been given. An empty translation is never kept. A cache that can't be read or
+ * written costs the cache, not the translation.
+ */
+export async function translateOne({ text, engine, context, fresh = false }: TranslateOneInput): Promise<TranslateOneOutput> {
+  const resolved = resolveTranslationEngine(engine);
+  const notSetUp = engineNotSetUp(resolved);
+  if (notSetUp) throw new Error(notSetUp);
+  const input: TranslateManyInput = { texts: [text], engine: resolved, ...(context ? { context } : {}) };
+  return withDictionaryForNotes(input, async () => {
+    const referenced = withReference(input);
+    let key: string | null = null;
+    try {
+      key = await translationCacheKey(text, resolved, referenced);
+      const hit = fresh ? null : TranslationCacheStore.get(key);
+      if (hit) return { translation: hit.translation, engine: hit.engine, processingTimeMs: 0, cached: true };
+    } catch (err) {
+      log.warn({ err }, "The translation cache couldn't be read; translating");
+    }
+    const out = await translatedBy(referenced);
+    if (out.translations.length !== 1) throw new Error(`The ${out.engine} translator answered with ${out.translations.length} translations for 1 text`);
+    const translation = out.translations[0] ?? "";
+    if (key && translation.trim()) {
+      try {
+        TranslationCacheStore.put(key, translation, out.engine);
+      } catch (err) {
+        log.warn({ err }, "The translation couldn't be cached");
+      }
+    }
+    return { translation, engine: out.engine, processingTimeMs: out.processingTimeMs, cached: false };
+  });
 }
 
 /**

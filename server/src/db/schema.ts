@@ -43,11 +43,35 @@ export const regionScans = sqliteTable("region_scans", {
   /** none | local | deepl, as resolved for this request. */
   translateEngine: text("translate_engine").notNull().default("none"),
   elapsedMs: integer("elapsed_ms").notNull().default(0),
+  /**
+   * The web page the scan was taken on (shared/page-url.ts: no fragment, http(s) only), when the client said. The scans
+   * before it on the same page are what its translation is told about. Null for a client that didn't say.
+   */
+  pageUrl: text("page_url"),
   createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
 }, (table) => ({
   // The daily sweep reads by age; one account's listing pages by id, which is the order the list shows
   scanCreatedIdx: index("region_scans_created_idx").on(table.createdAt),
   scanUserIdx: index("region_scans_user_id_idx").on(table.userId, table.id),
+  // The scans an account took before this one on the same page
+  scanPageIdx: index("region_scans_user_page_idx").on(table.userId, table.pageUrl, table.id),
+}));
+
+/**
+ * Translations of single texts (a region scan's, a selection's), kept so the same bubble scanned again costs nothing.
+ * Keyed by a hash of the text *and* of everything that made its translation (services/translation-cache.ts): the
+ * engine and its model, the glossary entries and dictionary notes sent with it, the scans before it on the page, and
+ * the series' notes. A change to any of them is another key, so a better recipe is never answered with an old result.
+ * Never by the image: the same text from another picture is the same question.
+ */
+export const translationCache = sqliteTable("translation_cache", {
+  key: text("key").primaryKey(),
+  translation: text("translation").notNull(),
+  engine: text("engine").notNull(),
+  createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+}, (table) => ({
+  // The daily sweep drops them by age
+  translationCacheCreatedIdx: index("translation_cache_created_idx").on(table.createdAt),
 }));
 
 // ── Manga library ────────────────────────────────────────────────────────────
@@ -885,6 +909,7 @@ export type NewWorkspace = typeof workspaces.$inferInsert;
 
 export type RegionScan = typeof regionScans.$inferSelect;
 export type NewRegionScan = typeof regionScans.$inferInsert;
+export type TranslationCacheRow = typeof translationCache.$inferSelect;
 
 export type PageBubble = typeof pageBubbles.$inferSelect;
 export type NewPageBubble = typeof pageBubbles.$inferInsert;

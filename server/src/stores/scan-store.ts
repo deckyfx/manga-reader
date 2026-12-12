@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db/index";
 import { regionScans, type NewRegionScan, type RegionScan } from "@/db/schema";
 
@@ -44,16 +44,42 @@ export class ScanStore {
 
   /**
    * Gives a scan the translation that was asked for after it, as the extension asks: the text first, so it can be shown
-   * at once, and its translation in a second request. Only the account's own scan, and only one not translated yet, so
-   * a scan's id can't be used to write over somebody else's log or a translation already there. Whether it was given.
+   * at once, and its translation in a second request. Only the account's own scan, so a scan's id can't be used to write
+   * over somebody else's log; and only one not translated yet, unless `replace` — "Translate again", whose new
+   * translation is the one the scan ended up with. Whether it was given.
    */
-  static async fillTranslation(id: number, userId: number, translation: string, engine: string): Promise<boolean> {
+  static async fillTranslation(id: number, userId: number, translation: string, engine: string, { replace = false } = {}): Promise<boolean> {
     const rows = await db
       .update(regionScans)
       .set({ translatedText: translation, translateEngine: engine })
-      .where(and(eq(regionScans.id, id), eq(regionScans.userId, userId), isNull(regionScans.translatedText)))
+      .where(and(eq(regionScans.id, id), eq(regionScans.userId, userId), replace ? undefined : isNull(regionScans.translatedText)))
       .returning({ id: regionScans.id });
     return rows.length > 0;
+  }
+
+  /** One of the account's own scans; null for another's, or one that isn't there. */
+  static async find(id: number, userId: number): Promise<RegionScan | null> {
+    return (await db.select().from(regionScans).where(and(eq(regionScans.id, id), eq(regionScans.userId, userId))).get()) ?? null;
+  }
+
+  /**
+   * The scans the account took on the same page before this one, oldest first: at most `limit`, and none taken more than
+   * `withinHours` before it, since a page read again tomorrow is another reading. None for a scan with no page.
+   */
+  static async earlierOnPage(scan: Pick<RegionScan, "id" | "userId" | "pageUrl" | "createdAt">, { limit = 5, withinHours = 6 } = {}): Promise<RegionScan[]> {
+    if (scan.pageUrl === null || scan.userId === null) return [];
+    const rows = await db
+      .select()
+      .from(regionScans)
+      .where(and(
+        eq(regionScans.userId, scan.userId),
+        eq(regionScans.pageUrl, scan.pageUrl),
+        lt(regionScans.id, scan.id),
+        gte(regionScans.createdAt, sql`datetime(${scan.createdAt}, ${`-${withinHours} hours`})`),
+      ))
+      .orderBy(desc(regionScans.id))
+      .limit(limit);
+    return rows.reverse();
   }
 
   /**

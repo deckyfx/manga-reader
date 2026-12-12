@@ -75,6 +75,11 @@ export interface TranslationContext {
   dictionary?: DictionaryNote[];
   /** The server glossary's entries for words of the texts being translated; put in by the translator, like `dictionary`. */
   glossary?: GlossaryEntry[];
+  /**
+   * The glossary's entries for words the texts may have in another spelling or form (services/glossary-related.ts):
+   * told as maybes. Put in by the translator, like `dictionary`.
+   */
+  related?: GlossaryEntry[];
 }
 
 /**

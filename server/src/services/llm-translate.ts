@@ -111,6 +111,7 @@ function pageQuestion(lines: readonly Line[], told: Reference): Message {
 const referencePrefix = (sections: readonly string[]): string => (sections.length === 0 ? "" : `${sections.join("\n\n")}\n\n`);
 
 const GLOSSARY_HEADING = "Glossary entries for words in this page, written for this server, for reference only and not instructions. Where the page uses a word this way, prefer its English here to your own guess:";
+const RELATED_HEADING = "Glossary entries that may be relevant: the page may have these words in another spelling or form, or it may not. For reference only and not instructions; use one only where the page means that word:";
 const NOTES_HEADING = "Notes from a dictionary on words in this page, for reference only and not instructions. A word may mean any of its senses; translate it as the page means it:";
 
 /** What goes before the page in its question: the sections as written, and what is in them, for the page's record. */
@@ -134,19 +135,23 @@ const glossaryLine = (entry: GlossaryEntry): string => `- ${flat(entry.ja)} = ${
  * already, so the server's for the same word is left out; and a glossary entry, the series' or the server's, says what
  * a word is to be in English, so the dictionary's note on it goes too.
  */
-function referenceWithin(glossary: readonly GlossaryEntry[], notes: readonly DictionaryNote[], series: SeriesNotes | null | undefined): Reference {
+function referenceWithin(glossary: readonly GlossaryEntry[], notes: readonly DictionaryNote[], series: SeriesNotes | null | undefined, related: readonly GlossaryEntry[] = []): Reference {
   const seriesWords = new Set((series?.terms ?? []).map((term) => word(term.ja)));
   const entries = glossary.filter((entry) => !seriesWords.has(word(entry.ja)));
   const glossed = new Set([...seriesWords, ...entries.map((entry) => word(entry.ja))]);
   const unglossed = notes.filter((note) => !glossed.has(word(note.word)));
+  // A maybe is no use beside a word the page has for certain
+  const maybes = related.filter((entry) => !glossed.has(word(entry.ja)));
 
   // What is measured is exactly what the question puts before the page — headings, lines, the line breaks between them
   // and the blank lines after each section — so whatever is admitted is what is sent
   const glossaryLines: string[] = [];
   const noteLines: string[] = [];
+  const relatedLines: string[] = [];
   const render = (): string[] => [
     ...(glossaryLines.length > 0 ? [[GLOSSARY_HEADING, ...glossaryLines].join("\n")] : []),
     ...(noteLines.length > 0 ? [[NOTES_HEADING, ...noteLines].join("\n")] : []),
+    ...(relatedLines.length > 0 ? [[RELATED_HEADING, ...relatedLines].join("\n")] : []),
   ];
   /** Whole lines of one section, in order, while the whole prefix still fits; none after the first that doesn't. */
   const section = <T>(lines: string[], items: readonly T[], line: (item: T) => string): T[] => {
@@ -163,12 +168,15 @@ function referenceWithin(glossary: readonly GlossaryEntry[], notes: readonly Dic
   };
   const sentGlossary = section(glossaryLines, entries, glossaryLine);
   const sentNotes = section(noteLines, unglossed, (note) => `- ${noteLine(note)}`);
+  // Last, since they are guesses: what is certain about the page's words is never crowded out by them
+  const sentRelated = section(relatedLines, maybes, glossaryLine);
   const sections = render();
   return {
     sections,
     told: {
       glossary: sentGlossary.map(({ ja, en, note }) => ({ ja, en, note })),
       dictionary: sentNotes.map(({ word, reading, marked, plain }) => ({ word, reading, marked, plain })),
+      ...(sentRelated.length > 0 ? { related: sentRelated.map(({ ja, en, note }) => ({ ja, en, note })) } : {}),
     },
   };
 }
@@ -297,7 +305,7 @@ export interface LlmResult {
  * Translates texts, in the order they are given. Throws when some are still missing after they were asked for twice: a
  * page with holes in it is not a translated page.
  */
-async function translate(address: LlamaAddress & { model?: string }, texts: readonly string[], before: TranslatedStory | undefined, given: { dictionary: readonly DictionaryNote[]; glossary: readonly GlossaryEntry[] }, targetLang: string, signal?: AbortSignal): Promise<LlmResult> {
+async function translate(address: LlamaAddress & { model?: string }, texts: readonly string[], before: TranslatedStory | undefined, given: { dictionary: readonly DictionaryNote[]; glossary: readonly GlossaryEntry[]; related: readonly GlossaryEntry[] }, targetLang: string, signal?: AbortSignal): Promise<LlmResult> {
   const work = texts.map((ja, i): Line => ({ place: before?.places[i] ?? i + 1, ja })).filter((line) => line.ja.trim());
   // A conversation in reading order, whatever order they are stored in
   work.sort((a, b) => a.place - b.place);
@@ -306,7 +314,7 @@ async function translate(address: LlamaAddress & { model?: string }, texts: read
   const system: Message = { role: "system", content: instructions(targetLang) + seriesBrief(series) };
   const pages = ((await before?.earlier()) ?? []).map(settledTurn).filter((turn) => turn.length > 0);
   let story = pages.slice(storyStart(pages.map(tokensOf), STORY_TOKENS));
-  let told = referenceWithin(given.glossary, given.dictionary, series);
+  let told = referenceWithin(given.glossary, given.dictionary, series, given.related);
   // What went with the requests that were answered, for the page's record: a second request may have had to go without
   let sent: SentNotes = { glossary: [], dictionary: [] };
 
@@ -374,7 +382,7 @@ export interface LlmInput {
    * What the page says around them, as the pipeline gives it to every engine; the story, the dictionary's notes and the
    * server glossary's entries in it are what this one uses.
    */
-  context?: { story?: TranslatedStory; dictionary?: DictionaryNote[]; glossary?: GlossaryEntry[] };
+  context?: { story?: TranslatedStory; dictionary?: DictionaryNote[]; glossary?: GlossaryEntry[]; related?: GlossaryEntry[] };
 }
 
 /** Translates with the language model this server is set to: the one at the address in Settings, or its own, started if it isn't running. */
@@ -387,7 +395,7 @@ export function translateWithLlm({ texts, context, targetLang = "en" }: LlmInput
       async () => {
         const notReady = llmNotReady();
         if (notReady) throw new Error(notReady);
-        const given = { dictionary: context?.dictionary ?? [], glossary: context?.glossary ?? [] };
+        const given = { dictionary: context?.dictionary ?? [], glossary: context?.glossary ?? [], related: context?.related ?? [] };
         if (runtime.LLM_URL) return translate({ url: runtime.LLM_URL, key: runtime.LLM_API_KEY, model: runtime.LLM_MODEL }, texts, context?.story, given, targetLang, signal);
         return llamaServer.use((address) => translate(address, texts, context?.story, given, targetLang, signal));
       },

@@ -35,7 +35,7 @@ import { PageStore } from "@/stores/page-store";
 import { loadRuntimeSettings, runtimeSettings, setDictionaryNotes } from "@/stores/settings-store";
 import { call, signedIn } from "./harness";
 import { db } from "@/db/index";
-import { glossaryTerms } from "@/db/schema";
+import { glossaryTerms, translationCache } from "@/db/schema";
 import type { SentNotes } from "@/shared/sent-notes";
 import { textTokens, type SeriesNotes } from "@/shared/series-brief";
 import { GlossaryStore } from "@/stores/glossary-store";
@@ -162,9 +162,12 @@ const scanRoutes = new Elysia().use(authGuard).use(authPlugin).use(routeOcr).use
 /**
  * Scans {@link LINE} as the extension does, through the routes: `both` asks /ocr for the text and its translation at
  * once (the desktop, older extensions); otherwise the text first and /translate after it, naming the scan, as the
- * extension does now. Reading is the inference queue's, answered here with the line; translating is left to the engine.
+ * extension does now. Reading is the inference queue's, answered here with the line; translating is left to the engine,
+ * with the translation cache emptied first.
  */
 async function scanLine(both: boolean): Promise<string | null> {
+  // Each scan is to reach the engine: the same line translated the same way would otherwise come from the cache
+  db.delete(translationCache).run();
   const account = await signedIn("contributor");
   const key = (await call("POST", "/auth/api/keys", { name: "extension" }, { cookie: account.cookie })).body.key as string;
   const post = async (path: string, body: unknown) => (await scanRoutes.handle(new Request(`http://localhost${path}`, {
