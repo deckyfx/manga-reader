@@ -79,10 +79,14 @@ from the extension's own `ort/` folder, never a CDN). It downloads only data: im
 the manga reader's model weights (ONNX files from huggingface.co, checked against the hashes published for the pinned
 version before they are kept).
 
-**Data usage:** tick two boxes.
+**Data usage:** tick three boxes.
 - **Website content:** pictures of a selected region, page images, a chapter's address and title, and the text read
   from them, sent only to the server the user configured. A region read in the browser stays on the computer as a
   picture; the text read from it goes to that server only when the user set "Translate with" to Remote server.
+- **Web history:** the address of the page a region scan was taken on (without anything after a `#`), sent with a scan
+  that server reads, so a bubble is translated with the ones scanned before it on that page; the server keeps it with
+  the scan in the user's scan history. Only the page a scan was started on, never a list of pages visited; a scan read
+  in the browser sends none.
 - **Authentication information:** the API key for that server, which the user enters, kept in the browser's local
   extension storage and sent only to that server, as the `x-api-key` header.
 
