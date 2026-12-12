@@ -97,6 +97,8 @@ const POLICY: { prefix: string; needs: UserRole | "public"; sessionOnly?: boolea
   { prefix: "/api/settings/llm", needs: "admin", sessionOnly: true },
   { prefix: "/api/settings/sfx-level", needs: "admin", sessionOnly: true },
   { prefix: "/api/settings/dictionary-notes", needs: "admin", sessionOnly: true },
+  // Which dictionary build this server has, and replacing it with a newer one from GitHub
+  { prefix: "/api/settings/jitendex", needs: "admin", sessionOnly: true },
   // The server's glossary goes with every series' pages: an admin edits it, in a browser; a contributor may read and
   // export it (the general rule below)
   { prefix: "/api/settings/glossary", needs: "admin", sessionOnly: true, changes: true },

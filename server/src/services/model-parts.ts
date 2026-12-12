@@ -72,7 +72,12 @@ export function notePartError(part: ModelPart, err: unknown): void {
 /** Downloads what a part needs and isn't there. Files already here and whole are recognised, not fetched again. */
 export async function installPart(part: ModelPart): Promise<void> {
   if (part === "dictionary") {
-    await downloadFile(env.JITENDEX_ZIP_URL, join(env.DICT_DIR, "jitendex-yomitan.zip"), "Dict/jitendex-yomitan.zip");
+    const from = await downloadFile(env.JITENDEX_ZIP_URL, join(env.DICT_DIR, "jitendex-yomitan.zip"), "Dict/jitendex-yomitan.zip");
+    // Which release it was, so Settings can tell whether a newer one is out: the "latest" link redirects to the release's own
+    if (from) {
+      const { recordBuild, tagFromUrl } = await import("@/services/jitendex-update");
+      await recordBuild(tagFromUrl(from));
+    }
     const { KUROMOJI_DICT_FILES } = await import("@/services/analyze-service");
     for (const file of KUROMOJI_DICT_FILES) {
       await downloadFile(`${env.KUROMOJI_DICT_URL}/${file}`, join(env.KUROMOJI_DICT_DIR, file), `Kuromoji/${file}`);
