@@ -43,240 +43,248 @@
     </fieldset>
 
     <!-- ── In the browser ── -->
-    <section id="tesseractSection" class="grid">
-      <article class="card">
-        <h2 class="card-title">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7V5h16v2M9 5v14M15 19h-6"/></svg>
-          Reader
-        </h2>
-        <fieldset class="choices">
-          <legend>Read text with</legend>
-          <label class="choice">
-            <input type="radio" name="localReader" id="reader-baberu" value="baberu" />
-            <span class="choice-text">
-              <span class="choice-title">Manga OCR <span class="badge badge-inline">recommended</span></span>
-              <span class="choice-sub">Made for manga: reads vertical bubbles and small kana, and leaves furigana out. Japanese only.</span>
-            </span>
-          </label>
-          <label class="choice">
-            <input type="radio" name="localReader" id="reader-tesseract" value="tesseract" />
-            <span class="choice-text">
-              <span class="choice-title">Tesseract</span>
-              <span class="choice-sub">Light, with no big download, and many languages; reads manga bubbles poorly.</span>
-            </span>
-          </label>
-        </fieldset>
+    <section id="tesseractSection">
+    <div class="tabs">
+      <div class="tablist" role="tablist" focusgroup="tablist nomemory" aria-label="In-browser settings">
+        <button type="button" role="tab" id="tab-reader" aria-selected="true" focusgroupstart><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7V5h16v2M9 5v14M15 19h-6"/></svg><span>Reader</span></button>
+        <button type="button" role="tab" id="tab-translation" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg><span>Translation</span></button>
+      </div>
+      <div class="panels">
+        <div role="tabpanel" aria-labelledby="tab-reader">
+          <article class="card split">
+            <fieldset class="choices">
+              <legend>Read text with</legend>
+              <label class="choice">
+                <input type="radio" name="localReader" id="reader-baberu" value="baberu" />
+                <span class="choice-text">
+                  <span class="choice-title">Manga OCR <span class="badge badge-inline">recommended</span></span>
+                  <span class="choice-sub">Made for manga: reads vertical bubbles and small kana, and leaves furigana out. Japanese only.</span>
+                </span>
+              </label>
+              <label class="choice">
+                <input type="radio" name="localReader" id="reader-tesseract" value="tesseract" />
+                <span class="choice-text">
+                  <span class="choice-title">Tesseract</span>
+                  <span class="choice-sub">Light, with no big download, and many languages; reads manga bubbles poorly.</span>
+                </span>
+              </label>
+            </fieldset>
 
-        <!-- The manga model: one download, kept in this browser -->
-        <div id="baberuPanel" class="panel">
-          <p class="hint" id="baberuSizeHint">
-            The model (Baberu, from <code>huggingface.co</code>) is downloaded once and kept in this browser.
-          </p>
-          <progress id="baberuProgress" max="1" value="0" hidden></progress>
-          <div class="actions">
-            <button type="button" class="btn btn-primary" id="baberuDownloadBtn">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
-              <span id="baberuDownloadLabel">Download</span>
-            </button>
-            <button type="button" class="btn" id="baberuRemoveBtn" hidden>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>
-              Remove download
-            </button>
-            <div class="inline-status" id="baberuStatus" role="status"></div>
-          </div>
-          <p class="hint">Reading a bubble takes a second or two on this computer's processor; the first one also loads the model.</p>
-        </div>
-
-        <!-- Tesseract: a language file per language -->
-        <div id="tesseractPanel" class="panel" hidden>
-          <div class="row">
-            <div class="field">
-              <label for="tesseractLang">Language</label>
-              <select id="tesseractLang" name="tesseractLang">
-                <option value="jpn_vert">Japanese, vertical</option>
-                <option value="jpn">Japanese, horizontal</option>
-                <option value="eng">English</option>
-                <option value="chi_sim">Chinese, simplified</option>
-                <option value="chi_tra">Chinese, traditional</option>
-                <option value="kor">Korean</option>
-                <option value="ara">Arabic</option>
-                <option value="hin">Hindi</option>
-                <option value="tha">Thai</option>
-                <option value="vie">Vietnamese</option>
-                <option value="rus">Russian</option>
-                <option value="deu">German</option>
-                <option value="fra">French</option>
-                <option value="spa">Spanish</option>
-                <option value="ita">Italian</option>
-                <option value="por">Portuguese</option>
-                <option value="nld">Dutch</option>
-                <option value="pol">Polish</option>
-                <option value="tur">Turkish</option>
-                <option value="swe">Swedish</option>
-                <option value="nor">Norwegian</option>
-                <option value="dan">Danish</option>
-              </select>
+            <!-- The manga model: one download, kept in this browser -->
+            <div id="baberuPanel" class="panel">
+              <p class="hint" id="baberuSizeHint">
+                The model (Baberu, from <code>huggingface.co</code>) is downloaded once and kept in this browser.
+              </p>
+              <progress id="baberuProgress" max="1" value="0" hidden></progress>
+              <div class="actions">
+                <button type="button" class="btn btn-primary" id="baberuDownloadBtn">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+                  <span id="baberuDownloadLabel">Download</span>
+                </button>
+                <button type="button" class="btn" id="baberuRemoveBtn" hidden>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>
+                  Remove download
+                </button>
+                <div class="inline-status" id="baberuStatus" role="status"></div>
+              </div>
+              <p class="hint">Reading a bubble takes a second or two on this computer's processor; the first one also loads the model.</p>
             </div>
-            <div class="field">
-              <label for="tesseractQuality">Model</label>
-              <select id="tesseractQuality" name="tesseractQuality">
-                <option value="4.0.0">Standard, faster</option>
-                <option value="4.0.0_best">Best, slower</option>
-              </select>
+
+            <!-- Tesseract: a language file per language -->
+            <div id="tesseractPanel" class="panel" hidden>
+              <div class="row">
+                <div class="field">
+                  <label for="tesseractLang">Language</label>
+                  <select id="tesseractLang" name="tesseractLang">
+                    <option value="jpn_vert">Japanese, vertical</option>
+                    <option value="jpn">Japanese, horizontal</option>
+                    <option value="eng">English</option>
+                    <option value="chi_sim">Chinese, simplified</option>
+                    <option value="chi_tra">Chinese, traditional</option>
+                    <option value="kor">Korean</option>
+                    <option value="ara">Arabic</option>
+                    <option value="hin">Hindi</option>
+                    <option value="tha">Thai</option>
+                    <option value="vie">Vietnamese</option>
+                    <option value="rus">Russian</option>
+                    <option value="deu">German</option>
+                    <option value="fra">French</option>
+                    <option value="spa">Spanish</option>
+                    <option value="ita">Italian</option>
+                    <option value="por">Portuguese</option>
+                    <option value="nld">Dutch</option>
+                    <option value="pol">Polish</option>
+                    <option value="tur">Turkish</option>
+                    <option value="swe">Swedish</option>
+                    <option value="nor">Norwegian</option>
+                    <option value="dan">Danish</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="tesseractQuality">Model</label>
+                  <select id="tesseractQuality" name="tesseractQuality">
+                    <option value="4.0.0">Standard, faster</option>
+                    <option value="4.0.0_best">Best, slower</option>
+                  </select>
+                </div>
+              </div>
+              <p class="hint">For Japanese, Standard read bubbles as well as Best, in a sixth of the download.</p>
+              <div class="actions">
+                <button type="button" class="btn" id="checkLangBtn">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                  Check language
+                </button>
+                <div class="inline-status" id="checkLangStatus"></div>
+              </div>
+              <p class="hint">Checks the language file can be downloaded (from <code>tessdata.projectnaptha.com</code>). Needed before saving.</p>
             </div>
-          </div>
-          <p class="hint">For Japanese, Standard read bubbles as well as Best, in a sixth of the download.</p>
-          <div class="actions">
-            <button type="button" class="btn" id="checkLangBtn">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
-              Check language
-            </button>
-            <div class="inline-status" id="checkLangStatus"></div>
-          </div>
-          <p class="hint">Checks the language file can be downloaded (from <code>tessdata.projectnaptha.com</code>). Needed before saving.</p>
+          </article>
         </div>
-      </article>
+        <div role="tabpanel" aria-labelledby="tab-translation" hidden="until-found">
+          <article class="card split">
+            <fieldset class="choices">
+              <legend>Translate with</legend>
+              <label class="choice">
+                <input type="radio" name="translateWith" id="translate-browser" value="browser" />
+                <span class="choice-text">
+                  <span class="choice-title">This browser</span>
+                  <span class="choice-sub">Chrome's built-in translator, on this computer. Japanese to English.</span>
+                </span>
+              </label>
+              <label class="choice">
+                <input type="radio" name="translateWith" id="translate-server" value="server" />
+                <span class="choice-text">
+                  <span class="choice-title">Remote server</span>
+                  <span class="choice-sub">With the engine chosen there, when an address and key are set under <strong>Remote server</strong>.</span>
+                </span>
+              </label>
+            </fieldset>
 
-      <article class="card">
-        <h2 class="card-title">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg>
-          Translation
-        </h2>
-        <fieldset class="choices">
-          <legend>Translate with</legend>
-          <label class="choice">
-            <input type="radio" name="translateWith" id="translate-browser" value="browser" />
-            <span class="choice-text">
-              <span class="choice-title">This browser</span>
-              <span class="choice-sub">Chrome's built-in translator, on this computer. Japanese to English.</span>
-            </span>
-          </label>
-          <label class="choice">
-            <input type="radio" name="translateWith" id="translate-server" value="server" />
-            <span class="choice-text">
-              <span class="choice-title">Remote server</span>
-              <span class="choice-sub">With the engine chosen there, when an address and key are set under <strong>Remote server</strong>.</span>
-            </span>
-          </label>
-        </fieldset>
-
-        <div id="translatorPanel" class="panel">
-          <progress id="translatorProgress" max="1" value="0" hidden></progress>
-          <div class="actions">
-            <button type="button" class="btn" id="translatorDownloadBtn" hidden>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
-              Download Japanese → English
-            </button>
-            <div class="inline-status" id="translatorStatus" role="status"></div>
-          </div>
-          <p class="hint">
-            Chrome downloads its translation model from Google once; after that, translating happens on this
-            computer and the text goes nowhere. When it can't translate, a scan shows the Japanese and says why.
-          </p>
+            <div id="translatorPanel" class="panel">
+              <progress id="translatorProgress" max="1" value="0" hidden></progress>
+              <div class="actions">
+                <button type="button" class="btn" id="translatorDownloadBtn" hidden>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+                  Download Japanese → English
+                </button>
+                <div class="inline-status" id="translatorStatus" role="status"></div>
+              </div>
+              <p class="hint">
+                Chrome downloads its translation model from Google once; after that, translating happens on this
+                computer and the text goes nowhere. When it can't translate, a scan shows the Japanese and says why.
+              </p>
+            </div>
+            <p class="hint" id="serverTranslateHint" hidden>
+              Without a server address the scan shows the Japanese only.
+            </p>
+          </article>
         </div>
-        <p class="hint" id="serverTranslateHint" hidden>
-          Without a server address the scan shows the Japanese only.
-        </p>
-      </article>
+      </div>
+    </div>
     </section>
 
     <!-- ── On the server ── -->
-    <section id="serverSection" class="grid" style="display:none">
-      <article class="card">
-        <h2 class="card-title">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>
-          Connection
-        </h2>
-        <p class="hint setup-guide">
-          No server yet?
-          <a href="https://github.com/deckyfx/manga-reader#set-up-your-server" target="_blank" rel="noopener noreferrer">How to set up a server</a>
-        </p>
-        <div class="field">
-          <label for="serverUrl">Server address</label>
-          <input type="url" id="serverUrl" name="serverUrl" placeholder="http://localhost:3579" autocomplete="off" spellcheck="false" />
+    <section id="serverSection" style="display:none">
+    <div class="tabs">
+      <div class="tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Remote server settings">
+        <button type="button" role="tab" id="tab-connection" aria-selected="true" focusgroupstart><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg><span>Connection</span></button>
+        <button type="button" role="tab" id="tab-after-scan" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M8 12h8"/></svg><span>After a scan</span></button>
+        <button type="button" role="tab" id="tab-dictionary" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg><span>Dictionary</span> <span class="badge">Explain</span></button>
+      </div>
+      <div class="panels">
+        <div role="tabpanel" aria-labelledby="tab-connection">
+          <article class="card">
+            <p class="hint setup-guide">
+              No server yet?
+              <a href="https://github.com/deckyfx/manga-reader#set-up-your-server" target="_blank" rel="noopener noreferrer">How to set up a server</a>
+            </p>
+            <div class="row">
+              <div class="field">
+                <label for="serverUrl">Server address</label>
+                <input type="url" id="serverUrl" name="serverUrl" placeholder="http://localhost:3579" autocomplete="off" spellcheck="false" />
+              </div>
+              <div class="field">
+                <label for="serverApiKey">API key</label>
+                <input type="password" id="serverApiKey" name="serverApiKey" placeholder="wo_…" autocomplete="off" spellcheck="false" />
+                <p class="hint">
+                  Make one on the server's account page (<code>/user</code> → API keys) and paste it here. It is shown only
+                  once.
+                </p>
+              </div>
+            </div>
+            <div class="field callout" id="insecureField" style="display:none">
+              <label class="check">
+                <input type="checkbox" id="allowInsecureServer" name="allowInsecureServer" />
+                <span>Send the key over plain http anyway</span>
+              </label>
+              <p class="hint">
+                This address isn't <code>https</code> and isn't this computer, so anyone on the network could read the key
+                and use it. Tick this only on a network you trust, such as your own home network.
+              </p>
+            </div>
+            <div class="actions">
+              <button type="button" class="btn" id="testBtn">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+                Test connection
+              </button>
+              <div class="inline-status" id="testBtnStatus"></div>
+            </div>
+            <!-- Filled by compat-banner.ts once a test has read the server's /health -->
+            <div id="compatBanner" class="compat" role="status" hidden></div>
+            <p class="hint">The connection has to work before saving.</p>
+          </article>
         </div>
-        <div class="field">
-          <label for="serverApiKey">API key</label>
-          <input type="password" id="serverApiKey" name="serverApiKey" placeholder="wo_…" autocomplete="off" spellcheck="false" />
-          <p class="hint">
-            Make one on the server's account page (<code>/user</code> → API keys) and paste it here. It is shown only
-            once.
-          </p>
+        <div role="tabpanel" aria-labelledby="tab-after-scan" hidden="until-found">
+          <article class="card">
+            <p class="hint">
+              A scan shows the text your server read at once, with a <strong>Translate</strong> and an
+              <strong>Explain</strong> button. Either can start by itself instead, the moment the text is in; the two don't
+              wait for each other.
+            </p>
+            <div class="row even">
+              <div class="field">
+                <label class="check">
+                  <input type="checkbox" id="autoTranslate" name="autoTranslate" />
+                  <span>Translate automatically after a scan</span>
+                </label>
+                <p class="hint">With the engine chosen on your server (Settings → Translation).</p>
+              </div>
+              <div class="field">
+                <label class="check">
+                  <input type="checkbox" id="autoExplain" name="autoExplain" />
+                  <span>Explain automatically after a scan</span>
+                </label>
+                <p class="hint">The words and what they mean, listed under the translation.</p>
+              </div>
+            </div>
+          </article>
         </div>
-        <div class="field callout" id="insecureField" style="display:none">
-          <label class="check">
-            <input type="checkbox" id="allowInsecureServer" name="allowInsecureServer" />
-            <span>Send the key over plain http anyway</span>
-          </label>
-          <p class="hint">
-            This address isn't <code>https</code> and isn't this computer, so anyone on the network could read the key
-            and use it. Tick this only on a network you trust, such as your own home network.
-          </p>
+        <div role="tabpanel" aria-labelledby="tab-dictionary" hidden="until-found">
+          <article class="card">
+            <div class="field narrow">
+              <label for="dictMode">Look words up in</label>
+              <select id="dictMode" name="dictMode">
+                <option value="jisho">Jisho (online)</option>
+                <option value="local">Jitendex on the server (offline)</option>
+              </select>
+              <p class="hint" id="dictHint-jisho">The server asks jisho.org. Shows JLPT levels and common-word marks.</p>
+              <p class="hint" id="dictHint-local" style="display:none">The server's own copy of Jitendex. No internet needed, no JLPT levels.</p>
+            </div>
+            <hr />
+            <p class="hint">
+              Which engine translates, and how sound effects are cleaned, are the server's settings (Settings →
+              Translation), so every device that uses it gets the same result.
+            </p>
+          </article>
         </div>
-        <div class="actions">
-          <button type="button" class="btn" id="testBtn">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
-            Test connection
-          </button>
-          <div class="inline-status" id="testBtnStatus"></div>
-        </div>
-        <!-- Filled by compat-banner.ts once a test has read the server's /health -->
-        <div id="compatBanner" class="compat" role="status" hidden></div>
-        <p class="hint">The connection has to work before saving.</p>
-      </article>
-
-      <article class="card">
-        <h2 class="card-title">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>
-          Dictionary
-          <span class="badge">Explain</span>
-        </h2>
-        <div class="field">
-          <label for="dictMode">Look words up in</label>
-          <select id="dictMode" name="dictMode">
-            <option value="jisho">Jisho (online)</option>
-            <option value="local">Jitendex on the server (offline)</option>
-          </select>
-          <p class="hint" id="dictHint-jisho">The server asks jisho.org. Shows JLPT levels and common-word marks.</p>
-          <p class="hint" id="dictHint-local" style="display:none">The server's own copy of Jitendex. No internet needed, no JLPT levels.</p>
-        </div>
-        <hr />
-        <p class="hint">
-          Which engine translates, and how sound effects are cleaned, are the server's settings (Settings →
-          Translation), so every device that uses it gets the same result.
-        </p>
-      </article>
-      <article class="card">
-        <h2 class="card-title">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M8 12h8"/></svg>
-          After a scan
-        </h2>
-        <p class="hint">
-          A scan shows the text your server read at once, with a <strong>Translate</strong> and an
-          <strong>Explain</strong> button. Either can start by itself instead, the moment the text is in; the two don't
-          wait for each other.
-        </p>
-        <div class="field">
-          <label class="check">
-            <input type="checkbox" id="autoTranslate" name="autoTranslate" />
-            <span>Translate automatically after a scan</span>
-          </label>
-          <p class="hint">With the engine chosen on your server (Settings → Translation).</p>
-        </div>
-        <div class="field">
-          <label class="check">
-            <input type="checkbox" id="autoExplain" name="autoExplain" />
-            <span>Explain automatically after a scan</span>
-          </label>
-          <p class="hint">The words and what they mean, listed under the translation.</p>
-        </div>
-      </article>
+      </div>
+    </div>
     </section>
 
   </main>
 
   <footer class="savebar">
-    <span class="savebar-note">Changes apply once saved.</span>
+    <span class="savebar-note" id="saveNote">Changes apply once saved.</span>
     <button type="button" class="btn btn-primary" id="saveBtn" disabled>Save settings</button>
   </footer>
 

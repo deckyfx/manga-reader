@@ -6,6 +6,7 @@ import { isPlainHttpOverNetwork, loadSettings, saveSettings as persistSettings }
 import { errorMessage, serverApi } from "./api";
 import { showCompatFor, showCompatNotice } from "./compat-banner";
 import { refusalMessage } from "./server-compat";
+import { setUpSectionTabs } from "./section-tabs";
 
 // ── Elements ──────────────────────────────────────────────────────────────────
 
@@ -50,7 +51,11 @@ const compatBanner               = document.getElementById("compatBanner")!;
 const autoTranslateInput         = document.getElementById("autoTranslate")           as HTMLInputElement;
 const autoExplainInput           = document.getElementById("autoExplain")             as HTMLInputElement;
 const saveBtn                    = document.getElementById("saveBtn")                 as HTMLButtonElement;
+const saveNote                   = document.getElementById("saveNote")!;
 const statusEl                   = document.getElementById("status")                  as HTMLDivElement;
+
+// Each mode's sections are tabs
+for (const tablist of document.querySelectorAll<HTMLElement>(".tablist")) setUpSectionTabs(tablist);
 
 // ── Gate state ────────────────────────────────────────────────────────────────
 
@@ -68,6 +73,8 @@ function updateSaveBtn(): void {
   else why = tesseractVerified ? "" : "Check language data first";
   saveBtn.disabled = why !== "";
   saveBtn.title    = why;
+  // Said beside the button too: with one section showing, what still needs doing may be on another tab
+  saveNote.textContent = why ? `${why} to save.` : "Changes apply once saved.";
 }
 
 // ── Engine tabs ───────────────────────────────────────────────────────────────
@@ -77,7 +84,7 @@ function setEngine(engine: OcrEngine): void {
   // The two are radios: checking one here, as loading the settings does, shows it as the choice
   tabTesseract.checked = engine === "tesseract";
   tabServer.checked    = engine === "server";
-  // Emptied rather than set, so the section is laid out by its own rule (a grid), not as a block
+  // Emptied rather than set, so the section is laid out by its own rule
   tesseractSection.style.display = engine === "tesseract" ? "" : "none";
   serverSection.style.display    = engine === "server"    ? "" : "none";
   updateSaveBtn();
