@@ -10,6 +10,7 @@ import type {
   ImageUpdatedRelayMsg,
   ImageUpdatedMsg,
   OcrLocalDoneMsg,
+  TranslateRequestMsg,
 } from "./types";
 import { DEFAULT_SETTINGS } from "./types";
 import { loadSettings, usableApiKey } from "./settings-store";
@@ -19,6 +20,7 @@ import { ensureContentScript } from "./inject";
 import { fetchResultImage, serveStreams, submitPageTranslation } from "./server-relay";
 import { engineTranslation, translationRoute } from "./translation-route";
 import { hasTranslator, translateHere } from "./browser-translator";
+import { jobsAfterScan } from "./scan-jobs";
 
 // Registered at once, as a woken worker only hears about ports and messages it was already listening for
 serveStreams();
@@ -197,7 +199,9 @@ chrome.runtime.onMessage.addListener((
   } else if (msg.type === "ocr-local-done" && tabId !== undefined) {
     void handleLocalDone(msg, tabId);
   } else if (msg.type === "explain-request" && tabId !== undefined) {
-    void handleExplain(msg.text, tabId);
+    void handleExplain(msg.text, tabId, false);
+  } else if (msg.type === "translate-request" && tabId !== undefined) {
+    void handleTranslateRequest(msg, tabId);
   } else if ((msg as ImageUpdatedRelayMsg).type === "image-updated-relay") {
     void handleImageUpdated(msg as unknown as ImageUpdatedRelayMsg);
   }
@@ -246,7 +250,8 @@ async function runTesseractFlow(
     reader: settings.localReader,
     lang: settings.tesseractLang,
     quality: settings.tesseractQuality,
-    translate: translationRoute(settings).by === "browser" && !hasTranslator(),
+    // The engine translates as it reads only when translating starts by itself, and only when the worker can't
+    translate: settings.autoTranslate && translationRoute(settings).by === "browser" && !hasTranslator(),
     requestId,
   } satisfies ToContentMsg);
   // Result comes back via "ocr-local-done" message from content script
@@ -261,8 +266,8 @@ async function handleLocalDone(msg: OcrLocalDoneMsg, tabId: number): Promise<voi
 
   let translation: string | null = null;
   let translationNote: string | null = null;
-  if (!text.trim()) {
-    // Nothing read, nothing to translate
+  if (!jobsAfterScan(settings, { text, byServer: false }).translate) {
+    // Nothing read, or translating waits for its button
   } else if (route.by === "browser") {
     if (hasTranslator()) {
       const answer = await translateHere(text);
@@ -315,18 +320,51 @@ async function runServerFlow(
     return;
   }
 
-  const pending = read.text.trim() ? crypto.randomUUID() : undefined;
+  // Translating and explaining wait for their buttons, unless the options say to start them now; both at once if so
+  const jobs = jobsAfterScan(settings, { text: read.text, byServer: true });
+  const pending = jobs.translate ? crypto.randomUUID() : undefined;
   sendToTab(tabId, {
     type: "ocr-result",
     text: read.text,
     translation: null,
     elapsed_ms: Date.now() - start,
+    scanId: read.scanId,
     ...(pending ? { translationPending: pending } : {}),
+    ...(jobs.explain ? { explainPending: true } : {}),
   } satisfies ToContentMsg);
-  if (!pending) return;
 
-  const { translation, translationNote } = await serverTranslation(settings, read.text, read.scanId);
-  sendToTab(tabId, { type: "translation-result", pending, translation, translationNote, elapsed_ms: Date.now() - start } satisfies ToContentMsg);
+  await Promise.all([
+    pending && (async () => {
+      const { translation, translationNote } = await serverTranslation(settings, read.text, read.scanId);
+      sendToTab(tabId, { type: "translation-result", pending, translation, translationNote, elapsed_ms: Date.now() - start } satisfies ToContentMsg);
+    })(),
+    jobs.explain && handleExplain(read.text, tabId, true),
+  ]);
+}
+
+/**
+ * Translate pressed in the result panel: by whoever would have translated it by itself — the server for a scan it
+ * read, otherwise whoever `translateWith` says. The server writes it to the scan's log entry when there is one. Chrome's translator in the engine
+ * iframe is the content script's to ask, when this worker has none.
+ */
+async function handleTranslateRequest({ text, scanId, pending, byServer }: TranslateRequestMsg, tabId: number): Promise<void> {
+  const settings = await loadSettings();
+  // A scan the server read is the server's to translate, as it is when that starts by itself
+  const route = byServer ? { by: "server" as const } : translationRoute(settings);
+  let answer: { translation: string | null; translationNote: string | null };
+  if (route.by === "server") {
+    answer = await serverTranslation(settings, text, scanId);
+  } else if (route.by === "browser") {
+    if (!hasTranslator()) {
+      sendToTab(tabId, { type: "translate-local", pending, text } satisfies ToContentMsg);
+      return;
+    }
+    const here = await translateHere(text);
+    answer = "translation" in here ? { translation: here.translation, translationNote: null } : { translation: null, translationNote: here.reason };
+  } else {
+    answer = { translation: null, translationNote: route.reason };
+  }
+  sendToTab(tabId, { type: "translation-result", pending, ...answer } satisfies ToContentMsg);
 }
 
 /**
@@ -347,10 +385,12 @@ async function serverTranslation(settings: Settings, text: string, scanId: numbe
 
 // ── Explain flow (server-only) ────────────────────────────────────────────────
 
-async function handleExplain(text: string, tabId: number): Promise<void> {
+/** Explains `text` through the server: in the result panel's own place, or `inline` under the translation. */
+async function handleExplain(text: string, tabId: number, inline: boolean): Promise<void> {
   const settings = await loadSettings();
+  const flag = inline ? { inline: true } : {};
   if (!settings.serverUrl) {
-    sendToTab(tabId, { type: "explain-error", message: "Explain requires a configured server." });
+    sendToTab(tabId, { type: "explain-error", message: "Explain requires a configured server.", ...flag });
     return;
   }
 
@@ -358,7 +398,7 @@ async function handleExplain(text: string, tabId: number): Promise<void> {
     const { data, error } = await serverApi(settings.serverUrl, usableApiKey(settings)).analyze.post({ text, sanitize: true, mode: settings.dictMode });
 
     if (error) {
-      sendToTab(tabId, { type: "explain-error", message: errorMessage(error) });
+      sendToTab(tabId, { type: "explain-error", message: errorMessage(error), ...flag });
       return;
     }
 
@@ -368,9 +408,10 @@ async function handleExplain(text: string, tabId: number): Promise<void> {
       definitions: data.definitions,
       mode: settings.dictMode,
       glossary: data.glossary ?? [],
+      ...flag,
     } satisfies ToContentMsg);
   } catch (e) {
-    sendToTab(tabId, { type: "explain-error", message: errMsg(e) });
+    sendToTab(tabId, { type: "explain-error", message: errMsg(e), ...flag });
   }
 }
 

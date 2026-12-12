@@ -247,6 +247,34 @@
         </p>
       </article>
     </section>
+
+    <!-- ── Both ways of reading ── -->
+    <section id="afterScanSection" class="grid">
+      <article class="card">
+        <h2 class="card-title">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M8 12h8"/></svg>
+          After a scan
+        </h2>
+        <p class="hint">
+          A scan shows the text it read at once, with a <strong>Translate</strong> and an <strong>Explain</strong>
+          button. Either can start by itself instead, the moment the text is read; the two don't wait for each other.
+        </p>
+        <div class="field">
+          <label class="check">
+            <input type="checkbox" id="autoTranslate" name="autoTranslate" />
+            <span>Translate automatically after a scan</span>
+          </label>
+          <p class="hint">With the translator chosen under <strong>Translation</strong> (this browser's, or your server's).</p>
+        </div>
+        <div class="field">
+          <label class="check">
+            <input type="checkbox" id="autoExplain" name="autoExplain" />
+            <span>Explain automatically after a scan</span>
+          </label>
+          <p class="hint">The words and what they mean, under the translation. Explain looks words up through your server, so only when text is read by it.</p>
+        </div>
+      </article>
+    </section>
   </main>
 
   <footer class="savebar">

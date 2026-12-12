@@ -240,7 +240,15 @@ MV3 extension; a region scan is read either in the browser or by the server:
     downloads Chrome's model; a content script, in the site's origin, would never find it ready.
 - **Remote server**: calls the Bun server's routes through a typed Eden client (`src/api.ts`). A region scan shows the
   text as soon as `/ocr` has read it and fills the translation in from a second request (`/translate` with `scan_id`),
-  since a language model can take seconds; a failed translation leaves the text with the reason. Every request to the
+  since a language model can take seconds; a failed translation leaves the text with the reason.
+- **A region scan is three jobs**: read, translate, explain. Only reading starts by itself; Translate and Explain are
+  buttons in the result panel unless the options' "After a scan" ticks start them as soon as the text is in
+  (`autoTranslate`, `autoExplain`, both off by default; `src/scan-jobs.ts` decides), side by side. A scan the server read is
+  translated by the server (with its `scan_id`, so its log entry gets it); one read in the browser by `translateWith`:
+  the server, Chrome's translator in the worker, or in the engine iframe (`translate-request` to it). Explain is only
+  for a scan the server read. An
+  Explain started by itself lists the words under the translation (`inline`); one pressed shows its own view, with
+  Back. A job on its way keeps its button disabled through every redraw of the panel, so it can't be asked twice. Every request to the
   user's server goes through `serverFetch` (`src/server-fetch.ts`), which adds `X-Client: extension/<manifest
   version>` and refuses redirects; nothing else (Hugging Face, tessdata, the sites read) gets the header. The options
   page's Test Connection and the popup in server mode read `/health` and show a banner from `compatVerdict`

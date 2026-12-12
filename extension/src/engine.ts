@@ -18,15 +18,29 @@ window.addEventListener("message", (e: MessageEvent<ToEngineMsg>) => {
   if (!e.data?.type) return;
   if (e.data.type === "ocr-request") {
     void handleOcrRequest(e.data);
+  } else if (e.data.type === "translate-request") {
+    void handleTranslateRequest(e.data);
   }
 });
+
+/** Translates a text read earlier, for a Translate pressed after the scan. Never throws: a failure is the note. */
+async function handleTranslateRequest({ requestId, text }: { requestId: string; text: string }): Promise<void> {
+  try {
+    const answer = await translateHere(text);
+    postUp("translation" in answer
+      ? { type: "translate-result", requestId, translation: answer.translation, translationNote: null }
+      : { type: "translate-result", requestId, translation: null, translationNote: answer.reason });
+  } catch (err) {
+    postUp({ type: "translate-result", requestId, translation: null, translationNote: err instanceof Error ? err.message : String(err) });
+  }
+}
 
 // Ready as soon as the script loads
 postUp({ type: "engine-ready" });
 
 // ── OCR request handler ───────────────────────────────────────────────────────
 
-async function handleOcrRequest(msg: ToEngineMsg): Promise<void> {
+async function handleOcrRequest(msg: Extract<ToEngineMsg, { type: "ocr-request" }>): Promise<void> {
   const { requestId, image, reader, lang, quality, translate } = msg;
   const imageUrl = `data:image/jpeg;base64,${image}`;
 

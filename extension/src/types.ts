@@ -46,6 +46,12 @@ export interface Settings {
   translateWith: TranslateWith;
   tesseractLang: string;
   tesseractQuality: TesseractQuality;
+
+  // After a scan: what starts by itself once the text is read. Off, each waits for its button
+  /** Translate the text as soon as it is read, by the translator `translateWith` says. */
+  autoTranslate: boolean;
+  /** Explain the text as soon as it is read, in the result panel; only when the server read it (Explain is the server's). */
+  autoExplain: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -60,6 +66,9 @@ export const DEFAULT_SETTINGS: Settings = {
   // Most manga bubbles are vertical, and jpn_vert read them far better than jpn (docs: the 2026-12 bench)
   tesseractLang: "jpn_vert",
   tesseractQuality: "4.0.0",
+  // Both wait for their button: a scan is often only to see what something says
+  autoTranslate: false,
+  autoExplain: false,
 };
 
 // ── Token / dictionary types ──────────────────────────────────────────────────
@@ -112,15 +121,26 @@ export interface StartOcrLocalMsg   {
  * `translationPending`: the translation is still being made, and comes in a {@link TranslationResultMsg} carrying this
  * same token — the text is shown at once rather than waiting for it.
  */
-export interface OcrResultMsg       { type: "ocr-result"; text: string; translation: string | null; translationNote?: string | null; elapsed_ms: number; serverless?: boolean; translationPending?: string }
-/** The translation of a text already shown, for the scan whose `translationPending` was `pending`. */
-export interface TranslationResultMsg { type: "translation-result"; pending: string; translation: string | null; translationNote: string | null; elapsed_ms: number }
+/**
+ * `scanId`: the scan's entry in the server's log, which a translation asked for later is written to; null when the
+ * server keeps none (an older one) or the scan was read in this browser. `explainPending`: an Explain started by itself
+ * is on its way, and comes as an inline {@link ExplainResultMsg}.
+ */
+export interface OcrResultMsg       { type: "ocr-result"; text: string; translation: string | null; translationNote?: string | null; elapsed_ms: number; serverless?: boolean; translationPending?: string; scanId?: number | null; explainPending?: boolean }
+/**
+ * The translation of a text already shown, for the scan whose `translationPending` was `pending`. `elapsed_ms` is the
+ * whole scan's when the translation followed the reading by itself; a translation asked for later leaves it as it was.
+ */
+export interface TranslationResultMsg { type: "translation-result"; pending: string; translation: string | null; translationNote: string | null; elapsed_ms?: number }
+/** Asks the engine iframe to translate a text already read, with Chrome's translator, for a Translate pressed later. */
+export interface TranslateLocalMsg  { type: "translate-local"; pending: string; text: string }
 /** One of the server glossary's entries: what that server has decided a word is in English. */
 export interface GlossaryEntry      { ja: string; en: string; note: string | null }
 export interface OcrErrorMsg        { type: "ocr-error"; message: string }
 /** `glossary`: the server glossary's entries for the text's words; a server from before it was sent gives none. */
-export interface ExplainResultMsg   { type: "explain-result"; tokens: TokenInfo[]; definitions: (JishoEntry | null)[]; mode: "local" | "jisho"; glossary: GlossaryEntry[] }
-export interface ExplainErrorMsg    { type: "explain-error"; message: string }
+/** `inline`: an Explain that started by itself, shown in the result panel under the translation rather than in place of it. */
+export interface ExplainResultMsg   { type: "explain-result"; tokens: TokenInfo[]; definitions: (JishoEntry | null)[]; mode: "local" | "jisho"; glossary: GlossaryEntry[]; inline?: boolean }
+export interface ExplainErrorMsg    { type: "explain-error"; message: string; inline?: boolean }
 
 export interface StartImageModeMsg  { type: "start-image-mode" }
 /** A step of a page read as it happens, so the popup can show "reading page 37 of 120" instead of waiting silently. */
@@ -139,6 +159,7 @@ export type ToContentMsg =
   | StartOcrLocalMsg
   | OcrResultMsg
   | TranslationResultMsg
+  | TranslateLocalMsg
   | OcrErrorMsg
   | ExplainResultMsg
   | ExplainErrorMsg
@@ -164,6 +185,9 @@ export interface OcrLocalDoneMsg       {
   elapsed_ms: number;
 }
 export interface ExplainRequestMsg     { type: "explain-request"; text: string }
+/** Translate pressed in the result panel: the answer comes back as a TranslationResultMsg carrying `pending`. */
+/** `byServer`: the server read it, and translates it, as a scan it read has always been; otherwise `translateWith` says. */
+export interface TranslateRequestMsg   { type: "translate-request"; text: string; scanId: number | null; pending: string; byServer: boolean }
 /** Relays a manga-reader:image-updated postMessage from the Studio page to background. */
 export interface ImageUpdatedRelayMsg  { type: "image-updated-relay"; jobId: string; resultUrl: string }
 
@@ -235,6 +259,7 @@ export type FromContentMsg =
   | SelectionCompleteMsg
   | OcrLocalDoneMsg
   | ExplainRequestMsg
+  | TranslateRequestMsg
   | ImageUpdatedRelayMsg
   | PopupModeMsg
   | FetchImageMsg
@@ -262,5 +287,9 @@ export interface EngineProgressMsg   { type: "ocr-progress"; requestId: string; 
 export interface EngineResultMsg     { type: "ocr-result";   requestId: string; text: string; translation: string | null; translationNote: string | null }
 export interface EngineErrorMsg      { type: "ocr-error";    requestId: string; message: string }
 
-export type ToEngineMsg   = EngineOcrRequestMsg;
-export type FromEngineMsg = EngineReadyMsg | EngineProgressMsg | EngineResultMsg | EngineErrorMsg;
+/** Translate a text already read, with Chrome's translator here: for Translate pressed after a scan read in this browser. */
+export interface EngineTranslateRequestMsg { type: "translate-request"; requestId: string; text: string }
+export interface EngineTranslateResultMsg  { type: "translate-result"; requestId: string; translation: string | null; translationNote: string | null }
+
+export type ToEngineMsg   = EngineOcrRequestMsg | EngineTranslateRequestMsg;
+export type FromEngineMsg = EngineReadyMsg | EngineProgressMsg | EngineResultMsg | EngineErrorMsg | EngineTranslateResultMsg;

@@ -47,6 +47,8 @@ const testBtn                    = document.getElementById("testBtn")           
 const testBtnStatus              = document.getElementById("testBtnStatus")!;
 const compatBanner               = document.getElementById("compatBanner")!;
 
+const autoTranslateInput         = document.getElementById("autoTranslate")           as HTMLInputElement;
+const autoExplainInput           = document.getElementById("autoExplain")             as HTMLInputElement;
 const saveBtn                    = document.getElementById("saveBtn")                 as HTMLButtonElement;
 const statusEl                   = document.getElementById("status")                  as HTMLDivElement;
 
@@ -422,6 +424,8 @@ loadSettings()
     allowInsecureInput.checked  = s.allowInsecureServer;
     updateInsecureVisibility();
     dictModeSelect.value        = s.dictMode;
+    autoTranslateInput.checked  = s.autoTranslate;
+    autoExplainInput.checked    = s.autoExplain;
 
     const dHint = dictHints[s.dictMode];
     for (const [k, el] of Object.entries(dictHints)) {
@@ -470,6 +474,8 @@ async function saveSettings(): Promise<void> {
     translateWith:     activeTranslate,
     tesseractLang:     tesseractLangInput.value,
     tesseractQuality:  tesseractQualitySel.value as TesseractQuality,
+    autoTranslate:     autoTranslateInput.checked,
+    autoExplain:       autoExplainInput.checked,
   };
 
   await persistSettings(settings);
