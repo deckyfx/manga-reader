@@ -948,7 +948,11 @@ export class PageStore {
     if (!page.translationNotesJson) return null;
     try {
       const sent = JSON.parse(page.translationNotesJson) as Partial<SentNotes> | null;
-      return sent && Array.isArray(sent.glossary) && Array.isArray(sent.dictionary) ? { glossary: sent.glossary, dictionary: sent.dictionary } : null;
+      if (!sent || !Array.isArray(sent.glossary) || !Array.isArray(sent.dictionary)) return null;
+      // Maybes were recorded from when they were sent; a page translated before has none
+      return Array.isArray(sent.related) && sent.related.length > 0
+        ? { glossary: sent.glossary, dictionary: sent.dictionary, related: sent.related }
+        : { glossary: sent.glossary, dictionary: sent.dictionary };
     } catch {
       return null;
     }

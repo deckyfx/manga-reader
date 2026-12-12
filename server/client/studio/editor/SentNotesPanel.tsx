@@ -1,6 +1,6 @@
 /**
- * What the language model was told about the page's words with its latest translation: the server glossary's entries
- * and the dictionary's notes (shared/sent-notes.ts). Read-only, and nothing at all when none went — after an engine that
+ * What the language model was told about the page's words with its latest translation: the server glossary's entries,
+ * those it was told only may be relevant, and the dictionary's notes (shared/sent-notes.ts). Read-only, and nothing at all when none went — after an engine that
  * takes none, too.
  */
 import { useState } from "react";
@@ -11,7 +11,8 @@ import { sentAnything, type SentNotes } from "../../../src/shared/sent-notes";
 export function SentNotesPanel({ sent }: { sent: SentNotes | null }) {
   const [open, setOpen] = useState(false);
   if (!sentAnything(sent)) return null;
-  const count = sent.glossary.length + sent.dictionary.length;
+  const related = sent.related ?? [];
+  const count = sent.glossary.length + related.length + sent.dictionary.length;
   return (
     <div className="pt-2 border-t border-gray-800 space-y-2">
       <button
@@ -39,6 +40,19 @@ export function SentNotesPanel({ sent }: { sent: SentNotes | null }) {
                   <span className="text-gray-500"> = </span>
                   <span className="text-gray-200">{entry.en}</span>
                   <span className="ml-1.5 rounded bg-gray-800 px-1 py-px text-[10px] text-gray-400">glossary</span>
+                  {entry.note && <div className="text-gray-500">{entry.note}</div>}
+                </li>
+              ))}
+            </ul>
+          )}
+          {related.length > 0 && (
+            <ul className="space-y-1" aria-label="Glossary entries sent as maybes">
+              {related.map((entry) => (
+                <li key={entry.ja} className="rounded-md bg-gray-900 px-2 py-1" title="The page may have this word in another spelling or form; the model was told it may be relevant">
+                  <span className="text-gray-100">{entry.ja}</span>
+                  <span className="text-gray-500"> = </span>
+                  <span className="text-gray-200">{entry.en}</span>
+                  <span className="ml-1.5 rounded bg-gray-800 px-1 py-px text-[10px] text-gray-400">glossary, may be relevant</span>
                   {entry.note && <div className="text-gray-500">{entry.note}</div>}
                 </li>
               ))}

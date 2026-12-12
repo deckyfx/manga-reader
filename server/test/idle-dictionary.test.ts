@@ -120,6 +120,20 @@ describe("the dictionary, let go when idle", () => {
     expect(notes.map((note) => note.word)).toEqual(["まな板"]);
   });
 
+  test("with notes off, a glossary still has it loaded, for the entries the page may mean in another spelling", async () => {
+    runtimeSettings.preferredTranslationEngine = "llm";
+    await setDictionaryNotes({ enabled: false });
+    try {
+      // Without a glossary there is nothing to look for, and it stays where it is
+      expect(await withDictionaryForNotes(page(), async () => analyzeService.ready)).toBe(false);
+      GlossaryStore.add({ ja: "まないた", en: "flat chest", note: null });
+      expect(await withDictionaryForNotes(page(), async () => analyzeService.ready)).toBe(true);
+    } finally {
+      db.delete(glossaryTerms).run();
+      await setDictionaryNotes({ enabled: true });
+    }
+  });
+
   test("any other translation leaves it where it is", async () => {
     runtimeSettings.preferredTranslationEngine = "local";
     const loaded = await withDictionaryForNotes(page(), async () => analyzeService.ready || dictionaryService.ready);

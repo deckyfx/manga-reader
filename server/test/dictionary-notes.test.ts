@@ -642,6 +642,32 @@ describe("the language model", () => {
     }
   });
 
+  const RELATED = "Glossary entries that may be relevant";
+
+  test("glossary entries the text may have in another spelling go as maybes, after the notes, and are recorded", async () => {
+    // The line writes 筆おろし; the glossary has the other spelling
+    GlossaryStore.add({ ja: "筆下ろし", en: "losing his virginity", note: null });
+    GlossaryStore.add({ ja: "動画", en: "video clip", note: null });
+    const { told } = await translateTexts({ texts: [LINE] });
+    expect(told?.glossary.map((entry) => entry.ja)).toEqual(["動画"]);
+    expect(told?.related).toEqual([{ ja: "筆下ろし", en: "losing his virginity", note: null }]);
+    const question = asked[0]!.at(-1)!.content;
+    expect(question).toContain(RELATED);
+    expect(question).toContain("\n- 筆下ろし = losing his virginity\n");
+    // Certain things first: the word-for-word entries, then the dictionary's notes, then the maybes
+    expect(question.indexOf(GLOSSARY)).toBeLessThan(question.indexOf(NOTES));
+    expect(question.indexOf(NOTES)).toBeLessThan(question.indexOf(RELATED));
+    // A maybe isn't the word for certain, so the dictionary's note on it still goes
+    expect(question).toContain("筆おろし (ふでおろし)");
+  });
+
+  test("a page records what went as maybes, and reads back a record from before there were any", async () => {
+    GlossaryStore.add({ ja: "筆下ろし", en: "losing his virginity", note: null });
+    const { id } = await translatedPage([block(1, LINE)]);
+    expect((await recorded(id))?.related).toEqual([{ ja: "筆下ろし", en: "losing his virginity", note: null }]);
+    expect(PageStore.sentNotesOf({ translationNotesJson: JSON.stringify({ glossary: [], dictionary: [] }) })).toEqual({ glossary: [], dictionary: [] });
+  });
+
   test("a text without a page goes without them when they are switched off", async () => {
     await setDictionaryNotes({ enabled: false, categories: ALL });
     expect((await translateTexts({ texts: [LINE] })).notes).toBe(0);
