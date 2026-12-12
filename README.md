@@ -5,6 +5,8 @@
 Read Japanese manga in your browser. Select a speech bubble to read and translate it, or translate a whole page and
 see it relettered in English, right where it was.
 
+**[Get it from the Chrome Web Store](https://chromewebstore.google.com/detail/manga-reader/blilehjonlkjbcohmnhngnbmplbpcbif)**
+
 > The extension began as [brian-girko/image-reader](https://github.com/brian-girko/image-reader), the OCR Image
 > Reader extension by Brian Girko (MPL 2.0), and has since been rewritten.
 
@@ -52,7 +54,7 @@ loaded.
 ## Get the extension
 
 Install **Manga Reader** from the
-[Chrome Web Store](https://chromewebstore.google.com/detail/blilehjonlkjbcohmnhngnbmplbpcbif). It works in Chrome,
+[Chrome Web Store](https://chromewebstore.google.com/detail/manga-reader/blilehjonlkjbcohmnhngnbmplbpcbif). It works in Chrome,
 Edge and other Chromium browsers.
 
 ## Set up your server
