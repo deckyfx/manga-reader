@@ -1,7 +1,11 @@
-/* The options page: header, the choice of where text is read, the cards, the save bar and the toast. */
+/* The options page: header, the choice of where text is read, its sections as tabs, the save bar and the toast. */
 
-/* What the script hides stays hidden, whatever display its class gives it (.btn is inline-flex) */
-[hidden] { display: none !important; }
+/* What the script hides stays hidden, whatever display its class gives it (.btn is inline-flex). A tab panel hidden
+   until found is left to the browser, which keeps it findable: display: none would hide it from find-in-page too */
+[hidden]:not([hidden="until-found"]) { display: none !important; }
+
+/* How wide the page grows: the save bar lines up with it */
+:root { --page-max: 1080px; }
 
 body {
   min-block-size: 100dvh;
@@ -11,7 +15,7 @@ body {
 }
 
 .page {
-  max-inline-size: 920px;
+  max-inline-size: var(--page-max);
   margin-inline: auto;
   padding: 40px 28px 120px;
 }
@@ -180,14 +184,82 @@ progress {
   &[hidden] { display: none; }
 }
 
-/* ── Cards ── */
+/* ── Sections as tabs: one at a time, so nothing needs scrolling ── */
 
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
-  gap: 16px;
-  align-items: start;
+.tablist {
+  display: flex;
+  gap: 4px;
+  margin-block-end: 16px;
+  border-block-end: 1px solid var(--line);
+  /* Three short tabs fit anywhere this page opens; a narrow window scrolls them rather than wrapping */
+  overflow-x: auto;
+  scrollbar-width: none;
 }
+
+[role="tab"] {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px 12px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  transition: color 0.15s, background-color 0.15s;
+
+  & svg { inline-size: 18px; block-size: 18px; flex: none; }
+  & .badge { margin-inline-start: 0; }
+
+  &:hover { color: var(--text); background: var(--surface-2); }
+  &:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+
+  /* Chosen: told by an underline as well as colour; drawn as a border, which forced colours keep */
+  &[aria-selected="true"] {
+    color: var(--text);
+
+    & svg { color: var(--brand); }
+    &::after {
+      content: "";
+      position: absolute;
+      inset: auto 8px -1px;
+      border-block-end: 3px solid var(--brand);
+      border-radius: 3px 3px 0 0;
+    }
+  }
+}
+
+/* Every panel in the one cell: a hidden one (until-found) still takes part in the layout, so no gap between them. The
+   panel carries no box of its own for the same reason; the card inside it does */
+.panels {
+  container: panel / inline-size;
+  display: grid;
+
+  & > [role="tabpanel"] { grid-area: 1 / 1; min-inline-size: 0; }
+  /* A hidden panel still covers the cell it shares with the shown one: clicks go through it to what is showing */
+  & > [role="tabpanel"][hidden] { pointer-events: none; }
+  & > [role="tabpanel"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius); }
+}
+
+/* A choice and what goes with it, side by side once the panel has the room */
+@container panel (inline-size > 760px) {
+  .split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 28px;
+    align-items: start;
+
+    & > .choices { grid-column: 1; grid-row: 1 / span 6; margin: 0; }
+    & > :not(.choices) { grid-column: 2; }
+  }
+}
+
+/* ── Cards ── */
 
 .card {
   container-type: inline-size;
@@ -205,20 +277,6 @@ progress {
   & a { color: var(--brand); font-weight: 600; }
 }
 
-.card-note { background: color-mix(in srgb, var(--surface), var(--brand) 4%); }
-
-.card-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 16px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text);
-
-  & svg { inline-size: 18px; block-size: 18px; color: var(--brand); }
-}
-
 .badge {
   margin-inline-start: auto;
   font-size: 11px;
@@ -230,6 +288,9 @@ progress {
 }
 
 .field { margin-block-end: 14px; }
+
+/* A lone menu doesn't need the whole width of a wide window */
+.field.narrow { max-inline-size: 30rem; }
 
 .field > label:not(.check) {
   display: block;
@@ -247,9 +308,16 @@ progress {
 
   @container (inline-size > 360px) {
     grid-template-columns: 3fr 2fr;
+    &.even { grid-template-columns: 1fr; }
   }
 
   & .field { margin-block-end: 0; }
+
+  /* Two alike, such as the two switches after a scan */
+  &.even { gap: 14px 24px; margin-block-start: 14px; }
+  @container (inline-size > 560px) {
+    &.even { grid-template-columns: 1fr 1fr; }
+  }
 }
 
 .actions {
@@ -293,7 +361,7 @@ hr {
   align-items: center;
   justify-content: flex-end;
   gap: 16px;
-  padding: 14px max(28px, calc((100vw - 920px) / 2 + 28px));
+  padding: 14px max(28px, calc((100% - var(--page-max)) / 2 + 28px));
   background: color-mix(in oklch, var(--bg) 82%, transparent);
   backdrop-filter: blur(12px);
   border-block-start: 1px solid var(--line);

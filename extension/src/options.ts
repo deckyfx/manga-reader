@@ -6,6 +6,8 @@ import { isPlainHttpOverNetwork, loadSettings, saveSettings as persistSettings }
 import { errorMessage, serverApi } from "./api";
 import { showCompatFor, showCompatNotice } from "./compat-banner";
 import { refusalMessage } from "./server-compat";
+import { setUpSectionTabs } from "./section-tabs";
+import { serverHomeUrl } from "./server-link";
 
 // ── Elements ──────────────────────────────────────────────────────────────────
 
@@ -45,12 +47,17 @@ const insecureField              = document.getElementById("insecureField")     
 const dictModeSelect             = document.getElementById("dictMode")                as HTMLSelectElement;
 const testBtn                    = document.getElementById("testBtn")                 as HTMLButtonElement;
 const testBtnStatus              = document.getElementById("testBtnStatus")!;
+const openServerLink             = document.getElementById("openServerLink")          as HTMLAnchorElement;
 const compatBanner               = document.getElementById("compatBanner")!;
 
 const autoTranslateInput         = document.getElementById("autoTranslate")           as HTMLInputElement;
 const autoExplainInput           = document.getElementById("autoExplain")             as HTMLInputElement;
 const saveBtn                    = document.getElementById("saveBtn")                 as HTMLButtonElement;
+const saveNote                   = document.getElementById("saveNote")!;
 const statusEl                   = document.getElementById("status")                  as HTMLDivElement;
+
+// Each mode's sections are tabs
+for (const tablist of document.querySelectorAll<HTMLElement>(".tablist")) setUpSectionTabs(tablist);
 
 // ── Gate state ────────────────────────────────────────────────────────────────
 
@@ -68,6 +75,8 @@ function updateSaveBtn(): void {
   else why = tesseractVerified ? "" : "Check language data first";
   saveBtn.disabled = why !== "";
   saveBtn.title    = why;
+  // Said beside the button too: with one section showing, what still needs doing may be on another tab
+  saveNote.textContent = why ? `${why} to save.` : "Changes apply once saved.";
 }
 
 // ── Engine tabs ───────────────────────────────────────────────────────────────
@@ -77,7 +86,7 @@ function setEngine(engine: OcrEngine): void {
   // The two are radios: checking one here, as loading the settings does, shows it as the choice
   tabTesseract.checked = engine === "tesseract";
   tabServer.checked    = engine === "server";
-  // Emptied rather than set, so the section is laid out by its own rule (a grid), not as a block
+  // Emptied rather than set, so the section is laid out by its own rule
   tesseractSection.style.display = engine === "tesseract" ? "" : "none";
   serverSection.style.display    = engine === "server"    ? "" : "none";
   updateSaveBtn();
@@ -293,6 +302,23 @@ function updateInsecureVisibility(): void {
   insecureField.style.display = isPlainHttpOverNetwork(serverUrlInput.value.trim()) ? "block" : "none";
 }
 
+/**
+ * The address that last answered Test connection, and the one saved (the address the extension sends its requests to).
+ * "Open server" is there only while the field holds one of them, so the link never goes somewhere merely typed. The key
+ * has no say — the server's own pages sign in by themselves.
+ */
+let answeringServer: string | null = null;
+let savedServer: string | null = null;
+
+function updateOpenServerLink(): void {
+  const typed = serverUrlInput.value.trim();
+  const known = typed !== "" && (typed === answeringServer || typed === savedServer);
+  const href = known ? serverHomeUrl(typed) : null;
+  openServerLink.hidden = href === null;
+  if (href) openServerLink.href = href;
+  else openServerLink.removeAttribute("href");
+}
+
 allowInsecureInput.addEventListener("change", () => {
   serverVerified = false;
   setInlineStatus(testBtnStatus, "", "");
@@ -308,6 +334,7 @@ serverApiKeyInput.addEventListener("input", () => {
 
 serverUrlInput.addEventListener("input", () => {
   updateInsecureVisibility();
+  updateOpenServerLink();
   // Said of the server tested last, which may not be the one this address names
   showCompatNotice(compatBanner, null);
   serverTranslateHint.hidden = activeTranslate !== "server" || serverUrlInput.value.trim() !== "";
@@ -338,6 +365,8 @@ async function testConnection(): Promise<void> {
   try {
     const { data, error } = await serverApi(url).health.get({ fetch: { signal: AbortSignal.timeout(5000) } });
     if (!error && serverUrlInput.value.trim() === url) {
+      answeringServer = url;
+      updateOpenServerLink();
       // Whether this server and this extension agree, beside the result: a note, not a reason to refuse the test.
       // Only while the address is still the one tested: one typed meanwhile cleared the banner, and this verdict
       // isn't about it (typed back to the same address, it is again)
@@ -423,6 +452,7 @@ loadSettings()
     serverApiKeyInput.value     = s.serverApiKey;
     allowInsecureInput.checked  = s.allowInsecureServer;
     updateInsecureVisibility();
+    updateOpenServerLink();
     dictModeSelect.value        = s.dictMode;
     autoTranslateInput.checked  = s.autoTranslate;
     autoExplainInput.checked    = s.autoExplain;
@@ -438,6 +468,9 @@ loadSettings()
       tesseractVerified = true;
       setInlineStatus(checkLangStatus, `Previously saved: ${s.tesseractLang}`, "ok");
     }
+    // A saved address can be opened whichever reader is chosen
+    savedServer = s.serverUrl || null;
+    updateOpenServerLink();
     if (s.ocrEngine === "server" && s.serverUrl) {
       serverVerified = true;
       setInlineStatus(testBtnStatus, "Previously saved — re-test if URL changed", "ok");
@@ -479,6 +512,8 @@ async function saveSettings(): Promise<void> {
   };
 
   await persistSettings(settings);
+  savedServer = settings.serverUrl || null;
+  updateOpenServerLink();
   showStatus("✅ Settings saved!", "success");
 }
 

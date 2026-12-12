@@ -235,6 +235,7 @@ describe("the translation cache", () => {
     expect(again.body).toMatchObject({ cached: false });
     expect(again.body.translation).not.toBe(first.translation);
     expect((await logged(first.scanId)).translatedText).toBe(again.body.translation as string);
+    expect(again.body.scan_saved).toBe(true);
     // The new one is what the cache answers with now
     const later = await ask("/translate", { text: "もう一度" }, me.key);
     expect(later.body).toMatchObject({ cached: true, translation: again.body.translation });
@@ -267,7 +268,8 @@ describe("the translation cache", () => {
 
     const open = await ScanStore.insert({ userId: me.id, username: "me", sourceText: "空く", translatedText: null, translateEngine: "none", elapsedMs: 1 });
     queue.mockImplementationOnce(empty);
-    await ask("/translate", { text: "空く", scan_id: open.id }, me.key);
+    const blank = await ask("/translate", { text: "空く", scan_id: open.id }, me.key);
+    expect(blank.body.scan_saved).toBe(false);
     expect((await logged(open.id)).translatedText).toBeNull();
     await ask("/translate", { text: "空く", scan_id: open.id }, me.key);
     expect((await logged(open.id)).translatedText).toStartWith("EN");

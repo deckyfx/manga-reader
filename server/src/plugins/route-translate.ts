@@ -49,10 +49,18 @@ export const routeTranslate = new Elysia()
       // translation too, and "Translate again" replaces it. Only the asker's own scan; like the log above, a failure here
       // never fails the translation
       // An empty answer is no translation: it never replaces one, and leaves an empty entry for a later one to fill
+      let scanSaved = false;
       if (body.scan_id !== undefined && principal && translation.trim()) {
-        await ScanStore.fillTranslation(body.scan_id, principal.user.id, translation, result.engine, { replace: fresh }).catch((err: unknown) => {
+        scanSaved = await ScanStore.fillTranslation(body.scan_id, principal.user.id, translation, result.engine, { replace: fresh }).catch((err: unknown) => {
           log.warn({ err }, "The scan's translation couldn't be logged");
+          return false;
         });
+      }
+      // Not written because the scan already had a translation, or another request filled it meanwhile: it has one all
+      // the same, so it is read again rather than trusted from before the translation
+      if (!scanSaved && !fresh && scan && principal && translation.trim()) {
+        const now = await ScanStore.find(scan.id, principal.user.id).catch(() => null);
+        scanSaved = now?.translatedText != null;
       }
 
       return {
@@ -60,6 +68,7 @@ export const routeTranslate = new Elysia()
         engine: result.engine,
         elapsed_ms: result.processingTimeMs,
         cached: result.cached,
+        ...(body.scan_id !== undefined ? { scan_saved: scanSaved } : {}),
       };
     },
     {
@@ -78,6 +87,11 @@ export const routeTranslate = new Elysia()
           elapsed_ms: t.Integer(),
           /** Answered from the cache: the same text, translated the same way, before. */
           cached: t.Boolean(),
+          /**
+           * With `scan_id`: whether that scan holds a translation now, this one or (without `fresh`) the one it had.
+           * False for somebody else's scan, an empty translation, or a write that failed.
+           */
+          scan_saved: t.Optional(t.Boolean()),
         }),
         400: ErrBody,
         503: ErrBody,

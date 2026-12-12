@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useState } from "react";
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { BookOpen, Loader2, Search, Trash2, X } from "lucide-react";
-import { countScans, deleteScan, deleteScans, listScans, type RegionScan } from "../api";
+import { BookOpen, Languages, Loader2, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { countScans, deleteScan, deleteScans, listScans, translateScan, type RegionScan } from "../api";
+import { useAuth } from "../auth/AuthProvider";
 import { useConfirm } from "./ConfirmDialog";
 import { toast } from "./Toast";
 import { ExplainPanel } from "./ExplainPanel";
@@ -37,6 +38,25 @@ export function ScanList({ userId, showWho }: { userId?: number; showWho?: boole
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
   const confirm = useConfirm();
   const qc = useQueryClient();
+  const { account } = useAuth();
+  /**
+   * Whether a scan is this account's own. Only those can be translated here: the server writes a translation to the
+   * asker's own scan alone, so an admin translating somebody else's would change nothing in the list.
+   */
+  const mine = (scan: RegionScan): boolean => account !== null && scan.user_id === account.id;
+
+  const translateM = useMutation({
+    mutationFn: ({ scan, fresh }: { scan: RegionScan; fresh: boolean }) => translateScan(scan, fresh),
+    // The server answers 200 even when nothing reached the scan: an empty translation isn't kept, and a failed write
+    // is only logged there, so both are said here rather than left as a row that didn't change
+    onSuccess: ({ translation, scan_saved }) => {
+      if (!translation.trim()) toast.error("Not translated: the translator gave back nothing for this text");
+      else if (scan_saved === false) toast.error("Translated, but the translation couldn't be saved to the scan");
+      return qc.invalidateQueries({ queryKey: ["scans"] });
+    },
+    onError: (err) => toast.error(`Not translated: ${err.message}`),
+  });
+  const translating = (scan: RegionScan): boolean => translateM.isPending && translateM.variables?.scan.id === scan.id;
 
   // Whatever went, the list is read again, and nothing gone stays ticked
   const afterDelete = (deleted: number) => {
@@ -248,7 +268,26 @@ export function ScanList({ userId, showWho }: { userId?: number; showWho?: boole
                         </button>
                       )}
                     </td>
-                    <td className="max-w-md px-3 py-2 text-gray-400">{scan.translated_text ?? <span className="text-gray-600">—</span>}</td>
+                    <td className="max-w-md px-3 py-2 text-gray-400">
+                      {scan.translated_text ?? <span className="text-gray-600">—</span>}
+                      {mine(scan) && scan.source_text.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => translateM.mutate({ scan, fresh: scan.translated_text !== null })}
+                          disabled={translateM.isPending}
+                          className="mt-1 flex items-center gap-1 text-xs text-gray-500 hover:text-gray-200 disabled:opacity-50"
+                        >
+                          {translating(scan) ? (
+                            <Loader2 size={12} className="animate-spin" aria-hidden />
+                          ) : scan.translated_text !== null ? (
+                            <RefreshCw size={12} aria-hidden />
+                          ) : (
+                            <Languages size={12} aria-hidden />
+                          )}
+                          {translating(scan) ? "Translating…" : scan.translated_text !== null ? "Translate again" : "Translate"}
+                        </button>
+                      )}
+                    </td>
                     <td className="px-3 py-2 text-xs whitespace-nowrap text-gray-500">{scan.translate_engine}</td>
                     <td className="px-3 py-2 text-right text-xs whitespace-nowrap text-gray-500">{scan.elapsed_ms} ms</td>
                     <td className="px-3 py-2">
