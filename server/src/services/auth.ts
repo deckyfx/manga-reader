@@ -75,6 +75,16 @@ export async function startSession(userId: number, userAgent: string | null): Pr
   return { token, expiresAt };
 }
 
+/**
+ * A new session's cookie token and the row that stores it (only the token's hash), for a caller that writes the row in
+ * a transaction of its own, with whatever must still hold when it is written.
+ */
+export function newSessionRow(userId: number, userAgent: string | null): { token: string; expiresAt: Date; row: { tokenHash: string; userId: number; expiresAt: string; userAgent: string | null } } {
+  const token = randomToken();
+  const expiresAt = new Date(Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000);
+  return { token, expiresAt, row: { tokenHash: sha256(token), userId, expiresAt: expiresAt.toISOString(), userAgent } };
+}
+
 export async function endSession(token: string): Promise<void> {
   await SessionStore.delete(sha256(token));
 }

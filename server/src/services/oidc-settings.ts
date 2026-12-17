@@ -84,6 +84,14 @@ export async function oidcUsable(): Promise<boolean> {
   return runtime.OIDC_ENABLED && oidcConfigured() && (await oidcVerified());
 }
 
+/**
+ * `oidcUsable`, answered at once from the proof already read (none read yet counts as none), for a check that must not
+ * await: the last one before a session is written, inside its transaction. A callback has asked `oidcUsable` first.
+ */
+export function oidcUsableNow(): boolean {
+  return runtime.OIDC_ENABLED && oidcConfigured() && verified !== undefined && verified !== null && sameOidcClient(verified);
+}
+
 /** For tests: forget the proof read, so the next question reads the table again. */
 export function forgetOidcProof(): void {
   verified = undefined;

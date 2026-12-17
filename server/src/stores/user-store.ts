@@ -420,20 +420,56 @@ export class OauthAccountStore {
   }
 
   /**
-   * Links an identity unless it is somebody else's: `created`, `existing` when it was this account's already (its label
-   * refreshed), `taken` when another account has it. The unique index decides a race between two links of the same identity.
+   * Starts a session for the account an identity is linked to, in one transaction with everything that must still
+   * hold: the link is there and this account's, the account isn't suspended, and `allowed()` (the provider still
+   * switched on and set up as the sign-in started). Nothing is awaited inside, so no unlink, suspension or change of
+   * settings can land between the checks and the session. False when one of them failed.
    */
-  static async linkIfFree(userId: number, provider: string, providerAccountId: string, label: string | null): Promise<{ outcome: "created" | "existing"; id: number } | { outcome: "taken" }> {
-    const rows = await db
-      .insert(oauthAccounts)
-      .values({ userId, provider, providerAccountId, email: label })
-      .onConflictDoNothing({ target: [oauthAccounts.provider, oauthAccounts.providerAccountId] })
-      .returning({ id: oauthAccounts.id });
-    if (rows[0]) return { outcome: "created", id: rows[0].id };
-    const existing = await OauthAccountStore.find(provider, providerAccountId);
-    if (existing?.userId !== userId) return { outcome: "taken" };
-    await db.update(oauthAccounts).set({ email: label }).where(eq(oauthAccounts.id, existing.id));
-    return { outcome: "existing", id: existing.id };
+  static startSessionIfLinked(
+    provider: string,
+    providerAccountId: string,
+    session: { tokenHash: string; userId: number; expiresAt: string; userAgent: string | null },
+    allowed: () => boolean,
+  ): boolean {
+    return db.transaction((tx) => {
+      const link = tx.select({ userId: oauthAccounts.userId }).from(oauthAccounts)
+        .where(and(eq(oauthAccounts.provider, provider), eq(oauthAccounts.providerAccountId, providerAccountId))).get();
+      if (link?.userId !== session.userId) return false;
+      const user = tx.select({ disabledAt: users.disabledAt }).from(users).where(eq(users.id, session.userId)).get();
+      if (!user || user.disabledAt !== null || !allowed()) return false;
+      tx.insert(sessions).values(session).run();
+      return true;
+    });
+  }
+
+  /**
+   * Links an identity to an account, in one transaction with everything that must still hold: the session that asked
+   * is there, unexpired and the account's, and `allowed()` (the provider set up as the link started). Nothing is
+   * awaited inside, so no sign-out or change of settings can land between the checks and the link, and a link is never
+   * written only to be taken back. `taken` when another account has the identity; `existing` when this one had it
+   * (its label refreshed); `refused` when a check failed.
+   */
+  static linkWhileSessionHolds(
+    userId: number,
+    provider: string,
+    providerAccountId: string,
+    label: string | null,
+    sessionHash: string,
+    allowed: () => boolean,
+  ): "created" | "existing" | "taken" | "refused" {
+    return db.transaction((tx) => {
+      const session = tx.select().from(sessions).where(eq(sessions.tokenHash, sessionHash)).get();
+      if (!session || session.userId !== userId || new Date(session.expiresAt).getTime() <= Date.now() || !allowed()) return "refused";
+      const existing = tx.select().from(oauthAccounts)
+        .where(and(eq(oauthAccounts.provider, provider), eq(oauthAccounts.providerAccountId, providerAccountId))).get();
+      if (existing) {
+        if (existing.userId !== userId) return "taken";
+        tx.update(oauthAccounts).set({ email: label }).where(eq(oauthAccounts.id, existing.id)).run();
+        return "existing";
+      }
+      tx.insert(oauthAccounts).values({ userId, provider, providerAccountId, email: label }).run();
+      return "created";
+    });
   }
 
   static async unlink(id: number, userId: number): Promise<boolean> {

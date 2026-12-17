@@ -67,6 +67,12 @@ async function browserFor(role: "admin" | "contributor" | "reader" = "contributo
   return { account, jar };
 }
 
+/** Another session for an account, as its cookie token. */
+async function browserForAccount(userId: number): Promise<{ token: string }> {
+  const { startSession } = await import("@/services/auth");
+  return startSession(userId, "bun test");
+}
+
 /** Links the provider's current user to an account, through the account page's flow. */
 async function link(jar: Jar): Promise<{ status: number; html: string }> {
   const start = await fromPage(jar, "POST", "/auth/api/oidc/link", { password: PASSWORD });
@@ -329,7 +335,7 @@ describe("what a flow is bound to", () => {
     // The session ends on the server while the token request waits; the browser still sends its cookie
     provider.tamper = { duringToken: () => SessionStore.delete(hashSecret(jar.values.get(SESSION_COOKIE)!)) };
     const done = await throughProvider(jar, ((await start.json()) as { url: string }).url);
-    expect(done.html).toContain("signed out meanwhile");
+    expect(done.html).toContain("Not linked");
     expect(await OauthAccountStore.listByUser(account.id)).toEqual([]);
   });
 
@@ -395,39 +401,61 @@ describe("races with the callback", () => {
     }
   });
 
-  test("an unlink landing while the session is made signs nobody in", async () => {
+  test("an unlink landing after the link was looked up signs nobody in", async () => {
     const { account, jar } = await browserFor("reader");
     await link(jar);
     const [row] = await OauthAccountStore.listByUser(account.id);
-    const create = SessionStore.create.bind(SessionStore);
-    const spy = spyOn(SessionStore, "create").mockImplementationOnce(async (...args: Parameters<typeof SessionStore.create>) => {
+    // The account is read after the link: the unlink lands there, between the lookup and the session's transaction
+    const findById = UserStore.findById.bind(UserStore);
+    const spy = spyOn(UserStore, "findById").mockImplementationOnce(async (id: number) => {
       await OauthAccountStore.unlink(row!.id, account.id);
-      return create(...args);
+      return findById(id);
     });
     try {
       const signed = await signIn();
-      expect(signed.html).toContain("unlinked meanwhile");
+      expect(signed.status).toBe(400);
+      expect(signed.html).toContain("changed while you were signing in");
       expect(await whoIs(signed.jar)).toBeNull();
     } finally {
       spy.mockRestore();
     }
   });
 
-  test("a sign-out landing while the link is written takes the link back", async () => {
-    const { account, jar } = await browserFor("reader");
-    const start = await fromPage(jar, "POST", "/auth/api/oidc/link", { password: PASSWORD });
-    const linkIfFree = OauthAccountStore.linkIfFree.bind(OauthAccountStore);
-    const spy = spyOn(OauthAccountStore, "linkIfFree").mockImplementationOnce(async (...args: Parameters<typeof OauthAccountStore.linkIfFree>) => {
-      await SessionStore.delete(hashSecret(jar.values.get(SESSION_COOKIE)!));
-      return linkIfFree(...args);
+  test("switched off after the last check before the session: nobody is signed in", async () => {
+    const { jar } = await browserFor("reader");
+    await link(jar);
+    const findById = UserStore.findById.bind(UserStore);
+    const spy = spyOn(UserStore, "findById").mockImplementationOnce(async (id: number) => {
+      const user = await findById(id);
+      holdSetting("OIDC_ENABLED", "false");
+      return user;
     });
     try {
-      const done = await throughProvider(jar, ((await start.json()) as { url: string }).url);
-      expect(done.html).toContain("signed out meanwhile");
-      expect(await OauthAccountStore.listByUser(account.id)).toEqual([]);
+      const signed = await signIn();
+      expect(signed.status).toBe(400);
+      expect(await whoIs(signed.jar)).toBeNull();
     } finally {
       spy.mockRestore();
     }
+  });
+
+  test("a link and the session it needs are one write: a session gone by then links nothing", () => {
+    const linked = OauthAccountStore.linkWhileSessionHolds(1, "https://id.example.com", "sub-x", null, "no such session", () => true);
+    expect(linked).toBe("refused");
+  });
+
+  test("the transactions write nothing when the settings no longer allow it", async () => {
+    const { account } = await browserFor("reader");
+    const sessionHash = hashSecret((await browserForAccount(account.id)).token);
+    expect(OauthAccountStore.linkWhileSessionHolds(account.id, "https://id.example.com", "sub-y", null, sessionHash, () => false)).toBe("refused");
+    expect(await OauthAccountStore.listByUser(account.id)).toEqual([]);
+    expect(OauthAccountStore.linkWhileSessionHolds(account.id, "https://id.example.com", "sub-y", null, sessionHash, () => true)).toBe("created");
+
+    const row = { tokenHash: hashSecret(`made-up-${crypto.randomUUID()}`), userId: account.id, expiresAt: new Date(Date.now() + 60_000).toISOString(), userAgent: null };
+    expect(OauthAccountStore.startSessionIfLinked("https://id.example.com", "sub-y", row, () => false)).toBe(false);
+    expect(await SessionStore.find(row.tokenHash)).toBeUndefined();
+    expect(OauthAccountStore.startSessionIfLinked("https://id.example.com", "sub-y", row, () => true)).toBe(true);
+    expect(await SessionStore.find(row.tokenHash)).toBeDefined();
   });
 });
 

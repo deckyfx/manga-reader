@@ -54,6 +54,7 @@ import {
   secondFactors,
   startMfaChallenge,
   hashSecret,
+  newSessionRow,
   useRecoveryCode,
   createApiKey,
   endSession,
@@ -78,7 +79,7 @@ import { join } from "node:path";
 import { createFirstAdmin } from "@/services/first-admin";
 import { OidcError, oidcClient, randomToken } from "@/services/oidc-client";
 import { callbackPage, FLOW_COOKIE, FLOW_COOKIE_PATH, hashBinding, oidcFlows, type OidcFlow, type OidcIntent } from "@/services/oidc-flows";
-import { markOidcVerified, oidcClientIdentity, oidcConfig, oidcConfigured, oidcUsable, oidcVerified, sameOidcClient } from "@/services/oidc-settings";
+import { markOidcVerified, oidcClientIdentity, oidcConfig, oidcConfigured, oidcUsable, oidcUsableNow, oidcVerified, sameOidcClient } from "@/services/oidc-settings";
 import { runtime } from "@/runtime-config";
 import { OauthAccountStore } from "@/stores/user-store";
 import { currentSetupKey, setupKeyMatches } from "@/setup/setup-key";
@@ -420,6 +421,9 @@ const MAX_OIDC_EXCHANGES = 16;
  * many, so without a limit one address could push out somebody else's sign-in while they are at the provider.
  */
 export const oidcStartsPerAddress = new RateLimiter(20, 10 * 60_000);
+
+/** Links started per account: apart from the starts anyone may make, so a stranger at the same address can't use them up. */
+const oidcLinksPerAccount = new RateLimiter(20, 10 * 60_000);
 let oidcExchanges = 0;
 
 const OIDC_SETTINGS_CHANGED = { ok: false, title: "The settings changed meanwhile", message: "The sign-in provider's settings were changed while this was under way. Start again." } as const;
@@ -461,16 +465,15 @@ async function finishOidcLogin(flow: OidcFlow, code: string, request: Request, s
     });
   }
   if (user.disabledAt) return callbackPage({ ok: false, title: "This account is suspended", message: "Ask an admin to restore it.", ...back });
-  // Again after the round trip: it may have been switched off, or pointed at another provider, while it waited
+  // Again after the round trip, which also reads the proof for the check below: switched off, or pointed at another
+  // provider, while it waited, it signs nobody in
   if (!(await oidcUsable())) return callbackPage({ ...OIDC_TURNED_OFF, ...back });
   if (!sameOidcClient(flow)) return callbackPage({ ...OIDC_SETTINGS_CHANGED, ...back });
-  const { token, expiresAt } = await startSession(user.id, request.headers.get("user-agent"));
-  // An unlink that landed while the session was being made wins: looked for again after the write, so there is no
-  // moment in which an unlink can slip between the check and the session
-  const still = await OauthAccountStore.find(identity.issuer, identity.subject);
-  if (still?.userId !== user.id) {
-    await SessionStore.delete(hashSecret(token));
-    return callbackPage({ ok: false, title: "This identity was unlinked meanwhile", message: "It was unlinked while you were signing in. Sign in another way.", ...back });
+  // The last word, in one transaction with the session it writes: the link, the account and the settings as they are
+  // at that moment, so nothing that lands after the checks above lets the session through
+  const { token, expiresAt, row } = newSessionRow(user.id, request.headers.get("user-agent"));
+  if (!OauthAccountStore.startSessionIfLinked(identity.issuer, identity.subject, row, () => oidcUsableNow() && sameOidcClient(flow))) {
+    return callbackPage({ ok: false, title: "Not signed in", message: "The link, the account or the provider's settings changed while you were signing in. Start again.", ...back });
   }
   writeSessionCookie(cookie, request, token, expiresAt);
   await UserStore.touch(user.id);
@@ -503,29 +506,22 @@ async function finishOidcForUser(flow: OidcFlow & { intent: "link" | "test" }, c
     if (err instanceof OidcError) return callbackPage({ ok: false, title: flow.intent === "test" ? "The test failed" : "Linking failed", message: err.message, ...back });
     throw err;
   }
-  // A sign-out, or a change of provider, client or secret, while it waited cancels it: the identity would be linked
-  // for a session that has ended, or at the old provider, or the old settings proven
-  if (!(await sameSession(flow, cookie))) return callbackPage({ ...OIDC_SIGNED_OUT, ...back });
+  // A change of provider, client or secret while it waited cancels it: the identity would be linked at the old
+  // provider, or the old settings proven
   if (!sameOidcClient(flow)) return callbackPage({ ...OIDC_SETTINGS_CHANGED, ...back });
   if (flow.intent === "link") {
     const userId = flow.userId!;
-    // Write, look again and take back under the account's lock: another link of the same identity for the same
-    // account, finishing meanwhile from another session, would otherwise rely on a row this one then takes back
-    const refused = await withAccountLock(userId, async (): Promise<Response | null> => {
-      const linked = await OauthAccountStore.linkIfFree(userId, identity.issuer, identity.subject, identity.label);
-      if (linked.outcome === "taken") {
-        return callbackPage({ ok: false, title: "Linked to another account", message: `${identity.label ?? "This identity"} is already linked to another account here.`, ...back });
-      }
-      // A sign-out that landed while the link was written wins: the session is looked at again after the write, and
-      // a link this callback made is taken back
-      if (!(await sameSession(flow, cookie))) {
-        if (linked.outcome === "created") await OauthAccountStore.unlink(linked.id, userId);
-        return callbackPage({ ...OIDC_SIGNED_OUT, ...back });
-      }
-      return null;
-    });
-    if (refused) return refused;
+    // The session and the settings are checked in one transaction with the link they allow, so a sign-out or a
+    // change landing at any point before it stops the link, and none can land between the check and the write
+    const linked = OauthAccountStore.linkWhileSessionHolds(userId, identity.issuer, identity.subject, identity.label, flow.sessionHash!, () => sameOidcClient(flow));
+    if (linked === "refused") return callbackPage({ ok: false, title: "Not linked", message: "You were signed out, or the provider's settings changed, while it was under way. Start again.", ...back });
+    if (linked === "taken") {
+      return callbackPage({ ok: false, title: "Linked to another account", message: `${identity.label ?? "This identity"} is already linked to another account here.`, ...back });
+    }
     log.info({ userId, issuer: identity.issuer }, "Identity linked");
+  } else if (!(await sameSession(flow, cookie))) {
+    // A test only proves the settings: an admin signed out meanwhile proves nothing
+    return callbackPage({ ...OIDC_SIGNED_OUT, ...back });
   }
   // A link is a round trip too: it proves the settings as well as a test does. For a link that is a side effect: the
   // identity is linked whether or not the proof is written, and the page says what happened to what was asked for
@@ -1229,8 +1225,8 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
       if (!oidcConfigured()) return status(409, { error: "no sign-in provider is set up on this server" });
       // A linked identity is a new way in, like a password: a session alone may not add one
       const address = clientAddress(request, server);
-      // Counted as a start like a sign-in's, and against the account's password guesses like a sign-in's password
-      if (!oidcStartsPerAddress.take(address) || !loginsPerAccount.take(`${address}|${principal.user.username}`)) {
+      // Counted per account (never with anybody's sign-in starts), and against the account's password guesses
+      if (!oidcLinksPerAccount.take(String(principal.user.id)) || !loginsPerAccount.take(`${address}|${principal.user.username}`)) {
         return status(429, { error: "too many attempts — wait a few minutes and try again" });
       }
       if (!(await verifyPassword(body.password, principal.user.passwordHash))) return status(401, { error: "wrong password" });
