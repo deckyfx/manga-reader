@@ -27,6 +27,8 @@ export interface OidcFlow extends OidcClientIdentity {
   sessionHash?: string;
   /** For a sign-in: the page to go on to (a path on this server). */
   next?: string;
+  /** The settings' generation when it started (`oidcSettingsGeneration`). */
+  generation: number;
   /** For a link: the account's unlink count when it started (`OidcFlows.unlinks`). */
   unlinks?: number;
   expiresAt: number;

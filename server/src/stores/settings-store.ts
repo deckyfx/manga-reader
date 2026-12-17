@@ -201,6 +201,21 @@ export class ServerSettingStore {
     });
   }
 
+  /**
+   * Writes one setting at once, in a transaction with `allowed()`, when it still says yes: nothing is awaited between
+   * the check and the write. False, and nothing written, when it doesn't.
+   */
+  static setIf(key: string, value: string, allowed: () => boolean = () => true): boolean {
+    return db.transaction((tx) => {
+      if (!allowed()) return false;
+      tx.insert(serverSettings)
+        .values({ key, value })
+        .onConflictDoUpdate({ target: serverSettings.key, set: { value, updatedAt: sql`(datetime('now'))` } })
+        .run();
+      return true;
+    });
+  }
+
   static async get(key: string): Promise<string | undefined> {
     const row = await db.select().from(serverSettings).where(eq(serverSettings.key, key)).get();
     return row?.value;

@@ -24,6 +24,7 @@ import {
   type Session,
   type TotpDevice,
   type User,
+  type UserRole,
 } from "@/db/schema";
 
 /** Usernames are matched lower-cased, so "Decky" and "decky" are the same account. */
@@ -212,6 +213,17 @@ export class SessionStore {
     const [row] = await db.insert(sessions).values({ tokenHash, userId, expiresAt, userAgent }).returning();
     if (!row) throw new Error("failed to create the session");
     return row;
+  }
+
+  /**
+   * Whether this session is there, unexpired and this account's, and the account is not suspended (and has `role`, when
+   * one is named), read at once: for a check that must not await, inside a transaction with what it allows.
+   */
+  static holdsNow(tokenHash: string, userId: number, role?: UserRole): boolean {
+    const session = db.select().from(sessions).where(eq(sessions.tokenHash, tokenHash)).get();
+    if (!session || session.userId !== userId || new Date(session.expiresAt).getTime() <= Date.now()) return false;
+    const user = db.select({ disabledAt: users.disabledAt, role: users.role }).from(users).where(eq(users.id, userId)).get();
+    return user !== undefined && user.disabledAt === null && (role === undefined || user.role === role);
   }
 
   /** This account's sessions, newest first. */

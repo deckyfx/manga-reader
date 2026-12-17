@@ -9,7 +9,7 @@ import { oidcStartsPerAddress, safeNext } from "@/plugins/auth/index";
 import { heldSetting, holdSetting } from "@/runtime-config";
 import { hashSecret, SESSION_COOKIE } from "@/services/auth";
 import { FLOW_COOKIE, OidcFlows, type OidcFlow } from "@/services/oidc-flows";
-import { forgetOidcProof, markOidcVerified, oidcClientIdentity, oidcConfig } from "@/services/oidc-settings";
+import { forgetOidcProof, markOidcVerified, oidcClientIdentity, oidcConfig, oidcSettingsGeneration, retireOidcProof } from "@/services/oidc-settings";
 import { oidcClient } from "@/services/oidc-client";
 import { saveRuntimeSettings, ServerSettingStore } from "@/stores/settings-store";
 import { OauthAccountStore, SessionStore, UserStore } from "@/stores/user-store";
@@ -180,8 +180,6 @@ describe("before it is proven", () => {
     const patch = (changes: Record<string, string>) => fromPage(jar, "PATCH", "/api/settings/runtime", changes);
     expect((await patch({ OIDC_CLIENT_ID: "another-client" })).status).toBe(200);
     expect((await patch({ OIDC_CLIENT_ID: provider.clientId })).status).toBe(200);
-    // The proof is let go after the answer: give it its turn
-    await Bun.sleep(20);
     expect((await fromPage(new Jar(), "POST", "/auth/api/oidc/login", {})).status).toBe(403);
     forgetOidcProof();
     expect((await fromPage(new Jar(), "POST", "/auth/api/oidc/login", {})).status).toBe(403);
@@ -281,7 +279,7 @@ describe("where a sign-in goes on to", () => {
 describe("how many may start", () => {
   test("sign-ins, links and tests each have room of their own: a flood of one pushes out none of another", () => {
     const flows = new OidcFlows(Date.now, 60_000, 3);
-    const flow = (intent: OidcFlow["intent"]) => ({ intent, issuer: "i", clientId: "c", secret: "s", redirectUri: "r", codeVerifier: "v", nonce: "n", browserHash: "b" });
+    const flow = (intent: OidcFlow["intent"]) => ({ intent, issuer: "i", clientId: "c", secret: "s", redirectUri: "r", codeVerifier: "v", nonce: "n", browserHash: "b", generation: 0 });
     flows.hold("test", flow("test"));
     flows.hold("link", flow("link"));
     for (let i = 0; i < 10; i++) flows.hold(`link-${i}`, flow("link"));
@@ -536,22 +534,60 @@ describe("races with the callback", () => {
     expect(OauthAccountStore.linkWhileSessionHolds(account.id, "https://id.example.com", "sub-z", null, sessionHash, () => true)).toBe("refused");
   });
 
-  test("a test whose settings change while its session is looked at proves nothing", async () => {
+  test("a test whose settings are changed and changed back while it is at the provider proves nothing", async () => {
     const { jar } = await browserFor("admin");
     const start = await fromPage(jar, "POST", "/auth/api/oidc/test");
-    // The test's own session lookup after the exchange is the third of the callback's: the guard's, the one before the
-    // exchange, then this one
-    let lookups = 0;
-    const touch = spyOn(SessionStore, "touch").mockImplementation(async () => {
-      if (++lookups === 3) holdSetting("OIDC_CLIENT_ID", "another-client");
+    const patch = (changes: Record<string, string>) => fromPage(jar, "PATCH", "/api/settings/runtime", changes);
+    expect((await patch({ OIDC_CLIENT_ID: "another-client" })).status).toBe(200);
+    expect((await patch({ OIDC_CLIENT_ID: provider.clientId })).status).toBe(200);
+    const done = await throughProvider(jar, ((await start.json()) as { url: string }).url);
+    expect(done.html).toContain("changed meanwhile");
+    expect(await ServerSettingStore.get("oidc_verified")).toBe("");
+  });
+
+  test("a link whose settings are changed and changed back while it is at the provider links nothing", async () => {
+    const { account, jar } = await browserFor("reader");
+    const { jar: admin } = await browserFor("admin");
+    const start = await fromPage(jar, "POST", "/auth/api/oidc/link", { password: PASSWORD });
+    const patch = (changes: Record<string, string>) => fromPage(admin, "PATCH", "/api/settings/runtime", changes);
+    expect((await patch({ OIDC_CLIENT_ID: "another-client" })).status).toBe(200);
+    expect((await patch({ OIDC_CLIENT_ID: provider.clientId })).status).toBe(200);
+    const done = await throughProvider(jar, ((await start.json()) as { url: string }).url);
+    expect(done.html).toContain("changed meanwhile");
+    expect(await OauthAccountStore.listByUser(account.id)).toEqual([]);
+    expect(await ServerSettingStore.get("oidc_verified")).toBe("");
+  });
+
+  test("settings changed and changed back during the exchange stop it after the exchange", async () => {
+    const { jar } = await browserFor("admin");
+    const start = await fromPage(jar, "POST", "/auth/api/oidc/test");
+    const finish = oidcClient.finish.bind(oidcClient);
+    const spy = spyOn(oidcClient, "finish").mockImplementationOnce(async (...args: Parameters<typeof oidcClient.finish>) => {
+      const identity = await finish(...args);
+      retireOidcProof();
+      return identity;
     });
     try {
       const done = await throughProvider(jar, ((await start.json()) as { url: string }).url);
       expect(done.html).toContain("changed meanwhile");
       expect(await ServerSettingStore.get("oidc_verified")).toBe("");
     } finally {
-      touch.mockRestore();
+      spy.mockRestore();
     }
+  });
+
+  test("an admin who is one no longer when the test comes back proves nothing, even with the session kept", async () => {
+    const { account, jar } = await browserFor("admin");
+    const start = await fromPage(jar, "POST", "/auth/api/oidc/test");
+    await UserStore.update(account.id, { role: "reader" });
+    const done = await throughProvider(jar, ((await start.json()) as { url: string }).url);
+    expect(done.html).toContain("Not proven");
+    expect(await ServerSettingStore.get("oidc_verified")).toBeFalsy();
+  });
+
+  test("the proof and the session it needs are one write: a session gone by then proves nothing", () => {
+    const proven = markOidcVerified(oidcClientIdentity(), { generation: oidcSettingsGeneration(), allowed: () => SessionStore.holdsNow("no such session", 1, "admin") });
+    expect(proven).toBe(false);
   });
 
   test("starting links with the right password never uses up the account's password sign-ins", async () => {

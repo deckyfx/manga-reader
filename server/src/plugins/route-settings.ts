@@ -329,7 +329,11 @@ function followChanges(changed: readonly RuntimeSettingName[]): void {
   if (changed.includes("OIDC_ISSUER")) oidcClient.forget();
   // What was proven was the settings before: a test proves the new ones, and nothing brings the old proof back
   if (changed.some((name) => name === "OIDC_ISSUER" || name === "OIDC_CLIENT_ID" || name === "OIDC_CLIENT_SECRET")) {
-    retireOidcProof().catch((err: unknown) => log.error({ err }, "Couldn't forget the sign-in provider's proof"));
+    try {
+      retireOidcProof();
+    } catch (err) {
+      log.error({ err }, "Couldn't forget the sign-in provider's proof");
+    }
   }
 }
 

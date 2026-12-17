@@ -44,6 +44,23 @@ export function sameOidcClient(identity: OidcClientIdentity, config: OidcClientC
   return identity.issuer === now.issuer && identity.clientId === now.clientId && identity.secret === now.secret;
 }
 
+/**
+ * Raised each time the proof is retired, that is, each time the issuer, client or secret is changed: a flow keeps the
+ * one it started under, so settings changed and changed back while it was at the provider still stop it, which
+ * comparing the values alone wouldn't.
+ */
+let generation = 0;
+
+/** The settings' generation now: see `generation`. */
+export function oidcSettingsGeneration(): number {
+  return generation;
+}
+
+/** `sameOidcClient` for a flow, and the settings not changed since it started, even if changed back. */
+export function sameOidcSettings(flow: OidcClientIdentity & { generation: number }, config: OidcClientConfig = oidcConfig()): boolean {
+  return flow.generation === generation && sameOidcClient(flow, config);
+}
+
 const VERIFIED_KEY = "oidc_verified";
 
 /** The last proof, read once and kept: the sign-in screen asks on every load. `undefined` until read. */
@@ -71,12 +88,21 @@ export async function oidcVerified(): Promise<boolean> {
   return proof !== null && oidcConfigured() && sameOidcClient(proof);
 }
 
-/** Records that a round trip worked with these settings. */
-export async function markOidcVerified(identity: OidcClientIdentity): Promise<void> {
+/**
+ * Records that a round trip made under `made.generation` worked with these settings, in one transaction with the last
+ * checks: the settings are still these and unchanged since, and `made.allowed()` (for a test, the admin's session) still
+ * holds. Nothing is awaited between the checks and the write. False, and nothing recorded, when one fails.
+ */
+export function markOidcVerified(
+  identity: OidcClientIdentity,
+  made: { generation: number; allowed?: () => boolean } = { generation },
+): boolean {
   // Only these three: a flow passed in carries its verifier and nonce too, which have no business in the table
   const proof = { issuer: identity.issuer, clientId: identity.clientId, secret: identity.secret };
-  await ServerSettingStore.set(VERIFIED_KEY, JSON.stringify(proof));
-  verified = proof;
+  const kept = ServerSettingStore.setIf(VERIFIED_KEY, JSON.stringify(proof), () =>
+    made.generation === generation && sameOidcClient(proof) && (made.allowed?.() ?? true));
+  if (kept) verified = proof;
+  return kept;
 }
 
 /** Whether the sign-in screen offers the provider: switched on, set up, and proven with these settings. */
@@ -93,12 +119,14 @@ export function oidcUsableNow(): boolean {
 }
 
 /**
- * Forgets the proof: once the issuer, client or secret is changed, only a round trip with the new ones puts the button
- * back, even when they are changed back to what was proven before. Forgotten in memory at once, then in the table.
+ * Forgets the proof and starts a new generation: once the issuer, client or secret is changed, only a round trip begun
+ * with the new ones puts the button back, even when they are changed back to what was proven before. All of it at
+ * once, nothing awaited, so no proof can be recorded between the new generation and the table's emptying.
  */
-export async function retireOidcProof(): Promise<void> {
+export function retireOidcProof(): void {
+  generation++;
   verified = null;
-  await ServerSettingStore.set(VERIFIED_KEY, "");
+  ServerSettingStore.setIf(VERIFIED_KEY, "");
 }
 
 /** For tests: forget the proof read, so the next question reads the table again. */

@@ -79,7 +79,7 @@ import { join } from "node:path";
 import { createFirstAdmin } from "@/services/first-admin";
 import { OidcError, oidcClient, randomToken } from "@/services/oidc-client";
 import { callbackPage, FLOW_COOKIE, FLOW_COOKIE_PATH, hashBinding, oidcFlows, type OidcFlow, type OidcIntent } from "@/services/oidc-flows";
-import { markOidcVerified, oidcClientIdentity, oidcConfig, oidcConfigured, oidcUsable, oidcUsableNow, oidcVerified, sameOidcClient } from "@/services/oidc-settings";
+import { markOidcVerified, oidcClientIdentity, oidcConfig, oidcConfigured, oidcSettingsGeneration, oidcUsable, oidcUsableNow, oidcVerified, sameOidcSettings } from "@/services/oidc-settings";
 import { runtime } from "@/runtime-config";
 import { OauthAccountStore } from "@/stores/user-store";
 import { currentSetupKey, setupKeyMatches } from "@/setup/setup-key";
@@ -384,7 +384,9 @@ async function startOidcFlow(
 ): Promise<{ url: string } | { status: 400 | 502; error: string }> {
   const origin = pageOrigin(request);
   if (!origin) return { status: 400, error: "start this from one of this server's pages in a browser" };
+  // Taken with the settings, before anything is awaited: a change during discovery makes the flow a stale one
   const config = oidcConfig();
+  const generation = oidcSettingsGeneration();
   const redirectUri = `${origin}${OIDC_CALLBACK_PATH}`;
   const state = randomToken();
   const nonce = randomToken();
@@ -397,7 +399,7 @@ async function startOidcFlow(
     if (err instanceof OidcError) return { status: 502, error: err.message };
     throw err;
   }
-  oidcFlows.hold(state, { intent, ...oidcClientIdentity(config), redirectUri, codeVerifier, nonce, browserHash: hashBinding(binding), ...extra });
+  oidcFlows.hold(state, { intent, ...oidcClientIdentity(config), generation, redirectUri, codeVerifier, nonce, browserHash: hashBinding(binding), ...extra });
   cookie[FLOW_COOKIE]?.set({
     value: binding,
     httpOnly: true,
@@ -442,7 +444,7 @@ async function finishOidcLogin(flow: OidcFlow, code: string, request: Request, s
   // The settings the exchange runs with are the flow's own, checked with nothing awaited between the check and the
   // request: a change landing in a pause would otherwise send this flow's code and verifier to another provider
   const config = oidcConfig();
-  if (!sameOidcClient(flow, config)) return callbackPage({ ...OIDC_SETTINGS_CHANGED, ...back });
+  if (!sameOidcSettings(flow, config)) return callbackPage({ ...OIDC_SETTINGS_CHANGED, ...back });
   let identity;
   oidcExchanges++;
   try {
@@ -468,11 +470,11 @@ async function finishOidcLogin(flow: OidcFlow, code: string, request: Request, s
   // Again after the round trip, which also reads the proof for the check below: switched off, or pointed at another
   // provider, while it waited, it signs nobody in
   if (!(await oidcUsable())) return callbackPage({ ...OIDC_TURNED_OFF, ...back });
-  if (!sameOidcClient(flow)) return callbackPage({ ...OIDC_SETTINGS_CHANGED, ...back });
+  if (!sameOidcSettings(flow)) return callbackPage({ ...OIDC_SETTINGS_CHANGED, ...back });
   // The last word, in one transaction with the session it writes: the link, the account and the settings as they are
   // at that moment, so nothing that lands after the checks above lets the session through
   const { token, expiresAt, row } = newSessionRow(user.id, request.headers.get("user-agent"));
-  if (!OauthAccountStore.startSessionIfLinked(identity.issuer, identity.subject, row, () => oidcUsableNow() && sameOidcClient(flow))) {
+  if (!OauthAccountStore.startSessionIfLinked(identity.issuer, identity.subject, row, () => oidcUsableNow() && sameOidcSettings(flow))) {
     return callbackPage({ ok: false, title: "Not signed in", message: "The link, the account or the provider's settings changed while you were signing in. Start again.", ...back });
   }
   writeSessionCookie(cookie, request, token, expiresAt);
@@ -498,7 +500,7 @@ async function finishOidcForUser(flow: OidcFlow & { intent: "link" | "test" }, c
   if (!(await sameSession(flow, cookie))) return callbackPage({ ...OIDC_SIGNED_OUT, ...back });
   // As for a sign-in: the flow's own settings, with nothing awaited between their check and the exchange
   const config = oidcConfig();
-  if (!sameOidcClient(flow, config)) return callbackPage({ ...OIDC_SETTINGS_CHANGED, ...back });
+  if (!sameOidcSettings(flow, config)) return callbackPage({ ...OIDC_SETTINGS_CHANGED, ...back });
   let identity;
   try {
     identity = await oidcClient.finish(config, { code, redirectUri: flow.redirectUri, codeVerifier: flow.codeVerifier, nonce: flow.nonce });
@@ -508,13 +510,13 @@ async function finishOidcForUser(flow: OidcFlow & { intent: "link" | "test" }, c
   }
   // A change of provider, client or secret while it waited cancels it: the identity would be linked at the old
   // provider, or the old settings proven
-  if (!sameOidcClient(flow)) return callbackPage({ ...OIDC_SETTINGS_CHANGED, ...back });
+  if (!sameOidcSettings(flow)) return callbackPage({ ...OIDC_SETTINGS_CHANGED, ...back });
   if (flow.intent === "link") {
     const userId = flow.userId!;
     // The session, the settings and the account's unlinks are checked in one transaction with the link they allow, so
     // a sign-out, a change or an unlink landing at any point before it stops the link, and none can land between the
     // check and the write
-    const linked = OauthAccountStore.linkWhileSessionHolds(userId, identity.issuer, identity.subject, identity.label, flow.sessionHash!, () => sameOidcClient(flow) && oidcFlows.stillWanted(flow));
+    const linked = OauthAccountStore.linkWhileSessionHolds(userId, identity.issuer, identity.subject, identity.label, flow.sessionHash!, () => sameOidcSettings(flow) && oidcFlows.stillWanted(flow));
     if (linked === "refused") {
       return callbackPage({ ok: false, title: "Not linked", message: "You were signed out, unlinked an identity, or the provider's settings changed while it was under way. Start again.", ...back });
     }
@@ -522,17 +524,22 @@ async function finishOidcForUser(flow: OidcFlow & { intent: "link" | "test" }, c
       return callbackPage({ ok: false, title: "Linked to another account", message: `${identity.label ?? "This identity"} is already linked to another account here.`, ...back });
     }
     log.info({ userId, issuer: identity.issuer }, "Identity linked");
-  } else if (!(await sameSession(flow, cookie))) {
-    // A test only proves the settings: an admin signed out meanwhile proves nothing
-    return callbackPage({ ...OIDC_SIGNED_OUT, ...back });
-  } else if (!sameOidcClient(flow)) {
-    // …nor do settings changed while the session was looked at: the proof would be of the old ones
-    return callbackPage({ ...OIDC_SETTINGS_CHANGED, ...back });
+    // A link is a round trip too: it proves the settings as well as a test does. Here that is a side effect: the
+    // identity is linked whether or not the proof is kept, and the page says what happened to what was asked for
+    try {
+      markOidcVerified(flow, { generation: flow.generation });
+    } catch (err) {
+      log.warn({ err }, "A link worked but its proof of the settings couldn't be kept");
+    }
+  } else {
+    // A test proves the settings only for an admin still signed in with the session that started it, and only the
+    // settings it started with, unchanged since: checked in one transaction with the proof it writes, so a sign-out,
+    // a change of role or a change of settings landing at any point before it stops the proof
+    const admin = () => SessionStore.holdsNow(flow.sessionHash!, flow.userId!, "admin");
+    if (!markOidcVerified(flow, { generation: flow.generation, allowed: admin })) {
+      return callbackPage({ ok: false, title: "Not proven", message: "You were signed out, are no longer an admin, or the provider's settings changed while it was under way. Start again.", ...back });
+    }
   }
-  // A link is a round trip too: it proves the settings as well as a test does. For a link that is a side effect: the
-  // identity is linked whether or not the proof is written, and the page says what happened to what was asked for
-  if (flow.intent === "test") await markOidcVerified(flow);
-  else await markOidcVerified(flow).catch((err: unknown) => log.warn({ err }, "A link worked but its proof of the settings couldn't be kept"));
   return callbackPage({
     ok: true,
     title: flow.intent === "test" ? "The test worked" : "Linked",
@@ -1338,7 +1345,7 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
         return callbackPage({ ok: false, title: "Wrong provider", message: "The answer came from a provider other than the one set up.", ...back });
       }
       if (!query.code) return callbackPage({ ok: false, title: "No sign-in code", message: "The provider sent the browser back without a code.", ...back });
-      if (!sameOidcClient(flow)) return callbackPage({ ...OIDC_SETTINGS_CHANGED, ...back });
+      if (!sameOidcSettings(flow)) return callbackPage({ ...OIDC_SETTINGS_CHANGED, ...back });
 
       return flow.intent === "login"
         ? finishOidcLogin(flow, query.code, request, server, jar)
