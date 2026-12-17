@@ -444,6 +444,36 @@ describe("races with the callback", () => {
     expect(linked).toBe("refused");
   });
 
+  test("a suspended account gets no link, even through a session its suspension left", async () => {
+    const { account } = await browserFor("reader");
+    const sessionHash = hashSecret((await browserForAccount(account.id)).token);
+    await UserStore.update(account.id, { disabledAt: new Date().toISOString() });
+    expect(OauthAccountStore.linkWhileSessionHolds(account.id, "https://id.example.com", "sub-z", null, sessionHash, () => true)).toBe("refused");
+  });
+
+  test("a test whose settings change while its session is looked at proves nothing", async () => {
+    const { jar } = await browserFor("admin");
+    const start = await fromPage(jar, "POST", "/auth/api/oidc/test");
+    // The test's own session lookup after the exchange is the third of the callback's: the guard's, the one before the
+    // exchange, then this one
+    let lookups = 0;
+    const touch = spyOn(SessionStore, "touch").mockImplementation(async () => {
+      if (++lookups === 3) holdSetting("OIDC_CLIENT_ID", "another-client");
+    });
+    try {
+      const done = await throughProvider(jar, ((await start.json()) as { url: string }).url);
+      expect(done.html).toContain("changed meanwhile");
+      expect(await ServerSettingStore.get("oidc_verified")).toBe("");
+    } finally {
+      touch.mockRestore();
+    }
+  });
+
+  test("starting links with the right password never uses up the account's password sign-ins", async () => {
+    const { jar } = await browserFor("reader");
+    for (let i = 0; i < 12; i++) expect((await fromPage(jar, "POST", "/auth/api/oidc/link", { password: PASSWORD })).status).toBe(200);
+  });
+
   test("the transactions write nothing when the settings no longer allow it", async () => {
     const { account } = await browserFor("reader");
     const sessionHash = hashSecret((await browserForAccount(account.id)).token);

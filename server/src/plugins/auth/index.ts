@@ -522,6 +522,9 @@ async function finishOidcForUser(flow: OidcFlow & { intent: "link" | "test" }, c
   } else if (!(await sameSession(flow, cookie))) {
     // A test only proves the settings: an admin signed out meanwhile proves nothing
     return callbackPage({ ...OIDC_SIGNED_OUT, ...back });
+  } else if (!sameOidcClient(flow)) {
+    // …nor do settings changed while the session was looked at: the proof would be of the old ones
+    return callbackPage({ ...OIDC_SETTINGS_CHANGED, ...back });
   }
   // A link is a round trip too: it proves the settings as well as a test does. For a link that is a side effect: the
   // identity is linked whether or not the proof is written, and the page says what happened to what was asked for
@@ -1226,10 +1229,13 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
       // A linked identity is a new way in, like a password: a session alone may not add one
       const address = clientAddress(request, server);
       // Counted per account (never with anybody's sign-in starts), and against the account's password guesses
-      if (!oidcLinksPerAccount.take(String(principal.user.id)) || !loginsPerAccount.take(`${address}|${principal.user.username}`)) {
+      const accountKey = `${address}|${principal.user.username}`;
+      if (!oidcLinksPerAccount.take(String(principal.user.id)) || !loginsPerAccount.take(accountKey)) {
         return status(429, { error: "too many attempts — wait a few minutes and try again" });
       }
       if (!(await verifyPassword(body.password, principal.user.passwordHash))) return status(401, { error: "wrong password" });
+      // A right password is no guess: it gives back what the account's sign-ins may try, as a sign-in's does
+      loginsPerAccount.reset(accountKey);
       const token = (cookie as CookieJar)[SESSION_COOKIE]?.value;
       if (typeof token !== "string") return status(401, { error: AUTH_FAILED });
       const started = await startOidcFlow("link", request, cookie as CookieJar, { userId: principal.user.id, sessionHash: hashSecret(token) });

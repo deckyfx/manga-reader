@@ -460,6 +460,9 @@ export class OauthAccountStore {
     return db.transaction((tx) => {
       const session = tx.select().from(sessions).where(eq(sessions.tokenHash, sessionHash)).get();
       if (!session || session.userId !== userId || new Date(session.expiresAt).getTime() <= Date.now() || !allowed()) return "refused";
+      // A suspended account gets no new way in, even through a session its suspension failed to end
+      const user = tx.select({ disabledAt: users.disabledAt }).from(users).where(eq(users.id, userId)).get();
+      if (!user || user.disabledAt !== null) return "refused";
       const existing = tx.select().from(oauthAccounts)
         .where(and(eq(oauthAccounts.provider, provider), eq(oauthAccounts.providerAccountId, providerAccountId))).get();
       if (existing) {
