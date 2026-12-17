@@ -10,9 +10,10 @@ export function afterSave(current: string | null, saved: string): { draft: strin
 
 /**
  * What a field's save sends: the value, with the other settings it belongs with (`saveWith`) as they were when its
- * typing began (`typedFor`). Null when those have changed since — another admin, another tab — so the value is never
- * paired with settings it wasn't typed for. Clearing goes alone: it pairs nothing, so it can't put back what the page
- * showed of the others.
+ * typing began (`typedFor`), so the server writes them as one pair. Null when this page has seen them change since, and
+ * the value would otherwise go with settings it wasn't typed for. A change this page hasn't seen yet is overwritten by
+ * the pair, as any setting two admins save at once is: the last save wins, and it is a whole pair. Clearing goes alone:
+ * it pairs nothing, so it can't put back what the page showed of the others.
  */
 export function pairedSave(
   name: string,
@@ -22,6 +23,7 @@ export function pairedSave(
 ): Record<string, string> | null {
   if (next === "" || !saveWith) return { [name]: next };
   const began = typedFor ?? saveWith;
-  if (Object.keys(saveWith).some((key) => began[key] !== saveWith[key])) return null;
+  const keys = new Set([...Object.keys(saveWith), ...Object.keys(began)]);
+  if ([...keys].some((key) => began[key] !== saveWith[key])) return null;
   return { ...began, [name]: next };
 }

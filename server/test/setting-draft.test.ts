@@ -32,6 +32,8 @@ describe("what a field saves with the settings it belongs with", () => {
 
   test("nothing, when they changed since its typing began", () => {
     expect(pairedSave("OIDC_CLIENT_SECRET", "s3cret", two, one)).toBeNull();
+    // …or one is no longer there at all
+    expect(pairedSave("OIDC_CLIENT_SECRET", "s3cret", {}, one)).toBeNull();
   });
 
   test("clearing goes alone, so it can't put back what the page showed of them", () => {

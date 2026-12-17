@@ -112,7 +112,7 @@ export async function saveRuntimeSettings(asked: SettingChanges): Promise<Runtim
   const changes: SettingChanges = issuerChanges && asked.OIDC_CLIENT_SECRET === undefined ? { ...asked, OIDC_CLIENT_SECRET: "" } : asked;
   const problems = settingsProblems(changes);
   // …and a secret is saved with the issuer it was typed for, never alone: saved alone, from a page loaded before
-  // another admin changed the issuer, it would go to the new provider
+  // another admin changed the issuer, it would go to the new provider. Saved together, they are written as one pair
   if (changes.OIDC_CLIENT_SECRET && changes.OIDC_ISSUER === undefined) {
     problems.OIDC_CLIENT_SECRET ??= "A client secret is saved together with the issuer it is for (OIDC_ISSUER)";
   }

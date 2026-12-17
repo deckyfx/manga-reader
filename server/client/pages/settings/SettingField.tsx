@@ -55,8 +55,9 @@ export function SettingField({
   /** Other unsaved values the test should use with this one. */
   testWith?: Record<string, string>;
   /**
-   * Other settings this one belongs with, as this page shows them: saved with it, as they were when its typing began.
-   * Changed since then (another admin, another tab), the save is refused rather than paired with what it wasn't typed for.
+   * Other settings this one belongs with, as this page shows them: saved with it, as they were when its typing began,
+   * so the two are written as a pair. Seen to change since, the save is refused rather than paired with what it wasn't
+   * typed for (`pairedSave`).
    */
   saveWith?: Record<string, string>;
 }) {
