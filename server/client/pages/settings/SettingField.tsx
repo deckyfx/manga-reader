@@ -3,7 +3,7 @@ import { CheckCircle2, Loader2, XCircle } from "lucide-react";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { patchRuntime, testBackend, type getSettings } from "../../api";
 import { useConfirm } from "../../components/ConfirmDialog";
-import { afterSave } from "../../lib/setting-draft";
+import { afterSave, pairedSave } from "../../lib/setting-draft";
 import { fieldClass } from "../../lib/styles";
 
 type Settings = Awaited<ReturnType<typeof getSettings>>;
@@ -54,7 +54,10 @@ export function SettingField({
   test?: "deepl" | "sugoi" | "llm";
   /** Other unsaved values the test should use with this one. */
   testWith?: Record<string, string>;
-  /** Other settings, as this page shows them, saved with this one: what it was typed for, so it is saved with that. */
+  /**
+   * Other settings this one belongs with, as this page shows them: saved with it, as they were when its typing began.
+   * Changed since then (another admin, another tab), the save is refused rather than paired with what it wasn't typed for.
+   */
   saveWith?: Record<string, string>;
 }) {
   const id = useId();
@@ -64,6 +67,9 @@ export function SettingField({
   const [draft, setDraft] = useState<string | null>(null);
   const [replacing, setReplacing] = useState(false);
   const testM = useMutation({ mutationFn: (values?: Record<string, string>) => testBackend(test ?? "sugoi", values) });
+  // What `saveWith` was when the draft was begun, and whether a save found it changed since
+  const typedWith = useRef(saveWith);
+  const [moved, setMoved] = useState(false);
 
   const shown = value.secret ? "" : value.value;
   const text = draft ?? shown;
@@ -73,13 +79,20 @@ export function SettingField({
   // What was typed after a save was sent is kept, and the field with it: only the draft that was saved is cleared
   const latest = useRef(draft);
   latest.current = draft;
-  const commit = (next: string) => save.mutate({ ...saveWith, [name]: next }, {
-    onSuccess: () => {
+  const commit = (next: string) => {
+    setMoved(false);
+    const changes = pairedSave(name, next, saveWith, typedWith.current);
+    if (!changes) {
+      setMoved(true);
+      setDraft(null);
+      return;
+    }
+    save.mutate(changes, { onSuccess: () => {
       const after = afterSave(latest.current, next);
       setDraft(after.draft);
       setReplacing(after.editing);
-    },
-  });
+    } });
+  };
   const clear = async () => {
     const confirmed = await confirm({
       title: value.secret ? "Remove this key?" : "Clear this setting?",
@@ -118,6 +131,8 @@ export function SettingField({
               value={text}
               placeholder={value.secret ? "Paste the key" : placeholder}
               onChange={(e) => {
+                if (draft === null) typedWith.current = saveWith;
+                setMoved(false);
                 setDraft(e.target.value);
                 // What a test said was about what was typed before
                 testM.reset();
@@ -157,6 +172,7 @@ export function SettingField({
           {testM.data.ok ? <CheckCircle2 size={13} /> : <XCircle size={13} />} {testM.data.detail}
         </p>
       )}
+      {moved && <p className="text-xs text-red-400">A setting this goes with changed since you started typing it. Check it, then enter this again.</p>}
       {(save.error ?? testM.error) && <p className="text-xs text-red-400">{(save.error ?? testM.error)?.message}</p>}
     </div>
   );
