@@ -92,6 +92,15 @@ export function oidcUsableNow(): boolean {
   return runtime.OIDC_ENABLED && oidcConfigured() && verified !== undefined && verified !== null && sameOidcClient(verified);
 }
 
+/**
+ * Forgets the proof: once the issuer, client or secret is changed, only a round trip with the new ones puts the button
+ * back, even when they are changed back to what was proven before. Forgotten in memory at once, then in the table.
+ */
+export async function retireOidcProof(): Promise<void> {
+  verified = null;
+  await ServerSettingStore.set(VERIFIED_KEY, "");
+}
+
 /** For tests: forget the proof read, so the next question reads the table again. */
 export function forgetOidcProof(): void {
   verified = undefined;

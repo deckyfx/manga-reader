@@ -8,7 +8,7 @@ import { policyFor, ruleFor } from "@/plugins/auth/guard";
 import { oidcStartsPerAddress, safeNext } from "@/plugins/auth/index";
 import { heldSetting, holdSetting } from "@/runtime-config";
 import { hashSecret, SESSION_COOKIE } from "@/services/auth";
-import { FLOW_COOKIE } from "@/services/oidc-flows";
+import { FLOW_COOKIE, OidcFlows, type OidcFlow } from "@/services/oidc-flows";
 import { forgetOidcProof, markOidcVerified, oidcClientIdentity, oidcConfig } from "@/services/oidc-settings";
 import { oidcClient } from "@/services/oidc-client";
 import { saveRuntimeSettings, ServerSettingStore } from "@/stores/settings-store";
@@ -174,6 +174,19 @@ describe("before it is proven", () => {
     expect((await fromPage(new Jar(), "POST", "/auth/api/oidc/login", {})).status).toBe(403);
   });
 
+  test("settings changed and changed back still need a test of their own", async () => {
+    await prove();
+    const { jar } = await browserFor("admin");
+    const patch = (changes: Record<string, string>) => fromPage(jar, "PATCH", "/api/settings/runtime", changes);
+    expect((await patch({ OIDC_CLIENT_ID: "another-client" })).status).toBe(200);
+    expect((await patch({ OIDC_CLIENT_ID: provider.clientId })).status).toBe(200);
+    // The proof is let go after the answer: give it its turn
+    await Bun.sleep(20);
+    expect((await fromPage(new Jar(), "POST", "/auth/api/oidc/login", {})).status).toBe(403);
+    forgetOidcProof();
+    expect((await fromPage(new Jar(), "POST", "/auth/api/oidc/login", {})).status).toBe(403);
+  });
+
   test("a contributor can't run the test", async () => {
     const { jar } = await browserFor("contributor");
     expect((await fromPage(jar, "POST", "/auth/api/oidc/test")).status).toBe(403);
@@ -266,6 +279,18 @@ describe("where a sign-in goes on to", () => {
 });
 
 describe("how many may start", () => {
+  test("sign-ins, links and tests each have room of their own: a flood of one pushes out none of another", () => {
+    const flows = new OidcFlows(Date.now, 60_000, 3);
+    const flow = (intent: OidcFlow["intent"]) => ({ intent, issuer: "i", clientId: "c", secret: "s", redirectUri: "r", codeVerifier: "v", nonce: "n", browserHash: "b" });
+    flows.hold("test", flow("test"));
+    flows.hold("link", flow("link"));
+    for (let i = 0; i < 10; i++) flows.hold(`link-${i}`, flow("link"));
+    for (let i = 0; i < 10; i++) flows.hold(`login-${i}`, flow("login"));
+    expect(flows.take("test")).not.toBeNull();
+    expect(flows.take("link")).toBeNull();
+    expect(flows.take("link-9")).not.toBeNull();
+  });
+
   test("one address can start only so many sign-ins, so it can't push out somebody else's", async () => {
     await prove();
     const statuses: number[] = [];
@@ -360,6 +385,43 @@ describe("what a flow is bound to", () => {
     const done = await throughProvider(jar, ((await start.json()) as { url: string }).url);
     expect(done.html).toContain("Not linked");
     expect(await OauthAccountStore.listByUser(account.id)).toEqual([]);
+  });
+
+  test("an unlink landing while the link's password is checked cancels that link too", async () => {
+    const { account, jar } = await browserFor("reader");
+    await link(jar);
+    const [row] = await OauthAccountStore.listByUser(account.id);
+    const verify = Bun.password.verify.bind(Bun.password);
+    const spy = spyOn(Bun.password, "verify").mockImplementationOnce(async (password, hash) => {
+      expect((await fromPage(jar, "DELETE", `/auth/api/oidc/links/${row!.id}`)).status).toBe(200);
+      return verify(password, hash);
+    });
+    let start: Response;
+    try {
+      start = await fromPage(jar, "POST", "/auth/api/oidc/link", { password: PASSWORD });
+    } finally {
+      spy.mockRestore();
+    }
+    const done = await throughProvider(jar, ((await start.json()) as { url: string }).url);
+    expect(done.html).toContain("Not linked");
+    expect(await OauthAccountStore.listByUser(account.id)).toEqual([]);
+  });
+
+  test("a callback leaves the browser's binding alone, so a flow started since in another tab still finishes", async () => {
+    const { jar } = await browserFor("reader");
+    const first = await fromPage(jar, "POST", "/auth/api/oidc/link", { password: PASSWORD });
+    // A second tab starts its own link while the first is back from the provider and exchanging its code
+    let secondUrl = "";
+    provider.tamper = {
+      duringToken: async () => {
+        provider.tamper = {};
+        secondUrl = ((await (await fromPage(jar, "POST", "/auth/api/oidc/link", { password: PASSWORD })).json()) as { url: string }).url;
+      },
+    };
+    expect((await throughProvider(jar, ((await first.json()) as { url: string }).url)).html).toContain("Linked");
+    const second = await throughProvider(jar, secondUrl);
+    expect(second.html).not.toContain("started elsewhere");
+    expect(second.status).toBe(200);
   });
 
   test("a change of client while the provider is asked links and proves nothing", async () => {

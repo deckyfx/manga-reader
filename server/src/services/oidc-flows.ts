@@ -60,13 +60,12 @@ export class OidcFlows {
   /**
    * Holds a flow under `state` until its callback, or until it expires. When its kind is full the oldest of that kind
    * goes, rather than the new one being refused: refused, a burst of starts would shut everyone out of signing in for
-   * the flows' whole lifetime. Sign-ins and a signed-in account's links are counted apart, so the first never pushes
-   * out the second.
+   * the flows' whole lifetime. Sign-ins, links and an admin's tests are each counted apart, so a flood of one never
+   * pushes out another.
    */
   hold(state: string, flow: Omit<OidcFlow, "expiresAt">): void {
     this.prune();
-    const anonymous = flow.intent === "login";
-    const ofKind = [...this.flows].filter(([, f]) => (f.intent === "login") === anonymous);
+    const ofKind = [...this.flows].filter(([, f]) => f.intent === flow.intent);
     // A map iterates in insertion order: the first of the kind is its oldest
     for (let i = 0; i <= ofKind.length - this.max; i++) this.flows.delete(ofKind[i]![0]);
     this.flows.set(state, { ...flow, expiresAt: this.now() + this.ttlMs });

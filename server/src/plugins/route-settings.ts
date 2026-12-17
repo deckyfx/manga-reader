@@ -1,5 +1,7 @@
 import Elysia, { t } from "elysia";
 import { oidcClient } from "@/services/oidc-client";
+import { retireOidcProof } from "@/services/oidc-settings";
+import { childLogger } from "@/lib/logger";
 import { env } from "@/env";
 import { runtime } from "@/runtime-config";
 import { bootState } from "@/boot-state";
@@ -36,6 +38,8 @@ import { notesAvailable } from "@/services/translation-notes";
 import { routeGlossary } from "@/plugins/route-glossary";
 import { routeJitendex } from "@/plugins/route-jitendex";
 import { API_VERSION } from "@/shared/client-compat";
+
+const log = childLogger("settings");
 
 const LlmSchema = t.Object({
   /** Whether pages can be translated with it. */
@@ -323,6 +327,10 @@ function followChanges(changed: readonly RuntimeSettingName[]): void {
   if (changed.includes("PREFERRED_TRANSLATION_ENGINE") && runtimeSettings.preferredTranslationEngine !== "llm") llamaServer.release();
   // Another provider, or the same one set up again: what was read of it (its endpoints, its keys) is read afresh
   if (changed.includes("OIDC_ISSUER")) oidcClient.forget();
+  // What was proven was the settings before: a test proves the new ones, and nothing brings the old proof back
+  if (changed.some((name) => name === "OIDC_ISSUER" || name === "OIDC_CLIENT_ID" || name === "OIDC_CLIENT_SECRET")) {
+    retireOidcProof().catch((err: unknown) => log.error({ err }, "Couldn't forget the sign-in provider's proof"));
+  }
 }
 
 export const routeSettings = new Elysia({ prefix: "/api/settings" })

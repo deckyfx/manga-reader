@@ -1236,6 +1236,8 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
       if (!oidcLinksPerAccount.take(String(principal.user.id)) || !loginsPerAccount.take(accountKey)) {
         return status(429, { error: "too many attempts — wait a few minutes and try again" });
       }
+      // Counted before the password is checked: an unlink landing while it is cancels this link as well
+      const unlinks = oidcFlows.unlinks(principal.user.id);
       if (!(await verifyPassword(body.password, principal.user.passwordHash))) return status(401, { error: "wrong password" });
       // A right password is no guess: it gives back what the account's sign-ins may try, as a sign-in's does
       loginsPerAccount.reset(accountKey);
@@ -1244,7 +1246,7 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
       const started = await startOidcFlow("link", request, cookie as CookieJar, {
         userId: principal.user.id,
         sessionHash: hashSecret(token),
-        unlinks: oidcFlows.unlinks(principal.user.id),
+        unlinks,
       });
       return "url" in started ? started : status(started.status, { error: started.error });
     },
@@ -1324,8 +1326,8 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
       if (typeof binding !== "string" || hashBinding(binding) !== flow.browserHash) {
         return callbackPage({ ok: false, title: "This sign-in was started elsewhere", message: "It was started in another browser, or another one was started since in this one. Start again.", ...back });
       }
-      // Spent. Removed on its own path: a removal for "/" would leave it in place
-      jar[FLOW_COOKIE]?.set({ value: "", path: FLOW_COOKIE_PATH, maxAge: 0, httpOnly: true, sameSite: "lax" });
+      // The cookie is left to expire by itself: the flow is spent, which is what matters, and clearing it here would
+      // clear the binding of a flow started since in another tab
 
       if (query.error) {
         const said = query.error_description || query.error;
