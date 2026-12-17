@@ -69,8 +69,12 @@ export class FakeOidcProvider {
 
   stop(): void { this.server.stop(true); }
 
+  /** How many times discovery was read. */
+  discoveries = 0;
+
   reset(): void {
     this.tamper = {};
+    this.discoveries = 0;
     this.user = { sub: "pocket-user-1", email: "ana@example.com", username: "ana" };
   }
 
@@ -78,6 +82,7 @@ export class FakeOidcProvider {
     const url = new URL(req.url);
     switch (url.pathname) {
       case "/.well-known/openid-configuration":
+        this.discoveries++;
         return Response.json({
           issuer: this.tamper.discoveryIssuer ?? this.issuer,
           authorization_endpoint: `${this.issuer}/authorize${this.tamper.authorizeQuery ? `?${this.tamper.authorizeQuery}` : ""}`,

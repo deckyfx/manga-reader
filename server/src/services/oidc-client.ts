@@ -102,6 +102,11 @@ function describeJoseError(err: unknown): string {
 export class OidcClient {
   private readonly discovered = new Map<string, { metadata: ProviderMetadata; expiresAt: number }>();
   private readonly keySets = new Map<string, JWTVerifyGetKey>();
+  /**
+   * Discoveries under way, per issuer: anybody may start a sign-in, so starts arriving while the cache is empty share
+   * one request to the provider rather than sending one each.
+   */
+  private readonly discovering = new Map<string, Promise<ProviderMetadata>>();
   /** Raised by every forget(): a discovery that started before one isn't kept, so it can't put back what was forgotten. */
   private generation = 0;
 
@@ -116,7 +121,23 @@ export class OidcClient {
 
     const problem = issuerProblem(issuer);
     if (problem) throw new OidcError(problem);
+    const running = this.discovering.get(issuer);
+    if (running) return running;
     const startedIn = this.generation;
+    const lookup = this.readMetadata(issuer)
+      .then((metadata) => {
+        if (startedIn === this.generation) this.discovered.set(issuer, { metadata, expiresAt: Date.now() + DISCOVERY_TTL_MS });
+        return metadata;
+      })
+      .finally(() => {
+        if (this.discovering.get(issuer) === lookup) this.discovering.delete(issuer);
+      });
+    this.discovering.set(issuer, lookup);
+    return lookup;
+  }
+
+  /** One read of the provider's discovery document, checked. */
+  private async readMetadata(issuer: string): Promise<ProviderMetadata> {
     const url = `${issuer.replace(/\/+$/, "")}/.well-known/openid-configuration`;
     const res = await fetchFrom("the provider's configuration", url, { headers: { accept: "application/json" } });
     if (!res.ok) throw new OidcError(`The provider's configuration at ${url} answered ${res.status}: check the issuer`);
@@ -136,7 +157,6 @@ export class OidcClient {
       jwks_uri: doc.jwks_uri as string,
       token_endpoint_auth_methods_supported: Array.isArray(methods) ? methods.filter((m): m is string => typeof m === "string") : undefined,
     };
-    if (startedIn === this.generation) this.discovered.set(issuer, { metadata, expiresAt: Date.now() + DISCOVERY_TTL_MS });
     return metadata;
   }
 
@@ -144,6 +164,8 @@ export class OidcClient {
   forget(): void {
     this.generation += 1;
     this.discovered.clear();
+    // A discovery under way is of the settings before: the next one starts afresh rather than waiting on it
+    this.discovering.clear();
     this.keySets.clear();
   }
 

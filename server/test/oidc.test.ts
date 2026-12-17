@@ -277,6 +277,29 @@ describe("where a sign-in goes on to", () => {
 });
 
 describe("how many may start", () => {
+  test("starts arriving while nothing is discovered share one request to the provider", async () => {
+    oidcClient.forget();
+    const before = provider.discoveries;
+    const found = await Promise.all(Array.from({ length: 10 }, () => oidcClient.discover(provider.issuer)));
+    expect(new Set(found.map((m) => m.token_endpoint)).size).toBe(1);
+    expect(provider.discoveries - before).toBe(1);
+    // Kept once read, and read afresh once forgotten
+    await oidcClient.discover(provider.issuer);
+    expect(provider.discoveries - before).toBe(1);
+    oidcClient.forget();
+    await oidcClient.discover(provider.issuer);
+    expect(provider.discoveries - before).toBe(2);
+  });
+
+  test("a discovery under way when the settings change isn't waited on by the next start", async () => {
+    oidcClient.forget();
+    const before = provider.discoveries;
+    const first = oidcClient.discover(provider.issuer);
+    oidcClient.forget();
+    await Promise.all([first, oidcClient.discover(provider.issuer)]);
+    expect(provider.discoveries - before).toBe(2);
+  });
+
   test("sign-ins, links and tests each have room of their own: a flood of one pushes out none of another", () => {
     const flows = new OidcFlows(Date.now, 60_000, 3);
     const flow = (intent: OidcFlow["intent"]) => ({ intent, issuer: "i", clientId: "c", secret: "s", redirectUri: "r", codeVerifier: "v", nonce: "n", browserHash: "b", generation: 0 });
