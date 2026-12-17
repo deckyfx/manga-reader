@@ -117,6 +117,9 @@ const POLICY: { prefix: string; needs: UserRole | "public"; sessionOnly?: boolea
 
 /** The rule for a path; anything unlisted needs an admin through a browser, so a new route is never left open. */
 export function ruleFor(pathname: string, method = "GET"): { needs: UserRole | "public"; sessionOnly: boolean } {
+  // Elysia serves every route at its address with a trailing slash too: that alias must meet the route's own rule,
+  // not fall through an `exact` entry to a looser one beneath it
+  if (pathname.length > 1) pathname = pathname.replace(/\/+$/, "") || "/";
   const changes = !["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase());
   const rule = POLICY.find((entry) =>
     (!entry.changes || changes) && (pathname === entry.prefix || (!entry.exact && pathname.startsWith(`${entry.prefix}/`))));

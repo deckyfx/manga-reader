@@ -5,6 +5,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { policyFor, ruleFor } from "@/plugins/auth/guard";
+import { oidcStartsPerAddress, safeNext } from "@/plugins/auth/index";
 import { holdSetting } from "@/runtime-config";
 import { hashSecret, SESSION_COOKIE } from "@/services/auth";
 import { FLOW_COOKIE } from "@/services/oidc-flows";
@@ -110,6 +111,8 @@ beforeEach(async () => {
   // A different person at the provider each time, so links made by one test never sign another in
   provider.user = { sub: `sub-${crypto.randomUUID()}`, email: "reader@example.com", username: "reader" };
   oidcClient.forget();
+  // Every request here comes from the same (unknown) address: each test starts with that address's sign-ins unspent
+  oidcStartsPerAddress.reset("unknown");
   setUp();
   await ServerSettingStore.set("oidc_verified", "");
   forgetOidcProof();
@@ -122,6 +125,12 @@ describe("the policy table", () => {
     expect(ruleFor("/auth/api/oidc/test", "POST")).toEqual({ needs: "admin", sessionOnly: true });
     expect(ruleFor("/auth/api/oidc/link", "POST")).toEqual({ needs: "reader", sessionOnly: true });
     expect(ruleFor("/auth/api/oidc/links/3", "DELETE")).toEqual({ needs: "reader", sessionOnly: true });
+  });
+
+  test("a route's address with a trailing slash meets the route's own rule", async () => {
+    expect(ruleFor("/auth/api/oidc/test/", "POST")).toEqual({ needs: "admin", sessionOnly: true });
+    const { jar } = await browserFor("reader");
+    expect((await fromPage(jar, "POST", "/auth/api/oidc/test/")).status).toBe(403);
   });
 });
 
@@ -231,6 +240,32 @@ describe("linking and signing in", () => {
     const signed = await signIn("//elsewhere.example/steal");
     expect(signed.status).toBe(200);
     expect(signed.html).not.toContain("elsewhere.example");
+  });
+});
+
+describe("where a sign-in goes on to", () => {
+  test("a path on this server, as a browser would read it, or the start page", () => {
+    expect(safeNext("/read/series/3?page=2#top")).toBe("/read/series/3?page=2#top");
+    expect(safeNext(undefined)).toBe("/");
+    expect(safeNext("https://evil.example/")).toBe("/");
+    expect(safeNext("//evil.example/")).toBe("/");
+    expect(safeNext("/\\evil.example/")).toBe("/");
+    // A browser drops tabs and line breaks: these would be //evil.example to it
+    expect(safeNext("/\t/evil.example/")).toBe("/");
+    expect(safeNext("/\n/evil.example/")).toBe("/");
+    // Dot segments resolve to a path starting with two slashes, which is another site too
+    expect(safeNext("/.//evil.example/x")).toBe("/");
+    expect(safeNext("/a/..//evil.example")).toBe("/");
+  });
+});
+
+describe("how many may start", () => {
+  test("one address can start only so many sign-ins, so it can't push out somebody else's", async () => {
+    await prove();
+    const statuses: number[] = [];
+    for (let i = 0; i < 21; i++) statuses.push((await fromPage(new Jar(), "POST", "/auth/api/oidc/login", {})).status);
+    expect(statuses.slice(0, 20).every((code) => code === 200)).toBe(true);
+    expect(statuses[20]).toBe(429);
   });
 });
 

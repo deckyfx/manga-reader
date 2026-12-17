@@ -214,7 +214,8 @@ given no picture beside reviews (it couldn't fetch one); the client draws initia
 
 **Sign-in with an OpenID Connect provider** (`services/oidc-client.ts`, `oidc-flows.ts`, `oidc-settings.ts`, routes
 under `/auth/api/oidc` in `plugins/auth/index.ts`; set up in Settings → Sign-in, docs/SERVER.md says how). Any provider
-with a discovery document, through `jose` alone. The settings are runtime settings (`OIDC_*`), the secret sealed. The
+with a discovery document that takes a client secret (Basic, or POST when it lists only that) or a public client, through
+`jose` alone; `private_key_jwt` isn't supported. The settings are runtime settings (`OIDC_*`), the secret sealed. The
 sign-in screen offers it only while it is switched on and a round trip with exactly these settings has worked
 (`oidc_verified` in `server_settings`: issuer, client ID and a fingerprint of the secret). A flow starts from a POST
 whose Origin is this server's own; it is held on the server under its `state` and bound to the browser by a cookie.

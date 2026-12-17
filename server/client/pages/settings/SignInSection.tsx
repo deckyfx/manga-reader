@@ -58,16 +58,20 @@ export function SignInSection() {
 
   return (
     <div className="flex max-w-2xl flex-col gap-4 text-sm">
-      <div className="flex items-center justify-between gap-3 rounded-lg bg-gray-800 px-3 py-2">
-        <span className="flex flex-col text-gray-300">
-          Offer the provider on the sign-in screen
-          <span className="text-xs text-gray-500">Only once a test with the settings below has worked</span>
-        </span>
+      <div className="rounded-lg bg-gray-800 px-3 py-2">
+        {/* The words are the switch's label, so a screen reader names it */}
         <Toggle
           checked={enabled}
           disabled={save.isPending}
           onChange={(on) => save.mutate({ OIDC_ENABLED: on ? "true" : "false" }, { onSuccess: () => void qc.invalidateQueries({ queryKey: ["me"] }) })}
-        />
+          className="w-full flex-row-reverse justify-between text-gray-300"
+        >
+          <span className="flex flex-col">
+            Offer the provider on the sign-in screen
+            <span className="text-xs text-gray-500">Only once a test with the settings below has worked</span>
+          </span>
+        </Toggle>
+        {save.error && <p className="mt-1 text-xs text-red-400">Not saved: {save.error.message}</p>}
       </div>
 
       <div className="space-y-1 rounded-lg border border-gray-800 bg-gray-950 p-3">
@@ -111,6 +115,12 @@ export function SignInSection() {
             page proves them too.
           </span>
         </span>
+        {statusQ.isError && (
+          <span className="flex items-center gap-2 text-xs text-red-400">
+            Couldn't read whether it worked: {statusQ.error.message}
+            <button onClick={() => void statusQ.refetch()} className="rounded border border-gray-700 px-1.5 py-0.5 text-gray-300 hover:bg-gray-700">Retry</button>
+          </span>
+        )}
         {status && (status.verified
           ? <span className="flex items-center gap-1 text-xs text-green-400"><CheckCircle2 size={13} /> Worked with these settings</span>
           : <span className="text-xs text-amber-300">{status.configured ? "Not tested with these settings" : "Save the issuer and client ID first"}</span>)}

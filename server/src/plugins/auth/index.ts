@@ -352,10 +352,23 @@ function pageOrigin(request: Request): string | null {
   return url.host === host ? url.origin : null;
 }
 
-/** A path on this server to go on to after signing in, or "/": never another site (`//host`, `/\host`). */
-function safeNext(next: string | undefined): string {
-  if (!next || !next.startsWith("/") || next.startsWith("//") || next.startsWith("/\\")) return "/";
-  return next;
+/**
+ * A path on this server to go on to after signing in, or "/": never another site. Judged as a browser reads it: a tab
+ * or a line break is dropped there (`/<tab>/evil.example` would become `//evil.example`), so any control character or
+ * backslash is refused, and what is left must resolve to a path on this server that no browser reads as another site.
+ */
+export function safeNext(next: string | undefined): string {
+  if (!next || !next.startsWith("/") || /[\u0000-\u001f\u007f\\]/.test(next)) return "/";
+  const base = "http://manga-reader.invalid";
+  try {
+    const url = new URL(next, base);
+    if (url.origin !== base) return "/";
+    // Dot segments resolve away: `/.//evil.example` is the path `//evil.example`, which a browser reads as another site
+    const path = `${url.pathname}${url.search}${url.hash}`;
+    return path.startsWith("//") ? "/" : path;
+  } catch {
+    return "/";
+  }
 }
 
 /**
@@ -401,6 +414,12 @@ async function startOidcFlow(
  * a few seconds, and anybody may start a sign-in; this bounds what they can keep the server waiting on.
  */
 const MAX_OIDC_EXCHANGES = 16;
+
+/**
+ * Sign-ins anyone may start, per address: each holds a flow for ten minutes, and the oldest go when there are too
+ * many, so without a limit one address could push out somebody else's sign-in while they are at the provider.
+ */
+export const oidcStartsPerAddress = new RateLimiter(20, 10 * 60_000);
 let oidcExchanges = 0;
 
 const OIDC_SETTINGS_CHANGED = { ok: false, title: "The settings changed meanwhile", message: "The sign-in provider's settings were changed while this was under way. Start again." } as const;
@@ -481,8 +500,10 @@ async function finishOidcForUser(flow: OidcFlow & { intent: "link" | "test" }, c
     }
     log.info({ userId: flow.userId, issuer: identity.issuer }, "Identity linked");
   }
-  // A link is a round trip too: it proves the settings as well as a test does
-  await markOidcVerified(flow);
+  // A link is a round trip too: it proves the settings as well as a test does. For a link that is a side effect: the
+  // identity is linked whether or not the proof is written, and the page says what happened to what was asked for
+  if (flow.intent === "test") await markOidcVerified(flow);
+  else await markOidcVerified(flow).catch((err: unknown) => log.warn({ err }, "A link worked but its proof of the settings couldn't be kept"));
   return callbackPage({
     ok: true,
     title: flow.intent === "test" ? "The test worked" : "Linked",
@@ -1161,14 +1182,15 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
 
   .post(
     "/oidc/login",
-    async ({ body, request, cookie, status }) => {
+    async ({ body, request, server, cookie, status }) => {
       if (!(await oidcUsable())) return status(403, { error: "sign-in with the provider isn't switched on" });
+      if (!oidcStartsPerAddress.take(clientAddress(request, server))) return status(429, { error: "too many sign-ins started — wait a few minutes and try again" });
       const started = await startOidcFlow("login", request, cookie as CookieJar, { next: safeNext(body?.next) });
       return "url" in started ? started : status(started.status, { error: started.error });
     },
     {
       body: t.Optional(t.Object({ next: t.Optional(t.String({ maxLength: 2000 })) })),
-      response: { 200: t.Object({ url: t.String() }), 400: ErrBody, 403: ErrBody, 502: ErrBody },
+      response: { 200: t.Object({ url: t.String() }), 400: ErrBody, 403: ErrBody, 429: ErrBody, 502: ErrBody },
     },
   )
 
@@ -1198,15 +1220,16 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
   .post(
     "/oidc/test",
     async ({ principal, request, cookie, status }) => {
-      // The guard has already asked for an admin in a browser
+      // The guard asks for an admin in a browser; asked again here, so no other address of this route gets past it
       if (!principal || principal.via !== "session") return status(401, { error: AUTH_FAILED });
+      if (!hasRole(principal.user, "admin")) return status(403, { error: "this needs the admin role" });
       if (!oidcConfigured()) return status(409, { error: "save the issuer and the client ID first" });
       const token = (cookie as CookieJar)[SESSION_COOKIE]?.value;
       if (typeof token !== "string") return status(401, { error: AUTH_FAILED });
       const started = await startOidcFlow("test", request, cookie as CookieJar, { userId: principal.user.id, sessionHash: hashSecret(token) });
       return "url" in started ? started : status(started.status, { error: started.error });
     },
-    { response: { 200: t.Object({ url: t.String() }), 400: ErrBody, 401: ErrBody, 409: ErrBody, 502: ErrBody } },
+    { response: { 200: t.Object({ url: t.String() }), 400: ErrBody, 401: ErrBody, 403: ErrBody, 409: ErrBody, 502: ErrBody } },
   )
 
   .get(

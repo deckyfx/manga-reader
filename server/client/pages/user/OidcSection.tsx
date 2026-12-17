@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fingerprint, Link2, Loader2, Unlink } from "lucide-react";
 import { listOidcLinks, oidcLink, unlinkOidc } from "../../api";
+import { useAuth } from "../../auth/AuthProvider";
 import { useConfirm } from "../../components/ConfirmDialog";
 import { ListError } from "../../components/ListError";
 import { when } from "../../lib/format";
@@ -16,12 +17,23 @@ const field = `w-full ${fieldClass}`;
 export function OidcSection() {
   const qc = useQueryClient();
   const confirm = useConfirm();
-  const linksQ = useQuery({ queryKey: ["oidc-links"], queryFn: listOidcLinks });
+  const { account } = useAuth();
+  // Under the account's id, so another account signing in on this page never sees the last one's list
+  const linksQ = useQuery({ queryKey: ["oidc-links", account?.id], queryFn: listOidcLinks });
   const [password, setPassword] = useState("");
 
   // The provider's page, as a whole page: it sends the browser back to the server, which brings it here
-  const linkM = useMutation({ mutationFn: () => oidcLink(password), onSuccess: ({ url }) => window.location.assign(url) });
-  const unlinkM = useMutation({ mutationFn: unlinkOidc, onSuccess: () => void qc.invalidateQueries({ queryKey: ["oidc-links"] }) });
+  // Each clears the other's complaint as it starts: only the latest action's failure is shown
+  const linkM = useMutation({
+    mutationFn: () => oidcLink(password),
+    onMutate: (): void => unlinkM.reset(),
+    onSuccess: ({ url }) => window.location.assign(url),
+  });
+  const unlinkM = useMutation({
+    mutationFn: unlinkOidc,
+    onMutate: (): void => linkM.reset(),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["oidc-links"] }),
+  });
 
   const unlink = async (id: number, label: string) => {
     const ok = await confirm({ title: `Unlink ${label}?`, message: "It stops signing you in here. Your password still does.", confirmLabel: "Unlink", danger: true });

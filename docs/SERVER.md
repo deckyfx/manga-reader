@@ -254,8 +254,14 @@ The models are not inside the binary; they are downloaded on first run into `DAT
 ### Signing in with an OpenID Connect provider
 
 Besides a password, the sign-in screen can offer a button that signs in at an OpenID Connect provider: Pocket ID,
-Authelia, Keycloak, Authentik, Google, any that publishes `/.well-known/openid-configuration`. It is off until an
-admin sets it up.
+Authelia, Keycloak, Authentik, Google. Any provider works that publishes `/.well-known/openid-configuration` and
+accepts one of the ways the server proves its client:
+- the client secret in an `Authorization: Basic` header (`client_secret_basic`, the default);
+- the secret in the token request (`client_secret_post`, when the provider lists only that);
+- no secret, for a public client (`none`, PKCE alone).
+
+A provider that needs a signed client assertion (`private_key_jwt`) isn't supported. Sign-in with a provider is off
+until an admin sets it up.
 
 1. **At the provider**, create a client (an "OIDC client" in Pocket ID). Its callback, or redirect, URL is the
    address you reach the server at, followed by `/auth/api/oidc/callback`: for `http://manga-reader.home.lan`, that
@@ -264,11 +270,13 @@ admin sets it up.
    started from. PKCE is always used, so a public client (no secret) works too.
    - **Pocket ID:** a new client lets nobody in until you choose **Unrestrict** under *Allowed User Groups* (or
      allow your groups). Otherwise the sign-in ends at Pocket ID with "You're not allowed to access this service".
-2. **In Settings → Sign-in**, enter:
+2. **In Settings → Sign-in**, enter and **Save** each of:
    - the issuer, exactly as the provider names itself (`https://id.example.com`; https, or http to this machine only);
    - the client ID;
-   - the client secret;
+   - the client secret (leave it empty for a public client);
    - the button text (default "Login with OIDC").
+
+   Test uses the saved settings, so it waits until the issuer and the client ID are saved.
 3. Press **Test**. It signs you in at the provider with the saved settings and comes back. Then switch on **Offer
    the provider on the sign-in screen**. The button appears only while it is switched on *and* a test with exactly
    these settings has worked. Changing the issuer, the client ID or the secret takes it away until the next test.
