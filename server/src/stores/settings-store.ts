@@ -111,6 +111,11 @@ export async function saveRuntimeSettings(asked: SettingChanges): Promise<Runtim
   const issuerChanges = asked.OIDC_ISSUER !== undefined && normalisedSetting("OIDC_ISSUER", asked.OIDC_ISSUER) !== (heldSetting("OIDC_ISSUER") ?? "");
   const changes: SettingChanges = issuerChanges && asked.OIDC_CLIENT_SECRET === undefined ? { ...asked, OIDC_CLIENT_SECRET: "" } : asked;
   const problems = settingsProblems(changes);
+  // …and a secret is saved with the issuer it was typed for, never alone: saved alone, from a page loaded before
+  // another admin changed the issuer, it would go to the new provider
+  if (changes.OIDC_CLIENT_SECRET && changes.OIDC_ISSUER === undefined) {
+    problems.OIDC_CLIENT_SECRET ??= "A client secret is saved together with the issuer it is for (OIDC_ISSUER)";
+  }
   if (Object.keys(problems).length > 0) throw new SettingsRefused(problems);
   const names = Object.keys(changes) as RuntimeSettingName[];
   const values = new Map(names.map((name) => [name, normalisedSetting(name, changes[name] ?? "")] as const));

@@ -380,7 +380,7 @@ async function startOidcFlow(
   intent: OidcIntent,
   request: Request,
   cookie: CookieJar,
-  extra: { userId?: number; sessionHash?: string; next?: string } = {},
+  extra: { userId?: number; sessionHash?: string; next?: string; unlinks?: number } = {},
 ): Promise<{ url: string } | { status: 400 | 502; error: string }> {
   const origin = pageOrigin(request);
   if (!origin) return { status: 400, error: "start this from one of this server's pages in a browser" };
@@ -511,10 +511,13 @@ async function finishOidcForUser(flow: OidcFlow & { intent: "link" | "test" }, c
   if (!sameOidcClient(flow)) return callbackPage({ ...OIDC_SETTINGS_CHANGED, ...back });
   if (flow.intent === "link") {
     const userId = flow.userId!;
-    // The session and the settings are checked in one transaction with the link they allow, so a sign-out or a
-    // change landing at any point before it stops the link, and none can land between the check and the write
-    const linked = OauthAccountStore.linkWhileSessionHolds(userId, identity.issuer, identity.subject, identity.label, flow.sessionHash!, () => sameOidcClient(flow));
-    if (linked === "refused") return callbackPage({ ok: false, title: "Not linked", message: "You were signed out, or the provider's settings changed, while it was under way. Start again.", ...back });
+    // The session, the settings and the account's unlinks are checked in one transaction with the link they allow, so
+    // a sign-out, a change or an unlink landing at any point before it stops the link, and none can land between the
+    // check and the write
+    const linked = OauthAccountStore.linkWhileSessionHolds(userId, identity.issuer, identity.subject, identity.label, flow.sessionHash!, () => sameOidcClient(flow) && oidcFlows.stillWanted(flow));
+    if (linked === "refused") {
+      return callbackPage({ ok: false, title: "Not linked", message: "You were signed out, unlinked an identity, or the provider's settings changed while it was under way. Start again.", ...back });
+    }
     if (linked === "taken") {
       return callbackPage({ ok: false, title: "Linked to another account", message: `${identity.label ?? "This identity"} is already linked to another account here.`, ...back });
     }
@@ -1238,7 +1241,11 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
       loginsPerAccount.reset(accountKey);
       const token = (cookie as CookieJar)[SESSION_COOKIE]?.value;
       if (typeof token !== "string") return status(401, { error: AUTH_FAILED });
-      const started = await startOidcFlow("link", request, cookie as CookieJar, { userId: principal.user.id, sessionHash: hashSecret(token) });
+      const started = await startOidcFlow("link", request, cookie as CookieJar, {
+        userId: principal.user.id,
+        sessionHash: hashSecret(token),
+        unlinks: oidcFlows.unlinks(principal.user.id),
+      });
       return "url" in started ? started : status(started.status, { error: started.error });
     },
     {
@@ -1290,6 +1297,8 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
     "/oidc/links/:id",
     async ({ principal, params, status }) => {
       if (!principal || principal.via !== "session") return status(401, { error: AUTH_FAILED });
+      // Before the row goes: a link started earlier, and back from the provider in between, is refused rather than put back
+      oidcFlows.unlinking(principal.user.id);
       if (!(await OauthAccountStore.unlink(params.id, principal.user.id))) return status(404, { error: "that identity isn't linked to this account" });
       log.info({ userId: principal.user.id }, "Identity unlinked");
       return { unlinked: true };

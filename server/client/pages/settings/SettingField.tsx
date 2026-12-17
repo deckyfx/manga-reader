@@ -40,6 +40,7 @@ export function SettingField({
   type = "text",
   test,
   testWith,
+  saveWith,
 }: {
   /** The setting's name, as runtime-config.ts knows it. */
   name: string;
@@ -53,6 +54,8 @@ export function SettingField({
   test?: "deepl" | "sugoi" | "llm";
   /** Other unsaved values the test should use with this one. */
   testWith?: Record<string, string>;
+  /** Other settings, as this page shows them, saved with this one: what it was typed for, so it is saved with that. */
+  saveWith?: Record<string, string>;
 }) {
   const id = useId();
   const confirm = useConfirm();
@@ -70,7 +73,7 @@ export function SettingField({
   // What was typed after a save was sent is kept, and the field with it: only the draft that was saved is cleared
   const latest = useRef(draft);
   latest.current = draft;
-  const commit = (next: string) => save.mutate({ [name]: next }, {
+  const commit = (next: string) => save.mutate({ ...saveWith, [name]: next }, {
     onSuccess: () => {
       const after = afterSave(latest.current, next);
       setDraft(after.draft);

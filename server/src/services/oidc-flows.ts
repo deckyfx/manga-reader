@@ -27,6 +27,8 @@ export interface OidcFlow extends OidcClientIdentity {
   sessionHash?: string;
   /** For a sign-in: the page to go on to (a path on this server). */
   next?: string;
+  /** For a link: the account's unlink count when it started (`OidcFlows.unlinks`). */
+  unlinks?: number;
   expiresAt: number;
 }
 
@@ -41,6 +43,8 @@ export function hashBinding(value: string): string {
 
 export class OidcFlows {
   private readonly flows = new Map<string, OidcFlow>();
+  /** Per account, how many unlinks it has asked for since the server started. */
+  private readonly unlinkCounts = new Map<number, number>();
 
   constructor(
     private readonly now: () => number = Date.now,
@@ -74,6 +78,26 @@ export class OidcFlows {
     if (!flow) return null;
     this.flows.delete(state);
     return flow.expiresAt >= this.now() ? flow : null;
+  }
+
+  /** How many unlinks `userId` has asked for: a link holds this from its start, and is refused once it moves. */
+  unlinks(userId: number): number {
+    return this.unlinkCounts.get(userId) ?? 0;
+  }
+
+  /**
+   * Cancels every link `userId` has under way, those still at the provider and those already back and exchanging. An
+   * unlink must come before any of them: a link started earlier, for the identity being removed, would otherwise put
+   * it back afterwards, on a password typed before the unlink.
+   */
+  unlinking(userId: number): void {
+    this.unlinkCounts.set(userId, this.unlinks(userId) + 1);
+    for (const [state, flow] of this.flows) if (flow.intent === "link" && flow.userId === userId) this.flows.delete(state);
+  }
+
+  /** Whether nothing has cancelled `flow` (a link) since it started. */
+  stillWanted(flow: OidcFlow): boolean {
+    return flow.userId !== undefined && flow.unlinks === this.unlinks(flow.userId);
   }
 
   get size(): number {

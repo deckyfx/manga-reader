@@ -339,6 +339,29 @@ describe("what a flow is bound to", () => {
     expect(await OauthAccountStore.listByUser(account.id)).toEqual([]);
   });
 
+  test("an unlink while a link of the same identity is at the provider: it isn't put back", async () => {
+    const { account, jar } = await browserFor("reader");
+    await link(jar);
+    const start = await fromPage(jar, "POST", "/auth/api/oidc/link", { password: PASSWORD });
+    const [row] = await OauthAccountStore.listByUser(account.id);
+    expect((await fromPage(jar, "DELETE", `/auth/api/oidc/links/${row!.id}`)).status).toBe(200);
+    const done = await throughProvider(jar, ((await start.json()) as { url: string }).url);
+    expect(done.status).toBe(400);
+    expect(await OauthAccountStore.listByUser(account.id)).toEqual([]);
+  });
+
+  test("an unlink while a link of the same identity is exchanging its code: it isn't put back", async () => {
+    const { account, jar } = await browserFor("reader");
+    await link(jar);
+    const start = await fromPage(jar, "POST", "/auth/api/oidc/link", { password: PASSWORD });
+    const [row] = await OauthAccountStore.listByUser(account.id);
+    // From another tab of the same account, once the callback has taken its flow
+    provider.tamper = { duringToken: async () => void (await fromPage(jar, "DELETE", `/auth/api/oidc/links/${row!.id}`)) };
+    const done = await throughProvider(jar, ((await start.json()) as { url: string }).url);
+    expect(done.html).toContain("Not linked");
+    expect(await OauthAccountStore.listByUser(account.id)).toEqual([]);
+  });
+
   test("a change of client while the provider is asked links and proves nothing", async () => {
     const { account, jar } = await browserFor("reader");
     const start = await fromPage(jar, "POST", "/auth/api/oidc/link", { password: PASSWORD });
@@ -505,6 +528,19 @@ describe("the settings", () => {
     }
     await saveRuntimeSettings({ OIDC_ISSUER: "https://three.example.com", OIDC_CLIENT_SECRET: "third secret" });
     expect(heldSetting("OIDC_CLIENT_SECRET")).toBe("third secret");
+  });
+
+  test("a secret is saved only with the issuer it is for, so a page from before an issuer change can't pair them wrongly", async () => {
+    await saveRuntimeSettings({ OIDC_ISSUER: "https://one.example.com", OIDC_CLIENT_SECRET: "first secret" });
+    await saveRuntimeSettings({ OIDC_ISSUER: "https://two.example.com" });
+    await expect(saveRuntimeSettings({ OIDC_CLIENT_SECRET: "first secret" })).rejects.toThrow("issuer");
+    expect(heldSetting("OIDC_CLIENT_SECRET")).toBeUndefined();
+    // What the older page sends: the secret with the issuer it showed, so the two go together
+    await saveRuntimeSettings({ OIDC_ISSUER: "https://one.example.com", OIDC_CLIENT_SECRET: "first secret" });
+    expect(oidcConfig()).toMatchObject({ issuer: "https://one.example.com", clientSecret: "first secret" });
+    // Clearing it needs no issuer
+    await saveRuntimeSettings({ OIDC_CLIENT_SECRET: "" });
+    expect(heldSetting("OIDC_CLIENT_SECRET")).toBeUndefined();
   });
 
   test("an issuer must be https, or http on this machine", async () => {

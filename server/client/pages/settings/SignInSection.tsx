@@ -104,6 +104,8 @@ export function SignInSection() {
         description="Leave it empty for a public client, which PKCE alone proves"
         value={values.OIDC_CLIENT_SECRET!}
         mayChange
+        // The secret belongs to the issuer shown here: saved with it, it can't end up with one another admin saved since
+        saveWith={{ OIDC_ISSUER: values.OIDC_ISSUER!.value }}
       />
       <SettingField name="OIDC_BUTTON_TEXT" label="Button text" description="What the sign-in screen's button says" value={values.OIDC_BUTTON_TEXT!} mayChange placeholder="Login with OIDC" />
 
