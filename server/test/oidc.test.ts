@@ -585,6 +585,14 @@ describe("races with the callback", () => {
     expect(await ServerSettingStore.get("oidc_verified")).toBeFalsy();
   });
 
+  test("a proof from a round trip begun before the settings changed is never recorded, even with them changed back", async () => {
+    const begun = oidcSettingsGeneration();
+    retireOidcProof();
+    expect(markOidcVerified(oidcClientIdentity(), { generation: begun })).toBe(false);
+    expect(await ServerSettingStore.get("oidc_verified")).toBe("");
+    expect(markOidcVerified(oidcClientIdentity(), { generation: oidcSettingsGeneration() })).toBe(true);
+  });
+
   test("the proof and the session it needs are one write: a session gone by then proves nothing", () => {
     const proven = markOidcVerified(oidcClientIdentity(), { generation: oidcSettingsGeneration(), allowed: () => SessionStore.holdsNow("no such session", 1, "admin") });
     expect(proven).toBe(false);
