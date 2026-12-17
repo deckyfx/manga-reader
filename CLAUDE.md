@@ -212,6 +212,16 @@ picture runs at a time per account (`withAvatarLock`); files a failed removal le
 once nothing names them and they are an hour old (`sweepAvatars`). A guest is
 given no picture beside reviews (it couldn't fetch one); the client draws initials on a colour from the account's id.
 
+**Sign-in with an OpenID Connect provider** (`services/oidc-client.ts`, `oidc-flows.ts`, `oidc-settings.ts`, routes
+under `/auth/api/oidc` in `plugins/auth/index.ts`; set up in Settings → Sign-in, docs/SERVER.md says how). Any provider
+with a discovery document, through `jose` alone. The settings are runtime settings (`OIDC_*`), the secret sealed. The
+sign-in screen offers it only while it is switched on and a round trip with exactly these settings has worked
+(`oidc_verified` in `server_settings`: issuer, client ID and a fingerprint of the secret). A flow starts from a POST
+whose Origin is this server's own; it is held on the server under its `state` and bound to the browser by a cookie.
+The callback answers with a page that moves on, not a redirect. An identity (issuer + `sub`, in `oauth_accounts`) signs
+in only an account it was linked to from that account's page, with the password; email is never matched and no
+account is created. No second factor is asked after it. The design follows AnpanOS's, which is proven against Pocket ID.
+
 **About** (`/about`, `client/pages/AboutPage.tsx`) is made from `/health`, open to anyone like it: `version.revision`
 is the commit `build.ts` stamped (`--revision`, else the checkout's HEAD with `-dirty`; the Dockerfile and the
 release pass it), null from source.

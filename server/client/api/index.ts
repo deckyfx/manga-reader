@@ -174,6 +174,19 @@ export const removeAuthenticator = (id: number, password: string) =>
 
 // Passkeys — several per account, enrolled from a signed-in session only
 
+// ── Sign-in with an OpenID Connect provider ──
+// Each start answers the provider's address, for the page to go to: the flow comes back to the server's callback
+
+/** Starts a sign-in at the provider; `next` is the page to go on to afterwards. */
+export const oidcLogin = (next?: string) => unwrap(api.auth.api.oidc.login.post(next ? { next } : {}));
+/** Starts linking an identity at the provider to your account (your password first). */
+export const oidcLink = (password: string) => unwrap(api.auth.api.oidc.link.post({ password }));
+/** An admin's round trip with the saved settings: once it works, the sign-in screen offers the provider. */
+export const oidcTest = () => unwrap(api.auth.api.oidc.test.post());
+/** Your linked identities, and whether a provider is set up. */
+export const listOidcLinks = () => unwrap(api.auth.api.oidc.links.get());
+export const unlinkOidc = (id: number) => unwrap(api.auth.api.oidc.links({ id }).delete());
+
 export const listPasskeys = () => unwrap(api.auth.api.passkeys.get());
 
 export const passkeyRegistrationOptions = () => unwrap(api.auth.api.passkeys.options.post());

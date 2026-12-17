@@ -1,4 +1,5 @@
 import Elysia, { t } from "elysia";
+import { oidcClient } from "@/services/oidc-client";
 import { env } from "@/env";
 import { runtime } from "@/runtime-config";
 import { bootState } from "@/boot-state";
@@ -320,6 +321,8 @@ function followChanges(changed: readonly RuntimeSettingName[]): void {
   if (changed.includes("MODEL_IDLE_MINUTES")) rearmIdleTimers();
   if (changed.includes("LLM_URL") || changed.includes("LLM_LOCAL_MODEL") || changed.includes("LLM_IDLE_MINUTES")) llamaServer.release();
   if (changed.includes("PREFERRED_TRANSLATION_ENGINE") && runtimeSettings.preferredTranslationEngine !== "llm") llamaServer.release();
+  // Another provider, or the same one set up again: what was read of it (its endpoints, its keys) is read afresh
+  if (changed.includes("OIDC_ISSUER")) oidcClient.forget();
 }
 
 export const routeSettings = new Elysia({ prefix: "/api/settings" })

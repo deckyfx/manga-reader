@@ -251,6 +251,37 @@ building, so a build for another platform lands in its own folder and says what 
 
 The models are not inside the binary; they are downloaded on first run into `DATA_DIR`.
 
+### Signing in with an OpenID Connect provider
+
+Besides a password, the sign-in screen can offer a button that signs in at an OpenID Connect provider: Pocket ID,
+Authelia, Keycloak, Authentik, Google, any that publishes `/.well-known/openid-configuration`. It is off until an
+admin sets it up.
+
+1. **At the provider**, create a client (an "OIDC client" in Pocket ID). Its callback, or redirect, URL is the
+   address you reach the server at, followed by `/auth/api/oidc/callback`: for `http://manga-reader.home.lan`, that
+   is `http://manga-reader.home.lan/auth/api/oidc/callback`. Settings → Sign-in shows it for the address you have
+   it open at. Each address people use needs its own registered, since the provider sends them back to the one they
+   started from. PKCE is always used, so a public client (no secret) works too.
+   - **Pocket ID:** a new client lets nobody in until you choose **Unrestrict** under *Allowed User Groups* (or
+     allow your groups). Otherwise the sign-in ends at Pocket ID with "You're not allowed to access this service".
+2. **In Settings → Sign-in**, enter:
+   - the issuer, exactly as the provider names itself (`https://id.example.com`; https, or http to this machine only);
+   - the client ID;
+   - the client secret;
+   - the button text (default "Login with OIDC").
+3. Press **Test**. It signs you in at the provider with the saved settings and comes back. Then switch on **Offer
+   the provider on the sign-in screen**. The button appears only while it is switched on *and* a test with exactly
+   these settings has worked. Changing the issuer, the client ID or the secret takes it away until the next test.
+4. **Each account links its identity once:** `/user` → **Sign-in**, the password, then **Link an identity**. From
+   then on the button signs that account in.
+   - An identity is matched by the provider's issuer and its `sub` only, never by email, so an unlinked identity
+     signs nobody in. Nothing creates an account through the provider.
+   - Signing in through the provider asks for no second factor, since the provider did the signing in.
+
+The flow runs on the server. The PKCE verifier, the nonce and the state are kept there, and the flow is bound to the
+browser that started it by a short-lived cookie (HttpOnly, SameSite=Lax, Secure only over https), so plain http on a
+home network works. The ID token's signature is checked against the provider's published keys.
+
 ### Running it in Docker
 
 Each release is published as an image, [`deckyfx/manga-reader`](https://hub.docker.com/r/deckyfx/manga-reader) on

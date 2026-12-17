@@ -723,7 +723,7 @@ export const users = sqliteTable("users", {
   passwordHash: text("password_hash").notNull(),
   /**
    * The account's own address, lower-cased; unique when present. Shown on the profile and nothing else: no sign-in
-   * reads it and nothing is sent to it (Google accounts keep theirs in `oauth_accounts`).
+   * reads it and nothing is sent to it (an identity linked at a sign-in provider keeps its own in `oauth_accounts`).
    */
   email: text("email"),
   /**
@@ -823,7 +823,12 @@ export const credentials = sqliteTable("credentials", {
   credentialsUserIdx: index("credentials_user_idx").on(table.userId),
 }));
 
-/** A Google account linked to a user. One row per provider account, so the same Google login always lands here. */
+/**
+ * An identity at an OpenID Connect provider (any: Pocket ID, Authelia, Keycloak, Google…) linked to an account, so
+ * signing in there signs in here. `provider` is the issuer, `provider_account_id` the identity's `sub`: the pair is
+ * the identity, never its email, which providers don't always vouch for. `email` holds what the provider called it
+ * (email, preferred username or name), for showing only.
+ */
 export const oauthAccounts = sqliteTable("oauth_accounts", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),

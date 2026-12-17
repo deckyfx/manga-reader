@@ -419,6 +419,23 @@ export class OauthAccountStore {
     return row;
   }
 
+  /**
+   * Links an identity unless it is somebody else's: `linked` (or linked to this account already, its label refreshed),
+   * `taken` when another account has it. The unique index decides a race between two links of the same identity.
+   */
+  static async linkIfFree(userId: number, provider: string, providerAccountId: string, label: string | null): Promise<"linked" | "taken"> {
+    const rows = await db
+      .insert(oauthAccounts)
+      .values({ userId, provider, providerAccountId, email: label })
+      .onConflictDoNothing({ target: [oauthAccounts.provider, oauthAccounts.providerAccountId] })
+      .returning({ id: oauthAccounts.id });
+    if (rows.length > 0) return "linked";
+    const existing = await OauthAccountStore.find(provider, providerAccountId);
+    if (existing?.userId !== userId) return "taken";
+    await db.update(oauthAccounts).set({ email: label }).where(eq(oauthAccounts.id, existing.id));
+    return "linked";
+  }
+
   static async unlink(id: number, userId: number): Promise<boolean> {
     const rows = await db
       .delete(oauthAccounts)

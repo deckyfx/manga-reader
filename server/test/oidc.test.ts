@@ -1,0 +1,351 @@
+/**
+ * Sign-in with an OpenID Connect provider, end to end against a fake one (fake-oidc.ts): the browser's part is played
+ * here, with the Origin, Host and cookies a browser would send, through `app.handle()`; the provider's redirect is
+ * followed by hand.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { policyFor, ruleFor } from "@/plugins/auth/guard";
+import { holdSetting } from "@/runtime-config";
+import { hashSecret, SESSION_COOKIE } from "@/services/auth";
+import { FLOW_COOKIE } from "@/services/oidc-flows";
+import { forgetOidcProof, markOidcVerified, oidcClientIdentity } from "@/services/oidc-settings";
+import { oidcClient } from "@/services/oidc-client";
+import { ServerSettingStore } from "@/stores/settings-store";
+import { OauthAccountStore, SessionStore, UserStore } from "@/stores/user-store";
+import { FakeOidcProvider } from "./fake-oidc";
+import { app, signedIn } from "./harness";
+
+const HOST = "manga.test";
+const ORIGIN = `http://${HOST}`;
+const PASSWORD = "a long enough password";
+
+const provider = new FakeOidcProvider();
+
+/** Cookies as a browser keeps them: name → value, set and cleared by each answer's Set-Cookie. */
+class Jar {
+  readonly values = new Map<string, string>();
+  take(res: Response): void {
+    for (const line of res.headers.getSetCookie()) {
+      const [pair] = line.split(";");
+      const at = pair!.indexOf("=");
+      const name = pair!.slice(0, at).trim();
+      const value = pair!.slice(at + 1).trim();
+      if (value === "" || /max-age=0/i.test(line) || /expires=Thu, 01 Jan 1970/i.test(line)) this.values.delete(name);
+      else this.values.set(name, value);
+    }
+  }
+  header(): string {
+    return [...this.values].map(([name, value]) => `${name}=${value}`).join("; ");
+  }
+}
+
+/** A request from one of the server's pages, as a browser sends it. */
+async function fromPage(jar: Jar, method: string, path: string, body?: unknown, origin = ORIGIN): Promise<Response> {
+  const headers: Record<string, string> = { host: HOST, cookie: jar.header() };
+  if (origin) headers.origin = origin;
+  if (body !== undefined) headers["content-type"] = "application/json";
+  const res = await app.handle(new Request(`${ORIGIN}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }));
+  jar.take(res);
+  return res;
+}
+
+/** Follows the provider's address to where it sends the browser back, and lands there: the callback's page. */
+async function throughProvider(jar: Jar, url: string): Promise<{ status: number; html: string }> {
+  const atProvider = await fetch(url, { redirect: "manual" });
+  const back = new URL(atProvider.headers.get("location")!);
+  const res = await app.handle(new Request(back.toString(), { headers: { host: HOST, cookie: jar.header() } }));
+  jar.take(res);
+  return { status: res.status, html: await res.text() };
+}
+
+/** A browser signed in as a fresh account (by its session cookie), with that account. */
+async function browserFor(role: "admin" | "contributor" | "reader" = "contributor") {
+  const account = await signedIn(role);
+  const jar = new Jar();
+  jar.values.set(SESSION_COOKIE, account.cookie);
+  return { account, jar };
+}
+
+/** Links the provider's current user to an account, through the account page's flow. */
+async function link(jar: Jar): Promise<{ status: number; html: string }> {
+  const start = await fromPage(jar, "POST", "/auth/api/oidc/link", { password: PASSWORD });
+  expect(start.status).toBe(200);
+  return throughProvider(jar, ((await start.json()) as { url: string }).url);
+}
+
+/** Signs in through the provider from a fresh browser. */
+async function signIn(next?: string): Promise<{ jar: Jar; status: number; html: string }> {
+  const jar = new Jar();
+  const start = await fromPage(jar, "POST", "/auth/api/oidc/login", next ? { next } : {});
+  expect(start.status).toBe(200);
+  const done = await throughProvider(jar, ((await start.json()) as { url: string }).url);
+  return { jar, ...done };
+}
+
+/** Who a browser is signed in as, by asking /me with its cookies. */
+async function whoIs(jar: Jar): Promise<string | null> {
+  const res = await fromPage(jar, "GET", "/auth/api/me");
+  return ((await res.json()) as { user: { username: string } | null }).user?.username ?? null;
+}
+
+function setUp(enabled = true): void {
+  holdSetting("OIDC_ENABLED", enabled ? "true" : "false");
+  holdSetting("OIDC_ISSUER", provider.issuer);
+  holdSetting("OIDC_CLIENT_ID", provider.clientId);
+  holdSetting("OIDC_CLIENT_SECRET", provider.clientSecret);
+}
+
+/** Proves the settings as they are, as a test round trip would. */
+const prove = () => markOidcVerified(oidcClientIdentity());
+
+beforeAll(async () => {
+  await provider.start();
+});
+afterAll(() => {
+  provider.stop();
+  for (const name of ["OIDC_ENABLED", "OIDC_ISSUER", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "OIDC_BUTTON_TEXT"] as const) holdSetting(name, undefined);
+});
+beforeEach(async () => {
+  provider.reset();
+  // A different person at the provider each time, so links made by one test never sign another in
+  provider.user = { sub: `sub-${crypto.randomUUID()}`, email: "reader@example.com", username: "reader" };
+  oidcClient.forget();
+  setUp();
+  await ServerSettingStore.set("oidc_verified", "");
+  forgetOidcProof();
+});
+
+describe("the policy table", () => {
+  test("anyone may start a sign-in and come back; testing is an admin's; the rest an account's, in a browser", () => {
+    expect(policyFor("/auth/api/oidc/login")).toBe("public");
+    expect(policyFor("/auth/api/oidc/callback")).toBe("public");
+    expect(ruleFor("/auth/api/oidc/test", "POST")).toEqual({ needs: "admin", sessionOnly: true });
+    expect(ruleFor("/auth/api/oidc/link", "POST")).toEqual({ needs: "reader", sessionOnly: true });
+    expect(ruleFor("/auth/api/oidc/links/3", "DELETE")).toEqual({ needs: "reader", sessionOnly: true });
+  });
+});
+
+describe("before it is proven", () => {
+  test("the sign-in screen offers nothing, and a sign-in can't be started, until a test has worked", async () => {
+    const jar = new Jar();
+    const me = await fromPage(jar, "GET", "/auth/api/me");
+    expect(((await me.json()) as { oidc: unknown }).oidc).toBeNull();
+    expect((await fromPage(jar, "POST", "/auth/api/oidc/login", {})).status).toBe(403);
+  });
+
+  test("an admin's test proves the settings, and the button appears with its text", async () => {
+    holdSetting("OIDC_BUTTON_TEXT", "Sign in with Pocket ID");
+    const { jar } = await browserFor("admin");
+    const start = await fromPage(jar, "POST", "/auth/api/oidc/test");
+    expect(start.status).toBe(200);
+    const done = await throughProvider(jar, ((await start.json()) as { url: string }).url);
+    expect(done.status).toBe(200);
+    expect(done.html).toContain("The test worked");
+
+    const me = await fromPage(new Jar(), "GET", "/auth/api/me");
+    expect(((await me.json()) as { oidc: unknown }).oidc).toEqual({ button_text: "Sign in with Pocket ID" });
+  });
+
+  test("switched off, a proven provider is still not offered", async () => {
+    await prove();
+    setUp(false);
+    const me = await fromPage(new Jar(), "GET", "/auth/api/me");
+    expect(((await me.json()) as { oidc: unknown }).oidc).toBeNull();
+  });
+
+  test("a changed secret undoes the proof", async () => {
+    await prove();
+    holdSetting("OIDC_CLIENT_SECRET", "another secret");
+    expect((await fromPage(new Jar(), "POST", "/auth/api/oidc/login", {})).status).toBe(403);
+  });
+
+  test("a contributor can't run the test", async () => {
+    const { jar } = await browserFor("contributor");
+    expect((await fromPage(jar, "POST", "/auth/api/oidc/test")).status).toBe(403);
+  });
+});
+
+describe("linking and signing in", () => {
+  test("an identity linked from the account page signs that account in, with no second factor asked", async () => {
+    const { account, jar } = await browserFor("reader");
+    const linked = await link(jar);
+    expect(linked.html).toContain("Linked");
+    // Linking is a round trip too: it proves the settings
+    const signed = await signIn("/read/series/3");
+    expect(signed.status).toBe(200);
+    expect(signed.html).toContain("/read/series/3");
+    expect(await whoIs(signed.jar)).toBe(account.username);
+  });
+
+  test("the account page lists the link, and unlinking it stops the sign-in", async () => {
+    const { jar } = await browserFor("reader");
+    await link(jar);
+    const listed = (await (await fromPage(jar, "GET", "/auth/api/oidc/links")).json()) as { configured: boolean; usable: boolean; links: { id: number; label: string; current: boolean }[] };
+    expect(listed.configured).toBe(true);
+    expect(listed.usable).toBe(true);
+    expect(listed.links).toEqual([expect.objectContaining({ label: "reader@example.com", current: true })]);
+
+    expect((await fromPage(jar, "DELETE", `/auth/api/oidc/links/${listed.links[0]!.id}`)).status).toBe(200);
+    const signed = await signIn();
+    expect(signed.status).toBe(400);
+    expect(signed.html).toContain("linked to an account here");
+    expect(await whoIs(signed.jar)).toBeNull();
+  });
+
+  test("an identity nobody linked signs nobody in, whatever its email", async () => {
+    await prove();
+    const existing = await signedIn("reader");
+    await UserStore.update(existing.id, { email: "reader@example.com" });
+    const signed = await signIn();
+    expect(signed.status).toBe(400);
+    expect(await whoIs(signed.jar)).toBeNull();
+  });
+
+  test("linking asks for the password", async () => {
+    const { jar } = await browserFor("reader");
+    expect((await fromPage(jar, "POST", "/auth/api/oidc/link", { password: "not the password" })).status).toBe(401);
+  });
+
+  test("an identity linked to one account can't be linked to another", async () => {
+    const first = await browserFor("reader");
+    await link(first.jar);
+    const second = await browserFor("reader");
+    const again = await link(second.jar);
+    expect(again.status).toBe(400);
+    expect(again.html).toContain("already linked to another account");
+  });
+
+  test("a suspended account isn't signed in", async () => {
+    const { account, jar } = await browserFor("reader");
+    await link(jar);
+    await UserStore.update(account.id, { disabledAt: new Date().toISOString() });
+    const signed = await signIn();
+    expect(signed.status).toBe(400);
+    expect(signed.html).toContain("suspended");
+    expect(await whoIs(signed.jar)).toBeNull();
+  });
+
+  test("a sign-in goes on only to a page on this server", async () => {
+    const { jar } = await browserFor("reader");
+    await link(jar);
+    const signed = await signIn("//elsewhere.example/steal");
+    expect(signed.status).toBe(200);
+    expect(signed.html).not.toContain("elsewhere.example");
+  });
+});
+
+describe("what a flow is bound to", () => {
+  test("only one of this server's pages can start one", async () => {
+    await prove();
+    expect((await fromPage(new Jar(), "POST", "/auth/api/oidc/login", {}, "")).status).toBe(400);
+    expect((await fromPage(new Jar(), "POST", "/auth/api/oidc/login", {}, "http://evil.example")).status).toBe(400);
+  });
+
+  test("the callback refuses a browser that didn't start the flow", async () => {
+    const { jar } = await browserFor("reader");
+    await link(jar);
+    const victim = new Jar();
+    const start = await fromPage(new Jar(), "POST", "/auth/api/oidc/login", {});
+    const done = await throughProvider(victim, ((await start.json()) as { url: string }).url);
+    expect(done.status).toBe(400);
+    expect(done.html).toContain("started elsewhere");
+    expect(await whoIs(victim)).toBeNull();
+  });
+
+  test("a flow is finished once", async () => {
+    const { jar } = await browserFor("reader");
+    await link(jar);
+    const browser = new Jar();
+    const start = await fromPage(browser, "POST", "/auth/api/oidc/login", {});
+    const atProvider = await fetch(((await start.json()) as { url: string }).url, { redirect: "manual" });
+    const back = atProvider.headers.get("location")!;
+    const binding = browser.header();
+    const first = await app.handle(new Request(back, { headers: { host: HOST, cookie: binding } }));
+    browser.take(first);
+    // The first time it signs in, so the second is refused for being spent and nothing else
+    expect(first.status).toBe(200);
+    expect(await whoIs(browser)).not.toBeNull();
+    const again = await app.handle(new Request(back, { headers: { host: HOST, cookie: binding } }));
+    expect(again.status).toBe(400);
+    expect(await again.text()).toContain("expired");
+  });
+
+  test("settings changed while the provider was asked: the callback refuses", async () => {
+    const { jar } = await browserFor("reader");
+    const start = await fromPage(jar, "POST", "/auth/api/oidc/link", { password: PASSWORD });
+    holdSetting("OIDC_CLIENT_ID", "another-client");
+    const done = await throughProvider(jar, ((await start.json()) as { url: string }).url);
+    expect(done.status).toBe(400);
+    expect(done.html).toContain("changed meanwhile");
+  });
+
+  test("a link whose session ended meanwhile links nothing", async () => {
+    const { account, jar } = await browserFor("reader");
+    const start = await fromPage(jar, "POST", "/auth/api/oidc/link", { password: PASSWORD });
+    jar.values.delete(SESSION_COOKIE);
+    const done = await throughProvider(jar, ((await start.json()) as { url: string }).url);
+    expect(done.html).toContain("signed out meanwhile");
+    expect(await OauthAccountStore.listByUser(account.id)).toEqual([]);
+  });
+
+  test("a sign-out while the provider is asked links nothing", async () => {
+    const { account, jar } = await browserFor("reader");
+    const start = await fromPage(jar, "POST", "/auth/api/oidc/link", { password: PASSWORD });
+    // The session ends on the server while the token request waits; the browser still sends its cookie
+    provider.tamper = { duringToken: () => SessionStore.delete(hashSecret(jar.values.get(SESSION_COOKIE)!)) };
+    const done = await throughProvider(jar, ((await start.json()) as { url: string }).url);
+    expect(done.html).toContain("signed out meanwhile");
+    expect(await OauthAccountStore.listByUser(account.id)).toEqual([]);
+  });
+
+  test("a change of client while the provider is asked links and proves nothing", async () => {
+    const { account, jar } = await browserFor("reader");
+    const start = await fromPage(jar, "POST", "/auth/api/oidc/link", { password: PASSWORD });
+    provider.tamper = { duringToken: () => holdSetting("OIDC_CLIENT_ID", "another-client") };
+    const done = await throughProvider(jar, ((await start.json()) as { url: string }).url);
+    expect(done.html).toContain("changed meanwhile");
+    expect(await OauthAccountStore.listByUser(account.id)).toEqual([]);
+    expect(await ServerSettingStore.get("oidc_verified")).toBe("");
+  });
+});
+
+describe("what the provider answers is checked", () => {
+  const cases: [string, Partial<FakeOidcProvider["tamper"]>, string][] = [
+    ["an ID token signed with a key the provider doesn't publish", { foreignKey: true }, "signature"],
+    ["an ID token for another sign-in", { nonce: "someone else's" }, "nonce"],
+    ["an ID token for another client", { audience: "another-client" }, "aud"],
+    ["an ID token for this client and another", { audience: [provider.clientId, "another-client"] }, "other clients as well"],
+    ["an expired ID token", { expiresIn: -600 }, "expired"],
+    ["a refused token request", { tokenError: "invalid_grant" }, "refused the sign-in"],
+  ];
+  for (const [what, tamper, said] of cases) {
+    test(`${what} is refused`, async () => {
+      const { jar } = await browserFor("reader");
+      await link(jar);
+      provider.tamper = tamper;
+      const signed = await signIn();
+      expect(signed.status).toBe(400);
+      expect(signed.html).toContain(said);
+      expect(await whoIs(signed.jar)).toBeNull();
+    });
+  }
+
+  test("a provider calling itself by another name isn't trusted", async () => {
+    await prove();
+    provider.tamper = { discoveryIssuer: "http://127.0.0.1:1" };
+    const res = await fromPage(new Jar(), "POST", "/auth/api/oidc/login", {});
+    expect(res.status).toBe(502);
+    expect(((await res.json()) as { error: string }).error).toContain("calls itself");
+  });
+});
+
+describe("the settings", () => {
+  test("an issuer must be https, or http on this machine", async () => {
+    const { settingProblem } = await import("@/runtime-config");
+    expect(settingProblem("OIDC_ISSUER", "https://id.example.com")).toBeUndefined();
+    expect(settingProblem("OIDC_ISSUER", "http://127.0.0.1:1411")).toBeUndefined();
+    expect(settingProblem("OIDC_ISSUER", "http://id.example.com")).toContain("https");
+    expect(settingProblem("OIDC_ISSUER", "https://id.example.com/?x=1")).toContain("query");
+    expect(settingProblem("OIDC_BUTTON_TEXT", "x".repeat(61))).toContain("at most");
+  });
+});

@@ -32,6 +32,7 @@
     "fabric": "7.4.0",
     "fflate": "^0.8.4",
     "hyphen": "^1.14.1",
+    "jose": "^6.3.1",
     "lucide-react": "^1.90.0",
     "onnxruntime-node": "^1.31.1",
     "opentype.js": "^2.0.1",

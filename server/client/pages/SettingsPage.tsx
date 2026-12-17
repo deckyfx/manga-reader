@@ -1,4 +1,4 @@
-import { Activity, BookA, BookOpen, Boxes, Eraser, Languages } from "lucide-react";
+import { Activity, BookA, BookOpen, Boxes, Eraser, Fingerprint, Languages } from "lucide-react";
 import { SectionedPage, type PageSection } from "../components/SectionedPage";
 import { HealthSection } from "./settings/HealthSection";
 import { ModelsSection } from "./settings/ModelsSection";
@@ -6,6 +6,7 @@ import { GlossarySection } from "./settings/GlossarySection";
 import { CleaningSection } from "./settings/CleaningSection";
 import { DictionarySection } from "./settings/DictionarySection";
 import { TranslationSection } from "./settings/TranslationSection";
+import { SignInSection } from "./settings/SignInSection";
 
 const SECTIONS: PageSection[] = [
   {
@@ -50,6 +51,14 @@ const SECTIONS: PageSection[] = [
     icon: <BookA size={16} />,
     description: "Words and the English they are always given, for every series. The language model is told the ones a page has.",
     render: () => <GlossarySection />,
+  },
+  {
+    id: "sign-in",
+    label: "Sign-in",
+    icon: <Fingerprint size={16} />,
+    title: "Sign-in provider",
+    description: "Signing in with an OpenID Connect provider such as Pocket ID, beside the password.",
+    render: () => <SignInSection />,
   },
 ];
 

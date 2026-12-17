@@ -1,10 +1,11 @@
 import { Navigate } from "react-router";
-import { KeyRound, Loader2, MonitorSmartphone, ScanText, Shield, TerminalSquare, UserRound } from "lucide-react";
+import { Fingerprint, KeyRound, Loader2, MonitorSmartphone, ScanText, Shield, TerminalSquare, UserRound } from "lucide-react";
 import { useAuth } from "../auth/AuthProvider";
 import { LoadFailure } from "../components/LoadFailure";
 import { Avatar } from "../components/Avatar";
 import { SectionedPage, type PageSection } from "../components/SectionedPage";
 import { ApiKeySection } from "./user/ApiKeySection";
+import { OidcSection } from "./user/OidcSection";
 import { PasskeySection } from "./user/PasskeySection";
 import { ProfileSection } from "./user/ProfileSection";
 import { ScansSection } from "./user/ScansSection";
@@ -36,6 +37,14 @@ export function UserPage() {
       icon: <Shield size={16} />,
       description: "Your password, and the authenticator apps that back it up.",
       render: () => <SecuritySection />,
+    },
+    {
+      id: "sign-in",
+      label: "Sign-in",
+      icon: <Fingerprint size={16} />,
+      title: "Sign-in provider",
+      description: "Your identity at the server's sign-in provider, which signs you in here once it is linked.",
+      render: () => <OidcSection />,
     },
     ...(usesTools
       ? [{
