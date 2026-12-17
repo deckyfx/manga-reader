@@ -23,7 +23,8 @@ export function OidcSection() {
   const [password, setPassword] = useState("");
 
   // The provider's page, as a whole page: it sends the browser back to the server, which brings it here
-  // Each clears the other's complaint as it starts: only the latest action's failure is shown
+  // Each clears the other's settled complaint as it starts, so only the latest action's failure is shown; neither
+  // starts while the other runs (the buttons wait on `busy`), so no reset ever forgets a request still on its way
   const linkM = useMutation({
     mutationFn: () => oidcLink(password),
     onMutate: (): void => unlinkM.reset(),
@@ -35,9 +36,12 @@ export function OidcSection() {
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["oidc-links"] }),
   });
 
+  const busy = linkM.isPending || unlinkM.isPending;
+
   const unlink = async (id: number, label: string) => {
     const ok = await confirm({ title: `Unlink ${label}?`, message: "It stops signing you in here. Your password still does.", confirmLabel: "Unlink", danger: true });
-    if (ok) unlinkM.mutate(id);
+    // Asked again after the dialog: the other action may have started while it was open
+    if (ok && !linkM.isPending && !unlinkM.isPending) unlinkM.mutate(id);
   };
 
   if (linksQ.isLoading) return <Loader2 size={16} className="animate-spin text-gray-500" />;
@@ -72,7 +76,7 @@ export function OidcSection() {
                     <span className="ml-auto text-xs text-gray-500">linked {when(link.created_at)}</span>
                     <button
                       onClick={() => void unlink(link.id, label)}
-                      disabled={unlinkM.isPending}
+                      disabled={busy}
                       title="Unlink"
                       aria-label={`Unlink ${label}`}
                       className="rounded p-1 text-gray-500 hover:bg-gray-800 hover:text-red-300 disabled:opacity-40"
@@ -99,7 +103,7 @@ export function OidcSection() {
             </label>
             <button
               type="submit"
-              disabled={!password || linkM.isPending || linkM.isSuccess}
+              disabled={!password || busy || linkM.isSuccess}
               className="flex items-center gap-1.5 rounded-lg bg-gray-800 px-3 py-1.5 text-sm text-gray-200 hover:bg-gray-700 disabled:opacity-50"
             >
               {linkM.isPending || linkM.isSuccess ? <Loader2 size={13} className="animate-spin" /> : <Link2 size={13} />}
