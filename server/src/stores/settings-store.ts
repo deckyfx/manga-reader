@@ -126,6 +126,9 @@ export async function saveRuntimeSettings(asked: SettingChanges): Promise<Runtim
     if (value === "") removed.push(RUNTIME_SETTINGS[name].key);
     else written[RUNTIME_SETTINGS[name].key] = isSecret(name) ? seal(value) : value;
   }
+  // A sign-in provider's proof is of the settings it was made with: changing the issuer, client or secret removes it in
+  // the same write, so no failure or restart after this one can leave it for settings changed back later
+  if (changed.some((name) => OIDC_PROVEN_SETTINGS.includes(name))) removed.push(OIDC_PROOF_KEY);
   await ServerSettingStore.apply(written, removed);
   for (const [name, value] of values) holdSetting(name, value === "" ? undefined : value);
   if (changed.length > 0) log.info({ settings: changed }, "Settings changed");
@@ -163,6 +166,12 @@ export async function setRuntimeEngine(which: "translation", engine: string): Pr
 }
 
 /** The key/value table behind the runtime policy an admin can change (see services/server-settings.ts). */
+/** Where the proof that the sign-in provider's settings work is kept (`services/oidc-settings.ts`). */
+export const OIDC_PROOF_KEY = "oidc_verified";
+
+/** The settings that proof is of: a change to any of them removes it. */
+const OIDC_PROVEN_SETTINGS: readonly RuntimeSettingName[] = ["OIDC_ISSUER", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET"];
+
 export class ServerSettingStore {
   static async all(): Promise<Map<string, string>> {
     const rows = await db.select().from(serverSettings);

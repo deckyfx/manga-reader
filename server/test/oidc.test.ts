@@ -642,6 +642,23 @@ describe("races with the callback", () => {
 });
 
 describe("the settings", () => {
+  test("a change of client removes the proof in the same write: a restart after it, changed back, needs a test", async () => {
+    await prove();
+    // Saved as the route saves them, but nothing after the write runs: as if the server stopped there
+    await saveRuntimeSettings({ OIDC_CLIENT_ID: "another-client" });
+    expect(await ServerSettingStore.get("oidc_verified")).toBeUndefined();
+    await saveRuntimeSettings({ OIDC_CLIENT_ID: provider.clientId });
+    forgetOidcProof();
+    expect((await fromPage(new Jar(), "POST", "/auth/api/oidc/login", {})).status).toBe(403);
+  });
+
+  test("a save that changes nothing the proof is of keeps it", async () => {
+    await prove();
+    await saveRuntimeSettings({ OIDC_BUTTON_TEXT: "Sign in with Pocket ID" });
+    await saveRuntimeSettings({ OIDC_CLIENT_ID: provider.clientId });
+    expect(await ServerSettingStore.get("oidc_verified")).toBeTruthy();
+  });
+
   test("another issuer saved without a secret forgets the old secret; with one, or the same issuer, keeps it", async () => {
     await saveRuntimeSettings({ OIDC_ISSUER: "https://one.example.com", OIDC_CLIENT_SECRET: "first secret" });
     await saveRuntimeSettings({ OIDC_ISSUER: "https://one.example.com" });

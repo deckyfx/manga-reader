@@ -8,7 +8,7 @@
  * and the proof no longer matches.
  */
 import { runtime } from "@/runtime-config";
-import { ServerSettingStore } from "@/stores/settings-store";
+import { OIDC_PROOF_KEY, ServerSettingStore } from "@/stores/settings-store";
 import type { OidcClientConfig } from "@/services/oidc-client";
 
 /** The settings a flow runs with, as they are now. */
@@ -61,7 +61,7 @@ export function sameOidcSettings(flow: OidcClientIdentity & { generation: number
   return flow.generation === generation && sameOidcClient(flow, config);
 }
 
-const VERIFIED_KEY = "oidc_verified";
+const VERIFIED_KEY = OIDC_PROOF_KEY;
 
 /** The last proof, read once and kept: the sign-in screen asks on every load. `undefined` until read. */
 let verified: OidcClientIdentity | null | undefined;
