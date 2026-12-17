@@ -280,7 +280,8 @@ until an admin sets it up.
    forgets the client secret, so a secret is never sent to a provider it wasn't made for: enter the new one after it.
 3. Press **Test**. It signs you in at the provider with the saved settings and comes back. Then switch on **Offer
    the provider on the sign-in screen**. The button appears only while it is switched on *and* a test with exactly
-   these settings has worked. Changing the issuer, the client ID or the secret takes it away until the next test.
+   these settings has worked. Changing the issuer, the client ID or the secret takes it away until the next test,
+   even when you change it back.
 4. **Each account links its identity once:** `/user` → **Sign-in**, the password, then **Link an identity**. From
    then on the button signs that account in.
    - An identity is matched by the provider's issuer and its `sub` only, never by email, so an unlinked identity

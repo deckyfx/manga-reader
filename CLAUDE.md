@@ -217,7 +217,8 @@ under `/auth/api/oidc` in `plugins/auth/index.ts`; set up in Settings → Sign-i
 with a discovery document that takes a client secret (Basic, or POST when it lists only that) or a public client, through
 `jose` alone; `private_key_jwt` isn't supported. The settings are runtime settings (`OIDC_*`), the secret sealed. The
 sign-in screen offers it only while it is switched on and a round trip with exactly these settings has worked
-(`oidc_verified` in `server_settings`: issuer, client ID and a fingerprint of the secret). A flow starts from a POST
+(`oidc_verified` in `server_settings`: issuer, client ID and a fingerprint of the secret; changing any of the three
+retires it, so changing it back needs a test too). A flow starts from a POST
 whose Origin is this server's own; it is held on the server under its `state` and bound to the browser by a cookie.
 The callback answers with a page that moves on, not a redirect. An identity (issuer + `sub`, in `oauth_accounts`) signs
 in only an account it was linked to from that account's page, with the password; email is never matched and no
