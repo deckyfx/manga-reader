@@ -420,20 +420,20 @@ export class OauthAccountStore {
   }
 
   /**
-   * Links an identity unless it is somebody else's: `linked` (or linked to this account already, its label refreshed),
-   * `taken` when another account has it. The unique index decides a race between two links of the same identity.
+   * Links an identity unless it is somebody else's: `created`, `existing` when it was this account's already (its label
+   * refreshed), `taken` when another account has it. The unique index decides a race between two links of the same identity.
    */
-  static async linkIfFree(userId: number, provider: string, providerAccountId: string, label: string | null): Promise<"linked" | "taken"> {
+  static async linkIfFree(userId: number, provider: string, providerAccountId: string, label: string | null): Promise<{ outcome: "created" | "existing"; id: number } | { outcome: "taken" }> {
     const rows = await db
       .insert(oauthAccounts)
       .values({ userId, provider, providerAccountId, email: label })
       .onConflictDoNothing({ target: [oauthAccounts.provider, oauthAccounts.providerAccountId] })
       .returning({ id: oauthAccounts.id });
-    if (rows.length > 0) return "linked";
+    if (rows[0]) return { outcome: "created", id: rows[0].id };
     const existing = await OauthAccountStore.find(provider, providerAccountId);
-    if (existing?.userId !== userId) return "taken";
+    if (existing?.userId !== userId) return { outcome: "taken" };
     await db.update(oauthAccounts).set({ email: label }).where(eq(oauthAccounts.id, existing.id));
-    return "linked";
+    return { outcome: "existing", id: existing.id };
   }
 
   static async unlink(id: number, userId: number): Promise<boolean> {

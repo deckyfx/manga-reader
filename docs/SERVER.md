@@ -276,7 +276,8 @@ until an admin sets it up.
    - the client secret (leave it empty for a public client);
    - the button text (default "Login with OIDC").
 
-   Test uses the saved settings, so it waits until the issuer and the client ID are saved.
+   Test uses the saved settings, so it waits until the issuer and the client ID are saved. Saving another issuer
+   forgets the client secret, so a secret is never sent to a provider it wasn't made for: enter the new one after it.
 3. Press **Test**. It signs you in at the provider with the saved settings and comes back. Then switch on **Offer
    the provider on the sign-in screen**. The button appears only while it is switched on *and* a test with exactly
    these settings has worked. Changing the issuer, the client ID or the secret takes it away until the next test.

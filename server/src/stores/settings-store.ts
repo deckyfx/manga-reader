@@ -105,7 +105,11 @@ export function settingsProblems(changes: Record<string, unknown>): Record<strin
  *
  * Never logs a value: some are keys.
  */
-export async function saveRuntimeSettings(changes: SettingChanges): Promise<RuntimeSettingName[]> {
+export async function saveRuntimeSettings(asked: SettingChanges): Promise<RuntimeSettingName[]> {
+  // A client secret belongs to its provider: a new issuer saved without a secret of its own forgets the old one, so no
+  // sign-in or link in between can send it to the new provider's token endpoint
+  const issuerChanges = asked.OIDC_ISSUER !== undefined && normalisedSetting("OIDC_ISSUER", asked.OIDC_ISSUER) !== (heldSetting("OIDC_ISSUER") ?? "");
+  const changes: SettingChanges = issuerChanges && asked.OIDC_CLIENT_SECRET === undefined ? { ...asked, OIDC_CLIENT_SECRET: "" } : asked;
   const problems = settingsProblems(changes);
   if (Object.keys(problems).length > 0) throw new SettingsRefused(problems);
   const names = Object.keys(changes) as RuntimeSettingName[];

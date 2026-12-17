@@ -92,7 +92,7 @@ export function SignInSection() {
       <SettingField
         name="OIDC_ISSUER"
         label="Issuer"
-        description="The provider's own name for itself, exactly as its /.well-known/openid-configuration gives it. https, or http on this machine only"
+        description="The provider's own name for itself, exactly as its /.well-known/openid-configuration gives it. https, or http on this machine only. Saving another issuer forgets the client secret: enter the new provider's after it"
         value={values.OIDC_ISSUER!}
         mayChange
         placeholder="https://id.example.com"

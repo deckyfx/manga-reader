@@ -435,10 +435,14 @@ async function finishOidcLogin(flow: OidcFlow, code: string, request: Request, s
     return callbackPage({ ok: false, title: "Too many sign-in attempts", message: "Wait a few minutes and try again.", ...back });
   }
   if (oidcExchanges >= MAX_OIDC_EXCHANGES) return callbackPage({ ok: false, title: "Too many sign-ins at once", message: "Wait a moment, then start again.", ...back });
+  // The settings the exchange runs with are the flow's own, checked with nothing awaited between the check and the
+  // request: a change landing in a pause would otherwise send this flow's code and verifier to another provider
+  const config = oidcConfig();
+  if (!sameOidcClient(flow, config)) return callbackPage({ ...OIDC_SETTINGS_CHANGED, ...back });
   let identity;
   oidcExchanges++;
   try {
-    identity = await oidcClient.finish(oidcConfig(), { code, redirectUri: flow.redirectUri, codeVerifier: flow.codeVerifier, nonce: flow.nonce });
+    identity = await oidcClient.finish(config, { code, redirectUri: flow.redirectUri, codeVerifier: flow.codeVerifier, nonce: flow.nonce });
   } catch (err) {
     if (err instanceof OidcError) return callbackPage({ ok: false, title: "Sign-in failed", message: err.message, ...back });
     throw err;
@@ -461,6 +465,13 @@ async function finishOidcLogin(flow: OidcFlow, code: string, request: Request, s
   if (!(await oidcUsable())) return callbackPage({ ...OIDC_TURNED_OFF, ...back });
   if (!sameOidcClient(flow)) return callbackPage({ ...OIDC_SETTINGS_CHANGED, ...back });
   const { token, expiresAt } = await startSession(user.id, request.headers.get("user-agent"));
+  // An unlink that landed while the session was being made wins: looked for again after the write, so there is no
+  // moment in which an unlink can slip between the check and the session
+  const still = await OauthAccountStore.find(identity.issuer, identity.subject);
+  if (still?.userId !== user.id) {
+    await SessionStore.delete(hashSecret(token));
+    return callbackPage({ ok: false, title: "This identity was unlinked meanwhile", message: "It was unlinked while you were signing in. Sign in another way.", ...back });
+  }
   writeSessionCookie(cookie, request, token, expiresAt);
   await UserStore.touch(user.id);
   log.info({ userId: user.id, issuer: identity.issuer }, "Signed in through the provider");
@@ -482,9 +493,12 @@ async function sameSession(flow: OidcFlow, cookie: CookieJar): Promise<boolean> 
 async function finishOidcForUser(flow: OidcFlow & { intent: "link" | "test" }, code: string, cookie: CookieJar): Promise<Response> {
   const back = OIDC_BACK[flow.intent];
   if (!(await sameSession(flow, cookie))) return callbackPage({ ...OIDC_SIGNED_OUT, ...back });
+  // As for a sign-in: the flow's own settings, with nothing awaited between their check and the exchange
+  const config = oidcConfig();
+  if (!sameOidcClient(flow, config)) return callbackPage({ ...OIDC_SETTINGS_CHANGED, ...back });
   let identity;
   try {
-    identity = await oidcClient.finish(oidcConfig(), { code, redirectUri: flow.redirectUri, codeVerifier: flow.codeVerifier, nonce: flow.nonce });
+    identity = await oidcClient.finish(config, { code, redirectUri: flow.redirectUri, codeVerifier: flow.codeVerifier, nonce: flow.nonce });
   } catch (err) {
     if (err instanceof OidcError) return callbackPage({ ok: false, title: flow.intent === "test" ? "The test failed" : "Linking failed", message: err.message, ...back });
     throw err;
@@ -494,11 +508,24 @@ async function finishOidcForUser(flow: OidcFlow & { intent: "link" | "test" }, c
   if (!(await sameSession(flow, cookie))) return callbackPage({ ...OIDC_SIGNED_OUT, ...back });
   if (!sameOidcClient(flow)) return callbackPage({ ...OIDC_SETTINGS_CHANGED, ...back });
   if (flow.intent === "link") {
-    const outcome = await OauthAccountStore.linkIfFree(flow.userId!, identity.issuer, identity.subject, identity.label);
-    if (outcome === "taken") {
-      return callbackPage({ ok: false, title: "Linked to another account", message: `${identity.label ?? "This identity"} is already linked to another account here.`, ...back });
-    }
-    log.info({ userId: flow.userId, issuer: identity.issuer }, "Identity linked");
+    const userId = flow.userId!;
+    // Write, look again and take back under the account's lock: another link of the same identity for the same
+    // account, finishing meanwhile from another session, would otherwise rely on a row this one then takes back
+    const refused = await withAccountLock(userId, async (): Promise<Response | null> => {
+      const linked = await OauthAccountStore.linkIfFree(userId, identity.issuer, identity.subject, identity.label);
+      if (linked.outcome === "taken") {
+        return callbackPage({ ok: false, title: "Linked to another account", message: `${identity.label ?? "This identity"} is already linked to another account here.`, ...back });
+      }
+      // A sign-out that landed while the link was written wins: the session is looked at again after the write, and
+      // a link this callback made is taken back
+      if (!(await sameSession(flow, cookie))) {
+        if (linked.outcome === "created") await OauthAccountStore.unlink(linked.id, userId);
+        return callbackPage({ ...OIDC_SIGNED_OUT, ...back });
+      }
+      return null;
+    });
+    if (refused) return refused;
+    log.info({ userId, issuer: identity.issuer }, "Identity linked");
   }
   // A link is a round trip too: it proves the settings as well as a test does. For a link that is a side effect: the
   // identity is linked whether or not the proof is written, and the page says what happened to what was asked for
@@ -1202,7 +1229,8 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
       if (!oidcConfigured()) return status(409, { error: "no sign-in provider is set up on this server" });
       // A linked identity is a new way in, like a password: a session alone may not add one
       const address = clientAddress(request, server);
-      if (!loginsPerAddress.take(address) || !loginsPerAccount.take(`${address}|${principal.user.username}`)) {
+      // Counted as a start like a sign-in's, and against the account's password guesses like a sign-in's password
+      if (!oidcStartsPerAddress.take(address) || !loginsPerAccount.take(`${address}|${principal.user.username}`)) {
         return status(429, { error: "too many attempts — wait a few minutes and try again" });
       }
       if (!(await verifyPassword(body.password, principal.user.passwordHash))) return status(401, { error: "wrong password" });

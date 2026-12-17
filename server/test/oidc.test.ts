@@ -3,15 +3,15 @@
  * here, with the Origin, Host and cookies a browser would send, through `app.handle()`; the provider's redirect is
  * followed by hand.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { policyFor, ruleFor } from "@/plugins/auth/guard";
 import { oidcStartsPerAddress, safeNext } from "@/plugins/auth/index";
-import { holdSetting } from "@/runtime-config";
+import { heldSetting, holdSetting } from "@/runtime-config";
 import { hashSecret, SESSION_COOKIE } from "@/services/auth";
 import { FLOW_COOKIE } from "@/services/oidc-flows";
-import { forgetOidcProof, markOidcVerified, oidcClientIdentity } from "@/services/oidc-settings";
+import { forgetOidcProof, markOidcVerified, oidcClientIdentity, oidcConfig } from "@/services/oidc-settings";
 import { oidcClient } from "@/services/oidc-client";
-import { ServerSettingStore } from "@/stores/settings-store";
+import { saveRuntimeSettings, ServerSettingStore } from "@/stores/settings-store";
 import { OauthAccountStore, SessionStore, UserStore } from "@/stores/user-store";
 import { FakeOidcProvider } from "./fake-oidc";
 import { app, signedIn } from "./harness";
@@ -374,7 +374,81 @@ describe("what the provider answers is checked", () => {
   });
 });
 
+describe("races with the callback", () => {
+  test("settings changed in a pause before the exchange: nothing is sent to the provider", async () => {
+    const { jar } = await browserFor("reader");
+    const start = await fromPage(jar, "POST", "/auth/api/oidc/link", { password: PASSWORD });
+    let exchanged = false;
+    provider.tamper = { duringToken: () => { exchanged = true; } };
+    // The session check just before the exchange is the pause: the client changes while it runs. It is the second
+    // session lookup of the callback's request; the first is the guard's, before the callback has checked anything
+    let lookups = 0;
+    const touch = spyOn(SessionStore, "touch").mockImplementation(async () => {
+      if (++lookups === 2) holdSetting("OIDC_CLIENT_ID", "another-client");
+    });
+    try {
+      const done = await throughProvider(jar, ((await start.json()) as { url: string }).url);
+      expect(done.html).toContain("changed meanwhile");
+      expect(exchanged).toBe(false);
+    } finally {
+      touch.mockRestore();
+    }
+  });
+
+  test("an unlink landing while the session is made signs nobody in", async () => {
+    const { account, jar } = await browserFor("reader");
+    await link(jar);
+    const [row] = await OauthAccountStore.listByUser(account.id);
+    const create = SessionStore.create.bind(SessionStore);
+    const spy = spyOn(SessionStore, "create").mockImplementationOnce(async (...args: Parameters<typeof SessionStore.create>) => {
+      await OauthAccountStore.unlink(row!.id, account.id);
+      return create(...args);
+    });
+    try {
+      const signed = await signIn();
+      expect(signed.html).toContain("unlinked meanwhile");
+      expect(await whoIs(signed.jar)).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("a sign-out landing while the link is written takes the link back", async () => {
+    const { account, jar } = await browserFor("reader");
+    const start = await fromPage(jar, "POST", "/auth/api/oidc/link", { password: PASSWORD });
+    const linkIfFree = OauthAccountStore.linkIfFree.bind(OauthAccountStore);
+    const spy = spyOn(OauthAccountStore, "linkIfFree").mockImplementationOnce(async (...args: Parameters<typeof OauthAccountStore.linkIfFree>) => {
+      await SessionStore.delete(hashSecret(jar.values.get(SESSION_COOKIE)!));
+      return linkIfFree(...args);
+    });
+    try {
+      const done = await throughProvider(jar, ((await start.json()) as { url: string }).url);
+      expect(done.html).toContain("signed out meanwhile");
+      expect(await OauthAccountStore.listByUser(account.id)).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
 describe("the settings", () => {
+  test("another issuer saved without a secret forgets the old secret; with one, or the same issuer, keeps it", async () => {
+    await saveRuntimeSettings({ OIDC_ISSUER: "https://one.example.com", OIDC_CLIENT_SECRET: "first secret" });
+    await saveRuntimeSettings({ OIDC_ISSUER: "https://one.example.com" });
+    expect(heldSetting("OIDC_CLIENT_SECRET")).toBe("first secret");
+    await saveRuntimeSettings({ OIDC_ISSUER: "https://two.example.com" });
+    expect(heldSetting("OIDC_CLIENT_SECRET")).toBeUndefined();
+    // What a flow would send: runtime settings are never read from the environment, so nothing else fills it in
+    Bun.env.OIDC_CLIENT_SECRET = "from the environment";
+    try {
+      expect(oidcConfig().clientSecret).toBe("");
+    } finally {
+      delete Bun.env.OIDC_CLIENT_SECRET;
+    }
+    await saveRuntimeSettings({ OIDC_ISSUER: "https://three.example.com", OIDC_CLIENT_SECRET: "third secret" });
+    expect(heldSetting("OIDC_CLIENT_SECRET")).toBe("third secret");
+  });
+
   test("an issuer must be https, or http on this machine", async () => {
     const { settingProblem } = await import("@/runtime-config");
     expect(settingProblem("OIDC_ISSUER", "https://id.example.com")).toBeUndefined();
