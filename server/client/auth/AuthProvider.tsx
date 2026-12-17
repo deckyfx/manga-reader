@@ -18,6 +18,8 @@ interface AuthState {
   retry: () => Promise<void>;
   /** Whether anyone may create their own account, which an admin controls. */
   registrationEnabled: boolean;
+  /** What the sign-in button for the OpenID Connect provider says; null while the provider isn't offered. */
+  oidcButton: string | null;
   loading: boolean;
   /** Whether the account is at least this role; guests are below all of them. */
   can: (role: UserRole) => boolean;
@@ -81,6 +83,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       factors: signedOut ? [] : ((meQ.data?.factors ?? []) as SecondFactor[]),
       needsSetup: meQ.data?.needs_setup ?? false,
       registrationEnabled: meQ.data?.registration_enabled ?? false,
+      oidcButton: meQ.data?.oidc?.button_text ?? null,
       loading: meQ.isLoading,
       // A 401 is the guest answer (see `retry` above), not a failure to ask
       error: meQ.isError && !signedOut ? (meQ.error as Error) : null,

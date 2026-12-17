@@ -1,5 +1,6 @@
 import Elysia from "elysia";
 import index from "../../client/index.html";
+import favicon from "../../assets/icons/favicon-32.png" with { type: "file" };
 
 /**
  * Client routes that serve the React SPA, passed to Bun.serve through Elysia's `serve.routes`.
@@ -30,7 +31,12 @@ export const spaRoutes = {
   "/about": index,
 };
 
-/** `/` sends browsers to the landing page that links to the Studio and the reader; there's no favicon yet. */
+/**
+ * `/` sends browsers to the landing page that links to the Studio and the reader. The favicon is the extension's own
+ * icon (a PNG: every browser takes one at /favicon.ico), embedded so the compiled binary has it too.
+ */
 export const routeRoot = new Elysia()
   .get("/", ({ redirect }) => redirect("/home", 302))
-  .get("/favicon.ico", ({ status }) => status(204));
+  .get("/favicon.ico", () => new Response(Bun.file(favicon), {
+    headers: { "content-type": "image/png", "cache-control": "public, max-age=86400" },
+  }));

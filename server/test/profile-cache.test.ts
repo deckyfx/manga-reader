@@ -13,7 +13,7 @@ const user = (id: number, fields: Partial<User> = {}): User => ({
   disabled: false, email: null, avatar: null, last_seen_at: null, created_at: "2026-12-11T00:00:00Z", ...fields,
 }) as User;
 
-const me = (u: User): Me => ({ user: u, via: "session", factors: [], needs_setup: false, registration_enabled: false }) as Me;
+const me = (u: User): Me => ({ user: u, via: "session", factors: [], needs_setup: false, registration_enabled: false, oidc: null }) as Me;
 const NEW = { large: "/auth/api/avatars/1-00000000000000aa.webp", small: "/auth/api/avatars/1-00000000000000aa-64.webp" };
 const cached = (qc: QueryClient) => qc.getQueryData<Me>(["me"])?.user;
 

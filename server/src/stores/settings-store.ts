@@ -105,8 +105,17 @@ export function settingsProblems(changes: Record<string, unknown>): Record<strin
  *
  * Never logs a value: some are keys.
  */
-export async function saveRuntimeSettings(changes: SettingChanges): Promise<RuntimeSettingName[]> {
+export async function saveRuntimeSettings(asked: SettingChanges): Promise<RuntimeSettingName[]> {
+  // A client secret belongs to its provider: a new issuer saved without a secret of its own forgets the old one, so no
+  // sign-in or link in between can send it to the new provider's token endpoint
+  const issuerChanges = asked.OIDC_ISSUER !== undefined && normalisedSetting("OIDC_ISSUER", asked.OIDC_ISSUER) !== (heldSetting("OIDC_ISSUER") ?? "");
+  const changes: SettingChanges = issuerChanges && asked.OIDC_CLIENT_SECRET === undefined ? { ...asked, OIDC_CLIENT_SECRET: "" } : asked;
   const problems = settingsProblems(changes);
+  // …and a secret is saved with the issuer it was typed for, never alone: saved alone, from a page loaded before
+  // another admin changed the issuer, it would go to the new provider. Saved together, they are written as one pair
+  if (changes.OIDC_CLIENT_SECRET && changes.OIDC_ISSUER === undefined) {
+    problems.OIDC_CLIENT_SECRET ??= "A client secret is saved together with the issuer it is for (OIDC_ISSUER)";
+  }
   if (Object.keys(problems).length > 0) throw new SettingsRefused(problems);
   const names = Object.keys(changes) as RuntimeSettingName[];
   const values = new Map(names.map((name) => [name, normalisedSetting(name, changes[name] ?? "")] as const));
@@ -117,6 +126,9 @@ export async function saveRuntimeSettings(changes: SettingChanges): Promise<Runt
     if (value === "") removed.push(RUNTIME_SETTINGS[name].key);
     else written[RUNTIME_SETTINGS[name].key] = isSecret(name) ? seal(value) : value;
   }
+  // A sign-in provider's proof is of the settings it was made with: changing the issuer, client or secret removes it in
+  // the same write, so no failure or restart after this one can leave it for settings changed back later
+  if (changed.some((name) => OIDC_PROVEN_SETTINGS.includes(name))) removed.push(OIDC_PROOF_KEY);
   await ServerSettingStore.apply(written, removed);
   for (const [name, value] of values) holdSetting(name, value === "" ? undefined : value);
   if (changed.length > 0) log.info({ settings: changed }, "Settings changed");
@@ -154,6 +166,12 @@ export async function setRuntimeEngine(which: "translation", engine: string): Pr
 }
 
 /** The key/value table behind the runtime policy an admin can change (see services/server-settings.ts). */
+/** Where the proof that the sign-in provider's settings work is kept (`services/oidc-settings.ts`). */
+export const OIDC_PROOF_KEY = "oidc_verified";
+
+/** The settings that proof is of: a change to any of them removes it. */
+const OIDC_PROVEN_SETTINGS: readonly RuntimeSettingName[] = ["OIDC_ISSUER", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET"];
+
 export class ServerSettingStore {
   static async all(): Promise<Map<string, string>> {
     const rows = await db.select().from(serverSettings);
@@ -189,6 +207,21 @@ export class ServerSettingStore {
           .run();
       }
       if (removed.length > 0) tx.delete(serverSettings).where(inArray(serverSettings.key, [...removed])).run();
+    });
+  }
+
+  /**
+   * Writes one setting at once, in a transaction with `allowed()`, when it still says yes: nothing is awaited between
+   * the check and the write. False, and nothing written, when it doesn't.
+   */
+  static setIf(key: string, value: string, allowed: () => boolean = () => true): boolean {
+    return db.transaction((tx) => {
+      if (!allowed()) return false;
+      tx.insert(serverSettings)
+        .values({ key, value })
+        .onConflictDoUpdate({ target: serverSettings.key, set: { value, updatedAt: sql`(datetime('now'))` } })
+        .run();
+      return true;
     });
   }
 

@@ -56,6 +56,11 @@ const POLICY: { prefix: string; needs: UserRole | "public"; sessionOnly?: boolea
   { prefix: "/auth/api/avatars", needs: "reader" },
   // Listing is open to every account (a reader sees the section, disabled); creating one checks for a contributor
   { prefix: "/auth/api/keys", needs: "reader", sessionOnly: true },
+  // Anyone may start a sign-in with the provider and come back from it; testing it is an admin's, linking an account's
+  { prefix: "/auth/api/oidc/login", needs: "public", exact: true },
+  { prefix: "/auth/api/oidc/callback", needs: "public", exact: true },
+  { prefix: "/auth/api/oidc/test", needs: "admin", sessionOnly: true, exact: true },
+  { prefix: "/auth/api/oidc", needs: "reader", sessionOnly: true },
   // Readiness, so a client can tell "still loading models" from "needs a key"
   { prefix: "/health", needs: "public" },
   // The Komga API, for Mihon (plugins/komga): any account, by a session, an API key or — on these paths only — its
@@ -112,6 +117,9 @@ const POLICY: { prefix: string; needs: UserRole | "public"; sessionOnly?: boolea
 
 /** The rule for a path; anything unlisted needs an admin through a browser, so a new route is never left open. */
 export function ruleFor(pathname: string, method = "GET"): { needs: UserRole | "public"; sessionOnly: boolean } {
+  // Elysia serves every route at its address with a trailing slash too: that alias must meet the route's own rule,
+  // not fall through an `exact` entry to a looser one beneath it
+  if (pathname.length > 1) pathname = pathname.replace(/\/+$/, "") || "/";
   const changes = !["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase());
   const rule = POLICY.find((entry) =>
     (!entry.changes || changes) && (pathname === entry.prefix || (!entry.exact && pathname.startsWith(`${entry.prefix}/`))));

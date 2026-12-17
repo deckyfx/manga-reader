@@ -27,6 +27,12 @@
  * GET/POST/DELETE /auth/api/keys  your API keys for the extension and the desktop app
  * GET    /auth/api/sessions     where this account is signed in
  * DELETE /auth/api/sessions/:id sign one of them out
+ * POST   /auth/api/oidc/login     → { url }: sign in at the OpenID Connect provider (only once switched on and tested)
+ * POST   /auth/api/oidc/link      → { url }: link an identity there to this account (password required)
+ * POST   /auth/api/oidc/test      → { url }: an admin's round trip with the saved settings, which proves them
+ * GET    /auth/api/oidc/links     this account's linked identities, and whether the provider is set up
+ * DELETE /auth/api/oidc/links/:id unlink one
+ * GET    /auth/api/oidc/callback  where the provider sends the browser back: an HTML page that moves on
  *
  * `/read/api` stays public. `/studio/api`, `/manage/api` and the tool routes go through `requireRole`.
  */
@@ -48,6 +54,7 @@ import {
   secondFactors,
   startMfaChallenge,
   hashSecret,
+  newSessionRow,
   useRecoveryCode,
   createApiKey,
   endSession,
@@ -70,6 +77,11 @@ import { displayNameValue, emailValue, PASSWORD_RULE, USERNAME_RULE } from "@/sh
 import { AVATAR_FILE, avatarsDir, AvatarRejected, avatarUrls, clearAvatar, setAvatar } from "@/services/avatars";
 import { join } from "node:path";
 import { createFirstAdmin } from "@/services/first-admin";
+import { OidcError, oidcClient, randomToken } from "@/services/oidc-client";
+import { callbackPage, FLOW_COOKIE, FLOW_COOKIE_PATH, hashBinding, oidcFlows, type OidcFlow, type OidcIntent } from "@/services/oidc-flows";
+import { markOidcVerified, oidcClientIdentity, oidcConfig, oidcConfigured, oidcSettingsGeneration, oidcUsable, oidcUsableNow, oidcVerified, sameOidcSettings } from "@/services/oidc-settings";
+import { runtime } from "@/runtime-config";
+import { OauthAccountStore } from "@/stores/user-store";
 import { currentSetupKey, setupKeyMatches } from "@/setup/setup-key";
 
 const log = childLogger("auth");
@@ -307,6 +319,247 @@ export async function signInWithBasic(
   return { user, via: "session" };
 }
 
+// ── Sign-in with an OpenID Connect provider ──────────────────────────────────
+
+type CookieJar = Record<string, { value?: unknown; set: (options: Record<string, unknown>) => void; remove: () => void }>;
+
+/** The address the provider sends the browser back to, on whichever origin the flow started from. */
+export const OIDC_CALLBACK_PATH = "/auth/api/oidc/callback";
+
+/** Where each kind of flow goes on to in the app when it worked, and back to when it didn't. */
+const OIDC_DONE: Record<Exclude<OidcIntent, "login">, string> = { link: "/user/sign-in?oidc=linked", test: "/settings/sign-in?oidc=tested" };
+const OIDC_BACK: Record<OidcIntent, { linkTo: string; linkLabel: string }> = {
+  login: { linkTo: "/login", linkLabel: "Back to sign in" },
+  link: { linkTo: "/user/sign-in", linkLabel: "Back to your account" },
+  test: { linkTo: "/settings/sign-in", linkLabel: "Back to Settings" },
+};
+
+/**
+ * The origin of the page that asked, when it is this server's own: its Origin header, whose host must be the one the
+ * request was sent to. A flow starts only from one of this server's pages, so no other site can start a sign-in in
+ * somebody's browser, and the provider is sent back to the address the person is using (its cookie is there).
+ */
+function pageOrigin(request: Request): string | null {
+  const origin = request.headers.get("origin");
+  const host = request.headers.get("host")?.toLowerCase();
+  if (!origin || origin === "null" || !host) return null;
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  return url.host === host ? url.origin : null;
+}
+
+/**
+ * A path on this server to go on to after signing in, or "/": never another site. Judged as a browser reads it: a tab
+ * or a line break is dropped there (`/<tab>/evil.example` would become `//evil.example`), so any control character or
+ * backslash is refused, and what is left must resolve to a path on this server that no browser reads as another site.
+ */
+export function safeNext(next: string | undefined): string {
+  if (!next || !next.startsWith("/") || /[\u0000-\u001f\u007f\\]/.test(next)) return "/";
+  const base = "http://manga-reader.invalid";
+  try {
+    const url = new URL(next, base);
+    if (url.origin !== base) return "/";
+    // Dot segments resolve away: `/.//evil.example` is the path `//evil.example`, which a browser reads as another site
+    const path = `${url.pathname}${url.search}${url.hash}`;
+    return path.startsWith("//") ? "/" : path;
+  } catch {
+    return "/";
+  }
+}
+
+/**
+ * Starts a flow: holds it, binds it to this browser with a cookie, and answers the provider's address for the page to
+ * go to. Answered rather than redirected, so it starts from a POST whose Origin is checked.
+ */
+async function startOidcFlow(
+  intent: OidcIntent,
+  request: Request,
+  cookie: CookieJar,
+  extra: { userId?: number; sessionHash?: string; next?: string; unlinks?: number } = {},
+): Promise<{ url: string } | { status: 400 | 502; error: string }> {
+  const origin = pageOrigin(request);
+  if (!origin) return { status: 400, error: "start this from one of this server's pages in a browser" };
+  // Taken with the settings, before anything is awaited: a change during discovery makes the flow a stale one
+  const config = oidcConfig();
+  const generation = oidcSettingsGeneration();
+  const redirectUri = `${origin}${OIDC_CALLBACK_PATH}`;
+  const state = randomToken();
+  const nonce = randomToken();
+  const codeVerifier = randomToken();
+  const binding = randomToken();
+  let url: string;
+  try {
+    url = await oidcClient.authorizationUrl(config, { redirectUri, state, nonce, codeVerifier });
+  } catch (err) {
+    if (err instanceof OidcError) return { status: 502, error: err.message };
+    throw err;
+  }
+  oidcFlows.hold(state, { intent, ...oidcClientIdentity(config), generation, redirectUri, codeVerifier, nonce, browserHash: hashBinding(binding), ...extra });
+  cookie[FLOW_COOKIE]?.set({
+    value: binding,
+    httpOnly: true,
+    // Lax, not Strict: it has to come back with the provider's cross-site redirect to the callback
+    sameSite: "lax",
+    secure: isHttps(request),
+    path: FLOW_COOKIE_PATH,
+    maxAge: Math.ceil(oidcFlows.ttlMs / 1000),
+  });
+  return { url };
+}
+
+/**
+ * Sign-ins whose token exchange is under way, and the most there may be at once. The exchange is a round trip of up to
+ * a few seconds, and anybody may start a sign-in; this bounds what they can keep the server waiting on.
+ */
+const MAX_OIDC_EXCHANGES = 16;
+
+/**
+ * Sign-ins anyone may start, per address: each holds a flow for ten minutes, and the oldest go when there are too
+ * many, so without a limit one address could push out somebody else's sign-in while they are at the provider.
+ */
+export const oidcStartsPerAddress = new RateLimiter(20, 10 * 60_000);
+
+/** Links started per account: apart from the starts anyone may make, so a stranger at the same address can't use them up. */
+const oidcLinksPerAccount = new RateLimiter(20, 10 * 60_000);
+let oidcExchanges = 0;
+
+const OIDC_SETTINGS_CHANGED = { ok: false, title: "The settings changed meanwhile", message: "The sign-in provider's settings were changed while this was under way. Start again." } as const;
+const OIDC_TURNED_OFF = { ok: false, title: "Sign-in with the provider is off", message: "It was switched off while you were signing in." } as const;
+const OIDC_SIGNED_OUT = { ok: false, title: "You were signed out meanwhile", message: "Sign in again and start over." } as const;
+
+/** Signs in the account the identity is linked to. Never asks for a second factor: the provider did the signing in. */
+async function finishOidcLogin(flow: OidcFlow, code: string, request: Request, server: Server, cookie: CookieJar): Promise<Response> {
+  const back = OIDC_BACK.login;
+  if (!(await oidcUsable())) return callbackPage({ ...OIDC_TURNED_OFF, ...back });
+  // Counted with password sign-ins from the same address, so the provider isn't a way round their limit
+  if (!loginsPerAddress.take(clientAddress(request, server))) {
+    return callbackPage({ ok: false, title: "Too many sign-in attempts", message: "Wait a few minutes and try again.", ...back });
+  }
+  if (oidcExchanges >= MAX_OIDC_EXCHANGES) return callbackPage({ ok: false, title: "Too many sign-ins at once", message: "Wait a moment, then start again.", ...back });
+  // The settings the exchange runs with are the flow's own, checked with nothing awaited between the check and the
+  // request: a change landing in a pause would otherwise send this flow's code and verifier to another provider
+  const config = oidcConfig();
+  if (!sameOidcSettings(flow, config)) return callbackPage({ ...OIDC_SETTINGS_CHANGED, ...back });
+  let identity;
+  oidcExchanges++;
+  try {
+    identity = await oidcClient.finish(config, { code, redirectUri: flow.redirectUri, codeVerifier: flow.codeVerifier, nonce: flow.nonce });
+  } catch (err) {
+    if (err instanceof OidcError) return callbackPage({ ok: false, title: "Sign-in failed", message: err.message, ...back });
+    throw err;
+  } finally {
+    oidcExchanges--;
+  }
+  const link = await OauthAccountStore.find(identity.issuer, identity.subject);
+  const user = link ? await UserStore.findById(link.userId) : null;
+  if (!link || !user) {
+    log.warn({ issuer: identity.issuer }, "Sign-in by an identity linked to no account refused");
+    return callbackPage({
+      ok: false,
+      title: "This identity isn't linked to an account",
+      message: `${identity.label ?? "This identity"} isn't linked to an account here. Sign in with your password, then link it on your account page under Sign-in.`,
+      ...back,
+    });
+  }
+  if (user.disabledAt) return callbackPage({ ok: false, title: "This account is suspended", message: "Ask an admin to restore it.", ...back });
+  // Again after the round trip, which also reads the proof for the check below: switched off, or pointed at another
+  // provider, while it waited, it signs nobody in
+  if (!(await oidcUsable())) return callbackPage({ ...OIDC_TURNED_OFF, ...back });
+  if (!sameOidcSettings(flow)) return callbackPage({ ...OIDC_SETTINGS_CHANGED, ...back });
+  // The last word, in one transaction with the session it writes: the link, the account and the settings as they are
+  // at that moment, so nothing that lands after the checks above lets the session through
+  const { token, expiresAt, row } = newSessionRow(user.id, request.headers.get("user-agent"));
+  if (!OauthAccountStore.startSessionIfLinked(identity.issuer, identity.subject, row, () => oidcUsableNow() && sameOidcSettings(flow))) {
+    return callbackPage({ ok: false, title: "Not signed in", message: "The link, the account or the provider's settings changed while you were signing in. Start again.", ...back });
+  }
+  writeSessionCookie(cookie, request, token, expiresAt);
+  await UserStore.touch(user.id);
+  log.info({ userId: user.id, issuer: identity.issuer }, "Signed in through the provider");
+  return callbackPage({ ok: true, title: "Signed in", message: "Taking you to Manga Reader…", continueTo: flow.next ?? "/" });
+}
+
+/**
+ * Whether the session a link or a test started from is the one this callback came with, and still good: read from the
+ * table each time, not from what the request found when it arrived, so a sign-out while the provider was asked counts.
+ */
+async function sameSession(flow: OidcFlow, cookie: CookieJar): Promise<boolean> {
+  const token = cookie[SESSION_COOKIE]?.value;
+  if (typeof token !== "string" || hashSecret(token) !== flow.sessionHash) return false;
+  const user = await userForSession(token);
+  return user !== null && user.id === flow.userId;
+}
+
+/** A link or a test, for the account and session that started it. */
+async function finishOidcForUser(flow: OidcFlow & { intent: "link" | "test" }, code: string, cookie: CookieJar): Promise<Response> {
+  const back = OIDC_BACK[flow.intent];
+  if (!(await sameSession(flow, cookie))) return callbackPage({ ...OIDC_SIGNED_OUT, ...back });
+  // As for a sign-in: the flow's own settings, with nothing awaited between their check and the exchange
+  const config = oidcConfig();
+  if (!sameOidcSettings(flow, config)) return callbackPage({ ...OIDC_SETTINGS_CHANGED, ...back });
+  let identity;
+  try {
+    identity = await oidcClient.finish(config, { code, redirectUri: flow.redirectUri, codeVerifier: flow.codeVerifier, nonce: flow.nonce });
+  } catch (err) {
+    if (err instanceof OidcError) return callbackPage({ ok: false, title: flow.intent === "test" ? "The test failed" : "Linking failed", message: err.message, ...back });
+    throw err;
+  }
+  // A change of provider, client or secret while it waited cancels it: the identity would be linked at the old
+  // provider, or the old settings proven
+  if (!sameOidcSettings(flow)) return callbackPage({ ...OIDC_SETTINGS_CHANGED, ...back });
+  if (flow.intent === "link") {
+    const userId = flow.userId!;
+    // The session, the settings and the account's unlinks are checked in one transaction with the link they allow, so
+    // a sign-out, a change or an unlink landing at any point before it stops the link, and none can land between the
+    // check and the write
+    const linked = OauthAccountStore.linkWhileSessionHolds(userId, identity.issuer, identity.subject, identity.label, flow.sessionHash!, () => sameOidcSettings(flow) && oidcFlows.stillWanted(flow));
+    if (linked === "refused") {
+      return callbackPage({ ok: false, title: "Not linked", message: "You were signed out, unlinked an identity, or the provider's settings changed while it was under way. Start again.", ...back });
+    }
+    if (linked === "taken") {
+      return callbackPage({ ok: false, title: "Linked to another account", message: `${identity.label ?? "This identity"} is already linked to another account here.`, ...back });
+    }
+    log.info({ userId, issuer: identity.issuer }, "Identity linked");
+    // A link is a round trip too: it proves the settings as well as a test does. Here that is a side effect: the
+    // identity is linked whether or not the proof is kept, and the page says what happened to what was asked for
+    try {
+      markOidcVerified(flow, { generation: flow.generation });
+    } catch (err) {
+      log.warn({ err }, "A link worked but its proof of the settings couldn't be kept");
+    }
+  } else {
+    // A test proves the settings only for an admin still signed in with the session that started it, and only the
+    // settings it started with, unchanged since: checked in one transaction with the proof it writes, so a sign-out,
+    // a change of role or a change of settings landing at any point before it stops the proof
+    const admin = () => SessionStore.holdsNow(flow.sessionHash!, flow.userId!, "admin");
+    if (!markOidcVerified(flow, { generation: flow.generation, allowed: admin })) {
+      return callbackPage({ ok: false, title: "Not proven", message: "You were signed out, are no longer an admin, or the provider's settings changed while it was under way. Start again.", ...back });
+    }
+  }
+  return callbackPage({
+    ok: true,
+    title: flow.intent === "test" ? "The test worked" : "Linked",
+    message: flow.intent === "test"
+      ? `Signed in at the provider as ${identity.label ?? identity.subject}. Taking you back…`
+      : `${identity.label ?? "Your identity"} can now sign you in. Taking you back…`,
+    continueTo: OIDC_DONE[flow.intent],
+  });
+}
+
+const OidcLinkSchema = t.Object({
+  id: t.Integer(),
+  /** What the provider called it: email, preferred username or name. */
+  label: t.Nullable(t.String()),
+  issuer: t.String(),
+  /** False for a link at a provider no longer configured: it signs nobody in until that one is again. */
+  current: t.Boolean(),
+  created_at: t.String(),
+});
+
 export const authPlugin = new Elysia({ prefix: "/auth/api" })
   // Marks requests arriving from a configured proxy, before any handler reads a forwarded header
   .onRequest(({ request, server }) => {
@@ -422,6 +675,8 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
       needs_setup: await needsSetup(),
       // So the sign-in screen knows whether to offer "create an account"
       registration_enabled: (await serverPolicy()).registrationEnabled,
+      // And whether to offer the provider, with what its button says. Null until it is switched on and tested
+      oidc: (await oidcUsable()) ? { button_text: runtime.OIDC_BUTTON_TEXT } : null,
     }),
     {
       response: {
@@ -431,6 +686,7 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
           factors: t.Array(t.UnionEnum(["totp", "passkey"])),
           needs_setup: t.Boolean(),
           registration_enabled: t.Boolean(),
+          oidc: t.Nullable(t.Object({ button_text: t.String() })),
         }),
       },
     },
@@ -952,5 +1208,156 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
     {
       params: t.Object({ id: t.Integer({ minimum: 1 }) }),
       response: { 200: t.Object({ deleted: t.Boolean() }), 401: ErrBody, 403: ErrBody, 404: ErrBody, 409: ErrBody },
+    },
+  )
+
+  // ── OpenID Connect ──
+  // A flow is started by a POST from one of this server's pages (its Origin checked), held on the server, bound to the
+  // browser by a cookie, and finished at the callback. An identity signs in only an account it was linked to, from that
+  // account's page by somebody signed in with its password: no email or name is ever matched to an account.
+
+  .post(
+    "/oidc/login",
+    async ({ body, request, server, cookie, status }) => {
+      if (!(await oidcUsable())) return status(403, { error: "sign-in with the provider isn't switched on" });
+      if (!oidcStartsPerAddress.take(clientAddress(request, server))) return status(429, { error: "too many sign-ins started — wait a few minutes and try again" });
+      const started = await startOidcFlow("login", request, cookie as CookieJar, { next: safeNext(body?.next) });
+      return "url" in started ? started : status(started.status, { error: started.error });
+    },
+    {
+      body: t.Optional(t.Object({ next: t.Optional(t.String({ maxLength: 2000 })) })),
+      response: { 200: t.Object({ url: t.String() }), 400: ErrBody, 403: ErrBody, 429: ErrBody, 502: ErrBody },
+    },
+  )
+
+  .post(
+    "/oidc/link",
+    async ({ body, principal, request, server, cookie, status }) => {
+      if (!principal) return status(401, { error: AUTH_FAILED });
+      if (principal.via !== "session") return status(403, { error: "this needs a signed-in browser, not an API key" });
+      if (!oidcConfigured()) return status(409, { error: "no sign-in provider is set up on this server" });
+      // A linked identity is a new way in, like a password: a session alone may not add one
+      const address = clientAddress(request, server);
+      // Counted per account (never with anybody's sign-in starts), and against the account's password guesses
+      const accountKey = `${address}|${principal.user.username}`;
+      if (!oidcLinksPerAccount.take(String(principal.user.id)) || !loginsPerAccount.take(accountKey)) {
+        return status(429, { error: "too many attempts — wait a few minutes and try again" });
+      }
+      // Counted before the password is checked: an unlink landing while it is cancels this link as well
+      const unlinks = oidcFlows.unlinks(principal.user.id);
+      if (!(await verifyPassword(body.password, principal.user.passwordHash))) return status(401, { error: "wrong password" });
+      // A right password is no guess: it gives back what the account's sign-ins may try, as a sign-in's does
+      loginsPerAccount.reset(accountKey);
+      const token = (cookie as CookieJar)[SESSION_COOKIE]?.value;
+      if (typeof token !== "string") return status(401, { error: AUTH_FAILED });
+      const started = await startOidcFlow("link", request, cookie as CookieJar, {
+        userId: principal.user.id,
+        sessionHash: hashSecret(token),
+        unlinks,
+      });
+      return "url" in started ? started : status(started.status, { error: started.error });
+    },
+    {
+      body: t.Object({ password: t.String({ maxLength: 200 }) }),
+      response: { 200: t.Object({ url: t.String() }), 400: ErrBody, 401: ErrBody, 403: ErrBody, 409: ErrBody, 429: ErrBody, 502: ErrBody },
+    },
+  )
+
+  .post(
+    "/oidc/test",
+    async ({ principal, request, cookie, status }) => {
+      // The guard asks for an admin in a browser; asked again here, so no other address of this route gets past it
+      if (!principal || principal.via !== "session") return status(401, { error: AUTH_FAILED });
+      if (!hasRole(principal.user, "admin")) return status(403, { error: "this needs the admin role" });
+      if (!oidcConfigured()) return status(409, { error: "save the issuer and the client ID first" });
+      const token = (cookie as CookieJar)[SESSION_COOKIE]?.value;
+      if (typeof token !== "string") return status(401, { error: AUTH_FAILED });
+      const started = await startOidcFlow("test", request, cookie as CookieJar, { userId: principal.user.id, sessionHash: hashSecret(token) });
+      return "url" in started ? started : status(started.status, { error: started.error });
+    },
+    { response: { 200: t.Object({ url: t.String() }), 400: ErrBody, 401: ErrBody, 403: ErrBody, 409: ErrBody, 502: ErrBody } },
+  )
+
+  .get(
+    "/oidc/links",
+    async ({ principal, status }) => {
+      if (!principal || principal.via !== "session") return status(401, { error: AUTH_FAILED });
+      const issuer = runtime.OIDC_ISSUER;
+      const links = await OauthAccountStore.listByUser(principal.user.id);
+      return {
+        configured: oidcConfigured(),
+        // Whether a test (or a link) has worked with the settings as they are: Settings says so beside Test
+        verified: await oidcVerified(),
+        usable: await oidcUsable(),
+        button_text: runtime.OIDC_BUTTON_TEXT,
+        links: links.map((link) => ({ id: link.id, label: link.email, issuer: link.provider, current: link.provider === issuer, created_at: link.createdAt })),
+      };
+    },
+    {
+      response: {
+        200: t.Object({ configured: t.Boolean(), verified: t.Boolean(), usable: t.Boolean(), button_text: t.String(), links: t.Array(OidcLinkSchema) }),
+        401: ErrBody,
+      },
+    },
+  )
+
+  // Every account has a password, so an identity is never the last way in: unlinking needs no more than the session
+  .delete(
+    "/oidc/links/:id",
+    async ({ principal, params, status }) => {
+      if (!principal || principal.via !== "session") return status(401, { error: AUTH_FAILED });
+      // Before the row goes: a link started earlier, and back from the provider in between, is refused rather than put back
+      oidcFlows.unlinking(principal.user.id);
+      if (!(await OauthAccountStore.unlink(params.id, principal.user.id))) return status(404, { error: "that identity isn't linked to this account" });
+      log.info({ userId: principal.user.id }, "Identity unlinked");
+      return { unlinked: true };
+    },
+    {
+      params: t.Object({ id: t.Integer({ minimum: 1 }) }),
+      response: { 200: t.Object({ unlinked: t.Boolean() }), 401: ErrBody, 404: ErrBody },
+    },
+  )
+
+  .get(
+    "/oidc/callback",
+    async ({ query, cookie, request, server }) => {
+      const jar = cookie as CookieJar;
+      const state = query.state ?? "";
+      const flow = state ? oidcFlows.take(state) : null;
+      const binding = jar[FLOW_COOKIE]?.value;
+      if (!flow) {
+        return callbackPage({ ok: false, title: "This sign-in has expired", message: "It took too long, or it was already finished. Start again.", ...OIDC_BACK.login });
+      }
+      const back = OIDC_BACK[flow.intent];
+      // Bound to the browser that started it: see services/oidc-flows.ts
+      if (typeof binding !== "string" || hashBinding(binding) !== flow.browserHash) {
+        return callbackPage({ ok: false, title: "This sign-in was started elsewhere", message: "It was started in another browser, or another one was started since in this one. Start again.", ...back });
+      }
+      // The cookie is left to expire by itself: the flow is spent, which is what matters, and clearing it here would
+      // clear the binding of a flow started since in another tab
+
+      if (query.error) {
+        const said = query.error_description || query.error;
+        return callbackPage({ ok: false, title: "The provider didn't sign you in", message: `It said: ${said.slice(0, 300)}`, ...back });
+      }
+      // RFC 9207: a provider that names itself must be the one this flow went to
+      if (query.iss !== undefined && query.iss !== flow.issuer) {
+        return callbackPage({ ok: false, title: "Wrong provider", message: "The answer came from a provider other than the one set up.", ...back });
+      }
+      if (!query.code) return callbackPage({ ok: false, title: "No sign-in code", message: "The provider sent the browser back without a code.", ...back });
+      if (!sameOidcSettings(flow)) return callbackPage({ ...OIDC_SETTINGS_CHANGED, ...back });
+
+      return flow.intent === "login"
+        ? finishOidcLogin(flow, query.code, request, server, jar)
+        : finishOidcForUser(flow as OidcFlow & { intent: "link" | "test" }, query.code, jar);
+    },
+    {
+      query: t.Object({
+        state: t.Optional(t.String({ maxLength: 256 })),
+        code: t.Optional(t.String({ maxLength: 4096 })),
+        iss: t.Optional(t.String({ maxLength: 1024 })),
+        error: t.Optional(t.String({ maxLength: 256 })),
+        error_description: t.Optional(t.String({ maxLength: 1024 })),
+      }, { additionalProperties: true }),
     },
   );

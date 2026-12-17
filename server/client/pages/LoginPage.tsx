@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 import { useMutation } from "@tanstack/react-query";
-import { KeyRound, Loader2, LogIn, ShieldCheck } from "lucide-react";
+import { Fingerprint, KeyRound, Loader2, LogIn, ShieldCheck } from "lucide-react";
 import {
   login,
   loginWithPasskey,
   loginWithRecoveryCode,
   loginWithTotp,
+  oidcLogin,
   passkeyLoginOptions,
   type SecondFactor,
 } from "../api";
@@ -21,7 +22,7 @@ import { LoadFailure } from "../components/LoadFailure";
 export function LoginPage() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const { account, needsSetup, registrationEnabled, loading, error: authError, retry, refresh } = useAuth();
+  const { account, needsSetup, registrationEnabled, oidcButton, loading, error: authError, retry, refresh } = useAuth();
   // Where the server sent us from, when a link needed signing in first; only ever a path on this server
   const next = params.get("next");
   const destination = next && next.startsWith("/") && !next.startsWith("//") ? next : "/home";
@@ -40,6 +41,7 @@ export function LoginPage() {
 
   const passwordM = useMutation({
     mutationFn: () => login({ username: username.trim(), password }),
+    onMutate: (): void => oidcM.reset(),
     onSuccess: async (result) => {
       if (result.mfa_required && result.challenge) {
         setPending({ challenge: result.challenge, methods: result.methods as SecondFactor[] });
@@ -67,6 +69,14 @@ export function LoginPage() {
     onSuccess: done,
   });
 
+  // The provider's address, gone to as a whole page: the sign-in finishes at the server's callback, not here
+  const oidcM = useMutation({
+    mutationFn: () => oidcLogin(destination),
+    // Whatever the password said before is no answer to this attempt
+    onMutate: (): void => passwordM.reset(),
+    onSuccess: ({ url }) => window.location.assign(url),
+  });
+
   // A server with no accounts wants its first admin before anything else
   // Until the server has said who you are (a 401 counts as "a guest"), the form would be a guess
   if (loading) {
@@ -80,7 +90,7 @@ export function LoginPage() {
   if (needsSetup) return <Navigate to="/setup" replace />;
   if (account) return <Navigate to={destination} replace />;
 
-  const error = passwordM.error ?? codeM.error ?? passkeyM.error;
+  const error = passwordM.error ?? codeM.error ?? passkeyM.error ?? oidcM.error;
 
   const footer = (
     <div className="space-y-1">
@@ -124,6 +134,19 @@ export function LoginPage() {
           <AuthButton type="submit" disabled={!username.trim() || !password} pending={passwordM.isPending} icon={<LogIn size={15} />}>
             Sign in
           </AuthButton>
+          {oidcButton && (
+            <>
+              <div className="flex items-center gap-3 text-[11px] uppercase tracking-wide text-gray-600">
+                <span className="h-px flex-1 bg-gray-800" />
+                or
+                <span className="h-px flex-1 bg-gray-800" />
+              </div>
+              {/* Pending until the browser has left for the provider, so a second press doesn't start a second flow */}
+              <AuthButton type="button" variant="quiet" onClick={() => oidcM.mutate()} pending={oidcM.isPending || oidcM.isSuccess} icon={<Fingerprint size={15} />}>
+                {oidcButton}
+              </AuthButton>
+            </>
+          )}
         </form>
       ) : (
         <div className="space-y-4">

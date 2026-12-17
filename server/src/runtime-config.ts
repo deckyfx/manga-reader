@@ -12,6 +12,12 @@
  */
 import { DEFAULT_LLM_MODEL, DEFAULT_OCR_ENGINE, LLM_MODELS, OCR_ENGINES, type OcrEngineName } from "@/shared/model-pins";
 import { DEFAULT_SFX_LEVEL, isSfxLevel, SFX_LEVELS, type SfxLevel } from "@/shared/sfx-level";
+import { issuerProblem } from "@/lib/oidc-issuer";
+
+/** What the sign-in screen's button says when nobody has said otherwise. */
+export const DEFAULT_OIDC_BUTTON_TEXT = "Login with OIDC";
+/** The longest a button's text may be: it is one button, not a paragraph. */
+export const OIDC_BUTTON_TEXT_MAX = 60;
 
 /** The engines a request may ask for, and the ones an admin may choose between. */
 export const TRANSLATION_ENGINES = ["auto", "local", "deepl", "sugoi", "llm"] as const;
@@ -62,6 +68,12 @@ export const RUNTIME_SETTINGS = {
   INPAINT_MODEL_ENABLED: { key: "inpaint_model_enabled", kind: { type: "boolean" }, fallback: "false" },
   BUBBLE_MODEL_ENABLED: { key: "bubble_model_enabled", kind: { type: "boolean" }, fallback: "false" },
   DICT_MODEL_ENABLED: { key: "dict_model_enabled", kind: { type: "boolean" }, fallback: "true" },
+  // Sign-in with an OpenID Connect provider (services/oidc-settings.ts): offered only once a test with these has worked
+  OIDC_ENABLED: { key: "oidc_enabled", kind: { type: "boolean" }, fallback: "false" },
+  OIDC_ISSUER: { key: "oidc_issuer", kind: { type: "text" }, fallback: "" },
+  OIDC_CLIENT_ID: { key: "oidc_client_id", kind: { type: "text" }, fallback: "" },
+  OIDC_CLIENT_SECRET: { key: "oidc_client_secret", kind: { type: "secret" }, fallback: "" },
+  OIDC_BUTTON_TEXT: { key: "oidc_button_text", kind: { type: "text" }, fallback: DEFAULT_OIDC_BUTTON_TEXT },
 } as const satisfies Record<string, Spec>;
 
 export type RuntimeSettingName = keyof typeof RUNTIME_SETTINGS;
@@ -131,6 +143,9 @@ const LABELS: Partial<Record<RuntimeSettingName, string>> = {
   DEEPL_API_KEY: "A DeepL key",
   LLM_API_KEY: "An API key",
   LLM_MODEL: "A model name",
+  OIDC_CLIENT_ID: "A client ID",
+  OIDC_CLIENT_SECRET: "A client secret",
+  OIDC_BUTTON_TEXT: "The button's text",
 };
 
 /**
@@ -141,6 +156,9 @@ export function settingProblem(name: RuntimeSettingName, value: string): string 
   if (value === "") return undefined;
   const kind: SettingKind = RUNTIME_SETTINGS[name].kind;
   const label = LABELS[name] ?? name;
+  // Kept as typed rather than as an address is (no trailing slash taken off): it is compared with the provider's own name
+  if (name === "OIDC_ISSUER") return hasControl(value) ? "An address is one line, with no tabs." : issuerProblem(value.trim());
+  if (name === "OIDC_BUTTON_TEXT" && value.trim().length > OIDC_BUTTON_TEXT_MAX) return `${label} is at most ${OIDC_BUTTON_TEXT_MAX} characters.`;
   switch (kind.type) {
     case "secret":
     case "text":
@@ -229,4 +247,11 @@ export const runtime = {
   get INPAINT_MODEL_ENABLED(): boolean { return flag("INPAINT_MODEL_ENABLED"); },
   get BUBBLE_MODEL_ENABLED(): boolean { return flag("BUBBLE_MODEL_ENABLED"); },
   get DICT_MODEL_ENABLED(): boolean { return flag("DICT_MODEL_ENABLED"); },
+  get OIDC_ENABLED(): boolean { return flag("OIDC_ENABLED"); },
+  /** The provider's name for itself, as its discovery document gives it: https://id.example.com. "" for none. */
+  get OIDC_ISSUER(): string { return settingText("OIDC_ISSUER"); },
+  get OIDC_CLIENT_ID(): string { return settingText("OIDC_CLIENT_ID"); },
+  /** "" for a public client, which PKCE alone proves. */
+  get OIDC_CLIENT_SECRET(): string { return settingText("OIDC_CLIENT_SECRET"); },
+  get OIDC_BUTTON_TEXT(): string { return settingText("OIDC_BUTTON_TEXT") || DEFAULT_OIDC_BUTTON_TEXT; },
 };

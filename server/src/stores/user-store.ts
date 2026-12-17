@@ -24,6 +24,7 @@ import {
   type Session,
   type TotpDevice,
   type User,
+  type UserRole,
 } from "@/db/schema";
 
 /** Usernames are matched lower-cased, so "Decky" and "decky" are the same account. */
@@ -212,6 +213,17 @@ export class SessionStore {
     const [row] = await db.insert(sessions).values({ tokenHash, userId, expiresAt, userAgent }).returning();
     if (!row) throw new Error("failed to create the session");
     return row;
+  }
+
+  /**
+   * Whether this session is there, unexpired and this account's, and the account is not suspended (and has `role`, when
+   * one is named), read at once: for a check that must not await, inside a transaction with what it allows.
+   */
+  static holdsNow(tokenHash: string, userId: number, role?: UserRole): boolean {
+    const session = db.select().from(sessions).where(eq(sessions.tokenHash, tokenHash)).get();
+    if (!session || session.userId !== userId || new Date(session.expiresAt).getTime() <= Date.now()) return false;
+    const user = db.select({ disabledAt: users.disabledAt, role: users.role }).from(users).where(eq(users.id, userId)).get();
+    return user !== undefined && user.disabledAt === null && (role === undefined || user.role === role);
   }
 
   /** This account's sessions, newest first. */
@@ -417,6 +429,62 @@ export class OauthAccountStore {
     const [row] = await db.insert(oauthAccounts).values({ userId, provider, providerAccountId, email }).returning();
     if (!row) throw new Error("failed to link the account");
     return row;
+  }
+
+  /**
+   * Starts a session for the account an identity is linked to, in one transaction with everything that must still
+   * hold: the link is there and this account's, the account isn't suspended, and `allowed()` (the provider still
+   * switched on and set up as the sign-in started). Nothing is awaited inside, so no unlink, suspension or change of
+   * settings can land between the checks and the session. False when one of them failed.
+   */
+  static startSessionIfLinked(
+    provider: string,
+    providerAccountId: string,
+    session: { tokenHash: string; userId: number; expiresAt: string; userAgent: string | null },
+    allowed: () => boolean,
+  ): boolean {
+    return db.transaction((tx) => {
+      const link = tx.select({ userId: oauthAccounts.userId }).from(oauthAccounts)
+        .where(and(eq(oauthAccounts.provider, provider), eq(oauthAccounts.providerAccountId, providerAccountId))).get();
+      if (link?.userId !== session.userId) return false;
+      const user = tx.select({ disabledAt: users.disabledAt }).from(users).where(eq(users.id, session.userId)).get();
+      if (!user || user.disabledAt !== null || !allowed()) return false;
+      tx.insert(sessions).values(session).run();
+      return true;
+    });
+  }
+
+  /**
+   * Links an identity to an account, in one transaction with everything that must still hold: the session that asked
+   * is there, unexpired and the account's, and `allowed()` (the provider set up as the link started). Nothing is
+   * awaited inside, so no sign-out or change of settings can land between the checks and the link, and a link is never
+   * written only to be taken back. `taken` when another account has the identity; `existing` when this one had it
+   * (its label refreshed); `refused` when a check failed.
+   */
+  static linkWhileSessionHolds(
+    userId: number,
+    provider: string,
+    providerAccountId: string,
+    label: string | null,
+    sessionHash: string,
+    allowed: () => boolean,
+  ): "created" | "existing" | "taken" | "refused" {
+    return db.transaction((tx) => {
+      const session = tx.select().from(sessions).where(eq(sessions.tokenHash, sessionHash)).get();
+      if (!session || session.userId !== userId || new Date(session.expiresAt).getTime() <= Date.now() || !allowed()) return "refused";
+      // A suspended account gets no new way in, even through a session its suspension failed to end
+      const user = tx.select({ disabledAt: users.disabledAt }).from(users).where(eq(users.id, userId)).get();
+      if (!user || user.disabledAt !== null) return "refused";
+      const existing = tx.select().from(oauthAccounts)
+        .where(and(eq(oauthAccounts.provider, provider), eq(oauthAccounts.providerAccountId, providerAccountId))).get();
+      if (existing) {
+        if (existing.userId !== userId) return "taken";
+        tx.update(oauthAccounts).set({ email: label }).where(eq(oauthAccounts.id, existing.id)).run();
+        return "existing";
+      }
+      tx.insert(oauthAccounts).values({ userId, provider, providerAccountId, email: label }).run();
+      return "created";
+    });
   }
 
   static async unlink(id: number, userId: number): Promise<boolean> {
