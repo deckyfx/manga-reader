@@ -45,9 +45,15 @@ describe("the site's own paths, for everybody", () => {
     }
   });
 
-  test("the favicon answers them all alike", async () => {
+  test("the favicon answers them all alike: the extension's icon", async () => {
+    const icon = new Uint8Array(await Bun.file(new URL("../assets/icons/favicon-32.png", import.meta.url)).arrayBuffer());
     for (const [, cookie] of await people()) {
-      for (const navigate of [false, true]) expect((await ask("/favicon.ico", cookie, navigate)).status).toBe(204);
+      for (const navigate of [false, true]) {
+        const answer = await ask("/favicon.ico", cookie, navigate);
+        expect(answer.status).toBe(200);
+        expect(answer.headers.get("content-type")).toBe("image/png");
+        expect(new Uint8Array(await answer.arrayBuffer())).toEqual(icon);
+      }
     }
   });
 
