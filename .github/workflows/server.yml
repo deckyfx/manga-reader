@@ -52,6 +52,8 @@ jobs:
             exit 1
           fi
       - run: bun run typecheck
+      # Bun's own linter, default rules; its findings are warnings, which only fail the job past --max-warnings
+      - run: bun lint --max-warnings=0
       # The tests point DATA_DIR at a scratch folder, so nothing here downloads a model
       - run: bun test
 

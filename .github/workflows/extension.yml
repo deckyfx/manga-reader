@@ -42,6 +42,9 @@ jobs:
         working-directory: extension
       - run: bun run typecheck
         working-directory: extension
+      # Bun's own linter, default rules; its findings are warnings, which only fail the job past --max-warnings
+      - run: bun lint --max-warnings=0
+        working-directory: extension
       # --no-bump: a check has no business changing the version in the files it is checking
       - run: bun run build.ts --dev --no-bump
         working-directory: extension
