@@ -107,7 +107,7 @@ export async function fetchImage(rawUrl: string, resolve: Resolver = systemResol
   let url = parseUrl(rawUrl);
   const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
 
-  let res: IncomingMessage | null = null;
+  let res: IncomingMessage;
   for (let hop = 0; ; hop++) {
     try {
       res = await request(url, resolve, signal);

@@ -114,5 +114,6 @@ export function useCanvasShortcuts({ enqueue, history, canvasRef, spaceRef, acti
       window.removeEventListener("blur", onBlur);
       setPeekOriginal(false);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- registered once per history: the refs never change, and focusLetteringText, new every render, reads only a ref
   }, [enqueue, history]);
 }

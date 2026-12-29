@@ -10,7 +10,6 @@
  * its own Japanese, which the model has to write out just before translating it (tried over a chapter of 333 lines: one
  * page slipped with numbered keys, none with these). Then every key is checked to be there, filled, and in English.
  */
-import { env } from "@/env";
 import { runtime } from "@/runtime-config";
 import { resolveTranslationEngine } from "@/services/translation-engine";
 import { childLogger } from "@/lib/logger";
@@ -246,8 +245,8 @@ async function ask(address: LlamaAddress & { model?: string }, messages: readonl
   } catch (err) {
     if (signal?.aborted) throw err;
     // Not weather: another try would take as long again
-    if (deadline.aborted) throw new Error(`The language model took longer than ${Math.round(runtime.LLM_TIMEOUT_MS / 1000)}s (Settings → Translation, with the language model chosen)`);
-    throw new Transient(`The language model can't be reached: ${err instanceof Error ? err.message : String(err)}`);
+    if (deadline.aborted) throw new Error(`The language model took longer than ${Math.round(runtime.LLM_TIMEOUT_MS / 1000)}s (Settings → Translation, with the language model chosen)`, { cause: err });
+    throw new Transient(`The language model can't be reached: ${err instanceof Error ? err.message : String(err)}`, undefined, { cause: err });
   }
   if (!response.ok) {
     const said = (await response.text()).slice(0, 300);

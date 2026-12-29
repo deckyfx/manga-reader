@@ -359,6 +359,7 @@ function pageOrigin(request: Request): string | null {
  * backslash is refused, and what is left must resolve to a path on this server that no browser reads as another site.
  */
 export function safeNext(next: string | undefined): string {
+  // eslint-disable-next-line no-control-regex -- control characters are what it refuses: a browser drops some and the rest is a different path
   if (!next || !next.startsWith("/") || /[\u0000-\u001f\u007f\\]/.test(next)) return "/";
   const base = "http://manga-reader.invalid";
   try {

@@ -34,6 +34,7 @@ export interface Reply<T = unknown> {
 }
 
 /** A JSON request, as nobody, as a signed-in browser (`cookie`) or as a tool (`key`). */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- a route's JSON, as each test reads it unless it names a type
 export async function call<T = any>(method: string, path: string, body?: unknown, as: As = {}): Promise<Reply<T>> {
   const headers: Record<string, string> = {};
   if (body !== undefined && !(body instanceof FormData)) headers["content-type"] = "application/json";

@@ -17,7 +17,6 @@ import { komgaPlugin } from "@/plugins/komga/index";
 import { studioPlugin } from "@/plugins/studio/index";
 import { numberSorts } from "@/plugins/komga/catalog";
 import { readingProgress, type ReadState } from "@/plugins/komga/progress";
-import { searchWords } from "@/plugins/komga/search";
 import { historyFile } from "@/services/page-history";
 import { ChapterStore, SeriesStore } from "@/stores/library-store";
 import { PageStore, pageDir } from "@/stores/page-store";
@@ -43,6 +42,7 @@ interface Answer<T> {
 }
 
 /** A request as the extension sends it: JSON in and out, credentials as asked. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- a route's JSON, as each test reads it unless it names a type
 async function komga<T = any>(method: string, path: string, who: Who = {}, body?: unknown): Promise<Answer<T>> {
   const headers: Record<string, string> = { "user-agent": "TachiyomiKomga/test" };
   if (who.basic) headers.authorization = `Basic ${Buffer.from(`${who.basic[0]}:${who.basic[1]}`, who.basicEncoding ?? "latin1").toString("base64")}`;

@@ -128,7 +128,7 @@ export class FakeOidcProvider {
     const fail = (error: string, status = 400) => Response.json({ error, error_description: `fake provider: ${error}` }, { status });
     if (this.tamper.tokenError) return fail(this.tamper.tokenError);
 
-    let clientId: string | null = null;
+    let clientId: string | null;
     let secret: string | null = null;
     const auth = req.headers.get("authorization");
     if (auth?.startsWith("Basic ")) {

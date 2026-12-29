@@ -49,6 +49,7 @@ export const SERIES_BRIEF_TOKENS = 3_000;
  * three or four letters.
  */
 export function textTokens(text: string): number {
+  // eslint-disable-next-line no-control-regex -- the range starts at NUL on purpose: everything up to Latin Extended-B counts as narrow
   const wide = text.replace(/[\u0000-ɏ]/g, "").length;
   return wide + (text.length - wide) / 3;
 }

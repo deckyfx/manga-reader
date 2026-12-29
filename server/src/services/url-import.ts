@@ -6,9 +6,9 @@
  * fails is a skipped entry in the report, like an unreadable file, rather than a failed request.
  */
 import { childLogger } from "@/lib/logger";
-import { IMAGE_EXTENSIONS, importIntoChapter, type ImportReport, type ImportSource } from "@/services/chapter-import";
+import { IMAGE_EXTENSIONS, importIntoChapter, type ImportSource } from "@/services/chapter-import";
 import { fetchImage } from "@/services/image-fetch";
-import { importIntoWorkspace, type WorkspaceImportReport, type WorkspaceUpload } from "@/services/workspace-import";
+import { importIntoWorkspace, type WorkspaceUpload } from "@/services/workspace-import";
 
 const log = childLogger("url-import");
 

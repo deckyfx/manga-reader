@@ -4,7 +4,6 @@
  * own, and everything else goes through the inference queue.
  */
 import { bootState } from "@/boot-state";
-import { env } from "@/env";
 import { runtime, settingsGeneration } from "@/runtime-config";
 import { inferenceQueue } from "@/queue/inference-queue";
 import { installLlm, llmNotReady } from "@/services/llm-install";

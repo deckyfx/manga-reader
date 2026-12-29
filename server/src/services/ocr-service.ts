@@ -119,7 +119,7 @@ async function runOcr(
   const EOS_TOKEN = 3;  // [SEP] — signals end of sequence
   const SPECIAL_TOKENS = new Set([0, 1, 2, 3, 4]); // skip PAD/UNK/CLS/SEP/MASK in output
   const MAX_LEN = 300;
-  let inputIds = [BOS_TOKEN];
+  const inputIds = [BOS_TOKEN];
   const decoded: number[] = [];
 
   for (let step = 0; step < MAX_LEN; step++) {

@@ -2,11 +2,9 @@ import { useEffect, useState } from "react";
 import { fontUrl, installedFontUrl, type LetteringPaths, type StudioBlock, type StudioPageDetail, type TextStyle } from "../../api";
 import { resolveStyle, type StyleLook } from "../../../src/shared/text-styles";
 import {
-  areaFromStored,
   installedFontsIn,
   loadFonts,
   rectArea,
-  shiftArea,
   Typesetter,
   typesetBlock,
   typesetPage,
@@ -92,6 +90,7 @@ export function useInstalledFonts(typesetter: Typesetter | null, detail: StudioP
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` stands for `fonts`, a new array on every render
   }, [typesetter, key]);
   return arrivals;
 }

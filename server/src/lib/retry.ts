@@ -11,8 +11,8 @@
 
 /** A failure worth trying again. `retryAfterMs` carries a server's own instruction, where it gave one. */
 export class Transient extends Error {
-  constructor(message: string, readonly retryAfterMs?: number) {
-    super(message);
+  constructor(message: string, readonly retryAfterMs?: number, options?: ErrorOptions) {
+    super(message, options);
     this.name = "Transient";
   }
 }

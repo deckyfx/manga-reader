@@ -196,6 +196,7 @@ describe("settings but no admin: the fallback /setup", () => {
     const first = boot(cwd, port);
     await serverUp(first.base);
     // The whole line (pino colours it, so a colour code may close it): half a key is not the key
+    // eslint-disable-next-line no-control-regex -- pino colours its lines, and \x1b starts a colour code
     const [, firstKey] = await first.waitFor(/Setup key: (\S+) \(also in [^)]+\)(?:\x1b\[[0-9;]*m)*\n/);
     expect(first.output()).not.toContain("isn't set up yet");
     expect(readFileSync(keyFile, "utf8").trim()).toBe(firstKey!);
@@ -206,6 +207,7 @@ describe("settings but no admin: the fallback /setup", () => {
     // Every start while there is no account makes a new key, and the old one stops working
     const second = boot(cwd, port);
     await serverUp(second.base);
+    // eslint-disable-next-line no-control-regex -- pino colours its lines, and \x1b starts a colour code
     const [, key] = await second.waitFor(/Setup key: (\S+) \(also in [^)]+\)(?:\x1b\[[0-9;]*m)*\n/);
     expect(key).not.toBe(firstKey);
     // With a link to the page that carries it
@@ -273,6 +275,7 @@ describe("a first start told to skip the setup", () => {
     await serverUp(started.base);
     expect(started.output()).not.toContain("isn't set up yet");
     expect(existsSync(join(cwd, ".env"))).toBe(false);
+    // eslint-disable-next-line no-control-regex -- pino colours its lines, and \x1b starts a colour code
     const [, key] = await started.waitFor(/Setup key: (\S+) \(also in [^)]+\)(?:\x1b\[[0-9;]*m)*\n/);
     const account = { username: "scripted", password: "the scripted admin's password" };
     expect((await json(started.base, "/auth/api/setup", { ...account, setup_key: key! })).status).toBe(200);

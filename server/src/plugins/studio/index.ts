@@ -1019,7 +1019,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
         if ("error" in read) return status(422, { error: read.error });
         painted = read.mask;
       }
-      let patch: Awaited<ReturnType<PagePipeline["recleanAreas"]>>["patch"] = null;
+      let patch: Awaited<ReturnType<PagePipeline["recleanAreas"]>>["patch"];
       try {
         // Only part of a clean pass runs, so the clean stages keep their status; the result needs typesetting again.
         // Marked before the cleaned image is rewritten, so a failure after the write can't leave render looking fresh.

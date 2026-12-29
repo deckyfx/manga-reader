@@ -3,8 +3,6 @@ import type {
   SelectionRect,
   FromContentMsg,
   ToContentMsg,
-  TokenInfo,
-  JishoEntry,
   PopupModeMsg,
   FetchImageMsg,
   ImageUpdatedRelayMsg,
@@ -12,7 +10,6 @@ import type {
   OcrLocalDoneMsg,
   TranslateRequestMsg,
 } from "./types";
-import { DEFAULT_SETTINGS } from "./types";
 import { loadSettings, usableApiKey } from "./settings-store";
 import { errorMessage, serverApi } from "./api";
 import { clearImport, createSeriesFromPage, currentImport, resumeChapterImport, retryChapterImport, startChapterImport } from "./import-queue";

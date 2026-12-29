@@ -26,7 +26,7 @@ import { followSwitch, partActivity, partEnabled, PART_SWITCHES } from "@/servic
 import { ocrEngineServing } from "@/services/ocr-engine";
 import { llmModelFileHere } from "@/services/llm-files";
 import { savedBackendValues, testBackend, type Backend } from "@/services/backend-test";
-import { modelState, readRecord, configuredModels } from "@/services/model-record";
+import { modelState, readRecord } from "@/services/model-record";
 import { llmProcessInfo } from "@/services/llama-server";
 import type { ModelPart } from "@/boot-state";
 import { authContext } from "@/plugins/auth/index";

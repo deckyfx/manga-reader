@@ -356,6 +356,7 @@ export function StudioScriptPage({ kind }: { kind: "workspace" | "chapter" }) {
     row.scrollIntoView({ block: "nearest" });
     const field = editingField !== null ? row.querySelector<HTMLTextAreaElement>(`textarea[data-field="${editingField}"]`) : null;
     (field ?? row).focus({ preventScroll: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- follows the line's key: a new copy of the same line must not scroll or focus again
   }, [activeEntry?.key, editingField]);
 
   const registerRow = useCallback((key: string, element: HTMLLIElement | null) => {

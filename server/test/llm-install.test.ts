@@ -14,7 +14,7 @@ import { installLlm, llmNotReady, llmStatus } from "@/services/llm-install";
 import { installLlmIfChosen } from "@/services/translator";
 import { runtimeSettings } from "@/stores/settings-store";
 import { call, signedIn } from "./harness";
-import { heldSetting, holdSetting } from "@/runtime-config";
+import { holdSetting } from "@/runtime-config";
 import { readValue, writeValue } from "./settings-values";
 
 const work = mkdtempSync(join(tmpdir(), "llm-install-"));

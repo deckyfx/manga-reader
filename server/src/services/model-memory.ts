@@ -11,7 +11,6 @@
  * is tried again by the next piece of work; /health and the settings page report both.
  */
 import { bootState, type ModelPart } from "@/boot-state";
-import { env } from "@/env";
 import { runtime } from "@/runtime-config";
 import { trimHeap, trimHeapSoon } from "@/lib/heap-trim";
 import { LazyModel, type IdleClock } from "@/lib/lazy-model";

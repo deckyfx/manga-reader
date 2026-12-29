@@ -87,7 +87,6 @@ export function SplitButton({ children, actions, label, disabled = false, quiet 
     if (!open || !quiet || !at) return;
     const next = place();
     if (next && (next.top !== at.top || next.left !== at.left)) setAt(next);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, quiet, at]);
 
   useEffect(() => {

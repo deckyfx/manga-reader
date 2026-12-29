@@ -19,11 +19,6 @@ function settings(config: { sugoi?: string; deepl?: string; preferred?: typeof r
 }
 const before = { sugoi: heldSetting("SUGOI_URL"), deepl: heldSetting("DEEPL_API_KEY"), preferred: runtimeSettings.preferredTranslationEngine };
 afterAll(() => {
-  // Assigning undefined would leave the string "undefined" behind, which reads as a configured engine
-  const restore = (name: string, value: string | undefined) => {
-    if (value === undefined) delete Bun.env[name];
-    else Bun.env[name] = value;
-  };
   holdSetting("SUGOI_URL", before.sugoi);
   holdSetting("DEEPL_API_KEY", before.deepl);
   runtimeSettings.preferredTranslationEngine = before.preferred;

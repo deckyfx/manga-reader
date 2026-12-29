@@ -86,7 +86,7 @@ export function FindReplaceDialog({ scope, scopeName, afterSaves, runReplace, on
     afterSaves(() => previewM.mutate({ sent: request, within: fields }));
   };
 
-  const matches = searched?.preview.matches ?? [];
+  const matches = useMemo(() => searched?.preview.matches ?? [], [searched]);
   const kept = matches.filter((match) => !unticked.has(keyOf(match)));
   const byPage = useMemo(() => {
     const groups = new Map<string, { number: number; name: string | null; matches: FindMatch[] }>();
