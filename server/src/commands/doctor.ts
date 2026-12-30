@@ -20,7 +20,7 @@ import { configuredModels, fileNames, modelState, readRecord, type ModelSource }
 import { databasePath, firstRunFacts, needsFirstRunSetup } from "@/setup/first-run";
 import { setupKeyPath } from "@/setup/setup-key";
 import { dataDirOf, dataDirSettingsPath, envFilePath, parseSettings } from "@/setup/settings-file";
-import { holdSetting, isSecret, RUNTIME_SETTING_NAMES, RUNTIME_SETTINGS, settingSource, settingText, type RuntimeSettingName } from "@/runtime-config";
+import { holdSetting, isSecret, RUNTIME_SETTING_NAMES, RUNTIME_SETTINGS, settingSource, settingText } from "@/runtime-config";
 import { engineOfRepo, OCR_ENGINES } from "@/shared/model-pins";
 
 type State = "ok" | "warn" | "bad";
@@ -192,7 +192,7 @@ function languageModel(): Check[] {
 function runtimeSettings(): Check[] {
   const path = databasePath();
   if (!existsSync(path)) return [{ area: "settings", state: "ok", detail: "no database yet: everything is at its default until the first start" }];
-  let rows: { key: string; value: string }[] = [];
+  let rows: { key: string; value: string }[];
   try {
     const db = new Database(path, { readonly: true });
     try {

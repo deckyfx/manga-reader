@@ -34,7 +34,6 @@ import {
   rerunPage,
   runStage,
   listFonts,
-  updateBlock,
   type TextStyle,
   type PageImage,
   type StudioPageDetail,
@@ -121,6 +120,7 @@ export function StudioPageEditor() {
     }
     const timer = setTimeout(() => setSettledSignature(checksSignature), 400);
     return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only asks whether this is the first signature; settling must not start the timer again
   }, [checksSignature]);
   const checksQ = useQuery({
     queryKey: ["studio-checks", id, settledSignature],
@@ -190,6 +190,7 @@ export function StudioPageEditor() {
     // Arriving from a check on another page: that check's block, selected
     const arriving = (location.state as { block?: unknown } | null)?.block;
     if (typeof arriving === "number") useEditorStore.getState().selectBlock(arriving);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per page opened: the navigation state is read as the page opens
   }, [id]);
   /**
    * Whether the editor is still showing this page. Work started here can finish after the user has moved on — a
@@ -236,6 +237,7 @@ export function StudioPageEditor() {
     if (!pageQ.data.blocks.some((b) => b.id === askedBlock)) return;
     selectedAsked.current = true;
     selectBlock(askedBlock);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- selectBlock is a new function every render and reads only the store
   }, [pageQ.data, askedBlock]);
 
   const [published, setPublished] = useState<{ revision: number; notified: number; open_checks?: number | null } | null>(null);
@@ -298,7 +300,7 @@ export function StudioPageEditor() {
     // Only an image this page has: the next page may not have reached the stage that made it yet
     const stage = image ? IMAGE_STAGE[image] : undefined;
     if (image && (stage === undefined || pageQ.data?.stages.some((s) => s.stage === stage && s.status !== "error"))) setCanvasImage(image);
-  }, [toolScope, pageQ.data]);
+  }, [toolScope, pageQ.data, setView, setCanvasImage]);
   const chooseView = (next: "canvas" | "compare") => {
     setView(next);
     saveToolset(toolScope, { view: next });
@@ -461,6 +463,7 @@ export function StudioPageEditor() {
     // Burn lettering and the other page actions wait for it, and stop if it fails; the failure is shown
     trackSave(save);
     save.then(() => setStyleError(null), (err: unknown) => setStyleError(err instanceof Error ? err.message : String(err)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- setDetail is a new function every render and reads only qc and id
   }, [id, trackSave]);
 
   /**
@@ -489,6 +492,7 @@ export function StudioPageEditor() {
   const letteringPlan = useMemo(
     () => (typesetter && previewDetail ? buildLettering(previewDetail, typesetter) : { items: [], pageFontSize: 0 }),
     // A font that arrived since letters differently with the same page
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- fontArrivals isn't read: it builds the lettering again when a font arrives
     [typesetter, previewDetail, fontArrivals],
   );
   const fontsQ = useQuery({ queryKey: ["studio-fonts"], queryFn: listFonts, staleTime: 60_000 });
@@ -584,6 +588,7 @@ export function StudioPageEditor() {
       );
     }, 700);
     return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- showingThisPage is a new function every render and reads only the store and id
   }, [retouches, id, qc]);
 
   // Leaving the page (or the editor) before the pause is over still places it: its stored areas would otherwise stay

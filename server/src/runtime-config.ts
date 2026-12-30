@@ -122,6 +122,7 @@ export function settingText(name: RuntimeSettingName): string {
 }
 
 /** Whether a value holds a control character: a line break, a tab, NUL. Nothing a key or an address has. */
+// eslint-disable-next-line no-control-regex -- finding control characters is the point
 export const hasControl = (value: string): boolean => /[\u0000-\u001f\u007f]/.test(value);
 
 /** What is wrong with the address of a server to call, or undefined. */

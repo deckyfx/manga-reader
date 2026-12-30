@@ -36,7 +36,7 @@ import {
   type RegionKind,
 } from "./geometry";
 import { CommandHistory, type Command } from "./history";
-import { MaskLayers, type Area, type StrokeRecord } from "./mask-layers";
+import { MaskLayers, type StrokeRecord } from "./mask-layers";
 import { CloneAim } from "./brush";
 import { patchOf, RetouchLayer, type RemoveRecord, type RetouchRecord } from "./retouch-layer";
 import { LetteringObject, letteringIdOf } from "./lettering-object";
@@ -84,14 +84,12 @@ import {
   PICK_COLOR,
   PANEL_WIDTH,
   type CanvasActions,
-  type EditMode,
-  type Tool,
 } from "./config";
 
 import { CanvasToolbar } from "./CanvasToolbar";
 import { LetteringPanelFrame } from "./LetteringPanelFrame";
 import { hiddenBoxCount, recleanPlan, syncLettering, syncRegions, type Entry } from "./layer-sync";
-import type { PageCanvasHandle, PageCanvasProps } from "./props";
+import type { PageCanvasProps } from "./props";
 import { useCanvasShortcuts } from "./useCanvasShortcuts";
 
 export type { EditMode, Tool } from "./config";
@@ -136,7 +134,7 @@ export function PageCanvas({
     opened.current = true;
     useCanvasStore.getState().open(startingToolset);
   }, [startingToolset]);
-  const { tool, kind, brushLayer, retouchBrush, brushSize, showMask, showText, showBoxes, mode, paintedAreas, recleaning, zoom, busyCount, error, peekOriginal } = useCanvasStore();
+  const { tool, kind, brushLayer, retouchBrush, brushSize, showMask, showText, showBoxes, mode, paintedAreas, peekOriginal } = useCanvasStore();
   /**
    * The page these rendered values belong to. The first render of a new canvas reads the store before the layout
    * effect above opens it, so it holds the *previous* page's tools — and an effect from that render runs all the
@@ -145,7 +143,7 @@ export function PageCanvas({
    */
   const session = useCanvasStore((state) => state.session);
   const rendersThisPage = (): boolean => session === useCanvasStore.getState().session;
-  const { setTool, setMode, setBrushLayer, setBrushSize, setShowMask, setPaintedAreas, setRecleaning, setZoom, addBusy, setError } = useCanvasStore.getState();
+  const { setPaintedAreas, setRecleaning, setZoom, addBusy, setError } = useCanvasStore.getState();
   /** Bumped to load the mask layers from the server again (after a failed save). */
   const [layersNonce, setLayersNonce] = useState(0);
   const maskRef = useRef<MaskLayers | null>(null);
@@ -217,7 +215,7 @@ export function PageCanvas({
         setLayersNonce((n) => n + 1);
       })
       .finally(() => ifCurrent(session, () => addBusy(-1)));
-  }, [history]);
+  }, [history, addBusy, setError]);
 
   /** Applies a change now and records it for undo. */
   const perform = useCallback((command: Command) => {
@@ -307,7 +305,7 @@ export function PageCanvas({
         live.current.onPickArea(result.ids);
       },
     });
-  }, [history, perform]);
+  }, [history, perform, setError]);
 
   /**
    * Deletes once the edits waiting to be saved are in (a field just left, a style change still in its pause), as
@@ -385,7 +383,7 @@ export function PageCanvas({
           return { idx: edit.idx, ...(was ? undoPatch(was, edit, canName) : {}) };
         });
     }
-  }, [history, perform]);
+  }, [history, perform, setError]);
 
   /** Whether a block on this page may be put back in this named style: its workspace's (see undoPatch). */
   const canName = (styleId: number): boolean =>
@@ -414,7 +412,8 @@ export function PageCanvas({
       // Saved: the server's styles are current again, unless a later change on the canvas is waiting
       for (const [id, style] of shown) if (styleBaselineRef.current.get(id) === style) styleBaselineRef.current.delete(id);
     });
-  }, [editBlocksAsOne]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- currentStyle never changes (useCallback with no deps) and is declared further down: naming it here would read it before it exists
+  }, [editBlocksAsOne, setError]);
 
   /**
    * Letters several blocks in a named style (null: none) as one step: each keeps where its text sits, and loses the look
@@ -548,7 +547,7 @@ export function PageCanvas({
       },
     });
     if (record.layer === "add") markForReclean();
-  }, [perform, saveLayers]);
+  }, [perform, saveLayers, setPaintedAreas]);
 
   /** What the status line says after a re-clean whose change is too large to send back: it has no undo. */
   const TOO_LARGE_TO_UNDO = "Cleaned, but the change is too large to undo";
@@ -677,7 +676,7 @@ export function PageCanvas({
         setRecleaning(false);
         addBusy(-1);
       }));
-  }, [history, cleanedPatchCommand, showRetouch]);
+  }, [history, cleanedPatchCommand, showRetouch, addBusy, setError, setRecleaning]);
 
   /** Strokes of the retouch tool, for the canvas's handlers registered once. */
   const retouchActions = useRef({ retouchStroke, removeStroke });
@@ -719,6 +718,9 @@ export function PageCanvas({
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
+    // The maps the cleanup empties: made once with their refs, never replaced
+    const letteringObjects = letteringRef.current;
+    const entries = entriesRef.current;
     const element = document.createElement("canvas");
     host.appendChild(element);
     const canvas = new Canvas(element, {
@@ -1220,14 +1222,14 @@ export function PageCanvas({
       canvasRef.current = null;
       brushCursorRef.current = null;
       cloneMarkerRef.current = null;
-      letteringRef.current.clear();
-      entriesRef.current.clear();
+      letteringObjects.clear();
+      entries.clear();
       fittedRef.current = false;
       shownRef.current = false;
       void canvas.dispose();
       host.replaceChildren();
     };
-  }, [createRegion, deleteRegions, deleteWhenSaved, reshapeRegion, paintStroke, restyle]);
+  }, [createRegion, deleteRegions, deleteWhenSaved, reshapeRegion, paintStroke, restyle, currentStyle, setError, setZoom]);
 
   // Background image: the chosen stage image at page scale; fit the page into view once
   useEffect(() => {
@@ -1261,7 +1263,7 @@ export function PageCanvas({
     return () => {
       cancelled = true;
     };
-  }, [imageUrl, createRegion, deleteRegions, reshapeRegion, paintStroke]);
+  }, [imageUrl, createRegion, deleteRegions, reshapeRegion, paintStroke, setError, startingToolset.zoom]);
 
   // Holding O (or the toolbar's eye) shows the page as it came in over everything; letting go puts the work back
   const peekRef = useRef<{ url: string; image: FabricImage } | null>(null);
@@ -1297,7 +1299,7 @@ export function PageCanvas({
         canvas.requestRenderAll();
       }
     };
-  }, [peekOriginal, originalUrl, createRegion, deleteRegions, reshapeRegion, paintStroke]);
+  }, [peekOriginal, originalUrl, createRegion, deleteRegions, reshapeRegion, paintStroke, setError]);
 
   // Mask overlay: the detector's mask and the painted layers, loaded per page and again after a failed save
   useEffect(() => {
@@ -1325,7 +1327,7 @@ export function PageCanvas({
         maskRef.current = null;
       }
     };
-  }, [pageId, page.width, page.height, layersNonce, createRegion, deleteRegions, reshapeRegion, paintStroke]);
+  }, [pageId, page.width, page.height, layersNonce, createRegion, deleteRegions, reshapeRegion, paintStroke, setError]);
 
   // Retouch layer: loaded per page and again after a failed save, like the mask layers
   useEffect(() => {
@@ -1358,7 +1360,8 @@ export function PageCanvas({
         retouchRef.current = null;
       }
     };
-  }, [pageId, page.width, page.height, layersNonce, createRegion, deleteRegions, reshapeRegion, paintStroke]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- loadOriginal is a new function every render and reads only setError, which never changes
+  }, [pageId, page.width, page.height, layersNonce, createRegion, deleteRegions, reshapeRegion, paintStroke, setError]);
 
   // The retouch layer is drawn on the cleaned page: shown over it, and not over the original or the burned result
   useEffect(() => {
@@ -1435,7 +1438,7 @@ export function PageCanvas({
     history.clear();
     setPaintedAreas([]);
     aimRef.current = new CloneAim();
-  }, [pageId, history]);
+  }, [pageId, history, setPaintedAreas]);
 
   // Keyboard: tools, undo / redo, delete, polygon finish / cancel, fit, space to pan
   useCanvasShortcuts({ enqueue, history, canvasRef, spaceRef, actionsRef, live, focusLetteringText });

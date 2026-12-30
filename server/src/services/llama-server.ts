@@ -222,7 +222,7 @@ export class LlamaServer {
         stderr: output,
       });
     } catch (err) {
-      throw new Error(`The language model couldn't be started: ${err instanceof Error ? err.message : String(err)}`);
+      throw new Error(`The language model couldn't be started: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
     } finally {
       closeSync(output);
     }

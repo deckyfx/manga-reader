@@ -47,6 +47,7 @@ export function TuningPanel({ pageId, tuning, disabled, onChanged, trackSave, re
   const save = useRef((variables: { id: string; changes: Changes }) => trackSave(saveM.mutateAsync(variables)));
   useEffect(() => {
     save.current = (variables) => trackSave(saveM.mutateAsync(variables));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only mutateAsync is read; saveM itself is a new object every render
   }, [saveM.mutateAsync, trackSave]);
   const [pending] = useState(() => new PendingChanges<Changes>((id, changes) => save.current({ id, changes }), SAVE_DELAY_MS));
   // An action sends what is waiting first; collapsing the panel or leaving the page sends it too, to the page it was

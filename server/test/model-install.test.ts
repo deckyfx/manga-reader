@@ -12,7 +12,7 @@ import { env } from "@/env";
 import { OCR_ENGINES, PINNED_MODELS } from "@/shared/model-pins";
 import { installModel } from "@/services/model-installer";
 import { configuredModels, modelState, readRecord, writeRecord, type ModelSource } from "@/services/model-record";
-import { heldSetting, holdSetting } from "@/runtime-config";
+import { holdSetting } from "@/runtime-config";
 import { readValue, writeValue } from "./settings-values";
 
 // ── A Hugging Face of one's own ──────────────────────────────────────────────

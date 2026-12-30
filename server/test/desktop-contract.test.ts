@@ -34,6 +34,7 @@ async function ask(
   path: string,
   body?: unknown,
   as: { key?: string; cookie?: string } = {},
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- a route's JSON, as each test reads it
 ): Promise<{ status: number; body: any }> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers["content-type"] = "application/json";

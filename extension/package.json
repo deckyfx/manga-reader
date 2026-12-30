@@ -10,10 +10,10 @@
     "typecheck": "bun run --cwd ../server types:api && bun check"
   },
   "devDependencies": {
-    "@types/bun": "^1.4.5",
+    "@types/bun": "^1.5.0",
     "@types/chrome": "^0.3.10",
     "elysia": "1.4.32",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "dependencies": {
     "@elysiajs/eden": "1.4.9",

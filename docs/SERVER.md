@@ -249,6 +249,12 @@ to CI or to a machine. `--target=` picks one of `ubuntu64` (the default), `linux
 `macos-x64` or `windows64`; the JavaScript cross-compiles, but the native libraries come from the machine doing the
 building, so a build for another platform lands in its own folder and says what is missing.
 
+A build for the machine doing the building is compiled to machine code ahead of time (Bun's `aot`) and trimmed of the
+Bun and Node APIs the server never calls (`trim`): measured on a Linux x64 build it starts in about 10 ms instead of
+60. `aot` can't cross-compile, so a build for another target is only trimmed. Both are experimental in Bun 1.5;
+`--no-aot` and `--no-trim` build without them, should one of them get something wrong. Under either, the binary still
+reads `.env` (it is asked to: `aot` would otherwise leave it unread) and never reads a `bunfig.toml`.
+
 The models are not inside the binary; they are downloaded on first run into `DATA_DIR`.
 
 ### Signing in with an OpenID Connect provider

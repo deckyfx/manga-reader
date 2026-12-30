@@ -1,5 +1,6 @@
 import { mkdir, readdir, rm } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import type { BunPlugin } from "bun";
 import tailwind from "bun-plugin-tailwind";
 import pkg from "./package.json" with { type: "json" };
 import { isReleaseVersion } from "./src/shared/client-compat";
@@ -18,6 +19,12 @@ import { isReleaseVersion } from "./src/shared/client-compat";
  *   bun run build --archive            …and a tar.gz of the result, named for its target
  *   bun run build --version=1.2.3      stamped 1.2.3 rather than package.json's version (what a release does)
  *   bun run build --revision=<sha>     stamped with that commit rather than the checkout's (an image builds without git)
+ *   bun run build --no-aot             JIT-compiled rather than compiled ahead of time (see below)
+ *   bun run build --no-trim            with every Bun API kept, whether the server calls it or not
+ *
+ * A build for this machine is compiled to machine code ahead of time (`aot`), which can't cross-compile, and trimmed
+ * of the Bun and Node APIs the server never calls (`trim`); one for another machine is only trimmed, which without
+ * `aot` takes out Bun's command-line tools. Both are experimental in Bun 1.5, hence the two switches to go without.
  */
 
 /** What a target is called here, what Bun calls it, and which of this machine's libraries suit it. */
@@ -54,6 +61,8 @@ const LIB_SUFFIX: Record<string, string> = { linux: ".so", darwin: ".dylib", win
 
 const argument = (name: string): string | undefined =>
   Bun.argv.find((a) => a.startsWith(`--${name}=`))?.split("=").slice(1).join("=");
+
+const switchedOff = (name: string): boolean => Bun.argv.includes(`--no-${name}`);
 
 /** The target that matches the machine doing the building, when there is one: the default nobody has to think about. */
 const hostTarget = (Object.entries(TARGETS).find(([, t]) => t.platform === process.platform && t.arch === process.arch)?.[0] ?? "ubuntu64") as TargetName;
@@ -126,11 +135,43 @@ const nativeMatches = target.platform === process.platform && target.arch === pr
  */
 const OUT_DIR = nativeMatches ? DIST : join(DIST, requested);
 
+/** Ahead of time only for this machine: `aot` compiles for the processor and system it runs on, and no other. */
+const aot = target.platform === process.platform && target.arch === process.arch && !switchedOff("aot");
+const trim = !switchedOff("trim");
+
+/**
+ * Keeps `with { type: "text" }` imports text. With any plugin in the build, Bun's own text loader is lost to them, and
+ * under `aot` such an import comes out as the file's path in the binary: the migrations would run their paths as SQL.
+ * Listed before Tailwind, so it answers them first.
+ */
+const textImports: BunPlugin = {
+  name: "text-imports",
+  setup(build) {
+    build.onResolve({ filter: /.*/ }, (args) =>
+      args.with?.type === "text" ? { path: resolve(dirname(args.importer), args.path), namespace: "text-import" } : undefined);
+    build.onLoad({ filter: /.*/, namespace: "text-import" }, async (args) => ({
+      contents: `export default ${JSON.stringify(await Bun.file(args.path).text())};`,
+      loader: "js",
+    }));
+  },
+};
+
 const result = await Bun.build({
   // boot.ts, not index.ts: it loads the shared libraries before the server's imports can ask for them
   entrypoints: ["./src/boot.ts"],
-  compile: { outfile: `${OUT_DIR}/${target.binary}`, target: target.bun },
-  plugins: [tailwind],
+  compile: {
+    outfile: `${OUT_DIR}/${target.binary}`,
+    // Naming a target with `aot` asks for a cross-compile, which it can't do: left out, it builds for this machine,
+    // which is the target. Left out, not undefined, which Bun refuses
+    ...(aot ? {} : { target: target.bun }),
+    aot,
+    trim,
+    // Bun reads .env itself, before any code runs (src/setup/settings-file.ts); `aot` would otherwise leave it unread
+    autoloadDotenv: true,
+    // A bunfig.toml in the folder it starts from could name preload scripts to run inside the server: never read one
+    autoloadBunfig: false,
+  },
+  plugins: [textImports, tailwind],
   target: "bun",
   minify: true,
   sourcemap: "inline",
@@ -202,6 +243,7 @@ if (archive) {
 }
 
 console.log(`Build complete → ${join(OUT_DIR, target.binary)} for ${requested}, version ${version}${revision ? ` (${revision})` : ""}`);
+console.log(`  ${aot ? "compiled ahead of time" : "JIT-compiled"}, ${trim ? "trimmed of the APIs it never calls" : "with every API kept"}`);
 if (nativeMatches) console.log(`  ${copied} shared libraries in ${libDir}, loaded by the binary itself`);
 else {
   const why = libDirs.length === 0

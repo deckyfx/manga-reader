@@ -27,7 +27,7 @@ import { SeriesNotesStore, type SeriesNotes } from "@/stores/series-notes-store"
 import { WorkspaceStore } from "@/stores/workspace-store";
 import { runtimeSettings } from "@/stores/settings-store";
 import { call, signedIn } from "./harness";
-import { heldSetting, holdSetting } from "@/runtime-config";
+import { holdSetting } from "@/runtime-config";
 import { readValue, writeValue } from "./settings-values";
 
 // ── The model ────────────────────────────────────────────────────────────────

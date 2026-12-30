@@ -29,7 +29,9 @@ cd server
 bun install
 bun run dev              # bun --hot src/boot.ts, listens on :3579 (the user runs the server; don't start it yourself)
 bun run typecheck        # bun check (covers src/, client/, scripts/); tsc stays for the types:api emit
-bun run build            # embed migrations → typecheck → ./dist/app + dist/lib/*.so (built from src/boot.ts)
+bun lint                 # Bun's linter, default rules; CI runs it with --max-warnings=0 (no "lint" script: it would shadow it)
+bun run build            # embed migrations → typecheck → ./dist/app + dist/lib/*.so (built from src/boot.ts), aot + trim
+bun run build --no-aot   # …JIT-compiled instead; --no-trim keeps every API (both are experimental in Bun 1.5)
 bun run build --archive  # …and dist/manga-reader-<target>.tar.gz, for handing to CI or to a machine
 bun run build --target=macos-arm64   # ubuntu64 (default), linux-arm64, macos-arm64, macos-x64, windows64
 bun run build --version=1.2.3        # stamp that version (--version, --doctor, /health) instead of package.json's
@@ -53,6 +55,7 @@ bun run build        # production (type-check + build, bumps version, writes man
 bun run build:dev    # dev build: no version bump, no archive
 bun run test         # bun test (the SSE reader in src/sse.ts)
 bun run typecheck    # regenerates ../server types:api (tsc, which emits), then bun check
+bun lint             # as the server's
 ```
 
 ### Desktop
@@ -316,6 +319,11 @@ its clients:
   shim) and pino's transports (hence the compiled branch in `src/lib/logger.ts`). Native `.node` addons are embedded
   by bundling, but the shared libraries they dlopen are not, so `bun run build` copies those into `dist/lib/` and
   `src/boot.ts` — the binary's entry — loads them before the server's imports run (`src/lib/native-libs.ts`).
+- **The executable is compiled ahead of time and trimmed** (`build.ts`: `aot` for this machine, `trim` for every
+  target). With any plugin in the build, Bun loses its own loader for `with { type: "text" }` imports, and under `aot`
+  each became its file's path: the migrations would have run `/$bunfs/root/0009_….sql` as SQL. The `textImports` plugin,
+  listed before Tailwind, keeps them text; checked by building without it. `--doctor` passing proves the native
+  libraries load, not that the database migrates.
 - **The server's Bun is pinned in three places, and they move together**: `bun-version` in the workflows runs
   `bun test`, while the exact `bun` devDependency in `server/package.json` is what `bun run` puts first on PATH — so it
   is the Bun that type-checks, runs `bun run dev`, and is embedded in the compiled binary. CI fails when those two

@@ -610,7 +610,7 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
       }
 
       // A draft is copied by default, so the Studio keeps the original to work from; keep_draft=false moves it instead
-      let filed = page;
+      let filed: typeof page;
       if (body?.keep_draft === false) {
         await PageStore.filePage(params.pageId, { chapterId: params.id, sortOrder: (await PageStore.maxSortOrder(params.id)) + 1 });
         filed = (await PageStore.findById(params.pageId)) ?? page;
@@ -674,6 +674,7 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
       if (pages === 0) return status(409, { error: "this chapter has no page images to export" });
       if (missing > 0) log.warn({ chapterId: params.id, missing }, "Exported a chapter with missing page images");
       // Control characters would break (or let someone forge) the Content-Disposition header
+      // eslint-disable-next-line no-control-regex -- control characters are what it strips, for the header above
       const name = chapter.title.replace(/[\\/:*?"<>|]+/g, "_").replace(/[\u0000-\u001f\u007f]/g, "").trim() || `chapter-${chapter.id}`;
       return new Response(bytes.buffer as ArrayBuffer, {
         headers: {

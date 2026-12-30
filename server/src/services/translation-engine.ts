@@ -5,7 +5,6 @@
  * else's server (Sugoi, DeepL), a language model in a process of its own (llm) and the built-in model, and only the
  * last of those needs the runtime loaded.
  */
-import { env } from "@/env";
 import { runtime } from "@/runtime-config";
 import { runtimeSettings } from "@/stores/settings-store";
 

@@ -69,7 +69,7 @@ let serverVerified    = false;
 let baberuReady       = false;
 
 function updateSaveBtn(): void {
-  let why = "";
+  let why: string;
   if (activeEngine === "server") why = serverVerified ? "" : "Test server connection first";
   else if (activeReader === "baberu") why = baberuReady ? "" : "Download the manga reader's model first";
   else why = tesseractVerified ? "" : "Check language data first";

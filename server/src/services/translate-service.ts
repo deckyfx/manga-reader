@@ -229,7 +229,7 @@ async function runLocal({ encoder: encoderSession, decoder: decoderSession, toke
   const BOS = bos;
   const EOS = eos;
   const MAX_LEN = 512;
-  let genIds = [BOS];
+  const genIds = [BOS];
 
   for (let step = 0; step < MAX_LEN; step++) {
     if (signal?.aborted) throw new Error("Inference aborted (timeout)");
@@ -328,8 +328,8 @@ async function readBody(response: Response, signal?: AbortSignal): Promise<unkno
     return await response.json();
   } catch (err) {
     if (signal?.aborted) throw err;
-    if (err instanceof SyntaxError) throw new Error(`answered with something that isn't JSON: ${err.message}`);
-    throw new Transient(`the answer didn't arrive in full: ${err instanceof Error ? err.message : String(err)}`);
+    if (err instanceof SyntaxError) throw new Error(`answered with something that isn't JSON: ${err.message}`, { cause: err });
+    throw new Transient(`the answer didn't arrive in full: ${err instanceof Error ? err.message : String(err)}`, undefined, { cause: err });
   }
 }
 

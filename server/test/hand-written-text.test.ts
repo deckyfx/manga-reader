@@ -15,7 +15,7 @@ import { pageDir, PageStore, STAGE_NAMES } from "@/stores/page-store";
 import { runtimeSettings } from "@/stores/settings-store";
 import { WorkspaceStore } from "@/stores/workspace-store";
 import { call, png, signedIn } from "./harness";
-import { heldSetting, holdSetting } from "@/runtime-config";
+import { holdSetting } from "@/runtime-config";
 import { readValue, writeValue } from "./settings-values";
 
 let cookie = "";

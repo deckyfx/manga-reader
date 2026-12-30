@@ -8,7 +8,7 @@ import { policyFor, ruleFor } from "@/plugins/auth/guard";
 import { oidcStartsPerAddress, safeNext } from "@/plugins/auth/index";
 import { heldSetting, holdSetting } from "@/runtime-config";
 import { hashSecret, SESSION_COOKIE } from "@/services/auth";
-import { FLOW_COOKIE, OidcFlows, type OidcFlow } from "@/services/oidc-flows";
+import { OidcFlows, type OidcFlow } from "@/services/oidc-flows";
 import { forgetOidcProof, markOidcVerified, oidcClientIdentity, oidcConfig, oidcSettingsGeneration, retireOidcProof } from "@/services/oidc-settings";
 import { oidcClient } from "@/services/oidc-client";
 import { saveRuntimeSettings, ServerSettingStore } from "@/stores/settings-store";

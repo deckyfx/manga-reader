@@ -243,7 +243,7 @@ async function runUpdate(): Promise<void> {
       renameSync(newIndex, index);
     } catch (err) {
       if (swapped) throw err;
-      throw new Error(`${err instanceof Error ? err.message : String(err)} — the dictionary is as it was`);
+      throw new Error(`${err instanceof Error ? err.message : String(err)} — the dictionary is as it was`, { cause: err });
     } finally {
       rmSync(newZip, { force: true });
       rmSync(newIndex, { force: true });
@@ -254,7 +254,7 @@ async function runUpdate(): Promise<void> {
       await recordBuild(release.tag);
     } catch (err) {
       log.warn({ err }, "The new Jitendex is in, but which build it is couldn't be recorded");
-      throw new Error(`${release.tag} is in, but which build it is couldn't be recorded: ${err instanceof Error ? err.message : String(err)}`);
+      throw new Error(`${release.tag} is in, but which build it is couldn't be recorded: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
     }
     log.info({ tag: release.tag }, "Jitendex updated; the dictionary loads it at its next use");
   } catch (err) {

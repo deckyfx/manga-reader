@@ -150,17 +150,22 @@ describe("an outline", () => {
     for (const width of [19, 21, 25, 26]) {
       const strokes = new Uint8Array(w * h), ring = new Uint8Array(w * h), rgb = Buffer.alloc(w * h * 3);
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (strokeAt(x, y)) strokes[y * w + x] = 1;
+      // The outline is every pixel within `width` of a stroke. A pixel's nearest stroke pixel is always on the strokes'
+      // edge (one a step nearer would be a stroke too), so a disc round each edge pixel marks the same pixels as a
+      // search round every pixel, at a fraction of the cost
+      const stroke = (x: number, y: number) => x >= 0 && y >= 0 && x < w && y < h && strokes[y * w + x] === 1;
       for (let y = 0; y < h; y++) {
         for (let x = 0; x < w; x++) {
-          const p = y * w + x;
-          let near = false;
-          for (let dy = -width; dy <= width && !near && !strokes[p]; dy++) {
-            for (let dx = -width; dx <= width; dx++) if (dx * dx + dy * dy <= width * width && strokeAt(x + dx, y + dy)) { near = true; break; }
+          if (!stroke(x, y) || (stroke(x - 1, y) && stroke(x + 1, y) && stroke(x, y - 1) && stroke(x, y + 1))) continue;
+          for (let dy = -width; dy <= width; dy++) {
+            for (let dx = -width; dx <= width; dx++) {
+              const [nx, ny] = [x + dx, y + dy];
+              if (dx * dx + dy * dy <= width * width && nx >= 0 && ny >= 0 && nx < w && ny < h && !strokes[ny * w + nx]) ring[ny * w + nx] = 1;
+            }
           }
-          if (near) ring[p] = 1;
-          rgb.set(strokes[p] ? BLACK : near ? WHITE : tone(x, y), p * 3);
         }
       }
+      for (let p = 0; p < w * h; p++) rgb.set(strokes[p] ? BLACK : ring[p] ? WHITE : tone(p % w, Math.floor(p / w)), p * 3);
       const found = findSurround(rgb, w, h, strokes, { x: 60, y: 50, w: 320, h: 130 });
       expect(found?.kind).toBe("outline");
       const taken = new Set(found!.pixels);
