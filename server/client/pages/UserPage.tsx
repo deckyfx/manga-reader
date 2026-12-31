@@ -1,6 +1,8 @@
 import { Navigate, useLocation, useParams } from "react-router";
 import { KeyRound, Loader2, MonitorSmartphone, ScanText, Shield, TerminalSquare, UserRound } from "lucide-react";
+import { useEffect } from "react";
 import { useAuth } from "../auth/AuthProvider";
+import { useDialogHold } from "../stores/dialog-hold";
 import { LoadFailure } from "../components/LoadFailure";
 import { Avatar } from "../components/Avatar";
 import { SectionedPage, type PageSection } from "../components/SectionedPage";
@@ -16,6 +18,14 @@ export function UserPage() {
   const { account, loading, error, retry } = useAuth();
   const { section } = useParams();
   const { search } = useLocation();
+  // A background lookup that failed holds the page's controls (below) and its dialogs, which are drawn on the body
+  // (confirmations at the root), out of the page's reach. Before the returns: a hook runs on every render
+  const setHold = useDialogHold((state) => state.setReason);
+  const holdReason = error !== null && account !== null ? error.message : null;
+  useEffect(() => {
+    setHold(holdReason);
+    return () => setHold(null);
+  }, [holdReason, setHold]);
   // The sign-in provider's links are a card of Security now: an old address, or the link flow's way back, lands there
   if (section === "sign-in") return <Navigate to={`/user/security${search}`} replace />;
   if (loading) return <Loader2 className="m-4 animate-spin text-gray-500" />;

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
+import { useDialogHold } from "../stores/dialog-hold";
 
 interface ModalProps {
   title: string;
@@ -19,6 +20,7 @@ interface ModalProps {
 export function Modal({ title, onClose, children, footer, width = "max-w-lg" }: ModalProps) {
   const titleId = useId();
   const frameRef = useRef<HTMLDivElement>(null);
+  const held = useDialogHold((state) => state.reason);
 
   useEffect(() => {
     const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -54,7 +56,8 @@ export function Modal({ title, onClose, children, footer, width = "max-w-lg" }: 
   }, [onClose]);
 
   // On the body, not where it was opened: a page that holds its controls (a disabled fieldset) must not hold the dialog's
-  // own Close and Cancel with them, and no ancestor's overflow or transform can clip or move it
+  // own Close with them (a hold reaches dialogs through `useDialogHold`), and no ancestor's overflow or transform can
+  // clip or move it
   return createPortal(
     <div
       className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4"
@@ -73,8 +76,21 @@ export function Modal({ title, onClose, children, footer, width = "max-w-lg" }: 
             <X size={16} />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
-        {footer && <div className="flex justify-end gap-2 border-t border-gray-800 px-5 py-3">{footer}</div>}
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          {/* Held, what was typed stays in sight but nothing can be changed or sent, and the footer's actions give way to
+              Close */}
+          <fieldset disabled={held !== null} className="contents">{children}</fieldset>
+        </div>
+        {held !== null ? (
+          <div className="flex items-center gap-3 border-t border-gray-800 px-5 py-3">
+            <p className="text-sm text-amber-300">Couldn't confirm who is signed in ({held}), so this can't be sent until it is.</p>
+            <button type="button" onClick={onClose} className="ml-auto shrink-0 rounded-lg border border-gray-700 px-3 py-1.5 text-sm text-gray-300 hover:bg-gray-800">
+              Close
+            </button>
+          </div>
+        ) : (
+          footer && <div className="flex justify-end gap-2 border-t border-gray-800 px-5 py-3">{footer}</div>
+        )}
       </div>
     </div>,
     document.body,
