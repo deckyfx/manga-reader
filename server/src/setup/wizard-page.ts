@@ -97,7 +97,7 @@ export const WIZARD_PAGE = String.raw`<!doctype html>
     <div class="step" data-step="1" data-title="Admin account">
       <fieldset>
         <legend>Admin account</legend>
-        <p class="muted">Manages the library and everyone else. Reading stays open to anyone.</p>
+        <p class="muted">Manages the library and everyone else. Everyone signs in, readers too.</p>
         <label for="username">User name</label>
         <input id="username" type="text" autocomplete="username" spellcheck="false" required minlength="2" maxlength="40" pattern="[A-Za-z0-9._\-]+">
         <p class="muted">Letters, digits, dots, dashes and underscores.</p>

@@ -106,7 +106,7 @@ export function LoginPage() {
       title={pending ? "One more step" : "Sign in"}
       subtitle={pending
         ? "This account is protected by something beyond its password."
-        : "Reading is open to everyone; signing in is for managing the library."}
+        : "Sign in to read the library, or to work on it."}
       footer={footer}
     >
       {!pending ? (

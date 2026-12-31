@@ -228,7 +228,7 @@ function settled(answers: SetupAnswers): { settings: Settings; choices: SettingC
 
 /** The first admin's name and password, checked by the same rules as the auth routes. */
 async function askAdmin(): Promise<{ username: string; password: string }> {
-  p.log.info("The admin account manages the library and everyone else. Reading stays open to anyone.");
+  p.log.info("The admin account manages the library and everyone else. Everyone signs in, readers too.");
   const username = keep(await p.text({
     message: "Admin user name",
     validate: (value) => usernameProblem((value ?? "").trim()) ?? undefined,

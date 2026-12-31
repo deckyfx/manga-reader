@@ -4,7 +4,7 @@
  * The rule: the pinned cover, else the newest, else the first page of the first chapter. Everything here is about
  * that rule surviving uploads, pins, deletions and a pin left pointing at nothing.
  */
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { eq } from "drizzle-orm";
 import { db } from "@/db/index";
@@ -16,6 +16,12 @@ import { SeriesStore } from "@/stores/library-store";
 import { call, png, signedIn } from "./harness";
 
 interface Cover { id: number; label: string | null; current: boolean; pinned: boolean }
+
+/** A plain reader, for what the library shows: reading needs an account. */
+let reading: { cookie: string };
+beforeAll(async () => {
+  reading = await signedIn("reader");
+});
 
 async function newSeries(cookie: string): Promise<number> {
   const made = await call<{ series: { id: number } }>("POST", "/manage/api/series", { title: `Covers ${crypto.randomUUID()}` }, { cookie });
@@ -97,7 +103,7 @@ describe("which cover a series shows", () => {
     const entry = await SeriesStore.withCounts(id);
     expect(entry?.coverArt).toBeNull();
     expect(coverFile(entry!)).not.toBeNull();
-    expect((await call<{ series: { has_cover: boolean } }>("GET", `/read/api/series/${id}`)).body.series.has_cover).toBe(true);
+    expect((await call<{ series: { has_cover: boolean } }>("GET", `/read/api/series/${id}`, undefined, { cookie: reading.cookie })).body.series.has_cover).toBe(true);
   });
 });
 
@@ -107,9 +113,9 @@ describe("the cover routes", () => {
     const id = await newSeries(cookie);
     const cover = (await addCover(cookie, id))[0];
 
-    const res = await call("GET", `/read/api/series/${id}/covers/${cover.id}`);
+    const res = await call("GET", `/read/api/series/${id}/covers/${cover.id}`, undefined, { cookie: reading.cookie });
     expect(res.status).toBe(200);
-    expect((await call("GET", `/read/api/series/${id}/covers/${cover.id + 4242}`)).status).toBe(404);
+    expect((await call("GET", `/read/api/series/${id}/covers/${cover.id + 4242}`, undefined, { cookie: reading.cookie })).status).toBe(404);
   });
 
   test("covers belong to their own series", async () => {
@@ -121,7 +127,7 @@ describe("the cover routes", () => {
     // Pinning or deleting through the wrong series must not reach it
     expect((await call("PUT", `/manage/api/series/${other}/covers/${cover.id}/pin`, undefined, { cookie })).status).toBe(404);
     expect((await call("DELETE", `/manage/api/series/${other}/covers/${cover.id}`, undefined, { cookie })).status).toBe(404);
-    expect((await call("GET", `/read/api/series/${other}/covers/${cover.id}`)).status).toBe(404);
+    expect((await call("GET", `/read/api/series/${other}/covers/${cover.id}`, undefined, { cookie: reading.cookie })).status).toBe(404);
     expect(await CoverStore.find(mine, cover.id)).toBeDefined();
   });
 
@@ -144,7 +150,7 @@ describe("the cover routes", () => {
     const id = await newSeries(cookie);
     const cover = (await addCover(cookie, id))[0];
 
-    expect((await call("GET", `/read/api/series/${id}/covers`)).status).toBe(200);
+    expect((await call("GET", `/read/api/series/${id}/covers`, undefined, { cookie: reader.cookie })).status).toBe(200);
     expect((await call("PUT", `/manage/api/series/${id}/covers/${cover.id}/pin`, undefined, { cookie: reader.cookie })).status).toBe(403);
     expect((await call("DELETE", `/manage/api/series/${id}/covers/${cover.id}`, undefined, { cookie: reader.cookie })).status).toBe(403);
   });

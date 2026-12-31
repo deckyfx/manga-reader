@@ -365,7 +365,7 @@ describe("whose progress", () => {
     expect((await call<Progress[]>("GET", `/read/api/progress/series/${seriesId}`, undefined, { cookie: mine.cookie })).body[0]).toMatchObject({ page: 2, finished: false });
   });
 
-  test("a guest is refused, and so is an API key", async () => {
+  test("a guest is refused, and so is an API key, which may still read the rest", async () => {
     const owner = await signedIn("contributor");
     const chapterId = await aChapter(owner.cookie, await aSeries(owner.cookie), 1);
     expect((await call("GET", "/read/api/progress/continue")).status).toBe(401);
@@ -373,8 +373,9 @@ describe("whose progress", () => {
 
     const key = await call<{ key: string }>("POST", "/auth/api/keys", { name: "tool" }, { cookie: owner.cookie });
     expect((await call("PUT", `/read/api/progress/chapters/${chapterId}`, { page: 1 }, { key: key.body.key })).status).toBe(403);
-    // The rest of the reader stays open
-    expect((await call("GET", `/read/api/chapters/${chapterId}`)).status).toBe(200);
+    // The rest of the reader is any account's, a key's too, and a guest's no more than progress is
+    expect((await call("GET", `/read/api/chapters/${chapterId}`, undefined, { key: key.body.key })).status).toBe(200);
+    expect((await call("GET", `/read/api/chapters/${chapterId}`)).status).toBe(401);
   });
 });
 
@@ -558,7 +559,7 @@ describe("deleting", () => {
     expect((await call("DELETE", `/manage/api/chapters/${byChapter}`, undefined, { cookie: owner.cookie })).status).toBe(200);
     expect(await rowsFor(byChapter)).toEqual({ progress: 0, history: 0 });
 
-    const seriesOf = (await call<{ chapter: { series_id: number } }>("GET", `/read/api/chapters/${bySeries}`)).body.chapter.series_id;
+    const seriesOf = (await call<{ chapter: { series_id: number } }>("GET", `/read/api/chapters/${bySeries}`, undefined, { cookie: reader.cookie })).body.chapter.series_id;
     expect((await call("DELETE", `/manage/api/series/${seriesOf}`, undefined, { cookie: owner.cookie })).status).toBe(200);
     expect(await rowsFor(bySeries)).toEqual({ progress: 0, history: 0 });
 

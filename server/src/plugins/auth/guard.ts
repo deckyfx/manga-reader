@@ -18,11 +18,11 @@ import type { UserRole } from "@/db/schema";
  * and only some may edit: a read falls through to the next entry that matches.
  */
 const POLICY: { prefix: string; needs: UserRole | "public"; sessionOnly?: boolean; exact?: boolean; changes?: true }[] = [
-  // Where you are in what you read is your own, kept for an account in a browser (a guest's stays in theirs). Listed
-  // before the reader's own rule, which would leave it open
+  // Where you are in what you read is your own, kept for an account in a browser. Listed before the reader's own rule,
+  // which would let a key at it
   { prefix: "/read/api/progress", needs: "reader", sessionOnly: true },
-  // Reading is open to everyone, signed in or not
-  { prefix: "/read/api", needs: "public" },
+  // Reading needs an account, as everything else does: a home server's library is nobody else's to browse
+  { prefix: "/read/api", needs: "reader" },
   // What a browser asks of the site itself, before or beside any page: the redirect from / to /home and the favicon
   // (routeRoot in route-spa.ts). The SPA's pages and bundled files are Bun's static routes and never reach this table;
   // these two are Elysia's, so without a rule they fell to the closed default — a guest sent to sign in from /, a
