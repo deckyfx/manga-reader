@@ -29,13 +29,7 @@ export function Modal({ title, onClose, children, footer, width = "max-w-lg" }: 
   // Once, when the dialog opens
   useEffect(() => {
     const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const focusable = () =>
-      Array.from(
-        frameRef.current?.querySelectorAll<HTMLElement>(
-          "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled])",
-        ) ?? [],
-      // `:disabled` too: a held fieldset disables its controls without giving each the attribute
-      ).filter((el) => el.offsetParent !== null && !el.matches(":disabled"));
+    const focusable = () => focusableIn(frameRef.current);
     focusable()[0]?.focus();
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -61,16 +55,15 @@ export function Modal({ title, onClose, children, footer, width = "max-w-lg" }: 
     };
   }, []);
 
-  // A hold that starts disables the control that had focus, and one that ends replaces the footer's Close it may have
-  // had; either way focus is lost, and the dialog's own Close takes it, so it stays inside
+  // After every render: a control that had focus may have been disabled (a request started, a hold began) or removed
+  // (a hold ended and the footer came back), and the browser leaves focus on the body. The first control still usable
+  // takes it, so focus stays inside and Tab and Escape go on working
   useEffect(() => {
     const frame = frameRef.current;
-    if (!frame) return;
     const active = document.activeElement;
-    if (active === null || active === document.body || (frame.contains(active) && active.matches(":disabled"))) {
-      frame.querySelector<HTMLElement>("button[aria-label='Close']")?.focus();
-    }
-  }, [held]);
+    const lost = active === null || active === document.body || (frame?.contains(active) === true && active.matches(":disabled"));
+    if (lost) focusableIn(frame)[0]?.focus();
+  });
 
   // On the body, not where it was opened: a page that holds its controls (a disabled fieldset) must not hold the dialog's
   // own Close with them (a hold reaches dialogs through `useDialogHold`), and no ancestor's overflow or transform can
@@ -112,4 +105,11 @@ export function Modal({ title, onClose, children, footer, width = "max-w-lg" }: 
     </div>,
     document.body,
   );
+}
+
+/** The controls inside `frame` that can take focus now, in order: shown, and not disabled (by themselves or a fieldset). */
+function focusableIn(frame: HTMLElement | null): HTMLElement[] {
+  return Array.from(
+    frame?.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea") ?? [],
+  ).filter((el) => el.offsetParent !== null && !el.matches(":disabled"));
 }
