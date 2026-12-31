@@ -19,8 +19,9 @@ export function UserPage() {
   // The sign-in provider's links are a card of Security now: an old address, or the link flow's way back, lands there
   if (section === "sign-in") return <Navigate to={`/user/security${search}`} replace />;
   if (loading) return <Loader2 className="m-4 animate-spin text-gray-500" />;
-  // A failed lookup is not a confirmed guest: bouncing to the sign-in screen would hide a server that is simply down
-  if (error) return <LoadFailure message={error.message} onRetry={() => void retry()} />;
+  // A failed lookup is not a confirmed guest: bouncing to the sign-in screen would hide a server that is simply down.
+  // Only a first lookup that failed: a background one failing keeps the account it had, and the open forms with their edits
+  if (error && !account) return <LoadFailure message={error.message} onRetry={() => void retry()} />;
   if (!account) return <Navigate to="/login" replace />;
 
   // Readers have no tools to sign in, so those two sections aren't theirs to see
