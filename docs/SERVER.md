@@ -294,6 +294,14 @@ until an admin sets it up.
    - An identity is matched by the provider's issuer and its `sub` only, never by email, so an unlinked identity
      signs nobody in. Nothing creates an account through the provider.
    - Signing in through the provider asks for no second factor, since the provider did the signing in.
+5. **Optionally, sign in with the provider only:** switch on **Sign in with the provider only** and Save. No account
+   signs in with its password from then on, admins included; the sign-in screen shows the provider's button alone.
+   - It switches on only while the provider works and your own identity is linked, so you can always sign in to
+     switch it off. Other accounts aren't checked: somebody who hasn't linked yet needs it switched off for a while,
+     signs in with their password, and links.
+   - Passwords come back by themselves whenever the provider is switched off or its settings change.
+   - If the provider is down and nobody can sign in, stop the server and run `./app --allow-passwords` (in the
+     container: `docker compose run --rm server --allow-passwords`), then start it again.
 
 The flow runs on the server. The PKCE verifier, the nonce and the state are kept there, and the flow is bound to the
 browser that started it by a short-lived cookie (HttpOnly, SameSite=Lax, Secure only over https), so plain http on a

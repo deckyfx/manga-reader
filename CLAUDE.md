@@ -226,7 +226,10 @@ proof is written in one transaction with its last checks, a test's with its admi
 whose Origin is this server's own; it is held on the server under its `state` and bound to the browser by a cookie.
 The callback answers with a page that moves on, not a redirect. An identity (issuer + `sub`, in `oauth_accounts`) signs
 in only an account it was linked to from that account's page, with the password; email is never matched and no
-account is created. No second factor is asked after it. The design follows AnpanOS's, which is proven against Pocket ID.
+account is created. No second factor is asked after it. `OIDC_ONLY` turns passwords off for everyone while the provider is
+usable (`passwordsRefused`, checked before the password is), and an admin switches it on only with the provider working
+after the save and their own identity linked (`oidcOnlyProblem`); `--allow-passwords` switches it off from the command
+line. The design follows AnpanOS's, which is proven against Pocket ID.
 
 **About** (`/about`, `client/pages/AboutPage.tsx`) is made from `/health`, open to anyone like it: `version.revision`
 is the commit `build.ts` stamped (`--revision`, else the checkout's HEAD with `-dirty`; the Dockerfile and the
