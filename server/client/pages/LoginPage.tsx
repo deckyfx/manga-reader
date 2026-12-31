@@ -97,7 +97,6 @@ export function LoginPage() {
       {registrationEnabled && !pending && (
         <p>No account? <Link to="/register" className="text-indigo-300 hover:text-indigo-200">Create one</Link></p>
       )}
-      <p><Link to="/read" className="text-gray-400 hover:text-gray-200">Browse the library without signing in →</Link></p>
     </div>
   );
 

@@ -748,6 +748,8 @@ describe("signing in with the provider only", () => {
     await prove();
     // Tested, but this admin couldn't sign in to switch it off again
     expect(await patch({ OIDC_ONLY: "true" })).toEqual({ status: 400, error: expect.stringContaining("Link your own identity") });
+    // …read as the save would write it: a value padded to look like something else is still "true"
+    expect(await patch({ OIDC_ONLY: " true " })).toEqual({ status: 400, error: expect.stringContaining("Link your own identity") });
     await link(jar);
     // A save that changes the client, or switches the provider off, leaves nothing that works
     expect((await patch({ OIDC_ONLY: "true", OIDC_CLIENT_ID: "another-client" })).status).toBe(400);
@@ -757,5 +759,48 @@ describe("signing in with the provider only", () => {
     expect(heldSetting("OIDC_ONLY")).toBe("true");
     // Switching it off needs nothing
     expect((await patch({ OIDC_ONLY: "false" })).status).toBe(200);
+  });
+
+  test("refuses a password over Basic too, the Komga API's way in, and lets it in again with passwords", async () => {
+    const reader = await signedIn("reader");
+    await prove();
+    holdSetting("OIDC_ONLY", "true");
+    const basic = () => app.handle(new Request("http://localhost/api/v1/libraries", {
+      headers: { "user-agent": "TachiyomiKomga/test", authorization: `Basic ${btoa(`${reader.username}:${PASSWORD}`)}` },
+    }));
+    expect((await basic()).status).toBe(401);
+    holdSetting("OIDC_ONLY", undefined);
+    expect((await basic()).status).toBe(200);
+  });
+
+  test("keeps an account's last identity at the provider while passwords are off; another there, or a stale one, may go", async () => {
+    const { account, jar } = await browserFor("reader");
+    await link(jar);
+    holdSetting("OIDC_ONLY", "true");
+    const unlink = (id: number) => fromPage(jar, "DELETE", `/auth/api/oidc/links/${id}`);
+    const [first] = await OauthAccountStore.listByUser(account.id);
+    expect((await unlink(first!.id)).status).toBe(409);
+    // A second identity at the provider: either may go, but not both
+    provider.user = { sub: `sub-${crypto.randomUUID()}`, email: "second@example.com", username: "second" };
+    await link(jar);
+    expect((await unlink(first!.id)).status).toBe(200);
+    const [second] = await OauthAccountStore.listByUser(account.id);
+    expect((await unlink(second!.id)).status).toBe(409);
+    // One left from an earlier provider signs nobody in, and always goes
+    expect(OauthAccountStore.linkWhileSessionHolds(account.id, "https://old.example.com", "sub-old", null, hashSecret(account.cookie), () => true)).toBe("created");
+    const stale = (await OauthAccountStore.listByUser(account.id)).find((row) => row.provider === "https://old.example.com");
+    expect((await unlink(stale!.id)).status).toBe(200);
+    // With passwords back, the last one goes too
+    holdSetting("OIDC_ONLY", undefined);
+    expect((await unlink(second!.id)).status).toBe(200);
+  });
+
+  test("is switched off by a change of provider, client or secret, in the same write, and by nothing else", async () => {
+    holdSetting("OIDC_ONLY", "true");
+    await saveRuntimeSettings({ OIDC_BUTTON_TEXT: "Sign in with Pocket ID" });
+    expect(heldSetting("OIDC_ONLY")).toBe("true");
+    await saveRuntimeSettings({ OIDC_CLIENT_ID: "another-client" });
+    expect(heldSetting("OIDC_ONLY")).toBeUndefined();
+    expect(await ServerSettingStore.get("oidc_only")).toBeUndefined();
   });
 });

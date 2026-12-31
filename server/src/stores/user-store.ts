@@ -487,6 +487,25 @@ export class OauthAccountStore {
     });
   }
 
+  /**
+   * Unlinks one of the account's identities, in one transaction with the check `keepIssuer` asks for: with an issuer
+   * given (passwords are switched off), an identity there may go only while another one there stays, so the account
+   * keeps a way in. Identities at another issuer sign nobody in and always go. `missing` when it isn't this account's.
+   */
+  static unlinkKeepingOne(id: number, userId: number, keepIssuer: string | null): "unlinked" | "missing" | "last" {
+    return db.transaction((tx) => {
+      const row = tx.select().from(oauthAccounts).where(and(eq(oauthAccounts.id, id), eq(oauthAccounts.userId, userId))).get();
+      if (!row) return "missing";
+      if (keepIssuer !== null && row.provider === keepIssuer) {
+        const others = tx.select({ id: oauthAccounts.id }).from(oauthAccounts)
+          .where(and(eq(oauthAccounts.userId, userId), eq(oauthAccounts.provider, keepIssuer))).all();
+        if (others.length <= 1) return "last";
+      }
+      tx.delete(oauthAccounts).where(eq(oauthAccounts.id, id)).run();
+      return "unlinked";
+    });
+  }
+
   static async unlink(id: number, userId: number): Promise<boolean> {
     const rows = await db
       .delete(oauthAccounts)

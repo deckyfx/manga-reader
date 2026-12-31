@@ -120,6 +120,13 @@ export async function saveRuntimeSettings(asked: SettingChanges): Promise<Runtim
   const names = Object.keys(changes) as RuntimeSettingName[];
   const values = new Map(names.map((name) => [name, normalisedSetting(name, changes[name] ?? "")] as const));
   const changed = names.filter((name) => (heldSetting(name) ?? "") !== values.get(name));
+  const provenChanged = changed.some((name) => OIDC_PROVEN_SETTINGS.includes(name));
+  // Signing in with the provider only was switched on for the provider that was proven: another one, or another client
+  // there, turns it off in the same write, so it never comes back by itself for a provider the admin isn't linked at
+  if (provenChanged) {
+    if ((heldSetting("OIDC_ONLY") ?? "") !== "" && !changed.includes("OIDC_ONLY")) changed.push("OIDC_ONLY");
+    values.set("OIDC_ONLY", "");
+  }
   const written: Record<string, string> = {};
   const removed: string[] = [];
   for (const [name, value] of values) {
@@ -128,7 +135,7 @@ export async function saveRuntimeSettings(asked: SettingChanges): Promise<Runtim
   }
   // A sign-in provider's proof is of the settings it was made with: changing the issuer, client or secret removes it in
   // the same write, so no failure or restart after this one can leave it for settings changed back later
-  if (changed.some((name) => OIDC_PROVEN_SETTINGS.includes(name))) removed.push(OIDC_PROOF_KEY);
+  if (provenChanged) removed.push(OIDC_PROOF_KEY);
   await ServerSettingStore.apply(written, removed);
   for (const [name, value] of values) holdSetting(name, value === "" ? undefined : value);
   if (changed.length > 0) log.info({ settings: changed }, "Settings changed");

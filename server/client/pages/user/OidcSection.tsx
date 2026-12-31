@@ -22,7 +22,7 @@ const DESCRIPTION = "Your identity at the server's sign-in provider, which signs
 export function OidcCard() {
   const qc = useQueryClient();
   const confirm = useConfirm();
-  const { account } = useAuth();
+  const { account, oidcOnly } = useAuth();
   // Under the account's id, so another account signing in on this page never sees the last one's list
   const linksQ = useQuery({ queryKey: ["oidc-links", account?.id], queryFn: listOidcLinks });
   const [asking, setAsking] = useState(false);
@@ -47,7 +47,9 @@ export function OidcCard() {
   }, [linkM.isPending, linkM.isSuccess]);
 
   const unlink = async (id: number, label: string) => {
-    const ok = await confirm({ title: `Unlink ${label}?`, message: "It stops signing you in here. Your password still does.", confirmLabel: "Unlink", danger: true });
+    // With passwords switched off the server keeps the last identity at the provider, and says so
+    const message = oidcOnly ? "It stops signing you in here." : "It stops signing you in here. Your password still does.";
+    const ok = await confirm({ title: `Unlink ${label}?`, message, confirmLabel: "Unlink", danger: true });
     // Asked again after the dialog: the other action may have started while it was open
     if (ok && !linkM.isPending && !unlinkM.isPending) unlinkM.mutate(id);
   };

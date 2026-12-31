@@ -3,7 +3,7 @@
  * secret always goes with its issuer, and changing the issuer without a new secret is said to forget the old one.
  */
 import { describe, expect, test } from "bun:test";
-import { draftFrom, forgetsSecret, providerChanges, type ProviderSaved } from "../client/lib/provider-form";
+import { draftFrom, forgetsSecret, formFrom, providerChanges, type ProviderSaved } from "../client/lib/provider-form";
 
 const saved: ProviderSaved = { enabled: false, only: false, issuer: "https://one.example.com", clientId: "manga", buttonText: "", secretSet: true };
 
@@ -30,6 +30,22 @@ describe("what one Save sends", () => {
   test("removing the secret clears it, and only when there is one to remove", () => {
     expect(providerChanges(saved, { ...draftFrom(saved), removeSecret: true })).toEqual({ OIDC_CLIENT_SECRET: "" });
     expect(providerChanges({ ...saved, secretSet: false }, { ...draftFrom(saved), removeSecret: true })).toEqual({});
+  });
+});
+
+describe("settings read again while somebody edits", () => {
+  test("show through every field nobody touched, so a Save sends only what was edited", () => {
+    // Button text edited here; meanwhile another admin moved to another provider, with its own secret
+    const edits = { buttonText: "Sign in with Pocket ID" };
+    const after: ProviderSaved = { ...saved, issuer: "https://two.example.com", clientId: "other" };
+    const form = formFrom(after, edits);
+    expect(form.issuer).toBe("https://two.example.com");
+    expect(providerChanges(after, form)).toEqual({ OIDC_BUTTON_TEXT: "Sign in with Pocket ID" });
+  });
+
+  test("a secret typed then goes with the issuer the form shows now", () => {
+    const after: ProviderSaved = { ...saved, issuer: "https://two.example.com" };
+    expect(providerChanges(after, formFrom(after, { secret: "s3cret" }))).toEqual({ OIDC_ISSUER: "https://two.example.com", OIDC_CLIENT_SECRET: "s3cret" });
   });
 });
 

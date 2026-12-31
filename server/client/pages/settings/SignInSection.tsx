@@ -6,7 +6,7 @@ import { useAuth } from "../../auth/AuthProvider";
 import { Toggle } from "../../components/Toggle";
 import { toast } from "../../components/Toast";
 import { fieldClass } from "../../lib/styles";
-import { draftFrom, forgetsSecret, providerChanges, type ProviderDraft, type ProviderSaved } from "../../lib/provider-form";
+import { forgetsSecret, formFrom, providerChanges, type ProviderDraft, type ProviderSaved } from "../../lib/provider-form";
 import { primary, secondary, useSaveRuntime } from "./SettingField";
 
 /** Where the provider sends the browser back to: registered at the provider as the client's callback (redirect) URL. */
@@ -28,8 +28,8 @@ export function SignInSection() {
   const save = useSaveRuntime();
   const testM = useMutation({ mutationFn: oidcTest, onSuccess: ({ url }) => window.location.assign(url) });
   const [copied, setCopied] = useState(false);
-  // What has been typed since the settings were last saved or loaded; null while nothing has
-  const [draft, setDraft] = useState<ProviderDraft | null>(null);
+  // The fields edited since the last save, and only those: the rest show what is saved now
+  const [edits, setEdits] = useState<Partial<ProviderDraft>>({});
   const ids = useId();
   useEffect(() => {
     if (!copied) return;
@@ -55,17 +55,19 @@ export function SignInSection() {
     buttonText: values.OIDC_BUTTON_TEXT?.source === "default" ? "" : (values.OIDC_BUTTON_TEXT?.value ?? ""),
     secretSet: values.OIDC_CLIENT_SECRET?.set === true,
   };
-  const form = draft ?? draftFrom(saved);
+  const form = formFrom(saved, edits);
   const changes = providerChanges(saved, form);
   const dirty = Object.keys(changes).length > 0;
   const edit = (patch: Partial<ProviderDraft>) => {
-    setDraft({ ...form, ...patch });
+    // The fields are locked while a save is on its way (a reset would cut it loose: its answer would go unheard)
+    if (save.isPending) return;
+    setEdits((current) => ({ ...current, ...patch }));
     save.reset();
   };
   const commit = () =>
     save.mutate(changes, {
       onSuccess: () => {
-        setDraft(null);
+        setEdits({});
         // The sign-in screen's button: whether it is offered, and what it says
         void qc.invalidateQueries({ queryKey: ["me"] });
       },
@@ -133,10 +135,10 @@ export function SignInSection() {
       </div>
 
       <Field id={`${ids}-issuer`} label="Issuer" description="The provider's own name for itself, exactly as its /.well-known/openid-configuration gives it. https, or http on this machine only">
-        <input id={`${ids}-issuer`} value={form.issuer} onChange={(e) => edit({ issuer: e.target.value })} placeholder="https://id.example.com" autoComplete="off" spellCheck={false} className={`${fieldClass} w-full font-mono`} />
+        <input id={`${ids}-issuer`} disabled={save.isPending} value={form.issuer} onChange={(e) => edit({ issuer: e.target.value })} placeholder="https://id.example.com" autoComplete="off" spellCheck={false} className={`${fieldClass} w-full font-mono`} />
       </Field>
       <Field id={`${ids}-client`} label="Client ID">
-        <input id={`${ids}-client`} value={form.clientId} onChange={(e) => edit({ clientId: e.target.value })} autoComplete="off" spellCheck={false} className={`${fieldClass} w-full font-mono`} />
+        <input id={`${ids}-client`} disabled={save.isPending} value={form.clientId} onChange={(e) => edit({ clientId: e.target.value })} autoComplete="off" spellCheck={false} className={`${fieldClass} w-full font-mono`} />
       </Field>
       <Field
         id={`${ids}-secret`}
@@ -148,6 +150,7 @@ export function SignInSection() {
           <input
             id={`${ids}-secret`}
             type="password"
+            disabled={save.isPending}
             value={form.secret}
             onChange={(e) => edit({ secret: e.target.value, removeSecret: false })}
             placeholder={saved.secretSet ? "Paste a new one to replace it" : "Paste the secret"}
@@ -156,21 +159,21 @@ export function SignInSection() {
             className={`${fieldClass} min-w-0 flex-1 font-mono`}
           />
           {saved.secretSet && form.secret === "" && (
-            <button type="button" onClick={() => edit({ removeSecret: !form.removeSecret })} className={secondary}>
+            <button type="button" onClick={() => edit({ removeSecret: !form.removeSecret })} disabled={save.isPending} className={secondary}>
               {form.removeSecret ? "Keep it" : "Remove"}
             </button>
           )}
         </div>
       </Field>
       <Field id={`${ids}-button`} label="Button text" description="What the sign-in screen's button says">
-        <input id={`${ids}-button`} value={form.buttonText} onChange={(e) => edit({ buttonText: e.target.value })} placeholder="Login with OIDC" autoComplete="off" className={`${fieldClass} w-full`} />
+        <input id={`${ids}-button`} disabled={save.isPending} value={form.buttonText} onChange={(e) => edit({ buttonText: e.target.value })} placeholder="Login with OIDC" autoComplete="off" className={`${fieldClass} w-full`} />
       </Field>
 
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" onClick={commit} disabled={!dirty || save.isPending} className={primary}>
           {save.isPending ? <Loader2 size={14} className="animate-spin" /> : "Save"}
         </button>
-        {dirty && <button type="button" onClick={() => { setDraft(null); save.reset(); }} disabled={save.isPending} className={secondary}>Discard</button>}
+        {dirty && <button type="button" onClick={() => { setEdits({}); save.reset(); }} disabled={save.isPending} className={secondary}>Discard</button>}
         {dirty && !save.isPending && <span className="text-xs text-amber-300">Not saved yet</span>}
         {save.isSuccess && !dirty && <span className="flex items-center gap-1 text-xs text-green-400"><CheckCircle2 size={13} /> Saved</span>}
       </div>

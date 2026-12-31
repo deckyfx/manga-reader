@@ -31,6 +31,15 @@ export function draftFrom(saved: ProviderSaved): ProviderDraft {
 }
 
 /**
+ * The form: what is saved now, with the fields somebody edited over it. Only the edited fields are kept, so settings
+ * read again meanwhile (another admin's save) show through every field nobody touched here, and a Save never sends an
+ * untouched field back as it was when the page loaded.
+ */
+export function formFrom(saved: ProviderSaved, edits: Partial<ProviderDraft>): ProviderDraft {
+  return { ...draftFrom(saved), ...edits };
+}
+
+/**
  * The settings to save, as one request: only what differs from what is saved, so a save changes nothing it wasn't
  * asked to. A new secret always goes with the issuer it is for, which the server requires (it is saved in the same
  * transaction, so it can't be paired with an issuer another admin saved since the form was loaded). Empty when there

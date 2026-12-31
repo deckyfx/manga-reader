@@ -299,6 +299,11 @@ export async function signInWithBasic(
     log.warn({ address, username: first.username }, "Basic sign-in attempts limited");
     return null;
   }
+  // A password is a password here too: signing in with the provider only refuses it, before it is looked at
+  if (await passwordsRefused()) {
+    log.warn({ username: first.username }, "Basic sign-in refused: passwords are switched off");
+    return null;
+  }
   let user: User | null = null;
   for (const reading of readings) {
     user = await authenticate(reading.username, reading.password);
@@ -1314,13 +1319,19 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
       if (!principal || principal.via !== "session") return status(401, { error: AUTH_FAILED });
       // Before the row goes: a link started earlier, and back from the provider in between, is refused rather than put back
       oidcFlows.unlinking(principal.user.id);
-      if (!(await OauthAccountStore.unlink(params.id, principal.user.id))) return status(404, { error: "that identity isn't linked to this account" });
+      // With passwords switched off, the last identity at the provider is the account's only way in: it stays
+      const keepIssuer = (await passwordsRefused()) ? oidcConfig().issuer : null;
+      const outcome = OauthAccountStore.unlinkKeepingOne(params.id, principal.user.id, keepIssuer);
+      if (outcome === "missing") return status(404, { error: "that identity isn't linked to this account" });
+      if (outcome === "last") {
+        return status(409, { error: "passwords are switched off here, so this identity is your only way in: link another first, or ask an admin to let passwords in" });
+      }
       log.info({ userId: principal.user.id }, "Identity unlinked");
       return { unlinked: true };
     },
     {
       params: t.Object({ id: t.Integer({ minimum: 1 }) }),
-      response: { 200: t.Object({ unlinked: t.Boolean() }), 401: ErrBody, 404: ErrBody },
+      response: { 200: t.Object({ unlinked: t.Boolean() }), 401: ErrBody, 404: ErrBody, 409: ErrBody },
     },
   )
 

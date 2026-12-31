@@ -7,7 +7,7 @@
  * `server_settings` (`oidc_verified`) as the issuer, the client ID and a fingerprint of the secret: change any of them
  * and the proof no longer matches.
  */
-import { heldSetting, runtime, type SettingChanges } from "@/runtime-config";
+import { heldSetting, normalisedSetting, runtime, type SettingChanges } from "@/runtime-config";
 import { OauthAccountStore } from "@/stores/user-store";
 import { OIDC_PROOF_KEY, ServerSettingStore } from "@/stores/settings-store";
 import type { OidcClientConfig } from "@/services/oidc-client";
@@ -130,10 +130,13 @@ const PROVEN: readonly ("OIDC_ISSUER" | "OIDC_CLIENT_ID" | "OIDC_CLIENT_SECRET")
  * asked about; an admin switches it off for a while when somebody needs a password.
  */
 export async function oidcOnlyProblem(changes: SettingChanges, userId: number): Promise<string | null> {
-  if (changes.OIDC_ONLY !== "true" || runtime.OIDC_ONLY) return null;
-  const enabledAfter = changes.OIDC_ENABLED !== undefined ? changes.OIDC_ENABLED === "true" : runtime.OIDC_ENABLED;
+  // Read as the save will write them, so a value it would normalise to "true" is checked as "true"
+  const asked = (name: "OIDC_ONLY" | "OIDC_ENABLED") => (changes[name] === undefined ? undefined : normalisedSetting(name, changes[name]!));
+  if (asked("OIDC_ONLY") !== "true" || runtime.OIDC_ONLY) return null;
+  const enabled = asked("OIDC_ENABLED");
+  const enabledAfter = enabled !== undefined ? enabled === "true" : runtime.OIDC_ENABLED;
   if (!enabledAfter) return "Switch the provider on first: signing in with it only needs it on the sign-in screen.";
-  const changesClient = PROVEN.some((name) => changes[name] !== undefined && changes[name]!.trim() !== (heldSetting(name) ?? ""));
+  const changesClient = PROVEN.some((name) => changes[name] !== undefined && normalisedSetting(name, changes[name]!) !== (heldSetting(name) ?? ""));
   if (changesClient || !oidcConfigured() || !(await oidcVerified())) {
     return "Save the provider's settings and test them first: passwords can only be turned off for a provider that works.";
   }
