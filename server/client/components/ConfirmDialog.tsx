@@ -90,7 +90,7 @@ function ConfirmDialogView({ dialog, onClose }: { dialog: ChoiceOptions; onClose
         e.stopPropagation();
         closeRef.current(false);
       } else if (e.key === "Tab") {
-        const buttons = [cancelRef.current, alternativeRef.current, confirmRef.current].filter((b): b is HTMLButtonElement => b !== null);
+        const buttons = [cancelRef.current, alternativeRef.current, confirmRef.current].filter((b): b is HTMLButtonElement => b !== null && !b.disabled);
         const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
         e.preventDefault();
         buttons[(index + (e.shiftKey ? buttons.length - 1 : 1)) % buttons.length]?.focus();
@@ -103,6 +103,11 @@ function ConfirmDialogView({ dialog, onClose }: { dialog: ChoiceOptions; onClose
       previouslyFocused?.focus();
     };
   }, [dialog, safeStart]);
+
+  // A hold disables Confirm and the alternative, and a disabled button keeps no focus: Cancel, the one answer left, takes it
+  useEffect(() => {
+    if (held !== null) cancelRef.current?.focus();
+  }, [held]);
 
   return (
     <div
