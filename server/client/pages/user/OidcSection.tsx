@@ -130,6 +130,10 @@ function PasswordDialog({ onClose, onSubmit, pending, error }: { onClose: () => 
   const input = useRef<HTMLInputElement>(null);
   // After the dialog's own focus, which goes to its first button: the password is what is wanted first
   useEffect(() => input.current?.focus(), []);
+  // The field is disabled while an attempt is out, which takes its focus; a refused one gives it back, to type again
+  useEffect(() => {
+    if (error !== null && !pending) input.current?.focus();
+  }, [error, pending]);
   const submit = () => {
     if (password && !pending) onSubmit(password);
   };

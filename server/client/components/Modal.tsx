@@ -21,7 +21,12 @@ export function Modal({ title, onClose, children, footer, width = "max-w-lg" }: 
   const titleId = useId();
   const frameRef = useRef<HTMLDivElement>(null);
   const held = useDialogHold((state) => state.reason);
+  // Read by the key handler without making it a dependency: a new callback (a parent whose close depends on a request's
+  // state) must not move focus again or forget what opened the dialog
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
 
+  // Once, when the dialog opens
   useEffect(() => {
     const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const focusable = () =>
@@ -39,7 +44,7 @@ export function Modal({ title, onClose, children, footer, width = "max-w-lg" }: 
         if (e.target instanceof Element && e.target.closest("[data-closes-on-escape]")) return;
         e.preventDefault();
         e.stopPropagation();
-        onClose();
+        closeRef.current();
       } else if (e.key === "Tab") {
         const items = focusable();
         if (items.length === 0) return;
@@ -54,13 +59,13 @@ export function Modal({ title, onClose, children, footer, width = "max-w-lg" }: 
       window.removeEventListener("keydown", onKeyDown, true);
       previouslyFocused?.focus();
     };
-  }, [onClose]);
+  }, []);
 
-  // A hold that starts while a control inside has focus disables it, and a disabled control keeps no focus: the dialog's
-  // Close takes it, so Tab and Escape still work from inside
+  // A hold that starts disables the control that had focus, and one that ends replaces the footer's Close it may have
+  // had; either way focus is lost, and the dialog's own Close takes it, so it stays inside
   useEffect(() => {
     const frame = frameRef.current;
-    if (held === null || !frame) return;
+    if (!frame) return;
     const active = document.activeElement;
     if (active === null || active === document.body || (frame.contains(active) && active.matches(":disabled"))) {
       frame.querySelector<HTMLElement>("button[aria-label='Close']")?.focus();
