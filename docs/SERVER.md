@@ -299,7 +299,8 @@ until an admin sets it up.
    - It switches on only while the provider works and your own identity is linked, so you can always sign in to
      switch it off. Other accounts aren't checked: somebody who hasn't linked yet needs it switched off for a while,
      signs in with their password, and links.
-   - Passwords come back by themselves whenever the provider is switched off or its settings change.
+   - Switching the provider off, or changing its issuer, client ID or secret, switches this off too: passwords work
+     again, and you switch it on again once the provider is back and tested.
    - If the provider is down and nobody can sign in, stop the server and run `./app --allow-passwords` (in the
      container: `docker compose run --rm server --allow-passwords`), then start it again.
 

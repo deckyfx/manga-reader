@@ -79,7 +79,7 @@ import { join } from "node:path";
 import { createFirstAdmin } from "@/services/first-admin";
 import { OidcError, oidcClient, randomToken } from "@/services/oidc-client";
 import { callbackPage, FLOW_COOKIE, FLOW_COOKIE_PATH, hashBinding, oidcFlows, type OidcFlow, type OidcIntent } from "@/services/oidc-flows";
-import { markOidcVerified, oidcClientIdentity, oidcConfig, oidcConfigured, oidcSettingsGeneration, oidcUsable, oidcUsableNow, oidcVerified, passwordsRefused, sameOidcSettings } from "@/services/oidc-settings";
+import { markOidcVerified, oidcClientIdentity, oidcConfig, oidcConfigured, oidcSettingsGeneration, oidcUsable, oidcUsableNow, oidcVerified, issuerToKeepNow, passwordsRefused, sameOidcSettings } from "@/services/oidc-settings";
 import { runtime } from "@/runtime-config";
 import { OauthAccountStore } from "@/stores/user-store";
 import { currentSetupKey, setupKeyMatches } from "@/setup/setup-key";
@@ -417,6 +417,9 @@ async function startOidcFlow(
   });
   return { url };
 }
+
+/** What a sign-in that used a password is told while passwords are switched off. */
+const passwordsOffMessage = () => `passwords are switched off here: sign in with "${runtime.OIDC_BUTTON_TEXT}"`;
 
 /**
  * Sign-ins whose token exchange is under way, and the most there may be at once. The exchange is a round trip of up to
@@ -779,7 +782,7 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
       // Signing in with the provider only: refused before the password is looked at, for every account alike, so the
       // answer says nothing about the account or its password
       if (await passwordsRefused()) {
-        return status(403, { error: `passwords are switched off here: sign in with "${runtime.OIDC_BUTTON_TEXT}"` });
+        return status(403, { error: passwordsOffMessage() });
       }
       const user = await authenticate(body.username, body.password);
       if (!user) {
@@ -809,6 +812,8 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
     async ({ body, cookie, request, status }) => {
       const pending = await pendingUser(body.challenge);
       if (!pending) return status(401, { error: "this sign-in has expired — start again" });
+      // Begun with a password before passwords were switched off: it finishes as one would start now, refused
+      if (await passwordsRefused()) return status(403, { error: passwordsOffMessage() });
       if (!(await spendMfaAttempt(pending.tokenHash))) return status(401, { error: "too many wrong codes — sign in again" });
       if (!(await checkTotp(pending.user, body.code))) {
         log.warn({ userId: pending.user.id }, "Wrong authenticator code");
@@ -833,6 +838,8 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
     async ({ body, cookie, request, status }) => {
       const pending = await pendingUser(body.challenge);
       if (!pending) return status(401, { error: "this sign-in has expired — start again" });
+      // Begun with a password before passwords were switched off: it finishes as one would start now, refused
+      if (await passwordsRefused()) return status(403, { error: passwordsOffMessage() });
       if (!(await spendMfaAttempt(pending.tokenHash))) return status(401, { error: "too many wrong codes — sign in again" });
       if (!(await useRecoveryCode(pending.user.id, body.code))) {
         log.warn({ userId: pending.user.id }, "Wrong or spent recovery code");
@@ -859,6 +866,8 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
     async ({ body, status }) => {
       const pending = await pendingUser(body.challenge);
       if (!pending) return status(401, { error: "this sign-in has expired — start again" });
+      // Begun with a password before passwords were switched off: it finishes as one would start now, refused
+      if (await passwordsRefused()) return status(403, { error: passwordsOffMessage() });
       const options = await authenticationOptions(pending.user);
       // The challenge the authenticator must sign, kept against this sign-in and nothing else
       await MfaChallengeStore.setWebauthnChallenge(pending.tokenHash, options.challenge);
@@ -872,6 +881,8 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
     async ({ body, cookie, request, status }) => {
       const pending = await pendingUser(body.challenge);
       if (!pending) return status(401, { error: "this sign-in has expired — start again" });
+      // Begun with a password before passwords were switched off: it finishes as one would start now, refused
+      if (await passwordsRefused()) return status(403, { error: passwordsOffMessage() });
       if (!pending.webauthnChallenge) return status(409, { error: "ask for the passkey request first" });
       if (!(await verifyAssertion(pending.user, body.response as never, pending.webauthnChallenge))) {
         return status(401, { error: "that passkey didn't check out" });
@@ -1320,8 +1331,9 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
       // Before the row goes: a link started earlier, and back from the provider in between, is refused rather than put back
       oidcFlows.unlinking(principal.user.id);
       // With passwords switched off, the last identity at the provider is the account's only way in: it stays
-      const keepIssuer = (await passwordsRefused()) ? oidcConfig().issuer : null;
-      const outcome = OauthAccountStore.unlinkKeepingOne(params.id, principal.user.id, keepIssuer);
+      // The proof is read first, so the transaction's own check can answer at once
+      await oidcUsable();
+      const outcome = OauthAccountStore.unlinkKeepingOne(params.id, principal.user.id, issuerToKeepNow);
       if (outcome === "missing") return status(404, { error: "that identity isn't linked to this account" });
       if (outcome === "last") {
         return status(409, { error: "passwords are switched off here, so this identity is your only way in: link another first, or ask an admin to let passwords in" });

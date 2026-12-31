@@ -3,7 +3,7 @@
  * secret always goes with its issuer, and changing the issuer without a new secret is said to forget the old one.
  */
 import { describe, expect, test } from "bun:test";
-import { draftFrom, forgetsSecret, formFrom, providerChanges, type ProviderSaved } from "../client/lib/provider-form";
+import { draftFrom, forgetsSecret, formFrom, providerChanges, secretOutOfStep, type ProviderSaved } from "../client/lib/provider-form";
 
 const saved: ProviderSaved = { enabled: false, only: false, issuer: "https://one.example.com", clientId: "manga", buttonText: "", secretSet: true };
 
@@ -43,9 +43,22 @@ describe("settings read again while somebody edits", () => {
     expect(providerChanges(after, form)).toEqual({ OIDC_BUTTON_TEXT: "Sign in with Pocket ID" });
   });
 
-  test("a secret typed then goes with the issuer the form shows now", () => {
+  test("a secret typed for the issuer shown before is never sent with the one shown now, and is asked for again", () => {
+    // Typed while the form showed issuer one; another admin's save of issuer two was read in after
     const after: ProviderSaved = { ...saved, issuer: "https://two.example.com" };
-    expect(providerChanges(after, formFrom(after, { secret: "s3cret" }))).toEqual({ OIDC_ISSUER: "https://two.example.com", OIDC_CLIENT_SECRET: "s3cret" });
+    const form = formFrom(after, { secret: "s3cret", secretIssuer: "https://one.example.com" });
+    expect(secretOutOfStep(form)).toBe(true);
+    expect(providerChanges(after, form)).toEqual({});
+  });
+
+  test("a secret typed for the issuer the form shows goes with it", () => {
+    const after: ProviderSaved = { ...saved, issuer: "https://two.example.com" };
+    const form = formFrom(after, { secret: "s3cret", secretIssuer: "https://two.example.com" });
+    expect(secretOutOfStep(form)).toBe(false);
+    expect(providerChanges(after, form)).toEqual({ OIDC_ISSUER: "https://two.example.com", OIDC_CLIENT_SECRET: "s3cret" });
+    // The issuer typed first and the secret after: typed for the issuer it goes with
+    const typed = formFrom(saved, { issuer: "https://three.example.com", secret: "s3cret", secretIssuer: "https://three.example.com" });
+    expect(providerChanges(saved, typed)).toEqual({ OIDC_ISSUER: "https://three.example.com", OIDC_CLIENT_SECRET: "s3cret" });
   });
 });
 

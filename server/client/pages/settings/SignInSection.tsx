@@ -6,7 +6,7 @@ import { useAuth } from "../../auth/AuthProvider";
 import { Toggle } from "../../components/Toggle";
 import { toast } from "../../components/Toast";
 import { fieldClass } from "../../lib/styles";
-import { forgetsSecret, formFrom, providerChanges, type ProviderDraft, type ProviderSaved } from "../../lib/provider-form";
+import { forgetsSecret, formFrom, providerChanges, secretOutOfStep, type ProviderDraft, type ProviderSaved } from "../../lib/provider-form";
 import { primary, secondary, useSaveRuntime } from "./SettingField";
 
 /** Where the provider sends the browser back to: registered at the provider as the client's callback (redirect) URL. */
@@ -57,6 +57,7 @@ export function SignInSection() {
   };
   const form = formFrom(saved, edits);
   const changes = providerChanges(saved, form);
+  const outOfStep = secretOutOfStep(form);
   const dirty = Object.keys(changes).length > 0;
   const edit = (patch: Partial<ProviderDraft>) => {
     // The fields are locked while a save is on its way (a reset would cut it loose: its answer would go unheard)
@@ -112,8 +113,8 @@ export function SignInSection() {
             Sign in with the provider only
             <span className="text-xs text-gray-500">
               No account signs in with its password, admins included, while the provider works. Turning it on needs
-              your own identity linked (your account page → Security). Passwords come back by themselves when the
-              provider is switched off or untested; <code>app --allow-passwords</code> turns this off if it is down.
+              your own identity linked (your account page → Security). Switching the provider off, or changing its
+              issuer, client or secret, turns this off too; <code>app --allow-passwords</code> does if it is down.
             </span>
           </span>
         </Toggle>
@@ -152,7 +153,8 @@ export function SignInSection() {
             type="password"
             disabled={save.isPending}
             value={form.secret}
-            onChange={(e) => edit({ secret: e.target.value, removeSecret: false })}
+            // Typed for the issuer shown as the typing begins: a secret belongs to its provider
+            onChange={(e) => edit({ secret: e.target.value, removeSecret: false, secretIssuer: form.secret === "" ? form.issuer : (form.secretIssuer ?? form.issuer) })}
             placeholder={saved.secretSet ? "Paste a new one to replace it" : "Paste the secret"}
             autoComplete="off"
             spellCheck={false}
@@ -170,13 +172,19 @@ export function SignInSection() {
       </Field>
 
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" onClick={commit} disabled={!dirty || save.isPending} className={primary}>
+        <button type="button" onClick={commit} disabled={!dirty || save.isPending || outOfStep} className={primary}>
           {save.isPending ? <Loader2 size={14} className="animate-spin" /> : "Save"}
         </button>
         {dirty && <button type="button" onClick={() => { setEdits({}); save.reset(); }} disabled={save.isPending} className={secondary}>Discard</button>}
         {dirty && !save.isPending && <span className="text-xs text-amber-300">Not saved yet</span>}
         {save.isSuccess && !dirty && <span className="flex items-center gap-1 text-xs text-green-400"><CheckCircle2 size={13} /> Saved</span>}
       </div>
+      {outOfStep && (
+        <p className="text-xs text-red-400">
+          The issuer changed since you typed the secret, so it may be another provider's. Type the secret again for the
+          issuer shown, then save.
+        </p>
+      )}
       {forgetsSecret(saved, form) && (
         <p className="text-xs text-amber-300">Another issuer: the saved secret was the old provider's and is forgotten when you save. Paste the new provider's secret too.</p>
       )}

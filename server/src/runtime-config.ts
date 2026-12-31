@@ -75,9 +75,10 @@ export const RUNTIME_SETTINGS = {
   OIDC_CLIENT_SECRET: { key: "oidc_client_secret", kind: { type: "secret" }, fallback: "" },
   OIDC_BUTTON_TEXT: { key: "oidc_button_text", kind: { type: "text" }, fallback: DEFAULT_OIDC_BUTTON_TEXT },
   /**
-   * Signing in with the provider only: no account signs in with its password while the provider is usable. It only
-   * takes effect while the provider is switched on and tested, so a provider turned off or changed gives passwords
-   * back; `--allow-passwords` switches it off from the command line, for a provider that is down.
+   * Signing in with the provider only: no account signs in with its password while the provider is usable. Switching
+   * the provider off, or changing its issuer, client or secret, switches this off in the same write (it is switched on
+   * again only through the check that the admin is linked); `--allow-passwords` switches it off from the command line,
+   * for a provider that is down.
    */
   OIDC_ONLY: { key: "oidc_only", kind: { type: "boolean" }, fallback: "false" },
 } as const satisfies Record<string, Spec>;

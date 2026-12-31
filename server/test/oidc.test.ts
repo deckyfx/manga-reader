@@ -795,6 +795,55 @@ describe("signing in with the provider only", () => {
     expect((await unlink(second!.id)).status).toBe(200);
   });
 
+  test("refuses a sign-in begun with a password before passwords were switched off, at its second step", async () => {
+    const reader = await signedIn("reader");
+    await prove();
+    const { startMfaChallenge } = await import("@/services/auth");
+    const step = async (path: string, body: Record<string, unknown>) => (await fromPage(new Jar(), "POST", path, body)).status;
+    // The password was accepted, and the second step is still to come
+    const challenge = await startMfaChallenge(reader.id, "bun test");
+    holdSetting("OIDC_ONLY", "true");
+    // Refused before the code is looked at: no session, whatever the code
+    expect(await step("/auth/api/login/totp", { challenge, code: "000000" })).toBe(403);
+    expect(await step("/auth/api/login/recovery", { challenge, code: "aaaa-bbbb" })).toBe(403);
+    expect(await step("/auth/api/login/passkey/options", { challenge })).toBe(403);
+    // With passwords back, the same step goes on to check the code
+    holdSetting("OIDC_ONLY", undefined);
+    expect(await step("/auth/api/login/totp", { challenge, code: "000000" })).toBe(401);
+  });
+
+  test("is switched off by switching the provider off, so switching it back on needs the admin's link again", async () => {
+    const { jar } = await browserFor("admin");
+    await link(jar);
+    const patch = (changes: Record<string, string>) => fromPage(jar, "PATCH", "/api/settings/runtime", changes);
+    expect((await patch({ OIDC_ONLY: "true" })).status).toBe(200);
+    expect((await patch({ OIDC_ENABLED: "false" })).status).toBe(200);
+    expect(heldSetting("OIDC_ONLY")).toBeUndefined();
+    // Back on, the provider is offered again but passwords still work, until the switch is turned on through its check
+    expect((await patch({ OIDC_ENABLED: "true" })).status).toBe(200);
+    expect(heldSetting("OIDC_ONLY")).toBeUndefined();
+  });
+
+  test("the switch's last check and the unlink's are made inside their writes, so a race leaves one of them refused", async () => {
+    const { account, jar } = await browserFor("admin");
+    await link(jar);
+    const [row] = await OauthAccountStore.listByUser(account.id);
+    // The switch's last word, as the save makes it at commit: the admin's identity gone by then refuses the save
+    const { oidcOnlyLastWord, issuerToKeepNow } = await import("@/services/oidc-settings");
+    const lastWord = oidcOnlyLastWord({ OIDC_ONLY: "true" }, account.id)!;
+    expect(lastWord()).toBeNull();
+    await OauthAccountStore.unlink(row!.id, account.id);
+    expect(lastWord()).toEqual({ OIDC_ONLY: expect.stringContaining("Link your own identity") });
+    await expect(saveRuntimeSettings({ OIDC_ONLY: "true" }, lastWord)).rejects.toThrow("Link your own identity");
+    expect(await ServerSettingStore.get("oidc_only")).not.toBe("true");
+    // The unlink's own check reads the switch as stored, not only as held: a save committed a moment ago counts
+    await ServerSettingStore.set("oidc_only", "true");
+    expect(heldSetting("OIDC_ONLY")).toBeUndefined();
+    expect(issuerToKeepNow()).toBe(provider.issuer);
+    await ServerSettingStore.set("oidc_only", "false");
+    expect(issuerToKeepNow()).toBeNull();
+  });
+
   test("is switched off by a change of provider, client or secret, in the same write, and by nothing else", async () => {
     holdSetting("OIDC_ONLY", "true");
     await saveRuntimeSettings({ OIDC_BUTTON_TEXT: "Sign in with Pocket ID" });

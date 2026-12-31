@@ -7,9 +7,9 @@
  * `server_settings` (`oidc_verified`) as the issuer, the client ID and a fingerprint of the secret: change any of them
  * and the proof no longer matches.
  */
-import { heldSetting, normalisedSetting, runtime, type SettingChanges } from "@/runtime-config";
+import { heldSetting, normalisedSetting, RUNTIME_SETTINGS, runtime, type SettingChanges } from "@/runtime-config";
 import { OauthAccountStore } from "@/stores/user-store";
-import { OIDC_PROOF_KEY, ServerSettingStore } from "@/stores/settings-store";
+import { OIDC_PROOF_KEY, ServerSettingStore, type LastWord } from "@/stores/settings-store";
 import type { OidcClientConfig } from "@/services/oidc-client";
 
 /** The settings a flow runs with, as they are now. */
@@ -120,6 +120,29 @@ export async function passwordsRefused(): Promise<boolean> {
   return runtime.OIDC_ONLY && (await oidcUsable());
 }
 
+/**
+ * The issuer whose last identity an account must keep, answered at once for a check inside the unlink's transaction:
+ * the provider's, while passwords are switched off, else null. The switch is read as stored as well as as held, since
+ * what is held follows a save a moment after it commits. The proof is the one already read (`oidcUsable` first).
+ */
+export function issuerToKeepNow(): string | null {
+  const only = runtime.OIDC_ONLY || ServerSettingStore.getNow(RUNTIME_SETTINGS.OIDC_ONLY.key) === "true";
+  return only && oidcUsableNow() ? oidcConfig().issuer : null;
+}
+
+const LINK_FIRST = "Link your own identity first (your account page → Security), so you can still sign in to switch this off.";
+
+/**
+ * The save's last word when it switches signing in with the provider only on: the admin's identity at the provider,
+ * looked for again inside the save's transaction, so an unlink landing after `oidcOnlyProblem` looked can't leave the
+ * switch on with nobody able to sign in. Undefined when the save doesn't switch it on.
+ */
+export function oidcOnlyLastWord(changes: SettingChanges, userId: number): LastWord | undefined {
+  if (changes.OIDC_ONLY === undefined || normalisedSetting("OIDC_ONLY", changes.OIDC_ONLY) !== "true" || runtime.OIDC_ONLY) return undefined;
+  const issuer = oidcConfig().issuer;
+  return () => (OauthAccountStore.hasLinkNow(userId, issuer) ? null : { OIDC_ONLY: LINK_FIRST });
+}
+
 /** The settings a test proves: a save that changes one leaves the provider untested. */
 const PROVEN: readonly ("OIDC_ISSUER" | "OIDC_CLIENT_ID" | "OIDC_CLIENT_SECRET")[] = ["OIDC_ISSUER", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET"];
 
@@ -143,7 +166,7 @@ export async function oidcOnlyProblem(changes: SettingChanges, userId: number): 
   const issuer = oidcConfig().issuer;
   const links = await OauthAccountStore.listByUser(userId);
   if (!links.some((link) => link.provider === issuer)) {
-    return "Link your own identity first (your account page → Security), so you can still sign in to switch this off.";
+    return LINK_FIRST;
   }
   return null;
 }

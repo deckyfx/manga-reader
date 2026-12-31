@@ -1,6 +1,6 @@
 import Elysia, { t } from "elysia";
 import { oidcClient } from "@/services/oidc-client";
-import { oidcOnlyProblem, retireOidcProof } from "@/services/oidc-settings";
+import { oidcOnlyLastWord, oidcOnlyProblem, retireOidcProof } from "@/services/oidc-settings";
 import { childLogger } from "@/lib/logger";
 import { env } from "@/env";
 import { runtime } from "@/runtime-config";
@@ -383,7 +383,7 @@ export const routeSettings = new Elysia({ prefix: "/api/settings" })
       if (oidcOnly) return error(400, { error: oidcOnly, problems: { OIDC_ONLY: oidcOnly } });
       let changed: RuntimeSettingName[];
       try {
-        changed = await saveRuntimeSettings(body);
+        changed = await saveRuntimeSettings(body, principal ? oidcOnlyLastWord(body, principal.user.id) : undefined);
       } catch (err) {
         if (err instanceof SettingsRefused) return error(400, { error: err.message, problems: err.problems as Record<string, string> });
         throw err;

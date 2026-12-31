@@ -227,9 +227,11 @@ whose Origin is this server's own; it is held on the server under its `state` an
 The callback answers with a page that moves on, not a redirect. An identity (issuer + `sub`, in `oauth_accounts`) signs
 in only an account it was linked to from that account's page, with the password; email is never matched and no
 account is created. No second factor is asked after it. `OIDC_ONLY` turns passwords off for everyone while the provider is
-usable (`passwordsRefused`, checked before the password is), and an admin switches it on only with the provider working
-after the save and their own identity linked (`oidcOnlyProblem`); `--allow-passwords` switches it off from the command
-line. The design follows AnpanOS's, which is proven against Pocket ID.
+usable (`passwordsRefused`, checked before the password is, at every step of a password sign-in and over Basic), and
+an admin switches it on only with the provider working after the save and their own identity linked (`oidcOnlyProblem`,
+and `oidcOnlyLastWord` again inside the save's transaction). Switching the provider off or changing its client switches
+it off in the same write; an account's last identity at the provider can't be unlinked while it is on (checked inside
+the unlink's transaction, against the stored switch); `--allow-passwords` switches it off from the command line. The design follows AnpanOS's, which is proven against Pocket ID.
 
 **About** (`/about`, `client/pages/AboutPage.tsx`) is made from `/health`, open to anyone like it: `version.revision`
 is the commit `build.ts` stamped (`--revision`, else the checkout's HEAD with `-dirty`; the Dockerfile and the

@@ -23,6 +23,8 @@ export interface ProviderDraft {
   buttonText: string;
   secret: string;
   removeSecret: boolean;
+  /** The issuer the form showed when the secret's typing began: the provider the secret was typed for. */
+  secretIssuer?: string;
 }
 
 /** A form showing what is saved, with nothing typed. */
@@ -45,6 +47,14 @@ export function formFrom(saved: ProviderSaved, edits: Partial<ProviderDraft>): P
  * transaction, so it can't be paired with an issuer another admin saved since the form was loaded). Empty when there
  * is nothing to save.
  */
+/**
+ * Whether the secret typed was typed for another issuer than the form shows now: another admin's save read in
+ * meanwhile, or the issuer edited after it. Such a secret is never sent; it is typed again for the issuer shown.
+ */
+export function secretOutOfStep(draft: ProviderDraft): boolean {
+  return draft.secret !== "" && draft.secretIssuer !== undefined && draft.secretIssuer.trim() !== draft.issuer.trim();
+}
+
 export function providerChanges(saved: ProviderSaved, draft: ProviderDraft): Record<string, string> {
   const changes: Record<string, string> = {};
   const issuer = draft.issuer.trim();
@@ -53,7 +63,7 @@ export function providerChanges(saved: ProviderSaved, draft: ProviderDraft): Rec
   if (issuer !== saved.issuer) changes.OIDC_ISSUER = issuer;
   if (draft.clientId.trim() !== saved.clientId) changes.OIDC_CLIENT_ID = draft.clientId.trim();
   if (draft.buttonText.trim() !== saved.buttonText) changes.OIDC_BUTTON_TEXT = draft.buttonText.trim();
-  if (draft.secret !== "") {
+  if (draft.secret !== "" && !secretOutOfStep(draft)) {
     changes.OIDC_CLIENT_SECRET = draft.secret;
     changes.OIDC_ISSUER = issuer;
   } else if (draft.removeSecret && saved.secretSet) {
