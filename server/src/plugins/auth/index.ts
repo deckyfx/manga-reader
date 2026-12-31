@@ -79,7 +79,7 @@ import { join } from "node:path";
 import { createFirstAdmin } from "@/services/first-admin";
 import { OidcError, oidcClient, randomToken } from "@/services/oidc-client";
 import { callbackPage, FLOW_COOKIE, FLOW_COOKIE_PATH, hashBinding, oidcFlows, type OidcFlow, type OidcIntent } from "@/services/oidc-flows";
-import { markOidcVerified, oidcClientIdentity, oidcConfig, oidcConfigured, oidcSettingsGeneration, oidcUsable, oidcUsableNow, oidcVerified, sameOidcSettings } from "@/services/oidc-settings";
+import { markOidcVerified, oidcClientIdentity, oidcConfig, oidcConfigured, oidcSettingsGeneration, oidcUsable, oidcUsableNow, oidcVerified, passwordsRefused, sameOidcSettings } from "@/services/oidc-settings";
 import { runtime } from "@/runtime-config";
 import { OauthAccountStore } from "@/stores/user-store";
 import { currentSetupKey, setupKeyMatches } from "@/setup/setup-key";
@@ -677,7 +677,7 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
       // So the sign-in screen knows whether to offer "create an account"
       registration_enabled: (await serverPolicy()).registrationEnabled,
       // And whether to offer the provider, with what its button says. Null until it is switched on and tested
-      oidc: (await oidcUsable()) ? { button_text: runtime.OIDC_BUTTON_TEXT } : null,
+      oidc: (await oidcUsable()) ? { button_text: runtime.OIDC_BUTTON_TEXT, only: runtime.OIDC_ONLY } : null,
     }),
     {
       response: {
@@ -687,7 +687,7 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
           factors: t.Array(t.UnionEnum(["totp", "passkey"])),
           needs_setup: t.Boolean(),
           registration_enabled: t.Boolean(),
-          oidc: t.Nullable(t.Object({ button_text: t.String() })),
+          oidc: t.Nullable(t.Object({ button_text: t.String(), only: t.Boolean() })),
         }),
       },
     },
@@ -770,6 +770,11 @@ export const authPlugin = new Elysia({ prefix: "/auth/api" })
       if (!loginsPerAddress.take(address) || !loginsPerAccount.take(accountKey)) {
         log.warn({ address, username: body.username }, "Sign-in attempts limited");
         return status(429, { error: "too many sign-in attempts — wait a few minutes and try again" });
+      }
+      // Signing in with the provider only: refused before the password is looked at, for every account alike, so the
+      // answer says nothing about the account or its password
+      if (await passwordsRefused()) {
+        return status(403, { error: `passwords are switched off here: sign in with "${runtime.OIDC_BUTTON_TEXT}"` });
       }
       const user = await authenticate(body.username, body.password);
       if (!user) {

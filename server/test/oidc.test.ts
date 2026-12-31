@@ -110,7 +110,7 @@ beforeAll(async () => {
 });
 afterAll(() => {
   provider.stop();
-  for (const name of ["OIDC_ENABLED", "OIDC_ISSUER", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "OIDC_BUTTON_TEXT"] as const) holdSetting(name, undefined);
+  for (const name of ["OIDC_ENABLED", "OIDC_ISSUER", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "OIDC_BUTTON_TEXT", "OIDC_ONLY"] as const) holdSetting(name, undefined);
 });
 beforeEach(async () => {
   provider.reset();
@@ -120,6 +120,7 @@ beforeEach(async () => {
   // Every request here comes from the same (unknown) address: each test starts with that address's sign-ins unspent
   oidcStartsPerAddress.reset("unknown");
   setUp();
+  holdSetting("OIDC_ONLY", undefined);
   await ServerSettingStore.set("oidc_verified", "");
   forgetOidcProof();
 });
@@ -158,7 +159,7 @@ describe("before it is proven", () => {
     expect(done.html).toContain("The test worked");
 
     const me = await fromPage(new Jar(), "GET", "/auth/api/me");
-    expect(((await me.json()) as { oidc: unknown }).oidc).toEqual({ button_text: "Sign in with Pocket ID" });
+    expect(((await me.json()) as { oidc: unknown }).oidc).toEqual({ button_text: "Sign in with Pocket ID", only: false });
   });
 
   test("switched off, a proven provider is still not offered", async () => {
@@ -696,5 +697,65 @@ describe("the settings", () => {
     expect(settingProblem("OIDC_ISSUER", "http://id.example.com")).toContain("https");
     expect(settingProblem("OIDC_ISSUER", "https://id.example.com/?x=1")).toContain("query");
     expect(settingProblem("OIDC_BUTTON_TEXT", "x".repeat(61))).toContain("at most");
+  });
+});
+
+describe("signing in with the provider only", () => {
+  /** A password sign-in from a fresh browser, as the sign-in screen sends it. */
+  const passwordSignIn = (username: string, password = PASSWORD) => fromPage(new Jar(), "POST", "/auth/api/login", { username, password });
+
+  test("refuses every password, an admin's too, while the provider works; a linked account signs in through it", async () => {
+    const { account: reader, jar } = await browserFor("reader");
+    // Linking proves the settings, so the provider is usable from here
+    await link(jar);
+    const admin = await signedIn("admin");
+    holdSetting("OIDC_ONLY", "true");
+    for (const who of [reader, admin]) {
+      const refused = await passwordSignIn(who.username);
+      expect(refused.status).toBe(403);
+      expect(((await refused.json()) as { error: string }).error).toContain("passwords are switched off");
+    }
+    // A wrong password is answered the same: the refusal says nothing about the account or its password
+    expect((await passwordSignIn(reader.username, "not the password at all")).status).toBe(403);
+    const signed = await signIn();
+    expect(await whoIs(signed.jar)).toBe(reader.username);
+    // The sign-in screen is told, so it offers the provider alone
+    const me = (await (await fromPage(new Jar(), "GET", "/auth/api/me")).json()) as { oidc: { only: boolean } | null };
+    expect(me.oidc?.only).toBe(true);
+  });
+
+  test("gives passwords back as soon as the provider stops being usable", async () => {
+    const reader = await signedIn("reader");
+    await prove();
+    holdSetting("OIDC_ONLY", "true");
+    expect((await passwordSignIn(reader.username)).status).toBe(403);
+    holdSetting("OIDC_ENABLED", "false");
+    expect((await passwordSignIn(reader.username)).status).toBe(200);
+    // Switched on again but changed since the test: untested, so passwords still work
+    holdSetting("OIDC_ENABLED", "true");
+    retireOidcProof();
+    expect((await passwordSignIn(reader.username)).status).toBe(200);
+  });
+
+  test("is switched on only by an admin linked at a provider that works", async () => {
+    const { jar } = await browserFor("admin");
+    const patch = async (changes: Record<string, string>) => {
+      const res = await fromPage(jar, "PATCH", "/api/settings/runtime", changes);
+      return { status: res.status, error: res.status === 200 ? "" : ((await res.json()) as { error: string }).error };
+    };
+    // Untested
+    expect(await patch({ OIDC_ONLY: "true" })).toEqual({ status: 400, error: expect.stringContaining("test them first") });
+    await prove();
+    // Tested, but this admin couldn't sign in to switch it off again
+    expect(await patch({ OIDC_ONLY: "true" })).toEqual({ status: 400, error: expect.stringContaining("Link your own identity") });
+    await link(jar);
+    // A save that changes the client, or switches the provider off, leaves nothing that works
+    expect((await patch({ OIDC_ONLY: "true", OIDC_CLIENT_ID: "another-client" })).status).toBe(400);
+    expect((await patch({ OIDC_ONLY: "true", OIDC_ENABLED: "false" })).status).toBe(400);
+    expect(heldSetting("OIDC_ONLY")).toBeUndefined();
+    expect(await patch({ OIDC_ONLY: "true" })).toEqual({ status: 200, error: "" });
+    expect(heldSetting("OIDC_ONLY")).toBe("true");
+    // Switching it off needs nothing
+    expect((await patch({ OIDC_ONLY: "false" })).status).toBe(200);
   });
 });

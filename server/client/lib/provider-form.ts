@@ -6,6 +6,8 @@
 /** The provider's settings as the server holds them. A secret is never sent back: only whether one is set. */
 export interface ProviderSaved {
   enabled: boolean;
+  /** Signing in with the provider only: passwords refused while it works. */
+  only: boolean;
   issuer: string;
   clientId: string;
   buttonText: string;
@@ -15,6 +17,7 @@ export interface ProviderSaved {
 /** What the form holds. `secret` is a new one typed ("" leaves the saved one); `removeSecret` asks to clear it. */
 export interface ProviderDraft {
   enabled: boolean;
+  only: boolean;
   issuer: string;
   clientId: string;
   buttonText: string;
@@ -24,7 +27,7 @@ export interface ProviderDraft {
 
 /** A form showing what is saved, with nothing typed. */
 export function draftFrom(saved: ProviderSaved): ProviderDraft {
-  return { enabled: saved.enabled, issuer: saved.issuer, clientId: saved.clientId, buttonText: saved.buttonText, secret: "", removeSecret: false };
+  return { enabled: saved.enabled, only: saved.only, issuer: saved.issuer, clientId: saved.clientId, buttonText: saved.buttonText, secret: "", removeSecret: false };
 }
 
 /**
@@ -37,6 +40,7 @@ export function providerChanges(saved: ProviderSaved, draft: ProviderDraft): Rec
   const changes: Record<string, string> = {};
   const issuer = draft.issuer.trim();
   if (draft.enabled !== saved.enabled) changes.OIDC_ENABLED = draft.enabled ? "true" : "false";
+  if (draft.only !== saved.only) changes.OIDC_ONLY = draft.only ? "true" : "false";
   if (issuer !== saved.issuer) changes.OIDC_ISSUER = issuer;
   if (draft.clientId.trim() !== saved.clientId) changes.OIDC_CLIENT_ID = draft.clientId.trim();
   if (draft.buttonText.trim() !== saved.buttonText) changes.OIDC_BUTTON_TEXT = draft.buttonText.trim();

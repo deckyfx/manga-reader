@@ -7,7 +7,8 @@
  * `server_settings` (`oidc_verified`) as the issuer, the client ID and a fingerprint of the secret: change any of them
  * and the proof no longer matches.
  */
-import { runtime } from "@/runtime-config";
+import { heldSetting, runtime, type SettingChanges } from "@/runtime-config";
+import { OauthAccountStore } from "@/stores/user-store";
 import { OIDC_PROOF_KEY, ServerSettingStore } from "@/stores/settings-store";
 import type { OidcClientConfig } from "@/services/oidc-client";
 
@@ -108,6 +109,40 @@ export function markOidcVerified(
 /** Whether the sign-in screen offers the provider: switched on, set up, and proven with these settings. */
 export async function oidcUsable(): Promise<boolean> {
   return runtime.OIDC_ENABLED && oidcConfigured() && (await oidcVerified());
+}
+
+/**
+ * Whether passwords are refused: signing in with the provider only, and the provider usable. Not usable — switched
+ * off, or its settings changed since the last test — and every password works again, so a provider that stops working
+ * locks nobody out for longer than it takes an admin to switch it off.
+ */
+export async function passwordsRefused(): Promise<boolean> {
+  return runtime.OIDC_ONLY && (await oidcUsable());
+}
+
+/** The settings a test proves: a save that changes one leaves the provider untested. */
+const PROVEN: readonly ("OIDC_ISSUER" | "OIDC_CLIENT_ID" | "OIDC_CLIENT_SECRET")[] = ["OIDC_ISSUER", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET"];
+
+/**
+ * Why this save can't switch on signing in with the provider only, or null when it can. It needs the provider usable
+ * once the save is in (switched on, these settings tested, none of them changed by it), and the admin saving it linked
+ * at that provider: then at least the one who could switch it off again can still sign in. Other accounts aren't
+ * asked about; an admin switches it off for a while when somebody needs a password.
+ */
+export async function oidcOnlyProblem(changes: SettingChanges, userId: number): Promise<string | null> {
+  if (changes.OIDC_ONLY !== "true" || runtime.OIDC_ONLY) return null;
+  const enabledAfter = changes.OIDC_ENABLED !== undefined ? changes.OIDC_ENABLED === "true" : runtime.OIDC_ENABLED;
+  if (!enabledAfter) return "Switch the provider on first: signing in with it only needs it on the sign-in screen.";
+  const changesClient = PROVEN.some((name) => changes[name] !== undefined && changes[name]!.trim() !== (heldSetting(name) ?? ""));
+  if (changesClient || !oidcConfigured() || !(await oidcVerified())) {
+    return "Save the provider's settings and test them first: passwords can only be turned off for a provider that works.";
+  }
+  const issuer = oidcConfig().issuer;
+  const links = await OauthAccountStore.listByUser(userId);
+  if (!links.some((link) => link.provider === issuer)) {
+    return "Link your own identity first (your account page → Security), so you can still sign in to switch this off.";
+  }
+  return null;
 }
 
 /**

@@ -74,6 +74,12 @@ export const RUNTIME_SETTINGS = {
   OIDC_CLIENT_ID: { key: "oidc_client_id", kind: { type: "text" }, fallback: "" },
   OIDC_CLIENT_SECRET: { key: "oidc_client_secret", kind: { type: "secret" }, fallback: "" },
   OIDC_BUTTON_TEXT: { key: "oidc_button_text", kind: { type: "text" }, fallback: DEFAULT_OIDC_BUTTON_TEXT },
+  /**
+   * Signing in with the provider only: no account signs in with its password while the provider is usable. It only
+   * takes effect while the provider is switched on and tested, so a provider turned off or changed gives passwords
+   * back; `--allow-passwords` switches it off from the command line, for a provider that is down.
+   */
+  OIDC_ONLY: { key: "oidc_only", kind: { type: "boolean" }, fallback: "false" },
 } as const satisfies Record<string, Spec>;
 
 export type RuntimeSettingName = keyof typeof RUNTIME_SETTINGS;
@@ -255,4 +261,6 @@ export const runtime = {
   /** "" for a public client, which PKCE alone proves. */
   get OIDC_CLIENT_SECRET(): string { return settingText("OIDC_CLIENT_SECRET"); },
   get OIDC_BUTTON_TEXT(): string { return settingText("OIDC_BUTTON_TEXT") || DEFAULT_OIDC_BUTTON_TEXT; },
+  /** Whether it is asked to sign people in with the provider only (`passwordsRefused` says whether it does now). */
+  get OIDC_ONLY(): boolean { return flag("OIDC_ONLY"); },
 };

@@ -1,6 +1,6 @@
 import Elysia, { t } from "elysia";
 import { oidcClient } from "@/services/oidc-client";
-import { retireOidcProof } from "@/services/oidc-settings";
+import { oidcOnlyProblem, retireOidcProof } from "@/services/oidc-settings";
 import { childLogger } from "@/lib/logger";
 import { env } from "@/env";
 import { runtime } from "@/runtime-config";
@@ -377,7 +377,10 @@ export const routeSettings = new Elysia({ prefix: "/api/settings" })
   )
   .patch(
     "/runtime",
-    async ({ body, status: error }) => {
+    async ({ body, principal, status: error }) => {
+      // Passwords are turned off only by an admin who can still sign in without one (see oidcOnlyProblem)
+      const oidcOnly = principal ? await oidcOnlyProblem(body, principal.user.id) : "Sign in first.";
+      if (oidcOnly) return error(400, { error: oidcOnly, problems: { OIDC_ONLY: oidcOnly } });
       let changed: RuntimeSettingName[];
       try {
         changed = await saveRuntimeSettings(body);

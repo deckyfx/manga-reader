@@ -49,6 +49,7 @@ export function SignInSection() {
   const values = settingsQ.data.values;
   const saved: ProviderSaved = {
     enabled: values.OIDC_ENABLED?.value === "true",
+    only: values.OIDC_ONLY?.value === "true",
     issuer: values.OIDC_ISSUER?.value ?? "",
     clientId: values.OIDC_CLIENT_ID?.value ?? "",
     buttonText: values.OIDC_BUTTON_TEXT?.source === "default" ? "" : (values.OIDC_BUTTON_TEXT?.value ?? ""),
@@ -97,6 +98,21 @@ export function SignInSection() {
           <span className="flex flex-col">
             Offer the provider on the sign-in screen
             <span className="text-xs text-gray-500">Only once a test with the settings below has worked</span>
+          </span>
+        </Toggle>
+        <Toggle
+          checked={form.only}
+          disabled={save.isPending}
+          onChange={(on) => edit({ only: on })}
+          className="mt-2 w-full flex-row-reverse justify-between border-t border-gray-700 pt-2 text-gray-300"
+        >
+          <span className="flex flex-col">
+            Sign in with the provider only
+            <span className="text-xs text-gray-500">
+              No account signs in with its password, admins included, while the provider works. Turning it on needs
+              your own identity linked (your account page → Security). Passwords come back by themselves when the
+              provider is switched off or untested; <code>app --allow-passwords</code> turns this off if it is down.
+            </span>
           </span>
         </Toggle>
       </div>

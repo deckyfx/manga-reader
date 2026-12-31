@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { draftFrom, forgetsSecret, providerChanges, type ProviderSaved } from "../client/lib/provider-form";
 
-const saved: ProviderSaved = { enabled: false, issuer: "https://one.example.com", clientId: "manga", buttonText: "", secretSet: true };
+const saved: ProviderSaved = { enabled: false, only: false, issuer: "https://one.example.com", clientId: "manga", buttonText: "", secretSet: true };
 
 describe("what one Save sends", () => {
   test("nothing, for a form nobody changed", () => {
@@ -13,8 +13,8 @@ describe("what one Save sends", () => {
   });
 
   test("every field changed, in one request, and nothing that wasn't", () => {
-    const draft = { ...draftFrom(saved), enabled: true, clientId: "reader", buttonText: "Sign in with Pocket ID" };
-    expect(providerChanges(saved, draft)).toEqual({ OIDC_ENABLED: "true", OIDC_CLIENT_ID: "reader", OIDC_BUTTON_TEXT: "Sign in with Pocket ID" });
+    const draft = { ...draftFrom(saved), enabled: true, only: true, clientId: "reader", buttonText: "Sign in with Pocket ID" };
+    expect(providerChanges(saved, draft)).toEqual({ OIDC_ENABLED: "true", OIDC_ONLY: "true", OIDC_CLIENT_ID: "reader", OIDC_BUTTON_TEXT: "Sign in with Pocket ID" });
   });
 
   test("what is typed is trimmed, so spaces alone change nothing", () => {
