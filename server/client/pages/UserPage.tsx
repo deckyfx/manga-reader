@@ -1,11 +1,10 @@
-import { Navigate } from "react-router";
-import { Fingerprint, KeyRound, Loader2, MonitorSmartphone, ScanText, Shield, TerminalSquare, UserRound } from "lucide-react";
+import { Navigate, useLocation, useParams } from "react-router";
+import { KeyRound, Loader2, MonitorSmartphone, ScanText, Shield, TerminalSquare, UserRound } from "lucide-react";
 import { useAuth } from "../auth/AuthProvider";
 import { LoadFailure } from "../components/LoadFailure";
 import { Avatar } from "../components/Avatar";
 import { SectionedPage, type PageSection } from "../components/SectionedPage";
 import { ApiKeySection } from "./user/ApiKeySection";
-import { OidcSection } from "./user/OidcSection";
 import { PasskeySection } from "./user/PasskeySection";
 import { ProfileSection } from "./user/ProfileSection";
 import { ScansSection } from "./user/ScansSection";
@@ -15,6 +14,10 @@ import { SessionSection } from "./user/SessionSection";
 /** Your own account: who you are, what guards it, the keys your tools use, and where you're signed in. */
 export function UserPage() {
   const { account, loading, error, retry } = useAuth();
+  const { section } = useParams();
+  const { search } = useLocation();
+  // The sign-in provider's links are a card of Security now: an old address, or the link flow's way back, lands there
+  if (section === "sign-in") return <Navigate to={`/user/security${search}`} replace />;
   if (loading) return <Loader2 className="m-4 animate-spin text-gray-500" />;
   // A failed lookup is not a confirmed guest: bouncing to the sign-in screen would hide a server that is simply down
   if (error) return <LoadFailure message={error.message} onRetry={() => void retry()} />;
@@ -35,16 +38,8 @@ export function UserPage() {
       id: "security",
       label: "Security",
       icon: <Shield size={16} />,
-      description: "Your password, and the authenticator apps that back it up.",
+      description: "Your password, the authenticator apps that back it up, and the sign-in provider's identity linked to you.",
       render: () => <SecuritySection />,
-    },
-    {
-      id: "sign-in",
-      label: "Sign-in",
-      icon: <Fingerprint size={16} />,
-      title: "Sign-in provider",
-      description: "Your identity at the server's sign-in provider, which signs you in here once it is linked.",
-      render: () => <OidcSection />,
     },
     ...(usesTools
       ? [{

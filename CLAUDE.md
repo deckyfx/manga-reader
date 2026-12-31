@@ -212,11 +212,11 @@ bytes, cropped square and kept as 256 and 64 pixel WebP in `<DATA_DIR>/avatars/<
 Changing either is a browser session's only (the guard's table). An admin can take a picture down
 (`DELETE /manage/api/users/:id/avatar`) but not put one up, and deleting an account removes its files. One change to a
 picture runs at a time per account (`withAvatarLock`); files a failed removal left are swept, at start and daily,
-once nothing names them and they are an hour old (`sweepAvatars`). A guest is
-given no picture beside reviews (it couldn't fetch one); the client draws initials on a colour from the account's id.
+once nothing names them and they are an hour old (`sweepAvatars`). An account without a picture is drawn as its
+initials on a colour from its id.
 
 **Sign-in with an OpenID Connect provider** (`services/oidc-client.ts`, `oidc-flows.ts`, `oidc-settings.ts`, routes
-under `/auth/api/oidc` in `plugins/auth/index.ts`; set up in Settings → Sign-in, docs/SERVER.md says how). Any provider
+under `/auth/api/oidc` in `plugins/auth/index.ts`; set up in Settings → Authentication, one form with one Save; docs/SERVER.md says how). Any provider
 with a discovery document that takes a client secret (Basic, or POST when it lists only that) or a public client, through
 `jose` alone; `private_key_jwt` isn't supported. The settings are runtime settings (`OIDC_*`), the secret sealed. The
 sign-in screen offers it only while it is switched on and a round trip with exactly these settings has worked

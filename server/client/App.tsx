@@ -20,12 +20,11 @@ import { ManageChapterPage } from "./pages/ManageChapterPage";
 import { SeriesPage } from "./pages/SeriesPage";
 import { ReaderPage } from "./pages/ReaderPage";
 import { DialogueSearchPage } from "./pages/DialogueSearchPage";
-import { SettingsPage } from "./pages/SettingsPage";
+import { OldServerArea, SettingsPage } from "./pages/SettingsPage";
 import { LoginPage } from "./pages/LoginPage";
 import { SetupPage } from "./pages/SetupPage";
 import { RegisterPage } from "./pages/RegisterPage";
 import { UserPage } from "./pages/UserPage";
-import { AdminPage } from "./pages/AdminPage";
 import { AboutPage } from "./pages/AboutPage";
 
 /**
@@ -82,7 +81,7 @@ export function App() {
             {/* Each of these pages has a menu of sections, one URL each; no section redirects to the first */}
             <Route path="settings/:section?" element={<SettingsPage />} />
             <Route path="user/:section?" element={<UserPage />} />
-            <Route path="admin/:section?" element={<AdminPage />} />
+            <Route path="admin/:section?" element={<OldServerArea />} />
             <Route path="about" element={<AboutPage />} />
           </Route>
         </Routes>

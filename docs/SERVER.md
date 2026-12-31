@@ -101,7 +101,7 @@ bun install
 bun run dev
 ```
 
-Default address: `http://localhost:3579` — reader at `/read`, library management at `/manage`, Studio at `/studio`, your account at `/user`, server settings at `/settings` and `/admin`.
+Default address: `http://localhost:3579` — reader at `/read`, library management at `/manage`, Studio at `/studio`, your account at `/user`, server settings at `/settings` (an admin also manages accounts, sessions and sign-in there). Every page asks you to sign in first.
 
 ### Where settings live
 
@@ -123,13 +123,13 @@ Two kinds, kept apart:
 (see [Getting started](#getting-started)): the settings and one admin account, in the terminal or in a browser with
 the setup key it prints. A server that has settings but no account yet (an older install) offers `/setup` instead,
 which asks for the setup key it logged at start (also in `data/setup-key`); that page closes itself as soon as an
-account exists. Reading stays open to anyone. Everything else — the library, the Studio, OCR, translation, the dictionary — needs an account, and an admin decides from `/admin` whether other people may register themselves.
+account exists. Everything needs an account, reading included: a guest is sent to sign in from every page, and an admin decides in Settings → Authentication whether other people may register themselves.
 
 The server binds to `127.0.0.1` by default. Set `HOST=0.0.0.0` to reach it from other devices. Plain http is fine for development, but it sends passwords and session cookies across the network in clear, so put TLS in front of any real deployment (and set `TRUST_PROXY`). Passkeys only work on `localhost` or over https.
 
 `data/secret.key` appears on first start and encrypts the authenticator secrets. Back it up with the database: without it, enrolled authenticator apps stop working and have to be set up again.
 
-Account pictures are kept in `data/avatars/` (256 and 64 pixel WebP files named after the account), beside `data/covers/` and the page folders, so a backup of the data folder carries them. An account's own page sets its display name, email and picture; the email is shown on that page and to admins in the account list, and nothing signs in with it or sends to it. An admin can take a picture down from `/admin`, and deleting an account removes its picture.
+Account pictures are kept in `data/avatars/` (256 and 64 pixel WebP files named after the account), beside `data/covers/` and the page folders, so a backup of the data folder carries them. An account's own page sets its display name, email and picture; the email is shown on that page and to admins in the account list, and nothing signs in with it or sends to it. An admin can take a picture down from Settings → Accounts, and deleting an account removes its picture.
 
 ### Choosing a reader
 
@@ -270,25 +270,26 @@ A provider that needs a signed client assertion (`private_key_jwt`) isn't suppor
 until an admin sets it up.
 
 1. **At the provider**, create a client (an "OIDC client" in Pocket ID). Its callback, or redirect, URL is the
-   address you reach the server at, followed by `/auth/api/oidc/callback`: for `http://manga-reader.home.lan`, that
-   is `http://manga-reader.home.lan/auth/api/oidc/callback`. Settings → Sign-in shows it for the address you have
+   address you reach the server at, followed by `/auth/api/oidc/callback`: for `https://manga.example.com`, that
+   is `https://manga.example.com/auth/api/oidc/callback`. Settings → Authentication shows it for the address you have
    it open at. Each address people use needs its own registered, since the provider sends them back to the one they
    started from. PKCE is always used, so a public client (no secret) works too.
    - **Pocket ID:** a new client lets nobody in until you choose **Unrestrict** under *Allowed User Groups* (or
      allow your groups). Otherwise the sign-in ends at Pocket ID with "You're not allowed to access this service".
-2. **In Settings → Sign-in**, enter and **Save** each of:
+2. **In Settings → Authentication**, fill in the sign-in provider's form, then **Save** once:
    - the issuer, exactly as the provider names itself (`https://id.example.com`; https, or http to this machine only);
    - the client ID;
    - the client secret (leave it empty for a public client);
    - the button text (default "Login with OIDC").
 
-   Test uses the saved settings, so it waits until the issuer and the client ID are saved. Saving another issuer
-   forgets the client secret, so a secret is never sent to a provider it wasn't made for: enter the new one after it.
+   The form is saved in one request, so a secret always goes with the issuer it was typed for. Test uses the saved
+   settings, so it waits for a Save. Saving another issuer without a new secret forgets the old one, so a secret is
+   never sent to a provider it wasn't made for: the form says so, and the new provider's secret goes in the same Save.
 3. Press **Test**. It signs you in at the provider with the saved settings and comes back. Then switch on **Offer
-   the provider on the sign-in screen**. The button appears only while it is switched on *and* a test with exactly
+   the provider on the sign-in screen**, and Save. The button appears only while it is switched on *and* a test with exactly
    these settings has worked. Changing the issuer, the client ID or the secret takes it away until the next test,
    even when you change it back.
-4. **Each account links its identity once:** `/user` → **Sign-in**, the password, then **Link an identity**. From
+4. **Each account links its identity once:** `/user` → **Security**, **Link account** on the OIDC card, then the password. From
    then on the button signs that account in.
    - An identity is matched by the provider's issuer and its `sub` only, never by email, so an unlinked identity
      signs nobody in. Nothing creates an account through the provider.

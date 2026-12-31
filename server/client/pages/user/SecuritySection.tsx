@@ -15,6 +15,7 @@ import { ListError } from "../../components/ListError";
 import { when } from "../../lib/format";
 import { fieldClass } from "../../lib/styles";
 import { useAuth } from "../../auth/AuthProvider";
+import { OidcCard } from "./OidcSection";
 
 const field = `w-full ${fieldClass}`;
 
@@ -24,6 +25,7 @@ export function SecuritySection() {
     <div className="space-y-5">
       <PasswordCard />
       <AuthenticatorCard />
+      <OidcCard />
     </div>
   );
 }

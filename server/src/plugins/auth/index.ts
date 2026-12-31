@@ -327,11 +327,11 @@ type CookieJar = Record<string, { value?: unknown; set: (options: Record<string,
 export const OIDC_CALLBACK_PATH = "/auth/api/oidc/callback";
 
 /** Where each kind of flow goes on to in the app when it worked, and back to when it didn't. */
-const OIDC_DONE: Record<Exclude<OidcIntent, "login">, string> = { link: "/user/sign-in?oidc=linked", test: "/settings/sign-in?oidc=tested" };
+const OIDC_DONE: Record<Exclude<OidcIntent, "login">, string> = { link: "/user/security?oidc=linked", test: "/settings/authentication?oidc=tested" };
 const OIDC_BACK: Record<OidcIntent, { linkTo: string; linkLabel: string }> = {
   login: { linkTo: "/login", linkLabel: "Back to sign in" },
-  link: { linkTo: "/user/sign-in", linkLabel: "Back to your account" },
-  test: { linkTo: "/settings/sign-in", linkLabel: "Back to Settings" },
+  link: { linkTo: "/user/security", linkLabel: "Back to your account" },
+  test: { linkTo: "/settings/authentication", linkLabel: "Back to Settings" },
 };
 
 /**
