@@ -64,8 +64,9 @@ export function Layout() {
   // An empty server has nothing to show until it has an admin
   if (needsSetup && location.pathname !== "/setup") return <Navigate to="/setup" replace />;
   if (loading) return <Loader2 className="m-4 animate-spin text-gray-500" />;
-  // A failed lookup is not a confirmed guest: bouncing to the sign-in screen would hide a server that is simply down
-  if (authError) return <LoadFailure message={authError.message} onRetry={() => void retry()} />;
+  // A failed lookup is not a confirmed guest: bouncing to the sign-in screen would hide a server that is simply down. Only
+  // a first lookup that failed: a background one failing keeps the account it had, and the open page with its edits
+  if (authError && !account) return <LoadFailure message={authError.message} onRetry={() => void retry()} />;
   // Every page needs an account, reading included: a guest signs in first and comes back to where they were going
   if (!account) return <Navigate to={`/login?next=${encodeURIComponent(location.pathname + location.search)}`} replace />;
   const toggle = () => {
