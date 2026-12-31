@@ -74,13 +74,36 @@ export function UserPage() {
     },
   ];
 
+  // A background lookup that failed leaves it unconfirmed whose session this is (another tab may have signed in as
+  // somebody else): the drafts stay in sight, but nothing here is sent until the lookup works again. Keyed by the
+  // account, so another account's page never starts from this one's drafts
+  const unconfirmed = error !== null;
+  const held = sections.map((part) => ({
+    ...part,
+    render: () => (
+      <>
+        {unconfirmed && (
+          <div className="mb-3 flex flex-wrap items-center gap-3 rounded-lg border border-amber-700 bg-amber-950/40 px-3 py-2 text-sm text-amber-200">
+            Couldn't confirm who is signed in ({error.message}), so nothing here can be saved until it is.
+            <button type="button" onClick={() => void retry()} className="rounded bg-gray-800 px-2 py-1 text-gray-100 hover:bg-gray-700">
+              Retry
+            </button>
+          </div>
+        )}
+        <fieldset key={account.id} disabled={unconfirmed} className="contents">
+          {part.render()}
+        </fieldset>
+      </>
+    ),
+  }));
+
   return (
     <SectionedPage
       badge={<Avatar user={account} size={40} />}
       heading={account.display_name ?? account.username}
       subheading={`Signed in as ${account.username}`}
       basePath="/user"
-      sections={sections}
+      sections={held}
     />
   );
 }
