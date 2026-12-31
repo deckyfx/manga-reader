@@ -126,8 +126,16 @@ export async function passwordsRefused(): Promise<boolean> {
  * what is held follows a save a moment after it commits. The proof is the one already read (`oidcUsable` first).
  */
 export function issuerToKeepNow(): string | null {
+  return passwordsRefusedNow() ? oidcConfig().issuer : null;
+}
+
+/**
+ * `passwordsRefused`, answered at once for a check inside a transaction: the switch as stored as well as as held (what
+ * is held follows a save a moment after it commits), and the provider's proof already read (`passwordsRefused` first).
+ */
+export function passwordsRefusedNow(): boolean {
   const only = runtime.OIDC_ONLY || ServerSettingStore.getNow(RUNTIME_SETTINGS.OIDC_ONLY.key) === "true";
-  return only && oidcUsableNow() ? oidcConfig().issuer : null;
+  return only && oidcUsableNow();
 }
 
 const LINK_FIRST = "Link your own identity first (your account page → Security), so you can still sign in to switch this off.";

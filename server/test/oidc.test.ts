@@ -844,6 +844,47 @@ describe("signing in with the provider only", () => {
     expect(issuerToKeepNow()).toBeNull();
   });
 
+  test("keeps the last admin linked at the provider an admin while passwords are off; an unlinked one may go", async () => {
+    // A provider address of this test's own, so identities linked by other tests don't count here
+    const issuer = `https://only-${crypto.randomUUID()}.example.com`;
+    holdSetting("OIDC_ISSUER", issuer);
+    await prove();
+    const linked = await signedIn("admin");
+    const unlinked = await signedIn("admin");
+    expect(OauthAccountStore.linkWhileSessionHolds(linked.id, issuer, "sub-linked", null, hashSecret(linked.cookie), () => true)).toBe("created");
+    const { jar } = await browserFor("admin");
+    const put = async (id: number, body: Record<string, unknown>) => {
+      const res = await fromPage(jar, "PUT", `/manage/api/users/${id}`, body);
+      return { status: res.status, error: res.status === 200 ? "" : ((await res.json()) as { error: string }).error };
+    };
+    holdSetting("OIDC_ONLY", "true");
+    expect(await put(linked.id, { role: "reader" })).toEqual({ status: 409, error: expect.stringContaining("last admin linked") });
+    expect(await put(linked.id, { disabled: true })).toEqual({ status: 409, error: expect.stringContaining("last admin linked") });
+    expect((await fromPage(jar, "DELETE", `/manage/api/users/${linked.id}`)).status).toBe(409);
+    // An admin who couldn't sign in through the provider anyway may go, while another admin stays
+    expect((await fromPage(jar, "DELETE", `/manage/api/users/${unlinked.id}`)).status).toBe(200);
+    // With passwords back, the linked admin is one admin among others again
+    holdSetting("OIDC_ONLY", undefined);
+    expect((await put(linked.id, { role: "reader" })).status).toBe(200);
+  });
+
+  test("a password's session is written only if passwords are still on as it is, the switch read as stored too", async () => {
+    const reader = await signedIn("reader");
+    const { startPasswordSession } = await import("@/services/auth");
+    const { passwordsRefusedNow } = await import("@/services/oidc-settings");
+    const refused = startPasswordSession(reader.id, "bun test", () => true);
+    expect(refused).toBeNull();
+    const started = startPasswordSession(reader.id, "bun test", () => false);
+    expect(await SessionStore.find(hashSecret(started!.token))).toBeDefined();
+    // A save switching passwords off has committed; what is held hasn't caught up yet
+    await prove();
+    await ServerSettingStore.set("oidc_only", "true");
+    expect(heldSetting("OIDC_ONLY")).toBeUndefined();
+    expect(passwordsRefusedNow()).toBe(true);
+    await ServerSettingStore.set("oidc_only", "false");
+    expect(passwordsRefusedNow()).toBe(false);
+  });
+
   test("is switched off by a change of provider, client or secret, in the same write, and by nothing else", async () => {
     holdSetting("OIDC_ONLY", "true");
     await saveRuntimeSettings({ OIDC_BUTTON_TEXT: "Sign in with Pocket ID" });

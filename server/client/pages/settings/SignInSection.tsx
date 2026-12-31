@@ -160,6 +160,12 @@ export function SignInSection() {
             spellCheck={false}
             className={`${fieldClass} min-w-0 flex-1 font-mono`}
           />
+          {outOfStep && (
+            // Cleared, the next secret typed is typed for the issuer shown; typing over the old one is not
+            <button type="button" onClick={() => edit({ secret: "", secretIssuer: undefined })} disabled={save.isPending} className={secondary}>
+              Clear
+            </button>
+          )}
           {saved.secretSet && form.secret === "" && (
             <button type="button" onClick={() => edit({ removeSecret: !form.removeSecret })} disabled={save.isPending} className={secondary}>
               {form.removeSecret ? "Keep it" : "Remove"}
@@ -181,8 +187,8 @@ export function SignInSection() {
       </div>
       {outOfStep && (
         <p className="text-xs text-red-400">
-          The issuer changed since you typed the secret, so it may be another provider's. Type the secret again for the
-          issuer shown, then save.
+          The issuer changed since you typed the secret, so it may be another provider's. Clear it, type the secret for
+          the issuer shown, then save.
         </p>
       )}
       {forgetsSecret(saved, form) && (
