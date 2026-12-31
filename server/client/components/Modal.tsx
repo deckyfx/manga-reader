@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 
 interface ModalProps {
@@ -52,7 +53,9 @@ export function Modal({ title, onClose, children, footer, width = "max-w-lg" }: 
     };
   }, [onClose]);
 
-  return (
+  // On the body, not where it was opened: a page that holds its controls (a disabled fieldset) must not hold the dialog's
+  // own Close and Cancel with them, and no ancestor's overflow or transform can clip or move it
+  return createPortal(
     <div
       className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
@@ -66,13 +69,14 @@ export function Modal({ title, onClose, children, footer, width = "max-w-lg" }: 
       >
         <div className="flex items-center gap-3 border-b border-gray-800 px-5 py-3">
           <h2 id={titleId} className="text-sm font-semibold text-gray-100">{title}</h2>
-          <button onClick={onClose} aria-label="Close" className="ml-auto rounded-md p-1 text-gray-400 hover:bg-gray-800 hover:text-gray-50">
+          <button type="button" onClick={onClose} aria-label="Close" className="ml-auto rounded-md p-1 text-gray-400 hover:bg-gray-800 hover:text-gray-50">
             <X size={16} />
           </button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
         {footer && <div className="flex justify-end gap-2 border-t border-gray-800 px-5 py-3">{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
