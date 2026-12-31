@@ -8,7 +8,7 @@
  * and the proof no longer matches.
  */
 import { heldSetting, normalisedSetting, RUNTIME_SETTINGS, runtime, type SettingChanges } from "@/runtime-config";
-import { OauthAccountStore } from "@/stores/user-store";
+import { OauthAccountStore, UserStore } from "@/stores/user-store";
 import { OIDC_PROOF_KEY, ServerSettingStore, type LastWord } from "@/stores/settings-store";
 import type { OidcClientConfig } from "@/services/oidc-client";
 
@@ -141,14 +141,18 @@ export function passwordsRefusedNow(): boolean {
 const LINK_FIRST = "Link your own identity first (your account page → Security), so you can still sign in to switch this off.";
 
 /**
- * The save's last word when it switches signing in with the provider only on: the admin's identity at the provider,
- * looked for again inside the save's transaction, so an unlink landing after `oidcOnlyProblem` looked can't leave the
- * switch on with nobody able to sign in. Undefined when the save doesn't switch it on.
+ * The save's last word when it switches signing in with the provider only on: the saving account still an active
+ * admin, and its identity at the provider, both looked for again inside the save's transaction, so an unlink, a
+ * demotion or a suspension landing after `oidcOnlyProblem` looked can't leave the switch on with nobody able to sign in. Undefined when the save doesn't switch it on.
  */
 export function oidcOnlyLastWord(changes: SettingChanges, userId: number): LastWord | undefined {
   if (changes.OIDC_ONLY === undefined || normalisedSetting("OIDC_ONLY", changes.OIDC_ONLY) !== "true" || runtime.OIDC_ONLY) return undefined;
   const issuer = oidcConfig().issuer;
-  return () => (OauthAccountStore.hasLinkNow(userId, issuer) ? null : { OIDC_ONLY: LINK_FIRST });
+  return () => {
+    // Still an admin, and still one who can sign in: demoted or suspended since the save began, they couldn't
+    if (!UserStore.isActiveAdminNow(userId)) return { OIDC_ONLY: "Only an active admin switches passwords off, and this account isn't one any more." };
+    return OauthAccountStore.hasLinkNow(userId, issuer) ? null : { OIDC_ONLY: LINK_FIRST };
+  };
 }
 
 /** The settings a test proves: a save that changes one leaves the provider untested. */

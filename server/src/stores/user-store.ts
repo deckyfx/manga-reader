@@ -215,6 +215,12 @@ export class UserStore {
       .where(and(eq(oauthAccounts.userId, userId), eq(oauthAccounts.provider, issuer))).get() !== undefined;
   }
 
+  /** Whether the account is an active admin, read at once: for a check inside a transaction. */
+  static isActiveAdminNow(userId: number): boolean {
+    return db.select({ id: users.id }).from(users)
+      .where(and(eq(users.id, userId), eq(users.role, "admin"), isNull(users.disabledAt))).get() !== undefined;
+  }
+
   /** How many admins are left, so the last one can't lock everybody out. */
   static async adminCount(): Promise<number> {
     const row = await db

@@ -835,6 +835,13 @@ describe("signing in with the provider only", () => {
     await OauthAccountStore.unlink(row!.id, account.id);
     expect(lastWord()).toEqual({ OIDC_ONLY: expect.stringContaining("Link your own identity") });
     await expect(saveRuntimeSettings({ OIDC_ONLY: "true" }, lastWord)).rejects.toThrow("Link your own identity");
+    // …and so is an admin demoted while the save was on its way, linked or not
+    const { account: other, jar: otherJar } = await browserFor("admin");
+    await link(otherJar);
+    const otherWord = oidcOnlyLastWord({ OIDC_ONLY: "true" }, other.id)!;
+    expect(otherWord()).toBeNull();
+    await UserStore.update(other.id, { role: "contributor" });
+    expect(otherWord()).toEqual({ OIDC_ONLY: expect.stringContaining("active admin") });
     expect(await ServerSettingStore.get("oidc_only")).not.toBe("true");
     // The unlink's own check reads the switch as stored, not only as held: a save committed a moment ago counts
     await ServerSettingStore.set("oidc_only", "true");
