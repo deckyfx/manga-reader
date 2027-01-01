@@ -177,3 +177,37 @@ describe("discarding a page's work", () => {
     expect((await call("POST", `/studio/api/pages/${pageId}/reset`, undefined, { cookie })).status).toBe(409);
   });
 });
+
+describe("locking, with what the page already has", () => {
+  test("a page with regions drawn by hand and never run keeps them", async () => {
+    const { pages: [pageId] } = await workspaceOf(1);
+    await call("POST", `/studio/api/pages/${pageId}/blocks`, { kind: "text", x: 4, y: 4, w: 20, h: 20, source_text: "あ" }, { cookie });
+    const res = await lock(pageId!, true);
+    expect(res.status).toBe(200);
+    expect(res.body.blocks).toHaveLength(1);
+  });
+
+  test("a page reset and locked has its original as something new to publish", async () => {
+    const { pages: [pageId] } = await workspaceOf(1);
+    const before = (await PageStore.findById(pageId!))!.resultSeq;
+    await lock(pageId!, true);
+    expect((await PageStore.findById(pageId!))!.resultSeq).toBe(before + 1);
+  });
+
+  test("a style's new look leaves a locked page as it is until it is unlocked, then makes its render due", async () => {
+    const { id: workspaceId, pages: [pageId] } = await workspaceOf(1);
+    await call("POST", `/studio/api/pages/${pageId}/blocks`, { kind: "text", x: 4, y: 4, w: 20, h: 20, source_text: "あ", translated_text: "a" }, { cookie });
+    const style = await call<{ id: number }>("POST", `/studio/api/workspaces/${workspaceId}/styles`, { name: "Red", style: { fill: "#ff0000" } }, { cookie });
+    const job = (await PageStore.readJob(pageId!))!;
+    await call("PATCH", `/studio/api/pages/${pageId}/blocks/${job.blocks[0]!.id}`, { style_id: style.body.id }, { cookie });
+    await PageStore.setStage(pageId!, "render", "fresh");
+    await lock(pageId!, true);
+
+    const changed = await call("PATCH", `/studio/api/workspaces/${workspaceId}/styles/${style.body.id}`, { style: { fill: "#0000ff" } }, { cookie });
+    expect(changed.status).toBe(200);
+    const render = async () => (await PageStore.listStages(pageId!)).find((s) => s.stage === "render")?.status;
+    expect(await render()).toBe("fresh");
+    await lock(pageId!, false);
+    expect(await render()).toBe("stale");
+  });
+});

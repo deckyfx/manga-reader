@@ -81,7 +81,7 @@ export function StudioWorkspacePage() {
       const first = pickStart.current?.workspaceId === id ? pickStart.current.index : null;
       const start = resend && first !== null ? first : startIndex();
       pickStart.current = { workspaceId: id, index: start };
-      const answer = await send(id, start);
+      const answer = await send(id, start, noteNextIndex);
       noteNextIndex(answer.next);
       return answer;
     });
@@ -437,7 +437,7 @@ export function StudioWorkspacePage() {
                   <button
                     type="button"
                     onClick={() => lock.toggle(page)}
-                    disabled={lock.pendingId === page.id || page.status === "queued" || page.status === "running" || page.finalized}
+                    disabled={lock.pendingId === page.id || page.status === "queued" || page.status === "running" || (page.finalized && !page.locked)}
                     aria-pressed={page.locked}
                     aria-label={page.locked ? "Unlock this page" : "Lock this page"}
                     title={page.locked ? "Unlock: runs and edits may change it again (it stays as it is until they do)" : "Lock: nothing changes it, no run and no edit, until it is unlocked (a credit page, a cover)"}

@@ -43,8 +43,11 @@ export async function lockPage(id: string): Promise<{ ok: true } | EditRefusal> 
   const blocked = editBlocker(page);
   if (blocked) return blocked;
   const dir = pageDir(id);
-  // Worked on already: what is there is what is kept, as it is
-  if ((await PageStore.listStages(id)).length > 0 || existsSync(join(dir, "result.png"))) {
+  // Worked on already — run (stages), burnt (a result), or drawn on by hand (blocks, or anything else a person did):
+  // what is there is what is kept, as it is
+  const worked = (await PageStore.listStages(id)).length > 0 || existsSync(join(dir, "result.png")) || page.handEdited
+    || ((await PageStore.readJob(id))?.blocks.length ?? 0) > 0;
+  if (worked) {
     await PageStore.update(id, { locked: true });
     return { ok: true };
   }
@@ -62,6 +65,8 @@ export async function lockPage(id: string): Promise<{ ok: true } | EditRefusal> 
     await PageStore.clearStages(id);
     for (const stage of FOUND_NOTHING) await PageStore.setStage(id, stage, "fresh");
     await copyFile(original, join(dir, "result.png"));
+    // A new result: a page published before it was reset and locked has something new to publish
+    await PageStore.noteResultChanged(id);
   } catch (err) {
     // Back to what it was — nobody had worked on it — so a half-made page neither passes for a finished one nor keeps
     // a lock that a second try would take for done. A failure of this cleanup leaves the first error to be told
@@ -87,6 +92,9 @@ export async function unlockPage(id: string): Promise<{ ok: true } | EditRefusal
   const blocked = editBlocker(page, { allowLocked: true, redo: true });
   if (blocked) return blocked;
   await PageStore.update(id, { locked: false });
+  // A style its blocks are in may have changed while it was locked, leaving them waiting for a burn that a locked page
+  // doesn't mark due: unlocked, its render is out of date, so the next run letters it anew
+  if ((await PageStore.readJob(id))?.blocks.some((block) => block.needs_render)) await PageStore.markStale(id, ["render"]);
   return { ok: true };
 }
 

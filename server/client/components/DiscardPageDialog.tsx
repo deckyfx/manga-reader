@@ -12,6 +12,8 @@ interface DiscardPageDialogProps {
     has_edits?: boolean;
     /** It has a finished image: there is work on it to discard. */
     has_result?: boolean;
+    /** Finalized: its work is gone already, and "Redo" is its way back. */
+    finalized?: boolean;
     location?: { chapter_title: string; series_title: string; index: number; total: number } | null;
   };
   onClose: () => void;
@@ -62,7 +64,7 @@ export function DiscardPageDialog({ page, onClose, onDone }: DiscardPageDialogPr
   });
   const busy = rollbackM.isPending || unfileM.isPending || resetM.isPending || deleteM.isPending;
   const error = rollbackM.error ?? unfileM.error ?? resetM.error ?? deleteM.error;
-  const worked = page.has_result === true;
+  const worked = page.has_result === true && page.finalized !== true;
   const resetChoice = (
     <Choice
       icon={<Eraser size={16} />}
