@@ -54,6 +54,8 @@ import { useConfirm } from "../components/ConfirmDialog";
 import { pageStatus, StatusBadge } from "../components/StatusBadge";
 import { usePageJobEvents } from "../hooks/usePageJobEvents";
 import { isTyping } from "../studio/canvas/config";
+import { useToast } from "../components/Toast";
+
 import { pageTurner } from "../studio/canvas/page-turner";
 import { PageCanvas, type PageCanvasHandle } from "../studio/canvas/PageCanvas";
 import { buildLettering, relayoutBlock, useInstalledFonts, useTypesetter } from "../studio/text/typesetter";
@@ -71,6 +73,9 @@ import { SentNotesPanel } from "../studio/editor/SentNotesPanel";
 import { BlockSaveContext, saveBlockNow, type SaveBlock } from "../studio/editor/block-save";
 import { FindReplaceDialog } from "../studio/editor/FindReplaceDialog";
 import { ChecksPanel, GroupChecks, publishWarning, type CheckScope } from "../studio/editor/ChecksPanel";
+
+/** How the shortcuts' modifier is written on this machine. */
+const MOD = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl+";
 
 const isBusy = (status: string | undefined) => status === "queued" || status === "running";
 
@@ -276,6 +281,22 @@ export function StudioPageEditor() {
   const [finalizing, setFinalizing] = useState<"finalize" | "raw" | null>(null);
   const confirm = useConfirm();
   const lock = useLockToggle();
+  const toast = useToast();
+  /** What Ctrl (⌘) + B, L and R do on this page as it is now; set each render, read by the key handler. */
+  const shortcuts = useRef<Record<string, () => void>>({});
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.repeat) return;
+      const run = shortcuts.current[e.key.toLowerCase()];
+      // Typing keeps its keys (Ctrl+B in a text box is the box's), and so does a dialog while it is open
+      if (!run || isTyping(e.target) || document.querySelector("[aria-modal='true']")) return;
+      // Taken from the browser (its bookmarks, address bar and reload) only while the editor has the keyboard
+      e.preventDefault();
+      run();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
   // A page inside a chapter can be walked through in reading order, without going back to Manage each time
   const chapterId = pageQ.data?.page.location?.chapter_id ?? null;
   const chapterQ = useQuery({
@@ -697,6 +718,7 @@ export function StudioPageEditor() {
       label: "Burn lettering",
       icon: <RefreshCw size={14} />,
       hint: "Draw the lettering into the page image",
+      shortcut: `${MOD}B`,
       onSelect: () => afterSaves("render", () => renderM.mutate()),
       unavailable: unavailableWhen(translating, [renderM.isPending, "Already rendering"], [queued.has("render"), "Waiting for edits to save"]),
       pending: renderM.isPending,
@@ -756,6 +778,7 @@ export function StudioPageEditor() {
       key: "rerun",
       label: page.finalized ? "Redo job…" : "Run again…",
       icon: <RotateCcw size={14} />,
+      shortcut: `${MOD}R`,
       hint: "Detect, read, translate and clean the page again from its original",
       onSelect: () => {
         void (async () => {
@@ -804,6 +827,23 @@ export function StudioPageEditor() {
         ...pageActions.filter((action) => action.key === "delete"),
       ]
     : pageActions;
+
+  // The keys do what the menu and the Lock button would, asked the same way, and say why when they can't
+  const fromMenu = (key: string) => () => {
+    const action = menuActions.find((a) => a.key === key);
+    if (!action) toast.info(page.locked ? "This page is locked: unlock it first (Ctrl+L)" : "Not something this page can do now");
+    else if (action.unavailable) toast.info(action.unavailable);
+    else action.onSelect();
+  };
+  shortcuts.current = {
+    b: fromMenu("render"),
+    r: fromMenu("rerun"),
+    l: () => {
+      if (page.finalized && !page.locked) return;
+      if (busy) toast.info("The page is being translated");
+      else afterSaves("lock", () => lock.toggle(page));
+    },
+  };
 
   const findScope = workspaceId !== null ? { workspace_id: workspaceId } : page.location ? { chapter_id: page.location.chapter_id } : null;
 
@@ -973,8 +1013,8 @@ export function StudioPageEditor() {
               disabled={busy || lock.pendingId === page.id || queued.has("lock")}
               aria-pressed={page.locked}
               title={page.locked
-                ? "Unlock: runs and edits may change it again (it stays as it is until they do)"
-                : "Lock: nothing changes it, no run and no edit, until it is unlocked (a credit page, a cover, a page finished by hand)"}
+                ? `Unlock (${MOD}L): runs and edits may change it again (it stays as it is until they do)`
+                : `Lock (${MOD}L): nothing changes it, no run and no edit, until it is unlocked (a credit page, a cover, a page finished by hand)`}
               className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors disabled:opacity-50 ${
                 page.locked ? "bg-indigo-600 text-white hover:bg-indigo-500" : "bg-gray-800 hover:bg-gray-700"
               }`}
