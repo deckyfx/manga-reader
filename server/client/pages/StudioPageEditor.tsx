@@ -45,6 +45,7 @@ import {
 import { PageReportsList } from "./StudioReportsPage";
 import { ActionsMenu, type MenuAction } from "../components/ActionsMenu";
 import { useLockToggle } from "../hooks/useLockToggle";
+import { StageSummary } from "../studio/editor/StageSummary";
 import { AddToGlossaryDialog, GlossaryTargetContext, type GlossaryTarget } from "../studio/editor/AddToGlossary";
 import { ChapterPicker } from "../components/ChapterPicker";
 import { FinalizeDialog } from "../components/FinalizeDialog";
@@ -917,11 +918,7 @@ export function StudioPageEditor() {
           <span className="text-xs text-gray-500" title={page.published ? "Readers are seeing this revision" : undefined}>rev {page.revision}</span>
         )}
         <div className="flex flex-wrap gap-1.5">
-          {stages.map((s) => (
-            <span key={s.stage} title={s.error ?? s.updated_at}>
-              <StatusBadge status={s.status} label={s.stage} />
-            </span>
-          ))}
+          <StageSummary stages={stages} />
           {openChecks > 0 && (
             <button
               onClick={() => setPanelCollapsed(false)}
