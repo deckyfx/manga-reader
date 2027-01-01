@@ -4,7 +4,7 @@
  */
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db/index";
-import { pageBlocks, textStyles, type TextStyleRow } from "@/db/schema";
+import { pageBlocks, pages as pagesTable, textStyles, type TextStyleRow } from "@/db/schema";
 import { markStaleIn, type Tx } from "@/stores/page-store";
 import { bakeStyle, lookOf, PRESET_STYLES, type StyleLook } from "@/shared/text-styles";
 import type { TextStyle } from "@/shared/typeset";
@@ -161,7 +161,10 @@ export class TextStyleStore {
       if (!lookChanged) return { style: toNamed(row), pages };
       const blocks = tx.update(pageBlocks).set({ needsRender: true }).where(eq(pageBlocks.styleId, id)).returning({ pageId: pageBlocks.pageId, idx: pageBlocks.idx }).all();
       for (const { pageId, idx } of blocks) pages.set(pageId, [...(pages.get(pageId) ?? []), idx]);
-      for (const pageId of pages.keys()) markStaleIn(tx, pageId, ["render"]);
+      // Not a locked page's: nothing changes it, so it isn't made due (its blocks still say they need a burn, which
+      // unlocking it turns into a render out of date)
+      const locked = new Set(pages.size === 0 ? [] : tx.select({ id: pagesTable.id }).from(pagesTable).where(and(inArray(pagesTable.id, [...pages.keys()]), eq(pagesTable.locked, true))).all().map((p) => p.id));
+      for (const pageId of pages.keys()) if (!locked.has(pageId)) markStaleIn(tx, pageId, ["render"]);
       return { style: toNamed(row), pages };
     });
   }
@@ -178,7 +181,8 @@ export class TextStyleStore {
         .where(and(eq(pageBlocks.pageId, pageId), inArray(pageBlocks.idx, [...idxs])))
         .returning({ idx: pageBlocks.idx })
         .all();
-      if (rows.length > 0) markStaleIn(tx, pageId, ["render"]);
+      const locked = tx.select({ locked: pagesTable.locked }).from(pagesTable).where(eq(pagesTable.id, pageId)).get()?.locked ?? false;
+      if (rows.length > 0 && !locked) markStaleIn(tx, pageId, ["render"]);
     });
   }
 

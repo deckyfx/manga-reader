@@ -116,7 +116,9 @@ async function archiveImages(archive: ImportSource): Promise<Map<string, File>> 
  * The same archive sent again at the same start lands on the same positions, which a retry skips.
  */
 export async function importArchiveIntoWorkspace(workspaceId: number, startIndex: number, archive: ImportSource): Promise<ArchiveImportReport> {
-  const { uploads, picked } = await inArchiveTurn(async () => {
+  // Read and stored in the same turn: the images stay in memory until they are stored, and the next archive mustn't be
+  // read out beside them
+  return inArchiveTurn(async () => {
     const images = await archiveImages(archive);
     const picked = pickPageFiles([...images.keys()]);
     if (picked.pages.length === 0) throw new ArchiveRefused(`the archive has ${NO_PAGE_FILES}`);
@@ -125,8 +127,7 @@ export async function importArchiveIntoWorkspace(workspaceId: number, startIndex
       const file = images.get(path);
       if (file) uploads.push({ name: path, bytes: new Uint8Array(await file.arrayBuffer()) });
     }
-    return { uploads, picked };
+    const report = await importIntoWorkspace(workspaceId, startIndex, uploads);
+    return { ...report, folder: picked.folder, left: picked.left };
   });
-  const report = await importIntoWorkspace(workspaceId, startIndex, uploads);
-  return { ...report, folder: picked.folder, left: picked.left };
 }
