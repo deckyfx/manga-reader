@@ -288,6 +288,13 @@
       "when": 1798766265009,
       "tag": "0040_pages_locked",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "6",
+      "when": 1798768834226,
+      "tag": "0041_wild_stark_industries",
+      "breakpoints": true
     }
   ]
 }

@@ -70,17 +70,20 @@ export class SeriesNotesStore {
 
   /**
    * The series a page is translated for: its chapter's, or — for a draft or an import still in the Studio — that of the
-   * chapter its workspace works on. Null for a loose page, or a workspace that isn't tied to a chapter yet: those have
-   * no series, so no notes either.
+   * chapter its workspace works on, or else the series its workspace was given. Null for a loose page, or a workspace
+   * with neither: those have no series, so no notes either.
    */
   static async seriesOfPage(pageId: string): Promise<number | null> {
     const page = await db.select({ chapterId: pages.chapterId, workspaceId: pages.workspaceId }).from(pages).where(eq(pages.id, pageId)).get();
     if (!page) return null;
     let chapterId = page.chapterId;
+    let workspaceSeries: number | null = null;
     if (chapterId === null && page.workspaceId !== null) {
-      chapterId = (await db.select({ chapterId: workspaces.chapterId }).from(workspaces).where(eq(workspaces.id, page.workspaceId)).get())?.chapterId ?? null;
+      const workspace = await db.select({ chapterId: workspaces.chapterId, seriesId: workspaces.seriesId }).from(workspaces).where(eq(workspaces.id, page.workspaceId)).get();
+      chapterId = workspace?.chapterId ?? null;
+      workspaceSeries = workspace?.seriesId ?? null;
     }
-    if (chapterId === null) return null;
+    if (chapterId === null) return workspaceSeries;
     return (await db.select({ seriesId: chapters.seriesId }).from(chapters).where(eq(chapters.id, chapterId)).get())?.seriesId ?? null;
   }
 }

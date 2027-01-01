@@ -479,6 +479,11 @@ export const workspaces = sqliteTable("workspaces", {
   name: text("name").notNull(),
   /** Set when the workspace works on a chapter's pages (sent to the Studio, or filed into one). */
   chapterId: integer("chapter_id").references(() => chapters.id, { onDelete: "set null" }),
+  /**
+   * The series it is translated for, before it works on a chapter: its pages get that series' notes, characters and
+   * glossary. Once it works on a chapter, the chapter's series is the one that counts (and filing sets this to it).
+   */
+  seriesId: integer("series_id").references((): AnySQLiteColumn => series.id, { onDelete: "set null" }),
   /** Who made it. Kept when the account goes, as a nameless workspace rather than a lost one. */
   createdBy: integer("created_by").references((): AnySQLiteColumn => users.id, { onDelete: "set null" }),
   /** The page an import came from, so importing the same chapter again can offer to extend this one. */

@@ -4,7 +4,7 @@
  */
 import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { db } from "@/db/index";
-import { pages, pageStages, workspaces, type NewWorkspace, type Page, type Workspace } from "@/db/schema";
+import { chapters, pages, pageStages, series, workspaces, type NewWorkspace, type Page, type Workspace } from "@/db/schema";
 import { TextStyleStore } from "@/stores/text-style-store";
 
 /** What a workspace card shows besides the workspace itself. */
@@ -56,14 +56,14 @@ export class WorkspaceStore {
     return new Set(rows.flatMap((row) => (row.originPageId === null ? [] : [row.originPageId])));
   }
 
-  static async create(data: Pick<NewWorkspace, "name" | "createdBy" | "sourceUrl" | "sourceProvider" | "adult" | "chapterId" | "tagsJson">): Promise<Workspace> {
+  static async create(data: Pick<NewWorkspace, "name" | "createdBy" | "sourceUrl" | "sourceProvider" | "adult" | "chapterId" | "tagsJson"> & Partial<Pick<NewWorkspace, "seriesId">>): Promise<Workspace> {
     const [row] = await db.insert(workspaces).values(data).returning();
     if (!row) throw new Error("failed to create workspace");
     return row;
   }
 
   /** Renames it or flips its adult flag. Undefined when it doesn't exist. */
-  static async update(id: number, data: Partial<Pick<NewWorkspace, "name" | "adult" | "chapterId">>): Promise<Workspace | undefined> {
+  static async update(id: number, data: Partial<Pick<NewWorkspace, "name" | "adult" | "chapterId" | "seriesId">>): Promise<Workspace | undefined> {
     const [row] = await db
       .update(workspaces)
       .set({ ...data, updatedAt: sql`(datetime('now'))` })
@@ -73,6 +73,28 @@ export class WorkspaceStore {
   }
 
   /** Marks it as just worked on, so it rises to the top of the list. */
+  /**
+   * The series each of these workspaces is translated for: the series of the chapter it works on, else the one it was
+   * given. Absent for a workspace with neither.
+   */
+  static async seriesFor(list: readonly Workspace[]): Promise<Map<number, { id: number; title: string }>> {
+    const out = new Map<number, { id: number; title: string }>();
+    const chapterIds = [...new Set(list.map((w) => w.chapterId).filter((id): id is number => id !== null))];
+    const chapterSeries = new Map(chapterIds.length === 0 ? [] : (await db.select({ id: chapters.id, seriesId: chapters.seriesId }).from(chapters).where(inArray(chapters.id, chapterIds))).map((c) => [c.id, c.seriesId]));
+    const seriesOf = new Map<number, number>();
+    for (const w of list) {
+      const id = w.chapterId !== null ? chapterSeries.get(w.chapterId) : w.seriesId;
+      if (id !== undefined && id !== null) seriesOf.set(w.id, id);
+    }
+    const ids = [...new Set(seriesOf.values())];
+    const titles = new Map(ids.length === 0 ? [] : (await db.select({ id: series.id, title: series.title }).from(series).where(inArray(series.id, ids))).map((s) => [s.id, s.title]));
+    for (const [workspaceId, seriesId] of seriesOf) {
+      const title = titles.get(seriesId);
+      if (title !== undefined) out.set(workspaceId, { id: seriesId, title });
+    }
+    return out;
+  }
+
   static async touch(id: number): Promise<void> {
     await db.update(workspaces).set({ updatedAt: sql`(datetime('now'))` }).where(eq(workspaces.id, id));
   }
