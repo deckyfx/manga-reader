@@ -519,3 +519,30 @@ describe("the Studio's page list and workspaces", () => {
     expect(page!.worked_in).toBeNull();
   });
 });
+
+describe("running picked pages again", () => {
+  test("a forced run of picked pages runs those alone, not the rest nor pages that arrive meanwhile", async () => {
+    const id = await create({ name: `Picked ${crypto.randomUUID()}` });
+    const uploaded = await call("POST", `/studio/api/workspaces/${id}/pages`, await batch(0, ["1.png", "2.png", "3.png"]), { cookie });
+    const [first, , third] = uploaded.body.pages.map((p: { id: string }) => p.id) as string[];
+    const started = await call("POST", `/studio/api/workspaces/${id}/run`, { force: true, page_ids: [first, third, "not-in-it"] }, { cookie });
+    expect(started.status).toBe(202);
+    expect(started.body).toMatchObject({ workspaceId: id, total: 2 });
+    let state = started.body;
+    for (let i = 0; i < 50 && state.running; i++) {
+      await Bun.sleep(20);
+      state = (await call("GET", `/studio/api/workspaces/${id}/run`, undefined, { cookie })).body;
+    }
+    // The models aren't loaded in a test run, so each is refused and counted: two, not three
+    expect(state).toMatchObject({ running: false, total: 2 });
+  });
+
+  test("a locked page picked is still left as it is", async () => {
+    const id = await create({ name: `Picked locked ${crypto.randomUUID()}` });
+    const uploaded = await call("POST", `/studio/api/workspaces/${id}/pages`, await batch(0, ["1.png", "2.png"]), { cookie });
+    const [first, second] = uploaded.body.pages.map((p: { id: string }) => p.id) as string[];
+    expect((await call("POST", `/studio/api/pages/${second}/lock`, { locked: true }, { cookie })).status).toBe(200);
+    const started = await call("POST", `/studio/api/workspaces/${id}/run`, { force: true, page_ids: [first, second] }, { cookie });
+    expect(started.body).toMatchObject({ total: 1 });
+  });
+});

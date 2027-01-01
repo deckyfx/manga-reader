@@ -4,10 +4,10 @@
  * sharp. Finding a block's text area needs the cleaned page and the bubble detector, so that stays on the server; the
  * area is stored with the block and reused here.
  */
-import { parse, type Font } from "opentype.js";
+import { parse } from "opentype.js";
 import { hyphenateSync } from "hyphen/en";
 import { chooseMember, faceKindOf, familyOf, type FaceKind } from "./font-family";
-import { LetteringFace, letterForms, pathData, transform as movePoints, type FaceTraits } from "./lettering-face";
+import { LetteringFace, letterForms, pathData, transform as movePoints, type FaceTraits, type FallbackFont } from "./lettering-face";
 import { LineBreaker, type BlockStyle } from "./line-breaks";
 import { isName } from "./name-words";
 import { parseRichText, PLAIN_RUN, sameStyle, type RunStyle } from "./rich-text";
@@ -43,8 +43,12 @@ export function installedFontsIn(styles: readonly TextStyle[]): InstalledFont[] 
   return [...new Set(styles.flatMap((style) => (style.font !== undefined && isInstalledFont(style.font) ? [style.font] : [])))];
 }
 
-/** The font files lettering needs: the variants a block can have, and the symbols none of them has (♥ ♪ ★). */
-export const FONT_NAMES = [...FONT_VARIANTS, "symbols"] as const;
+/**
+ * The font files lettering needs: the variants a block can have, the symbols none of them has (♥ ♪ ★), and the plain
+ * characters a lettering font lacks or draws as something else (`ascii`: Anime Ace's braces are emphasis marks, and it
+ * has no caret).
+ */
+export const FONT_NAMES = [...FONT_VARIANTS, "symbols", "ascii"] as const;
 export type FontName = (typeof FONT_NAMES)[number];
 
 export const TEXT_ALIGNS = ["left", "center", "right"] as const;
@@ -64,8 +68,8 @@ export type LaidOrientation = Exclude<Orientation, "auto">;
 
 /** Every font file, read by `load` — from disk by the server, over HTTP by the Studio. */
 export async function loadFonts(load: (name: FontName) => Promise<ArrayBuffer>): Promise<Record<FontName, ArrayBuffer>> {
-  const [regular, bold, italic, symbols] = await Promise.all([load("regular"), load("bold"), load("italic"), load("symbols")]);
-  return { regular, bold, italic, symbols };
+  const [regular, bold, italic, symbols, ascii] = await Promise.all([load("regular"), load("bold"), load("italic"), load("symbols"), load("ascii")]);
+  return { regular, bold, italic, symbols, ascii };
 }
 
 /** Per-block overrides; every field is optional and falls back to the automatic layout. */
@@ -184,8 +188,16 @@ export interface TextPatch {
 }
 
 const DEFAULT_FONT: FontVariant = "bold";
-/** In all three Anime Ace files `I` has crossbars and `i` is the plain capital. */
-const ANIME_ACE: FaceTraits = { plainI: "i" };
+/**
+ * ASCII punctuation and symbols (`{ } ^ ~ @`…): what the `ascii` fallback font is for. Never a letter or a digit, which
+ * a font lacking them should be seen to lack (the page checks say so) rather than be lettered in another font.
+ */
+export const isAsciiPunctuation = (char: string): boolean => /^[!-/:-@[-`{-~]$/.test(char);
+/**
+ * In all three Anime Ace files `I` has crossbars and `i` is the plain capital, and `{` `}` are emphasis marks (short
+ * strokes fanning out), not braces.
+ */
+const ANIME_ACE: FaceTraits = { plainI: "i", borrowed: "{}" };
 /** A font added here says for itself whether its I works that way. */
 export const FACE_TRAITS: Record<FontVariant, FaceTraits> = { regular: ANIME_ACE, bold: ANIME_ACE, italic: ANIME_ACE };
 const LINE_HEIGHT = 1.1;
@@ -795,18 +807,20 @@ export class Typesetter {
   /** Installed fonts parsed so far, by file name (see {@link addFont}). */
   private readonly installed = new Map<InstalledFont, LetteringFace>();
 
-  constructor(private readonly faces: Record<FontVariant, LetteringFace>, private readonly symbols: Font) {}
+  /** `fallbacks` draw, in order, what a face can't (see {@link LetteringFace}). */
+  constructor(private readonly faces: Record<FontVariant, LetteringFace>, private readonly fallbacks: readonly FallbackFont[]) {}
 
-  /** Parses the three Anime Ace variants (regular, bold, italic) and the font that fills in their symbols. */
+  /** Parses the three Anime Ace variants (regular, bold, italic) and the fonts that fill in what they lack. */
   static fromBuffers(buffers: Record<FontName, ArrayBuffer>): Typesetter {
-    const symbols = parse(buffers.symbols);
-    const face = (variant: FontVariant): LetteringFace => new LetteringFace(parse(buffers[variant]), FACE_TRAITS[variant], symbols);
-    return new Typesetter({ regular: face("regular"), bold: face("bold"), italic: face("italic") }, symbols);
+    // The second only for ASCII punctuation: the dashes and curly quotes it also has are written as stand-ins, as before
+    const fallbacks: FallbackFont[] = [parse(buffers.symbols), { font: parse(buffers.ascii), covers: isAsciiPunctuation }];
+    const face = (variant: FontVariant): LetteringFace => new LetteringFace(parse(buffers[variant]), FACE_TRAITS[variant], fallbacks);
+    return new Typesetter({ regular: face("regular"), bold: face("bold"), italic: face("italic") }, fallbacks);
   }
 
   /** Parses an installed font so styles naming it letter in it. Throws when the bytes aren't a font opentype.js reads. */
   addFont(name: InstalledFont, buffer: ArrayBuffer): void {
-    this.installed.set(name, new LetteringFace(parse(buffer), {}, this.symbols));
+    this.installed.set(name, new LetteringFace(parse(buffer), {}, this.fallbacks));
   }
 
   /** Whether this installed font has been added. */

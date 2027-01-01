@@ -9,14 +9,18 @@ export interface MenuAction {
   onSelect: () => void;
   /** Why the action can't run right now; the item is disabled and shows this instead of its hint. */
   unavailable?: string;
-  /** Short secondary line (e.g. what the action does). */
+  /** Short secondary line (e.g. what the action does), also its tooltip unless `tooltip` says more. */
   hint?: string;
+  /** The item's tooltip, when it has more to say than its hint. */
+  tooltip?: string;
   /** Running: shows a spinner instead of the icon. */
   pending?: boolean;
   /** Its stage is out of date: highlighted, and the menu button shows a dot. */
   attention?: boolean;
   /** Destructive: drawn in red. */
   danger?: boolean;
+  /** What is at stake, when it isn't deleting: `safe` (blue, e.g. publishing) or `warning` (yellow, e.g. finalizing). */
+  tone?: "safe" | "warning";
   /** Draws a divider above the item. */
   separated?: boolean;
   /** The key that does the same from the page, shown beside the label ("Ctrl+B"). */
@@ -32,9 +36,12 @@ export function ActionsMenu({
   label = "Actions",
   icon,
   primary = false,
+  title,
 }: {
   actions: MenuAction[];
   label?: string;
+  /** The button's tooltip. */
+  title?: string;
   /** Drawn before the label on the button. */
   icon?: ReactNode;
   /** The toolbar's main button (indigo), rather than a plain one. */
@@ -107,7 +114,7 @@ export function ActionsMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
-        title={attention ? "Some stages are out of date" : undefined}
+        title={attention ? `${title ? `${title}. ` : ""}Some stages are out of date` : title}
         className={`relative flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
           primary ? "bg-indigo-600 text-white hover:bg-indigo-500" : "bg-gray-800 hover:bg-gray-700"
         }`}
@@ -139,13 +146,20 @@ export function ActionsMenu({
                   }}
                   role="menuitem"
                   aria-disabled={disabled || undefined}
+                  title={disabled ? action.unavailable : action.tooltip ?? action.hint}
                   onClick={() => {
                     if (disabled) return;
                     close(true);
                     action.onSelect();
                   }}
                   className={`w-full flex items-start gap-2.5 px-3 py-2 text-left text-sm outline-none aria-disabled:opacity-50 aria-disabled:cursor-not-allowed ${
-                    action.danger ? "text-red-300 hover:bg-red-900/40 focus:bg-red-900/40" : "text-gray-200 hover:bg-gray-800 focus:bg-gray-800"
+                    action.danger
+                      ? "text-red-300 hover:bg-red-900/40 focus:bg-red-900/40"
+                      : action.tone === "warning"
+                        ? "text-yellow-300 hover:bg-yellow-900/30 focus:bg-yellow-900/30"
+                        : action.tone === "safe"
+                          ? "text-blue-300 hover:bg-blue-900/30 focus:bg-blue-900/30"
+                          : "text-gray-200 hover:bg-gray-800 focus:bg-gray-800"
                   }`}
                 >
                   <span className={`mt-0.5 shrink-0 ${action.attention && !disabled ? "text-amber-400" : ""}`}>

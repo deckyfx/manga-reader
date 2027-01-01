@@ -91,7 +91,9 @@ const SkippedUrl = t.Object({ url: t.Nullable(t.String()), name: t.String(), ind
 const runKey = (id: number): string => `workspace:${id}`;
 
 /** The workspace's pages a run would translate now. */
-const pagesToRun = async (id: number, force: boolean, sfxLevel?: SfxLevel) => pagesNeedingRun(await WorkspaceStore.pages(id), force, sfxLevel);
+/** The workspace's pages a run would process; with `only`, of those pages alone (the ones picked for it). */
+const pagesToRun = async (id: number, force: boolean, sfxLevel?: SfxLevel, only?: ReadonlySet<string>) =>
+  pagesNeedingRun((await WorkspaceStore.pages(id)).filter((page) => !only || only.has(page.id)), force, sfxLevel);
 
 /** Stored tags, read back. A value that isn't a list of strings (hand-edited, say) reads as none rather than failing. */
 function parseTags(json: string): string[] {
@@ -443,12 +445,14 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
       const started = await withWorkspaceLock(params.id, async () => {
         if (!(await WorkspaceStore.findById(params.id))) return "missing" as const;
         const sfxLevel = requestedSfxLevel(body);
-        return startBatchRun(runKey(params.id), () => pagesToRun(params.id, body?.force ?? false, sfxLevel), {
+        // Pages picked for the run (the Studio's "Re-run"): those alone, and none that arrive meanwhile
+        const only = body?.page_ids ? new Set(body.page_ids) : undefined;
+        return startBatchRun(runKey(params.id), () => pagesToRun(params.id, body?.force ?? false, sfxLevel, only), {
           sfxLevel,
           publish: false,
           force: body?.force ?? false,
           // An import uploads a page at a time while this run is translating: keep picking up new ones as they land
-          follow: true,
+          follow: only === undefined,
         });
       });
       if (started === "missing") return status(404, { error: "workspace not found" });
@@ -458,7 +462,12 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
     },
     {
       params: WorkspaceParams,
-      body: t.Optional(t.Object({ force: t.Optional(t.Boolean()), ...SfxRequest })),
+      body: t.Optional(t.Object({
+        force: t.Optional(t.Boolean()),
+        /** Only these of the workspace's pages (others named are ignored); left out, all of them. */
+        page_ids: t.Optional(t.Array(t.String({ maxLength: 64 }), { minItems: 1, maxItems: 5000 })),
+        ...SfxRequest,
+      })),
       response: { 202: WorkspaceRun, 404: ErrBody, 409: ErrBody },
     },
   )

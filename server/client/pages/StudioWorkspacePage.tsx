@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BookMarked, BookOpen, Check, CheckSquare, FolderInput, Library, Loader2, Lock, LockOpen, Pencil, Play, Plus, ScrollText, Send, Trash2 } from "lucide-react";
+import { ArrowLeft, BookMarked, BookOpen, Check, CheckSquare, FolderInput, Library, Loader2, Lock, LockOpen, Pencil, Play, Plus, ScrollText, Trash2 } from "lucide-react";
 import {
   deleteWorkspace,
   getWorkspace,
@@ -33,6 +33,9 @@ import { useLockToggle } from "../hooks/useLockToggle";
 const RUN_POLL_MS = 1500;
 
 /** One workspace: its pages in import order, what a run is doing, and the ways to add to or close it. */
+/** The most pages one Re-run can take (the run route's limit). */
+const MAX_RERUN_PAGES = 5000;
+
 export function StudioWorkspacePage() {
   const { id: rawId } = useParams();
   const id = Number(rawId);
@@ -144,6 +147,17 @@ export function StudioWorkspacePage() {
     onSuccess: refresh,
     onError: (error) => toast.error(error.message),
   });
+  /** The picked pages started over from their originals; the workspace goes in with the call, as for publishing. */
+  const rerunM = useMutation({
+    mutationFn: ({ workspaceId, pageIds }: { workspaceId: number; pageIds: string[] }) => startWorkspaceRun(workspaceId, { force: true, page_ids: pageIds }),
+    onSuccess: (_state, { workspaceId }) => {
+      void qc.invalidateQueries({ queryKey: ["workspace", workspaceId] });
+      void qc.invalidateQueries({ queryKey: ["workspaces"] });
+      void qc.invalidateQueries({ queryKey: ["workspace-run", workspaceId] });
+      selection.stop();
+    },
+    onError: (error) => toast.error(error.message),
+  });
   // The workspace goes in with the call: the page stays mounted when the route moves to another workspace, and a
   // publish asked for (and confirmed) on one must not land on the next
   const publishM = useMutation({
@@ -217,22 +231,47 @@ export function StudioWorkspacePage() {
   const run = runQ.data && "running" in runQ.data ? runQ.data : null;
   const pending = runQ.data && "pending" in runQ.data ? runQ.data.pending : null;
   // A draft's badge is measured against the chapter page it replaces, so this counts what readers can't see yet
-  const unpublished = pages.filter((page) => page.has_edits).length;
+  const pickedToPublish = pages.filter((page) => selection.selected.has(page.id) && page.has_edits).map((page) => page.id);
+  /** Of the picked pages, those a re-run would start over: not locked, not finalized without their original. */
+  const pickedToRerun = pages.filter((page) => selection.selected.has(page.id) && !page.locked && !(page.finalized && !page.raw_kept));
   /**
-   * Publishes the edited pages, first saying how many checks are open on them. Never refused for them: the person
-   * decides, and a failure to ask is no reason to hold the publish back either.
+   * Publishes the picked pages that have something new for readers, first saying how many checks are open on them.
+   * Never refused for them: the person decides, and a failure to ask is no reason to hold the publish back either.
    */
-  const publishEdited = async () => {
+  const publishPicked = async () => {
     // This render's workspace and pages: what the checks are read for is what gets published
     const target = id;
+    const going = new Set(pickedToPublish);
     setAskingChecks(true);
     const listed = await getWorkspaceChecks(target).catch(() => null);
     setAskingChecks(false);
-    const going = new Set(pages.filter((page) => page.has_edits).map((page) => page.id));
     const open = listed?.pages.filter((page) => going.has(page.page_id)).reduce((sum, page) => sum + page.open, 0) ?? 0;
     if (open > 0 && !(await confirm(publishWarning(open, `${going.size} page${going.size === 1 ? "" : "s"}`)))) return;
     // Exactly the pages counted: one edited since this was shown isn't published without its checks being told
     publishM.mutate({ workspaceId: target, pageIds: [...going] });
+  };
+  /** Starts the picked pages over, once it is confirmed what that replaces. */
+  const rerunPicked = async () => {
+    const target = id;
+    const going = pickedToRerun.map((page) => page.id);
+    const skipped = picked.length - going.length;
+    const ok = await confirm({
+      title: going.length === 1 ? "Run this page again?" : `Run ${going.length} pages again?`,
+      message: `Every stage runs again from the original image. Regions you drew, text you edited and lettering styles are replaced by what the run finds. What readers see doesn't change until you publish.${
+        skipped > 0 ? ` ${skipped} picked page${skipped === 1 ? " is" : "s are"} locked or finalized without an original, and left as ${skipped === 1 ? "it is" : "they are"}.` : ""
+      }`,
+      confirmLabel: "Run again",
+      danger: true,
+    });
+    if (ok) rerunM.mutate({ workspaceId: target, pageIds: going });
+  };
+  /** Run all: the pages that need it. With none, it says how to start finished pages over rather than doing nothing. */
+  const runAll = () => {
+    if (pending === 0) {
+      toast.info("Every page is finished. To run some again from their originals, pick them with Select and use Re-run");
+      return;
+    }
+    runM.mutate();
   };
 
   /**
@@ -344,7 +383,7 @@ export function StudioWorkspacePage() {
             onClick={() => (selection.selecting ? selection.stop() : selection.start())}
             aria-pressed={selection.selecting}
             disabled={pages.length === 0}
-            title="Pick pages to finalize together"
+            title="Pick pages to publish, run again or finalize together"
             className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm transition-colors disabled:opacity-40 ${
               selection.selecting ? "border-indigo-500 text-indigo-300" : "border-gray-700 text-gray-300 hover:bg-gray-800"
             }`}
@@ -371,29 +410,18 @@ export function StudioWorkspacePage() {
           ) : (
             <Link
               to={`/manage/chapters/${workspace.chapter_id}`}
-              title="This workspace works on that chapter"
+              title="The chapter this workspace is filed into, in Manage"
               className="flex items-center gap-2 rounded-lg border border-gray-700 px-3 py-1.5 text-sm text-gray-300 transition-colors hover:bg-gray-800"
             >
-              <BookOpen size={14} /> Its chapter
+              <BookOpen size={14} /> Filed chapter
             </Link>
           )}
-          {unpublished > 0 && (
-            <button
-              onClick={() => void publishEdited()}
-              disabled={publishM.isPending || askingChecks || workspace.chapter_id === null}
-              title={workspace.chapter_id === null
-                ? "File this workspace into a chapter first; readers only see pages that belong to one"
-                : "Copy each edited draft over its chapter page and publish it"}
-              className="flex items-center gap-2 rounded-lg bg-amber-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-amber-500 disabled:opacity-50"
-            >
-              {publishM.isPending || askingChecks ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
-              Publish {unpublished}
-            </button>
-          )}
           <button
-            onClick={() => runM.mutate()}
+            onClick={runAll}
             disabled={runM.isPending || run?.running === true || pages.length === 0}
-            title={run?.running ? "A run is going" : "Translate the pages that need it, keeping edits made to them"}
+            title={run?.running
+              ? "A run is going"
+              : "Translate the pages that need it, keeping edits made to them. To start finished pages over, pick them with Select and use Re-run"}
             className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-indigo-500 disabled:opacity-40"
           >
             <Play size={14} /> Run all{pending ? ` (${pending})` : ""}
@@ -431,6 +459,21 @@ export function StudioWorkspacePage() {
           onSelectAll={() => selection.selectAll(pages.map((page) => page.id))}
           onFinalize={() => setFinalizingIds(picked)}
           onCancel={selection.stop}
+          publish={{
+            onSelect: () => void publishPicked(),
+            count: pickedToPublish.length,
+            pending: publishM.isPending || askingChecks,
+            unavailable: workspace.chapter_id === null
+              ? "File this workspace into a chapter first; readers only see pages that belong to one"
+              : picked.length > 0 && pickedToPublish.length === 0 ? "None of the picked pages has anything new to publish" : null,
+          }}
+          rerun={{
+            onSelect: () => void rerunPicked(),
+            pending: rerunM.isPending,
+            unavailable: run?.running ? "A run is going"
+              : picked.length > 0 && pickedToRerun.length === 0 ? "The picked pages are locked or finalized without an original"
+              : pickedToRerun.length > MAX_RERUN_PAGES ? `At most ${MAX_RERUN_PAGES} pages at a time` : null,
+          }}
         />
       )}
 

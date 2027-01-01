@@ -65,7 +65,7 @@ import { FONT_NAMES, INSTALLED_FONT_PATTERN, type TextStyle } from "@/shared/typ
 import { LookSchema, NamedStyleSchema, StyleSchema, toNamedStyle } from "@/plugins/studio/style-schemas";
 import { stylesPlugin } from "@/plugins/studio/styles";
 import { TextStyleStore, type NamedStyle } from "@/stores/text-style-store";
-import { SYMBOL_FONT_LICENCE } from "@/lib/licences";
+import { ASCII_FONT_LICENCE, SYMBOL_FONT_LICENCE } from "@/lib/licences";
 import { imageSize, maskFromImage, maskToPng } from "@/lib/mask";
 import { pageDir, PageStore, type BlockFields, type StageName } from "@/stores/page-store";
 import { planBlockEdit } from "@/services/block-edit";
@@ -610,13 +610,16 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
         "content-type": "font/ttf",
         "cache-control": "public, max-age=86400",
         // A browser is handed a copy of the font, and so is told where its licence is
-        ...(params.name === "symbols" ? { link: "</studio/api/fonts/symbols/OFL.txt>; rel=\"license\"" } : {}),
+        ...(params.name === "symbols" || params.name === "ascii" ? { link: `</studio/api/fonts/${params.name}/OFL.txt>; rel="license"` } : {}),
       },
     }),
     { params: t.Object({ name: t.UnionEnum([...FONT_NAMES]) }) },
   )
 
   .get("/fonts/symbols/OFL.txt", () => new Response(SYMBOL_FONT_LICENCE, {
+    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=86400" },
+  }))
+  .get("/fonts/ascii/OFL.txt", () => new Response(ASCII_FONT_LICENCE, {
     headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=86400" },
   }))
 

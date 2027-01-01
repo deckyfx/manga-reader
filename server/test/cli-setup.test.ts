@@ -34,6 +34,7 @@ describe("what the arguments ask for", () => {
       printLicences();
       const printed = print.mock.calls.join("\n");
       expect(printed).toContain("Copyright 2020 The Dela Gothic Project Authors");
+      expect(printed).toContain("Copyright 2014 The Comic Neue Project Authors");
       expect(printed).toContain("PERMISSION & CONDITIONS");
       expect(printed).toContain("OTHER DEALINGS IN THE FONT SOFTWARE.");
     } finally {

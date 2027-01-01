@@ -415,7 +415,7 @@ export const uploadWorkspaceArchive = (id: number, file: File, startIndex: numbe
 export const translateWorkspaceAgain = (id: number) => unwrap(api.studio.api.workspaces({ id })["translate-again"].post());
 
 /** Translates the pages that need it, each carrying on from where it is (`force` starts them over); 409 when a run is already going. */
-export const startWorkspaceRun = (id: number, body: { force?: boolean; sfx_level?: SfxLevel } = {}) =>
+export const startWorkspaceRun = (id: number, body: { force?: boolean; sfx_level?: SfxLevel; page_ids?: string[] } = {}) =>
   unwrap(api.studio.api.workspaces({ id }).run.post(body));
 
 /** Progress of that run, or `{ pending }` when none has started. */

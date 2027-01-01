@@ -60,9 +60,9 @@ import { useToast } from "../components/Toast";
 import { pageTurner } from "../studio/canvas/page-turner";
 import { PageCanvas, type PageCanvasHandle } from "../studio/canvas/PageCanvas";
 import { buildLettering, relayoutBlock, useInstalledFonts, useTypesetter } from "../studio/text/typesetter";
-import { placementOf } from "../../src/shared/text-styles";
+import { placementOf, type StyleLook } from "../../src/shared/text-styles";
 import type { Orientation } from "../../src/shared/typeset";
-import { orientationStep } from "../studio/editor/orientation-step";
+import { orientationStep, sizeStep } from "../studio/editor/style-steps";
 import { LetteringContext, type LetteringContextValue } from "../studio/editor/lettering-context";
 import { StylesPanel } from "../studio/editor/StylesPanel";
 import { readToolset, saveToolset, toolsetScope } from "../studio/toolset";
@@ -76,6 +76,12 @@ import { SentNotesPanel } from "../studio/editor/SentNotesPanel";
 import { BlockSaveContext, saveBlockNow, type SaveBlock } from "../studio/editor/block-save";
 import { FindReplaceDialog } from "../studio/editor/FindReplaceDialog";
 import { ChecksPanel, GroupChecks, publishWarning, type CheckScope } from "../studio/editor/ChecksPanel";
+
+/** Keys whose shortcut may be held down: the text size's. */
+const REPEATABLE_KEYS = new Set(["+", "=", "-"]);
+/** How far one press of the size keys moves a block's text size, in page pixels. */
+const SIZE_STEP = 2;
+const MIN_SIZE = 6, MAX_SIZE = 400;
 
 /** How the orientation shortcut names what it chose. */
 const ORIENTATION_NAMES: Record<Orientation, string> = { auto: "Auto", horizontal: "Horizontal", sideways: "Sideways", stacked: "Stacked" };
@@ -292,17 +298,23 @@ export function StudioPageEditor() {
   const confirm = useConfirm();
   const lock = useLockToggle();
   const toast = useToast();
-  /** What Ctrl (⌘) + B, L, P, R and ← / → do on this page as it is now; set each render, read by the key handler. */
-  const shortcuts = useRef<Record<string, () => void>>({});
+  /**
+   * What Ctrl (⌘) + B, L, P, R, ← / → and Plus / Minus do on this page as it is now; set each render, read by the key
+   * handler. One that returns false had nothing to do, and leaves the key to the browser.
+   */
+  const shortcuts = useRef<Record<string, () => boolean | void>>({});
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.repeat) return;
-      const run = shortcuts.current[e.key.toLowerCase()];
+      const key = e.key.toLowerCase();
+      // Ctrl + Plus is Shift + = on most keyboards; the size keys may be held down to keep stepping
+      const sizing = REPEATABLE_KEYS.has(key);
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || (e.shiftKey && key !== "+") || (e.repeat && !sizing)) return;
+      const run = shortcuts.current[key];
       // Typing keeps its keys (Ctrl+B in a text box is the box's), and so does a dialog while it is open
       if (!run || isTyping(e.target) || document.querySelector("[aria-modal='true']")) return;
-      // Taken from the browser (its bookmarks, address bar, print and reload) only while the editor has the keyboard
-      e.preventDefault();
-      run();
+      // Taken from the browser (its bookmarks, address bar, print, reload and zoom) only while the editor has the
+      // keyboard, and only when the shortcut had something to do: with no block selected, Ctrl + Plus still zooms
+      if (run() !== false) e.preventDefault();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -742,7 +754,8 @@ export function StudioPageEditor() {
       label: "Publish",
       icon: <Send size={14} />,
       shortcut: `${MOD}P`,
-      hint: "Replace the image in open extension tabs",
+      hint: "Send the latest burn to readers, and replace it in open extension tabs",
+      tone: "safe",
       onSelect: () => afterSaves("publish", () => {
         // A text edit it waited for may have made the render stale: publishing would push the old image
         if (latestStageStatus("render") === "stale") return;
@@ -784,7 +797,10 @@ export function StudioPageEditor() {
       key: "finalize",
       label: "Finalize…",
       icon: <Archive size={14} />,
-      hint: "Remove the working files, keeping the final image",
+      hint: "Delete the working files (regions, masks, passes, history), keeping only the final image",
+      tone: "warning",
+      // It stands apart from publishing when there is no filing between them
+      separated: workspaceId !== null,
       onSelect: () => setFinalizing("finalize"),
       unavailable: unavailableWhen(translating, [!page.has_result, "No finished image yet"]),
     },
@@ -842,6 +858,8 @@ export function StudioPageEditor() {
         ...pageActions.filter((action) => action.key === "delete"),
       ]
     : pageActions;
+  // A workspace's page is filed with its workspace (from the workspace's page), never on its own
+  const shownActions = workspaceId === null ? menuActions : menuActions.filter((action) => action.key !== "file");
 
   // The keys do what the menu and the Lock button would, asked the same way, and say why when they can't
   const fromMenu = (key: string) => () => {
@@ -851,34 +869,39 @@ export function StudioPageEditor() {
     else action.onSelect();
   };
   /**
-   * Turns the selected block's lettering to the next orientation (or the previous one): Auto → Horizontal → Sideways →
-   * Stacked → Auto, as the Lettering form would. Every press counts, in order: each is a save on the block's queue
-   * (the canvas's), worked out from the block as the server has it when its turn comes, so presses made while one is
-   * still saving, an Undo before it, the Lettering form's pending change (sent first) or a named style just chosen
-   * are built on, never lost. The preview steps on at once from what is shown.
+   * A change to the selected block's own style from a shortcut (orientation, size), made as the Lettering form would.
+   * Every press counts, in order: each is a save on the block's queue (the canvas's), worked out by `change` from the
+   * block as the server has it when its turn comes, so presses made while one is still saving, an Undo before it, the
+   * Lettering form's pending change (sent first) or a named style just chosen are built on, never lost. The preview
+   * steps on at once from what is shown. False when there is no block to change, so the key is left to the browser.
    */
-  const cycleOrientation = (step: 1 | -1) => {
+  const stepBlockStyle = (
+    label: string,
+    change: (own: TextStyle | null, base: StyleLook | undefined) => { style: TextStyle | null; said: string },
+  ): boolean => {
     const blockId = selectedBlock;
-    if (blockId === null) return;
-    if (page.locked) return void toast.info("This page is locked: unlock it first (Ctrl+L)");
-    if (busy || page.finalized) return;
+    if (blockId === null) return false;
+    if (page.locked) {
+      toast.info("This page is locked: unlock it first (Ctrl+L)");
+      return true;
+    }
+    if (busy || page.finalized) return true;
     const current = qc.getQueryData<StudioPageDetail>(["studio-page", id]);
     const block = current?.blocks.find((b) => b.id === blockId);
-    if (!current || !block) return;
+    if (!current || !block) return false;
     const baseOf = (styleId: number | null) => (styleId === null ? undefined : current.styles.find((s) => s.id === styleId)?.style);
     // Edits still waiting out their pause (the Lettering form's) go into the queue ahead of this one
     flushPending();
-    const shown = orientationStep(block.style as TextStyle | null, baseOf(block.style_id), step);
+    const shown = change(block.style as TextStyle | null, baseOf(block.style_id));
     setBlockStyle(blockId, shown.style);
-    toast.info(`Orientation: ${ORIENTATION_NAMES[shown.orientation]}`);
-    // …and so do named styles chosen and still waiting their turn (`applyStyle`): a press after a choice turns the
-    // chosen style's orientation, as the preview does. Presses don't wait for each other here, only for those
-    // choices: each joins the canvas's queue a microtask later, in the order pressed and before any later key (an
-    // Undo) can join it
+    toast.info(shown.said);
+    // …and so do named styles chosen and still waiting their turn (`applyStyle`): a press after a choice changes the
+    // chosen style's look, as the preview does. Presses don't wait for each other here, only for those choices: each
+    // joins the canvas's queue a microtask later, in the order pressed and before any later key (an Undo) can join it
     const save = styleChoices.current.then(() => saveBlock(
       blockId,
-      (stored) => ({ style: orientationStep(stored.style as TextStyle | null, baseOf(stored.style_id), step).style as BlockPatch["style"] }),
-      { label: "Change orientation", merge: `orientation:${blockId}`, mergeWithin: 2000 },
+      (stored) => ({ style: change(stored.style as TextStyle | null, baseOf(stored.style_id)).style as BlockPatch["style"] }),
+      { label, merge: `${label}:${blockId}`, mergeWithin: 2000 },
     ));
     // Tracked as it is, so an action waiting on the saves doesn't run after this one failed
     trackSave(save);
@@ -889,10 +912,30 @@ export function StudioPageEditor() {
         void qc.invalidateQueries({ queryKey: ["studio-page", id] });
       },
     );
+    return true;
+  };
+  /** Ctrl (⌘) + ← / →: the next orientation, or the previous (Auto → Horizontal → Sideways → Stacked → Auto). */
+  const cycleOrientation = (step: 1 | -1) => stepBlockStyle("Change orientation", (own, base) => {
+    const next = orientationStep(own, base, step);
+    return { style: next.style, said: `Orientation: ${ORIENTATION_NAMES[next.orientation]}` };
+  });
+  /**
+   * Ctrl (⌘) + Plus / Minus: the text a size larger or smaller. A block lettered at an automatic size starts from the
+   * size it is lettered at now, which the press then sets as its own.
+   */
+  const stepSize = (step: 1 | -1) => {
+    const lettered = letteringPlan.items.find((item) => item.id === selectedBlock)?.fontSize ?? null;
+    return stepBlockStyle("Change text size", (own, base) => {
+      const next = sizeStep(own, base, lettered, step * SIZE_STEP, MIN_SIZE, MAX_SIZE);
+      return { style: next.style, said: next.size === null ? "Nothing lettered to size yet" : `Text size: ${next.size}` };
+    });
   };
   shortcuts.current = {
     arrowright: () => cycleOrientation(1),
     arrowleft: () => cycleOrientation(-1),
+    "+": () => stepSize(1),
+    "=": () => stepSize(1),
+    "-": () => stepSize(-1),
     b: fromMenu("render"),
     r: fromMenu("rerun"),
     p: fromMenu("publish"),
@@ -1050,6 +1093,7 @@ export function StudioPageEditor() {
               key={value}
               onClick={() => chooseView(value)}
               aria-pressed={view === value}
+              title={value === "canvas" ? "Edit the page: regions, masks and lettering" : "Compare the page's stages side by side"}
               className={`px-2.5 py-1 ${view === value ? "bg-indigo-600 text-white" : "text-gray-400 hover:bg-gray-800"}`}
             >
               {value === "canvas" ? "Canvas" : "Compare"}
@@ -1091,7 +1135,7 @@ export function StudioPageEditor() {
               {page.locked ? "Locked" : "Lock"}
             </button>
           )}
-          <ActionsMenu actions={menuActions} />
+          <ActionsMenu actions={shownActions} title="What can be done to this page: clean, translate, burn, publish, finalize, run again" />
         </div>
       </div>
 
