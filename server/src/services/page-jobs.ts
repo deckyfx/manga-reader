@@ -175,8 +175,12 @@ async function startRun(
     // Locked since it was looked at: left as it is, rather than cleared for a run it refuses
     const current = await PageStore.findById(id);
     if (current?.locked) {
-      const was = before && before.status !== "queued" && before.status !== "running" ? before : null;
-      await PageStore.update(id, { status: was?.status ?? "done", errorMessage: was?.errorMessage ?? null });
+      // Put back as it was only while it is still as this run left it (queued): a lock that finished meanwhile set its
+      // own state, which an older failure mustn't overwrite
+      if (current.status === "queued") {
+        const was = before && before.status !== "queued" && before.status !== "running" ? before : null;
+        await PageStore.update(id, { status: was?.status ?? "done", errorMessage: was?.errorMessage ?? null });
+      }
       translationJobs.emit(id, { type: "error", stage: "error", message: LOCKED, error: LOCKED });
       return;
     }
