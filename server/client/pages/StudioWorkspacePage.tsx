@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BookOpen, Check, CheckSquare, FolderInput, ImageUp, Loader2, Pencil, Play, ScrollText, Send, Trash2 } from "lucide-react";
+import { ArrowLeft, BookOpen, Check, CheckSquare, FolderInput, Loader2, Pencil, Play, Plus, ScrollText, Send, Trash2 } from "lucide-react";
 import {
   deleteWorkspace,
   getWorkspace,
@@ -262,9 +262,10 @@ export function StudioWorkspacePage() {
           <button
             onClick={() => setAdding(true)}
             title="Images, an archive, a folder or image addresses, added after the pages here"
-            className="flex items-center gap-2 rounded-lg border border-gray-700 px-3 py-1.5 text-sm text-gray-300 transition-colors hover:bg-gray-800"
+            // The Studio's own way to add, drawn as its "+ New" is
+            className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-indigo-500"
           >
-            <ImageUp size={14} /> Add pages
+            <Plus size={14} /> Add pages
           </button>
           {workspace.chapter_id === null ? (
             <button
