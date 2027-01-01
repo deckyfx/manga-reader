@@ -433,6 +433,12 @@ export const pages = sqliteTable("pages", {
    */
   rawDeleted: integer("raw_deleted", { mode: "boolean" }).notNull().default(false),
   /**
+   * Locked: nothing changes it — no run, no edit — until it is unlocked. One locked before it was worked on was made a
+   * finished page with nothing found (its original as its result); one worked on keeps its work. Publishing, filing,
+   * deleting and discarding its work still work (see services/page-lock.ts).
+   */
+  locked: integer("locked", { mode: "boolean" }).notNull().default(false),
+  /**
    * What a finalized page said, kept when its blocks go: a JSON array of `{ place, ja, en }`, one per block it was
    * taken to say something with, in reading order (services/translation-context.ts, `TranscriptLine`). The pages after
    * it read it as they would its blocks, for the translator's context. Null for a working page, and for one finalized

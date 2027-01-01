@@ -7,6 +7,7 @@
  * PATCH  /studio/api/workspaces/:id           rename it, or flip its adult flag
  * DELETE /studio/api/workspaces/:id           remove the workspace; its pages stay, loose
  * POST   /studio/api/workspaces/:id/pages     append uploaded images at `start_index` (a retried batch skips pages it already stored)
+ * POST   /studio/api/workspaces/:id/pages/archive  the same for the pages of one zip or tar archive (its top, or its one folder)
  * POST   /studio/api/workspaces/:id/file      move its pages into a chapter, publishing the translated ones
  * POST   /studio/api/workspaces/:id/publish   publish every page holding work readers can't see yet
  * POST   /studio/api/workspaces/:id/run       translate the pages that need it ("Run all"); progress is polled
@@ -22,7 +23,7 @@ import { publishBlocker, publishDraft } from "@/services/draft-publish";
 import { batchRun, pagesNeedingRun, startBatchRun } from "@/services/page-batch";
 import { discardPage } from "@/services/page-discard";
 import { fileWorkspaceIntoChapter } from "@/services/workspace-file";
-import { importIntoWorkspace, type WorkspaceUpload } from "@/services/workspace-import";
+import { ArchiveRefused, importArchiveIntoWorkspace, importIntoWorkspace, type WorkspaceUpload } from "@/services/workspace-import";
 import { importUrlsIntoWorkspace, MAX_URLS_PER_IMPORT, tidyUrls } from "@/services/url-import";
 import { withPageLock, withWorkspaceLock } from "@/queue/page-queue";
 import { ChapterStore, normaliseTags } from "@/stores/library-store";
@@ -299,6 +300,48 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
       },
     },
     )
+
+  .post(
+    "/:id/pages/archive",
+    async ({ params, body, status }) => {
+      if (!(await WorkspaceStore.findById(params.id))) return status(404, { error: "workspace not found" });
+      let report;
+      try {
+        report = await importArchiveIntoWorkspace(params.id, body.start_index, { name: body.file.name, bytes: new Uint8Array(await body.file.arrayBuffer()) });
+      } catch (err) {
+        if (err instanceof ArchiveRefused) return status(422, { error: err.message });
+        throw err;
+      }
+      const detail = await workspaceDetail(params.id);
+      if (!detail) return status(404, { error: "workspace not found" });
+      return { ...detail, imported: report.pages.length, existing: report.existing, skipped: report.skipped, folder: report.folder, left: report.left };
+    },
+    {
+      params: WorkspaceParams,
+      body: t.Object({
+        /** A zip or tar archive (a tar maybe gzipped): its pages are the images at its top, or in its one folder. */
+        file: t.File(),
+        /** 0-based position of the archive's first page in the workspace, as for uploaded files. */
+        start_index: t.Numeric({ minimum: 0, maximum: 100_000 }),
+      }),
+      response: {
+        200: t.Composite([
+          WorkspaceDetail,
+          t.Object({
+            imported: t.Integer(),
+            existing: t.Array(t.Integer()),
+            skipped: t.Array(Skipped),
+            /** The folder inside the archive its pages came from, when its top held only that folder. */
+            folder: t.Nullable(t.String()),
+            /** Images in the archive left out: in a folder that wasn't read, beside the pages. */
+            left: t.Integer(),
+          }),
+        ]),
+        404: ErrBody,
+        422: ErrBody,
+      },
+    },
+  )
 
   .post(
     "/:id/pages/urls",

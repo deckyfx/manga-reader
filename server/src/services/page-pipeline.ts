@@ -199,7 +199,7 @@ export const MASK_LAYER_FILES: Record<MaskLayer, string> = {
  * Files produced after `detect`, removed when a page is detected again. The retouch layer goes with them: it was
  * painted over leftovers of this detection's cleaning, which the next one may not leave where it did.
  */
-const DERIVED_OUTPUTS = ["crops", "clean-text.png", "clean-sfx.png", "patches", "render-overlay.png", "result.png", ...Object.values(MASK_LAYER_FILES), RETOUCH_FILE];
+export const DERIVED_OUTPUTS = ["crops", "clean-text.png", "clean-sfx.png", "patches", "render-overlay.png", "result.png", ...Object.values(MASK_LAYER_FILES), RETOUCH_FILE];
 
 /** Model files the pipeline cannot run without (the bubble detector is optional). */
 export function missingPipelineModels(): string[] {
@@ -246,6 +246,26 @@ export function letteringOf({ mask, detected, erased, width, height }: MaskLayer
 }
 
 /** Bubble covering most of the block, if any. */
+/** How much of a block must lie inside a larger one of its kind to be taken for a piece of it. */
+const REPEAT_SHARE = 0.9;
+
+/**
+ * The blocks without those that repeat another: a block lying (nearly) all inside a larger one of the same kind, or in
+ * the very same box as an earlier one. The detector sometimes groups a line twice — whole, and its first part again
+ * inside it — and the piece would only take the whole one's room.
+ */
+export function withoutRepeats<T extends Box & { kind: string }>(blocks: readonly T[]): T[] {
+  const size = (b: Box): number => b.w * b.h;
+  return blocks.filter((b, i) => !blocks.some((other, j) => {
+    if (j === i || other.kind !== b.kind) return false;
+    // The larger keeps its place; of two the same size, the earlier
+    if (size(other) < size(b) || (size(other) === size(b) && j > i)) return false;
+    const ix = Math.max(0, Math.min(b.x + b.w, other.x + other.w) - Math.max(b.x, other.x));
+    const iy = Math.max(0, Math.min(b.y + b.h, other.y + other.h) - Math.max(b.y, other.y));
+    return ix * iy >= REPEAT_SHARE * size(b);
+  }));
+}
+
 function matchBubble(block: Box, bubbles: Box[]): Box | null {
   let best: Box | null = null, bestShare = 0.5;
   for (const bubble of bubbles) {
@@ -345,7 +365,8 @@ export class PagePipeline {
       height: result.height,
       // Page numbers, texture specks and slivers of tone start out of cleaning (see block-filter): cleaning is the
       // expensive stage and the one that paints over artwork, so it is the slowest way to be wrong
-      blocks: result.blocks.map((b, i) => ({
+      // The detector can group the same lettering twice, whole and in part; the copy would only fight it for room
+      blocks: withoutRepeats(result.blocks).map((b, i) => ({
         id: i + 1,
         ...b,
         include: blockExclusion(b.kind, b, result.width, result.height) === null,

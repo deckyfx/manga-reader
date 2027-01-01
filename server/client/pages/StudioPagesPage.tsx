@@ -1,8 +1,8 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookOpen, CheckSquare, Flag, FolderInput, FolderPlus, Layers, Loader2, Plus, Search, Trash2, X, Link2 } from "lucide-react";
-import { createWorkspace, importWorkspacePageUrls, listPages, listReports, listWorkspaces, pageFileUrl, type PageScope, type StudioPageSummary } from "../api";
+import { Ban, BookOpen, CheckSquare, Flag, FolderInput, FolderPlus, ImageUp, Layers, Loader2, Plus, Search, Trash2, X } from "lucide-react";
+import { createWorkspace, listPages, listReports, listWorkspaces, pageFileUrl, type PageScope, type StudioPageSummary } from "../api";
 import { ChapterPicker } from "../components/ChapterPicker";
 import { useReadingStore } from "../stores/reading";
 import { DiscardPageDialog } from "../components/DiscardPageDialog";
@@ -10,8 +10,8 @@ import { FinalizeDialog } from "../components/FinalizeDialog";
 import { SelectionBar } from "../components/SelectionBar";
 import { usePageSelection } from "../stores/selection";
 import { Modal } from "../components/Modal";
-import { AddPageUrlsDialog } from "../components/AddPageUrlsDialog";
-import { NewPageDialog } from "../components/NewPageDialog";
+import { ActionsMenu } from "../components/ActionsMenu";
+import { AddPagesDialog } from "../components/AddPagesDialog";
 import { StudioPageCard, pageLabel } from "../components/StudioPageCard";
 import { useToast } from "../components/Toast";
 
@@ -21,23 +21,11 @@ const SCOPES: { value: PageScope; label: string; hint: string }[] = [
   { value: "all", label: "All", hint: "Every page" },
 ];
 
-/** A name for a workspace made from pasted addresses: the folder they share, else the day. */
-function workspaceName(urls: string[]): string {
-  try {
-    const segments = new URL(urls[0]).pathname.split("/").filter(Boolean);
-    const folder = segments.at(-2);
-    if (folder) return decodeURIComponent(folder).slice(0, 80);
-  } catch {
-    // Not an address we can read a folder out of; the date will do
-  }
-  return `Imported ${new Date().toLocaleDateString()}`;
-}
-
 /** The Studio: the workspaces being worked on, then the loose pages (Inbox drafts and chapter pages). */
 export function StudioPagesPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const [creating, setCreating] = useState(false);
+  const [adding, setAdding] = useState(false);
   const { scope, search } = useReadingStore();
   const { setScope, setSearch } = useReadingStore.getState();
   const [filing, setFiling] = useState<StudioPageSummary | null>(null);
@@ -46,10 +34,6 @@ export function StudioPagesPage() {
   /** The picked pages, while the finalize dialog asks about them. */
   const [finalizingIds, setFinalizingIds] = useState<string[] | null>(null);
   const [newWorkspace, setNewWorkspace] = useState<string | null>(null);
-  const [importingUrls, setImportingUrls] = useState(false);
-  // The workspace an address import made, kept across retries: a second attempt fills the gaps in that workspace
-  // rather than leaving a trail of half-filled ones
-  const importWorkspace = useRef<number | null>(null);
   const toast = useToast();
 
 
@@ -118,26 +102,27 @@ export function StudioPagesPage() {
         >
           <CheckSquare size={14} /> Select
         </button>
-        <button
-          onClick={() => setNewWorkspace("")}
-          title="A folder of pages worked on together"
-          className="flex items-center gap-2 rounded-lg border border-gray-700 px-3 py-1.5 text-sm text-gray-300 transition-colors hover:bg-gray-800"
-        >
-          <FolderPlus size={14} /> New workspace
-        </button>
-        <button
-          onClick={() => setImportingUrls(true)}
-          className="flex items-center gap-2 rounded-lg border border-gray-700 px-3 py-1.5 text-sm text-gray-300 transition-colors hover:bg-gray-800"
-          title="Paste a list of image addresses; they are downloaded into a new workspace"
-        >
-          <Link2 size={14} /> From addresses
-        </button>
-        <button
-          onClick={() => setCreating(true)}
-          className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-indigo-500"
-        >
-          <Plus size={14} /> New page
-        </button>
+        <ActionsMenu
+          label="New"
+          primary
+          icon={<Plus size={14} />}
+          actions={[
+            {
+              key: "pages",
+              label: "Pages",
+              icon: <ImageUp size={14} />,
+              hint: "Images, an archive, a folder or addresses: one is translated now, more become a workspace",
+              onSelect: () => setAdding(true),
+            },
+            {
+              key: "workspace",
+              label: "Workspace",
+              icon: <FolderPlus size={14} />,
+              hint: "An empty folder of pages to work on together",
+              onSelect: () => setNewWorkspace(""),
+            },
+          ]}
+        />
       </div>
 
       {selection.selecting && (
@@ -170,8 +155,14 @@ export function StudioPagesPage() {
                   className="flex gap-4 overflow-hidden rounded-xl border border-gray-800 bg-gray-900 p-3 transition-colors hover:border-indigo-500"
                 >
                   <div className="h-36 w-24 shrink-0 overflow-hidden rounded-lg bg-gray-950">
-                    {workspace.first_page_id && (
+                    {workspace.first_page_id ? (
                       <img src={pageFileUrl(workspace.first_page_id, "original.png", workspace.updated_at)} alt="" loading="lazy" className="h-full w-full object-cover" />
+                    ) : (
+                      // Nothing to show as its cover yet: said so, rather than a blank that reads as a page still loading
+                      <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 rounded-lg border-2 border-dashed border-gray-800 text-red-400">
+                        <Ban size={28} strokeWidth={1.75} aria-hidden />
+                        <span className="text-[11px] font-medium text-gray-500">No pages</span>
+                      </div>
                     )}
                   </div>
                   <div className="flex min-w-0 flex-1 flex-col gap-1">
@@ -262,45 +253,25 @@ export function StudioPagesPage() {
         </div>
       </div>
 
-      {importingUrls && (
-        <AddPageUrlsDialog
-          title="Download pages into a new workspace"
-          // A workspace keeps each page at its position, so resending the same list fills the gaps a failure left
-          resendable
-          onClose={() => {
-            setImportingUrls(false);
-            void qc.invalidateQueries({ queryKey: ["workspaces"] });
-            // Opened at the workspace once the report has been read, rather than mid-import over the top of it
-            const opened = importWorkspace.current;
-            importWorkspace.current = null;
-            if (opened !== null) navigate(`/studio/w/${opened}`);
-          }}
-          onImport={async (urls, { resend }) => {
-            // The same list goes back into the same workspace, where the pages already there hold their positions and
-            // only the gaps fill. An edited list gets its own workspace: positions come from the order given, so
-            // pouring a different order into the same places would shuffle what is already stored
-            const reuse = resend ? importWorkspace.current : null;
-            const workspaceId = reuse ?? (await createWorkspace({ name: workspaceName(urls) })).id;
-            importWorkspace.current = workspaceId;
-            const detail = await importWorkspacePageUrls(workspaceId, urls, 0);
-            void qc.invalidateQueries({ queryKey: ["workspaces"] });
-            return {
-              imported: detail.imported,
-              skipped: detail.skipped.map((entry) => ({ url: entry.url, name: entry.name, reason: entry.reason })),
-            };
-          }}
-        />
-      )}
-
-      {creating && (
-        <NewPageDialog
-          onClose={() => {
-            setCreating(false);
+      {adding && (
+        <AddPagesDialog
+          target={{ kind: "studio" }}
+          onClose={(made) => {
+            setAdding(false);
             void qc.invalidateQueries({ queryKey: ["studio-pages"] });
+            void qc.invalidateQueries({ queryKey: ["workspaces"] });
+            // Pages that landed before a failure or a close are in that workspace: it is where they are found
+            if (made !== null) navigate(`/studio/w/${made}`);
           }}
-          onCreated={(pageId) => {
+          onPage={(pageId) => {
+            setAdding(false);
             void qc.invalidateQueries({ queryKey: ["studio-pages"] });
             navigate(`/studio/pages/${pageId}`);
+          }}
+          onWorkspace={(workspaceId) => {
+            setAdding(false);
+            void qc.invalidateQueries({ queryKey: ["workspaces"] });
+            navigate(`/studio/w/${workspaceId}`);
           }}
         />
       )}

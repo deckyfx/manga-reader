@@ -495,6 +495,11 @@ export function PageCanvas({
     exclusive,
     applyStyleToBlocks,
     clearHistory: () => history.clear(),
+    forgetWork: () => {
+      history.clear();
+      setPaintedAreas([]);
+      setLayersNonce((n) => n + 1);
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [deleteRegions, saveBlock, applyStyleToBlocks, history]);
 

@@ -57,6 +57,7 @@ import { publishPage } from "@/services/page-publish";
 import { decodeBase64Image, MAX_IMAGE_BYTES, runStoredPage, submitPageJob } from "@/services/page-jobs";
 import { MASK_LAYER_FILES, PagePipeline, sfxChosen, type BlockShape, type PageBlock } from "@/services/page-pipeline";
 import { runPageStage, sfxLevelFor, type RunnableStage } from "@/services/page-stages";
+import { lockPage, resetPage, unlockPage } from "@/services/page-lock";
 import { FONT_FILES, installedFontFile, listInstalledFonts } from "@/services/typeset-service";
 import { applyTuning, staleStagesFor, tuningError, type TuningKey } from "@/shared/page-tuning";
 import { bakeStyle, type StyleLook } from "@/shared/text-styles";
@@ -560,7 +561,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
   .delete(
     "/pages/:id",
     ({ params, query, status }) => withPageLock(params.id, async () => {
-      const check = await editablePage(params.id);
+      const check = await editablePage(params.id, { allowLocked: true });
       if ("code" in check) return status(check.code, { error: check.error });
       // Deleting a page that belongs to a chapter takes it out of what people read, so the caller has to mean it
       if (check.page.chapterId !== null && !query.force) {
@@ -1196,6 +1197,33 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
   )
 
   .post(
+    "/pages/:id/lock",
+    ({ params, body, status }) => withPageLock(params.id, async () => {
+      const outcome = body.locked ? await lockPage(params.id) : await unlockPage(params.id);
+      if ("code" in outcome) return status(outcome.code, { error: outcome.error });
+      return (await pageDetail(params.id)) ?? status(404, { error: "page not found" });
+    }),
+    {
+      params: IdParams,
+      body: t.Object({
+        /** True: nothing changes the page until it is unlocked (one never worked on is finished as its original). */
+        locked: t.Boolean(),
+      }),
+      response: { 200: PageDetail, 404: ErrBody, 409: ErrBody },
+    },
+  )
+
+  .post(
+    "/pages/:id/reset",
+    ({ params, status }) => withPageLock(params.id, async () => {
+      const outcome = await resetPage(params.id);
+      if ("code" in outcome) return status(outcome.code, { error: outcome.error });
+      return (await pageDetail(params.id)) ?? status(404, { error: "page not found" });
+    }),
+    { params: IdParams, response: { 200: PageDetail, 404: ErrBody, 409: ErrBody } },
+  )
+
+  .post(
     "/pages/:id/rerun",
     async ({ params, body, status }) => {
       // Admission under the page's lock: it marks the page queued, and a publish holding the lock must finish
@@ -1228,14 +1256,14 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
   .post(
     "/pages/:id/publish",
     ({ params, status }) => withPageLock(params.id, async () => {
-      const check = await editablePage(params.id);
+      const check = await editablePage(params.id, { allowLocked: true });
       if ("code" in check) return status(check.code, { error: check.error });
       const blocker = publishBlocker(check.page, await PageStore.listStages(params.id));
       if (blocker) return status(409, { error: blocker });
       // A draft of a chapter page publishes over that page instead of itself
       // Open checks never hold a publish back: the Studio warns before, and this says what went out with it
       const outcome = await publishDraft(check.page, { countChecks: true });
-      if (!outcome.ok) return status(outcome.code, { error: outcome.error });
+      if ("code" in outcome) return status(outcome.code, { error: outcome.error });
       return { revision: outcome.revision, notified: outcome.notified, open_checks: outcome.openChecks ?? null };
     }),
     {

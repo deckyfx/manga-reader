@@ -406,6 +406,10 @@ export const importWorkspacePageUrls = (id: number, urls: string[], startIndex: 
 export const uploadWorkspacePages = (id: number, files: File[], startIndex: number, sources?: string[]) =>
   unwrap(api.studio.api.workspaces({ id }).pages.post({ files, start_index: startIndex, ...(sources ? { sources } : {}) }));
 
+/** Appends the pages of one zip or tar archive at `startIndex`: the server unpacks it and keeps its top, or its one folder. */
+export const uploadWorkspaceArchive = (id: number, file: File, startIndex: number) =>
+  unwrap(api.studio.api.workspaces({ id }).pages.archive.post({ file, start_index: startIndex }));
+
 /** Translates the pages that need it, each carrying on from where it is (`force` starts them over); 409 when a run is already going. */
 export const startWorkspaceRun = (id: number, body: { force?: boolean; sfx_level?: SfxLevel } = {}) =>
   unwrap(api.studio.api.workspaces({ id }).run.post(body));
@@ -914,6 +918,12 @@ export type FinalizeReport = Awaited<ReturnType<typeof finalizePages>>;
 
 export const rerunPage = (id: string, body?: { sfx_level?: SfxLevel }) =>
   unwrap(api.studio.api.pages({ id }).rerun.post(body ?? {}));
+
+/** Discards the work done on a page: it goes back to its original, untouched, as an import leaves it. */
+export const resetPage = (id: string) => unwrap(api.studio.api.pages({ id }).reset.post());
+
+/** Locks the page (nothing changes it, no run and no edit, until it is unlocked) or unlocks it, keeping it as it is. */
+export const setPageLocked = (id: string, locked: boolean) => unwrap(api.studio.api.pages({ id }).lock.post({ locked }));
 
 export type SeriesSummary = Awaited<ReturnType<typeof listSeries>>[number];
 export type SeriesDetail = Awaited<ReturnType<typeof getSeries>>;

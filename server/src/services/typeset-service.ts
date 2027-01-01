@@ -163,11 +163,16 @@ function distanceToBox(x: number, y: number, box: Box): number {
 /**
  * Joined bubbles and overlapping caption boxes flood-fill into one shared interior. Give each contested
  * pixel to the block it is nearer to, leaving a gap on the dividing line so neighbouring texts never touch.
+ * A pixel inside both blocks' boxes is nearer neither (both are 0 away): it goes to the larger block, or the earlier of
+ * two the same size, rather than to neither — which left a block in the same place as another, or inside it, and the
+ * one around it, without that room at all. Only outside both boxes does a tie leave the gap.
  */
 export function separateAreas(entries: ReadonlyArray<{ area: TextArea; block: Box }>): void {
   for (let i = 0; i < entries.length; i++) {
     for (let j = i + 1; j < entries.length; j++) {
       const a = entries[i], b = entries[j];
+      // Where both boxes are, the larger one's lettering goes (the earlier, for two the same size)
+      const aWins = a.block.w * a.block.h >= b.block.w * b.block.h;
       const ab = a.area.bound, bb = b.area.bound;
       const x0 = Math.max(ab.x, bb.x), x1 = Math.min(ab.x + ab.w, bb.x + bb.w);
       const y0 = Math.max(ab.y, bb.y), y1 = Math.min(ab.y + ab.h, bb.y + bb.h);
@@ -176,6 +181,11 @@ export function separateAreas(entries: ReadonlyArray<{ area: TextArea; block: Bo
           const ia = (y - ab.y) * ab.w + (x - ab.x), ib = (y - bb.y) * bb.w + (x - bb.x);
           if (!a.area.mask[ia] || !b.area.mask[ib]) continue;
           const da = distanceToBox(x, y, a.block), db = distanceToBox(x, y, b.block);
+          if (da === 0 && db === 0) {
+            if (aWins) b.area.mask[ib] = 0;
+            else a.area.mask[ia] = 0;
+            continue;
+          }
           if (da + AREA_GAP <= db) b.area.mask[ib] = 0;
           else if (db + AREA_GAP <= da) a.area.mask[ia] = 0;
           else a.area.mask[ia] = b.area.mask[ib] = 0;
