@@ -164,6 +164,8 @@ async function startRun(
   { keepOriginal = false } = {},
 ): Promise<{ done: Promise<void> }> {
   translationJobs.emit(id, { type: "log", stage: "queued", message: "Queued for translation", progress: 0 });
+  // What it was, for a run refused below: a failure it had stays said
+  const before = await PageStore.findById(id);
   // Mark the page queued first, so Studio mutations that start from now on are refused
   await PageStore.update(id, { status: "queued", errorMessage: null });
   // Page lock before the global queue (the same order as Studio runs): a Studio edit, run or publish already
@@ -173,7 +175,8 @@ async function startRun(
     // Locked since it was looked at: left as it is, rather than cleared for a run it refuses
     const current = await PageStore.findById(id);
     if (current?.locked) {
-      await PageStore.update(id, { status: "done" });
+      const was = before && before.status !== "queued" && before.status !== "running" ? before : null;
+      await PageStore.update(id, { status: was?.status ?? "done", errorMessage: was?.errorMessage ?? null });
       translationJobs.emit(id, { type: "error", stage: "error", message: LOCKED, error: LOCKED });
       return;
     }

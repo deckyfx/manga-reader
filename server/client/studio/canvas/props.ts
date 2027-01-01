@@ -17,6 +17,8 @@ export interface PageCanvasHandle {
   saveBlock: SaveBlock;
   /** Forgets every step: something outside the canvas (a find and replace) changed what they would put back. */
   clearHistory: () => void;
+  /** After the page's work was discarded: undo forgets it, painted areas go, and the mask and retouch layers are read again. */
+  forgetWork: () => void;
   /** Runs `task` in the canvas's queue, after every change queued before it and before any queued after. */
   exclusive: <T>(task: () => Promise<T>) => Promise<T>;
   /**
