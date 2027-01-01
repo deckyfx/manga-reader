@@ -382,3 +382,63 @@ describe("sending a chapter to the Studio", () => {
     expect((await call("POST", "/studio/api/workspaces/999999/publish", undefined, { cookie })).status).toBe(404);
   });
 });
+
+describe("an archive's pages", () => {
+  /** A form carrying one archive built from `entries`, as the Studio sends a zip or tar. */
+  async function archiveForm(entries: Record<string, Uint8Array | string>, startIndex: number, options: Bun.ArchiveOptions | Bun.ZipArchiveOptions = { format: "zip" }, name = "chapter.zip"): Promise<FormData> {
+    const bytes = await new Bun.Archive(entries, options).bytes();
+    const form = new FormData();
+    form.append("file", new File([bytes], name));
+    form.append("start_index", String(startIndex));
+    return form;
+  }
+
+  test("are the images inside its one folder, in name order, and nothing deeper", async () => {
+    const id = await create({ name: "Zipped" });
+    const form = await archiveForm({
+      "Chapter 3/10.png": await png("#aa3366"),
+      "Chapter 3/2.png": await png("#33aa66"),
+      "Chapter 3/extras/1.png": await png("#3366aa"),
+      "Chapter 3/credits.txt": "thanks",
+      "__MACOSX/Chapter 3/._2.png": "fork",
+    }, 0);
+    const res = await call<{ imported: number; folder: string | null; left: number; pages: { name: string }[] }>("POST", `/studio/api/workspaces/${id}/pages/archive`, form, { cookie });
+    expect(res.status).toBe(200);
+    expect(res.body.imported).toBe(2);
+    expect(res.body.folder).toBe("Chapter 3");
+    expect(res.body.pages.map((page) => page.name)).toEqual(["2", "10"]);
+    // The text file beside the pages is left; the folder deeper and the resource fork aren't even read out
+    expect(res.body.left).toBe(1);
+
+    // The same archive again at the same start is a retry: both positions are held already
+    const again = await call<{ imported: number; existing: number[] }>("POST", `/studio/api/workspaces/${id}/pages/archive`, await archiveForm({
+      "Chapter 3/10.png": await png("#aa3366"),
+      "Chapter 3/2.png": await png("#33aa66"),
+    }, 0), { cookie });
+    expect(again.body.imported).toBe(0);
+    expect(again.body.existing).toEqual([0, 1]);
+  });
+
+  test("are read out of a gzipped tar too, from its top", async () => {
+    const id = await create({ name: "Tarred" });
+    const form = await archiveForm({ "b.png": await png("#123456"), "a.png": await png("#654321"), "sub/c.png": await png("#111111") }, 0, { compress: "gzip" }, "chapter.tar.gz");
+    const res = await call<{ imported: number; folder: string | null; pages: { name: string }[] }>("POST", `/studio/api/workspaces/${id}/pages/archive`, form, { cookie });
+    expect(res.status).toBe(200);
+    expect(res.body.pages.map((page) => page.name)).toEqual(["a", "b"]);
+    expect(res.body.folder).toBeNull();
+  });
+
+  test("are refused, with why, when there are none at the levels read or it isn't an archive", async () => {
+    const id = await create({ name: "Refused" });
+    const twoFolders = await call<{ error: string }>("POST", `/studio/api/workspaces/${id}/pages/archive`, await archiveForm({ "a/1.png": await png("#222222"), "b/1.png": await png("#333333") }, 0), { cookie });
+    expect(twoFolders.status).toBe(422);
+    expect(twoFolders.body.error).toContain("nothing deeper is read");
+
+    const notArchive = new FormData();
+    notArchive.append("file", new File([await png("#444444")], "pages.zip"));
+    notArchive.append("start_index", "0");
+    const refused = await call<{ error: string }>("POST", `/studio/api/workspaces/${id}/pages/archive`, notArchive, { cookie });
+    expect(refused.status).toBe(422);
+    expect(refused.body.error).toContain("isn't an archive");
+  });
+});

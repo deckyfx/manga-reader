@@ -7,6 +7,7 @@ import { childLogger } from "@/lib/logger";
 import { withWorkspaceLock } from "@/queue/page-queue";
 import { baseName, MAX_PAGES_PER_IMPORT, storePageImage, type ImportSource } from "@/services/chapter-import";
 import { MAX_IMAGE_BYTES } from "@/services/page-jobs";
+import { NO_PAGE_FILES, pickPageFiles } from "@/shared/page-files";
 import { PageStore } from "@/stores/page-store";
 import { WorkspaceStore } from "@/stores/workspace-store";
 
@@ -65,4 +66,38 @@ export function importIntoWorkspace(workspaceId: number, startIndex: number, upl
     log.info({ workspaceId, startIndex, imported: report.pages.length, existing: report.existing.length, skipped: report.skipped.length }, "Imported pages into workspace");
     return report;
   });
+}
+
+/** What an archive gave, beside the import's own report: the folder its pages were read from, and what was left. */
+export interface ArchiveImportReport extends WorkspaceImportReport {
+  folder: string | null;
+  left: number;
+}
+
+/** Why an archive gave no pages at all; the route answers it with 422. */
+export class ArchiveRefused extends Error {}
+
+/**
+ * Stores the pages of a zip or tar archive (a tar maybe gzipped; Bun tells them apart) at positions from `startIndex`,
+ * as {@link importIntoWorkspace} does with uploads. Only the top and one folder down are read out of it (`*`, `*∕*`),
+ * which is all {@link pickPageFiles} looks at, so a deep archive isn't inflated for pages that would be left anyway.
+ * The same archive sent again at the same start lands on the same positions, which a retry skips.
+ */
+export async function importArchiveIntoWorkspace(workspaceId: number, startIndex: number, archive: ImportSource): Promise<ArchiveImportReport> {
+  let entries: Map<string, File>;
+  try {
+    entries = await new Bun.Archive(archive.bytes).files(["*", "*/*"]);
+  } catch (err) {
+    log.warn({ err, archive: archive.name }, "Archive could not be read");
+    throw new ArchiveRefused("that isn't an archive this server can read (zip, or tar, maybe gzipped)");
+  }
+  const picked = pickPageFiles([...entries.keys()]);
+  if (picked.pages.length === 0) throw new ArchiveRefused(`the archive has ${NO_PAGE_FILES}`);
+  const uploads: WorkspaceUpload[] = [];
+  for (const path of picked.pages) {
+    const file = entries.get(path);
+    if (file) uploads.push({ name: path, bytes: new Uint8Array(await file.arrayBuffer()) });
+  }
+  const report = await importIntoWorkspace(workspaceId, startIndex, uploads);
+  return { ...report, folder: picked.folder, left: picked.left };
 }
