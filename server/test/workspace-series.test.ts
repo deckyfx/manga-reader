@@ -3,6 +3,8 @@
  * characters and glossary) until the workspace works on a chapter, whose series then counts.
  */
 import { beforeAll, describe, expect, test } from "bun:test";
+import { needsRun } from "@/services/page-batch";
+import { PageStore } from "@/stores/page-store";
 import { SeriesNotesStore } from "@/stores/series-notes-store";
 import { WorkspaceStore } from "@/stores/workspace-store";
 import { call, png, signedIn } from "./harness";
@@ -19,13 +21,15 @@ async function newSeries(title = `Series ${crypto.randomUUID()}`): Promise<numbe
   return res.body.series.id;
 }
 
-/** A page uploaded into the workspace; its id. */
+/** A page uploaded into the workspace, after the pages already there; its id. */
 async function pageIn(workspaceId: number): Promise<string> {
+  const detail = await call<{ workspace: { next_index: number } }>("GET", `/studio/api/workspaces/${workspaceId}`, undefined, { cookie });
   const form = new FormData();
-  form.append("files", new File([await png("#ffffff", 40, 60)], "1.png"));
-  form.append("start_index", "0");
+  form.append("files", new File([await png(`#${Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, "0")}`, 40, 60)], "1.png"));
+  form.append("start_index", String(detail.body.workspace.next_index));
+  // The answer lists every page of the workspace; the new one is the last
   const upload = await call<{ pages: { id: string }[] }>("POST", `/studio/api/workspaces/${workspaceId}/pages`, form, { cookie });
-  return upload.body.pages[0]!.id;
+  return upload.body.pages.at(-1)!.id;
 }
 
 describe("a workspace's series", () => {
@@ -82,5 +86,43 @@ describe("a workspace's series", () => {
     const workspace = await WorkspaceStore.findById(made.body.id);
     expect(workspace).toBeDefined();
     expect(workspace?.seriesId).toBeNull();
+  });
+});
+
+describe("translating a workspace again", () => {
+  /** A page whose one block the machine translated and another a person wrote, its stages fresh. */
+  async function translatedPage(workspaceId: number): Promise<string> {
+    const pageId = await pageIn(workspaceId);
+    PageStore.writeJob(pageId, {
+      source: "x", width: 40, height: 60,
+      blocks: [
+        { id: 1, kind: "text", x: 1, y: 1, w: 10, h: 10, include: true, include_edited: false, source_text: "社畜ちゃん", translated_text: "Company Slave-chan", translation_edited: false },
+        { id: 2, kind: "text", x: 20, y: 1, w: 10, h: 10, include: true, include_edited: false, source_text: "先輩", translated_text: "Senpai", translation_edited: true },
+      ],
+    });
+    for (const stage of ["detect", "ocr", "translate", "clean_text", "render"] as const) await PageStore.setStage(pageId, stage, "fresh");
+    return pageId;
+  }
+
+  test("asks the machine's translations again, not a person's, and leaves a locked page as it is", async () => {
+    const made = await call<{ id: number }>("POST", "/studio/api/workspaces", { name: "Again" }, { cookie });
+    const pageId = await translatedPage(made.body.id);
+    const locked = await translatedPage(made.body.id);
+    await PageStore.update(locked, { locked: true });
+
+    const res = await call<{ pages: number; blocks: number }>("POST", `/studio/api/workspaces/${made.body.id}/translate-again`, undefined, { cookie });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ pages: 1, blocks: 1 });
+    const job = (await PageStore.readJob(pageId))!;
+    expect(job.blocks.find((b) => b.id === 1)?.needs_translate).toBe(true);
+    expect(job.blocks.find((b) => b.id === 2)?.needs_translate).toBeUndefined();
+    expect((await PageStore.listStages(pageId)).find((s) => s.stage === "translate")?.status).toBe("stale");
+    // What a run would do with it: the page is due again
+    expect(await needsRun((await PageStore.findById(pageId))!)).toBe(true);
+    expect((await PageStore.listStages(locked)).find((s) => s.stage === "translate")?.status).toBe("fresh");
+  });
+
+  test("is refused for a workspace that isn't there", async () => {
+    expect((await call("POST", "/studio/api/workspaces/999999/translate-again", undefined, { cookie })).status).toBe(404);
   });
 });

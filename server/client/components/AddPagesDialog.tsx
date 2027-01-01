@@ -8,6 +8,7 @@ import { splitUrls } from "./AddPageUrlsDialog";
 import { useConfirm } from "./ConfirmDialog";
 import { JobProgress } from "./JobProgress";
 import { Modal } from "./Modal";
+import { SeriesSelect } from "./SeriesSelect";
 import { SfxLevelSelect } from "./SfxLevelSelect";
 import { Toggle } from "./Toggle";
 import type { SfxLevel } from "../../src/shared/sfx-level";
@@ -110,6 +111,8 @@ export function AddPagesDialog({
   const [text, setText] = useState("");
   /** The name typed for the new workspace, or null while the suggestion from the pick stands. */
   const [typedName, setTypedName] = useState<string | null>(null);
+  /** The series a new workspace is translated for, so its pages get that series' notes, characters and glossary. */
+  const [seriesId, setSeriesId] = useState<number | null>(null);
   const [sfxLevel, setSfxLevel] = useState<SfxLevel | "">("");
   const [force, setForce] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -149,7 +152,7 @@ export function AddPagesDialog({
   /** The Studio's placer for `sent`: a new workspace for a new pick, the one it made before for the same pick again. */
   const studioPlace = (sent: PagePick | string): Placer => async (resend, send) => {
     const reuse = resend && made.current?.sent === sent ? made.current.id : null;
-    const workspaceId = reuse ?? (await createWorkspace({ name })).id;
+    const workspaceId = reuse ?? (await createWorkspace({ name, series_id: seriesId })).id;
     made.current = { sent, id: workspaceId };
     return send(workspaceId, 0);
   };
@@ -412,6 +415,13 @@ export function AddPagesDialog({
               className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-100 focus:border-indigo-500 focus:outline-none"
             />
           </label>
+        )}
+        {needsName && count !== 0 && (
+          <div className="space-y-1">
+            <span className="text-xs text-gray-400">Series</span>
+            <SeriesSelect value={seriesId} onChange={setSeriesId} disabled={busy} />
+            <span className="block text-xs text-gray-500">Its notes, characters and glossary are what these pages are translated with.</span>
+          </div>
         )}
         {studio && !single && count !== 0 && (
           <p className="text-xs text-gray-500">More than one page becomes a workspace, opened once they are in: run it there.</p>

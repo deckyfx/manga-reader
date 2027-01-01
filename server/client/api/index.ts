@@ -382,10 +382,11 @@ export const listWorkspaces = (query: { source_url?: string } = {}) => unwrap(ap
 
 export const getWorkspace = (id: number) => unwrap(api.studio.api.workspaces({ id }).get());
 
-export const createWorkspace = (body: { name: string; source_url?: string; source_provider?: string; adult?: boolean }) =>
+export const createWorkspace = (body: { name: string; source_url?: string; source_provider?: string; adult?: boolean; series_id?: number | null }) =>
   unwrap(api.studio.api.workspaces.post(body));
 
-export const renameWorkspace = (id: number, body: { name?: string; adult?: boolean }) =>
+/** Renames a workspace, marks it adult, or gives it a series (null takes it away; refused while it works on a chapter). */
+export const renameWorkspace = (id: number, body: { name?: string; adult?: boolean; series_id?: number | null }) =>
   unwrap(api.studio.api.workspaces({ id }).patch(body));
 
 /**

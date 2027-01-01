@@ -7,6 +7,7 @@
  * PATCH  /studio/api/workspaces/:id           rename it, or flip its adult flag
  * DELETE /studio/api/workspaces/:id           remove the workspace; its pages stay, loose
  * POST   /studio/api/workspaces/:id/pages     append uploaded images at `start_index` (a retried batch skips pages it already stored)
+ * POST   /studio/api/workspaces/:id/translate-again  ask every page's machine translations again (the notes changed); a run does it
  * POST   /studio/api/workspaces/:id/pages/archive  the same for the pages of one zip or tar archive (its top, or its one folder)
  * POST   /studio/api/workspaces/:id/file      move its pages into a chapter, publishing the translated ones
  * POST   /studio/api/workspaces/:id/publish   publish every page holding work readers can't see yet
@@ -22,6 +23,7 @@ import { PageSummary, toSummary } from "@/plugins/studio/page-summary";
 import { publishBlocker, publishDraft } from "@/services/draft-publish";
 import { batchRun, pagesNeedingRun, startBatchRun } from "@/services/page-batch";
 import { discardPage } from "@/services/page-discard";
+import { editBlocker } from "@/services/page-editable";
 import { fileWorkspaceIntoChapter } from "@/services/workspace-file";
 import { ArchiveRefused, importArchiveIntoWorkspace, importIntoWorkspace, type WorkspaceUpload } from "@/services/workspace-import";
 import { importUrlsIntoWorkspace, MAX_URLS_PER_IMPORT, tidyUrls } from "@/services/url-import";
@@ -392,6 +394,37 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
         404: ErrBody,
         422: ErrBody,
       },
+    },
+  )
+
+  .post(
+    "/:id/translate-again",
+    async ({ params, status }) => {
+      // Under the lock, where a run can neither be going nor start: a run mid-page would translate with what it read
+      const outcome = await withWorkspaceLock(params.id, async () => {
+        if (batchRun(runKey(params.id))?.running) return "running" as const;
+        if (!(await WorkspaceStore.findById(params.id))) return "missing" as const;
+        let pages = 0, blocks = 0;
+        for (const page of await WorkspaceStore.pages(params.id)) {
+          // Only pages that may be worked on now: not running, not locked, not finalized, not about to start over
+          const asked = await withPageLock(page.id, async () => {
+            const current = await PageStore.findById(page.id);
+            return current && !editBlocker(current) ? PageStore.askTranslationAgain(page.id) : 0;
+          });
+          if (asked > 0) {
+            pages++;
+            blocks += asked;
+          }
+        }
+        return { pages, blocks };
+      });
+      if (outcome === "running") return status(409, { error: "this workspace is being translated — wait for the run to finish" });
+      if (outcome === "missing") return status(404, { error: "workspace not found" });
+      return outcome;
+    },
+    {
+      params: WorkspaceParams,
+      response: { 200: t.Object({ pages: t.Integer(), blocks: t.Integer() }), 404: ErrBody, 409: ErrBody },
     },
   )
 
