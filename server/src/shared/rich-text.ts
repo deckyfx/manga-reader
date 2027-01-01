@@ -72,9 +72,17 @@ function pairedTags(text: string): FoundTag[] {
   }
   const paired: FoundTag[] = [];
   const open: FoundTag[] = [];
+  /** Tags made text by a crossing close, by name: their own closes, when they come, are text too. */
+  const dead = new Map<TagName, number>();
   for (const tag of found) {
     if (!tag.close) {
       open.push(tag);
+      continue;
+    }
+    // The close of a tag a crossing made text is text as well, rather than closing a tag of its name opened before it
+    const deadOnes = dead.get(tag.name) ?? 0;
+    if (deadOnes > 0) {
+      dead.set(tag.name, deadOnes - 1);
       continue;
     }
     const at = open.findLastIndex((opened) => opened.name === tag.name);
@@ -82,6 +90,7 @@ function pairedTags(text: string): FoundTag[] {
     if (at < 0) continue;
     // One that crosses tags opened inside it is text, and so are they and its own open tag: none of them can pair now
     if (at < open.length - 1) {
+      for (const crossed of open.slice(at + 1)) dead.set(crossed.name, (dead.get(crossed.name) ?? 0) + 1);
       open.length = at;
       continue;
     }

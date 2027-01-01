@@ -48,7 +48,12 @@ export function missedRenderings(source: string, translation: string, renderings
   const found = listed.map((entry) => ({ ...entry, at: places(entry.word) })).filter((entry) => entry.at.length > 0);
   const counted = found.filter((entry) => entry.at.some((start) => !found.some((other) =>
     other.word.length > entry.word.length && other.at.some((o) => o <= start && start + entry.word.length <= o + other.word.length))));
-  return counted.map(({ r }) => r).filter((r) => !english.includes(r.en.trim().toLowerCase()));
+  // A rendering is said when it stands as words of its own: "Ann" in "Ann cannot go", not inside "cannot"
+  const says = (en: string): boolean => {
+    const escaped = en.trim().toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, "u").test(english);
+  };
+  return counted.map(({ r }) => r).filter((r) => !says(r.en));
 }
 
 /**

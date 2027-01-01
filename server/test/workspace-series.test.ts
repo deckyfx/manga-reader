@@ -126,3 +126,14 @@ describe("translating a workspace again", () => {
     expect((await call("POST", "/studio/api/workspaces/999999/translate-again", undefined, { cookie })).status).toBe(404);
   });
 });
+
+describe("translating again, and blank Japanese", () => {
+  test("a block whose Japanese is only spaces a run would skip (full-width, tabs) isn't counted", async () => {
+    const made = await call<{ id: number }>("POST", "/studio/api/workspaces", { name: "Blank" }, { cookie });
+    const pageId = await pageIn(made.body.id);
+    PageStore.writeJob(pageId, { source: "x", width: 40, height: 60, blocks: [
+      { id: 1, kind: "text", x: 1, y: 1, w: 10, h: 10, include: true, include_edited: false, source_text: "\u3000\t", translated_text: "x", translation_edited: false },
+    ] });
+    expect(PageStore.askTranslationAgain(pageId)).toBe(0);
+  });
+});

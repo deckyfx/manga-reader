@@ -155,3 +155,12 @@ describe("auto, on a page", () => {
     }
   });
 });
+
+describe("stacked line height", () => {
+  test("is read against stacked's own spacing: the usual 1.1 is its normal, and more spreads the letters", () => {
+    const area = rectArea({ x: 0, y: 0, w: 60, h: 600 }, false);
+    const gap = (style: TextStyle) => { const lines = typesetter.layout("GO", area, 60, { orientation: "stacked", font_size: 40, ...style }).lines; return lines[1]!.baseline - lines[0]!.baseline; };
+    expect(gap({ line_height: 1.1 })).toBe(gap({}));
+    expect(gap({ line_height: 1.32 })).toBeCloseTo(gap({}) * 1.2, 5);
+  });
+});

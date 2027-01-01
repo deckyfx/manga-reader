@@ -68,3 +68,41 @@ describe("the glossary check on a page", () => {
     expect(clear.body.issues.some((i) => i.check === "glossary")).toBe(false);
   });
 });
+
+describe("renderings as words", () => {
+  test("a rendering inside another word isn't said: Ann isn't in cannot", () => {
+    const ann = [{ ja: "杏", en: "Ann" }];
+    expect(missedRenderings("杏は行けない", "I cannot go.", ann)).toEqual(ann);
+    expect(missedRenderings("杏は行けない", "Ann cannot go.", ann)).toEqual([]);
+    expect(missedRenderings("杏は行けない", "“Ann!” she cried.", ann)).toEqual([]);
+  });
+});
+
+describe("adding one entry to a series' notes", () => {
+  let cookie = "";
+  beforeAll(async () => {
+    ({ cookie } = await signedIn("contributor"));
+  });
+
+  test("is added on the server in one go: one already there is told back, replaced when asked, and two at once both stay", async () => {
+    const series = await call<{ series: { id: number } }>("POST", "/manage/api/series", { title: `Entries ${crypto.randomUUID()}` }, { cookie });
+    const base = `/manage/api/series/${series.body.series.id}/notes/entry`;
+    const added = await call<{ terms: { ja: string; en: string }[] }>("POST", base, { kind: "term", ja: "社畜", en: "corporate slave" }, { cookie });
+    expect(added.status).toBe(200);
+    expect(added.body.terms).toEqual([expect.objectContaining({ ja: "社畜", en: "corporate slave" })]);
+
+    const clash = await call<{ existing: string }>("POST", base, { kind: "term", ja: "社 畜", en: "wage slave" }, { cookie });
+    expect(clash.status).toBe(409);
+    expect(clash.body.existing).toBe("corporate slave");
+    const replaced = await call<{ terms: { en: string }[] }>("POST", base, { kind: "term", ja: "社畜", en: "wage slave", replace: true }, { cookie });
+    expect(replaced.body.terms.map((t) => t.en)).toEqual(["wage slave"]);
+
+    const [a, b] = await Promise.all([
+      call("POST", base, { kind: "character", ja: "後輩ちゃん", en: "Kouhai-chan" }, { cookie }),
+      call("POST", base, { kind: "character", ja: "先輩ちゃん", en: "Senpai-chan" }, { cookie }),
+    ]);
+    expect([a.status, b.status]).toEqual([200, 200]);
+    const notes = await call<{ characters: { en_name: string }[] }>("GET", `/manage/api/series/${series.body.series.id}/notes`, undefined, { cookie });
+    expect(notes.body.characters.map((c) => c.en_name).sort()).toEqual(["Kouhai-chan", "Senpai-chan"]);
+  });
+});

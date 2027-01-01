@@ -5,7 +5,7 @@
 import { asc, eq, sql } from "drizzle-orm";
 import { db } from "@/db/index";
 import { chapters, pages, seriesCharacters, seriesNotes, seriesTerms, workspaces } from "@/db/schema";
-import { normaliseNotes, type SeriesNotes } from "@/shared/series-brief";
+import { briefTooLong, normaliseNotes, type SeriesNotes } from "@/shared/series-brief";
 
 export type { CharacterEntry, SeriesNotes, TermEntry } from "@/shared/series-brief";
 
@@ -40,6 +40,42 @@ export class SeriesNotesStore {
    * a half-saved one would be a sheet nobody wrote. Entries are kept in the order given, as {@link normaliseNotes} keeps
    * them: the same rows the size limit was checked against.
    */
+  /**
+   * Adds one glossary term or character to the series' notes, or puts it in place of the one for the same Japanese
+   * (spaces ignored) when `replace`. Read, merged and written with no await between, so two additions at once each keep
+   * the other's. Says what the entry for that word is already, instead, when there is one and `replace` isn't asked;
+   * and why not, when the notes would then be too long for the model.
+   */
+  static addEntry(seriesId: number, entry: { kind: "term" | "character"; ja: string; en: string; note: string | null }, replace: boolean):
+    | { ok: true; notes: SeriesNotes }
+    | { ok: false; existing: string }
+    | { ok: false; tooLong: string } {
+    const notes = SeriesNotesStore.read(seriesId);
+    const key = (text: string) => text.replace(/\s+/g, "");
+    let next: SeriesNotes;
+    if (entry.kind === "term") {
+      const at = notes.terms.findIndex((term) => key(term.ja) === key(entry.ja));
+      const there = notes.terms[at];
+      if (there && !replace) return { ok: false, existing: there.en };
+      const term = { ja: entry.ja, en: entry.en, note: entry.note };
+      next = { ...notes, terms: there ? notes.terms.map((t, i) => (i === at ? term : t)) : [...notes.terms, term] };
+    } else {
+      const at = notes.characters.findIndex((c) => key(c.ja_name) === key(entry.ja));
+      const there = notes.characters[at];
+      if (there && !replace) return { ok: false, existing: there.en_name };
+      next = {
+        ...notes,
+        characters: there
+          ? notes.characters.map((c, i) => (i === at ? { ...c, en_name: entry.en, note: entry.note ?? c.note } : c))
+          : [...notes.characters, { ja_name: entry.ja, en_name: entry.en, pronoun: null, speech: null, first_person: null, calls_others: null, note: entry.note }],
+      };
+    }
+    const tooLong = briefTooLong(next);
+    if (tooLong) return { ok: false, tooLong };
+    SeriesNotesStore.replace(seriesId, next);
+    return { ok: true, notes: SeriesNotesStore.read(seriesId) };
+  }
+
   static replace(seriesId: number, next: SeriesNotes): void {
     const kept = normaliseNotes(next);
     db.transaction((tx) => {

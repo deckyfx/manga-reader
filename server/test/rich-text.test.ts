@@ -154,3 +154,11 @@ describe("a line break as a tag", () => {
     expect(stripRichText("A[break]B")).toBe("A[break]B");
   });
 });
+
+describe("a crossing inside other tags", () => {
+  test("the close of a tag the crossing made text stays text, and the outer tag still pairs", () => {
+    const text = "[b][i][b]X[/i][/b] tail[/b]";
+    expect(stripRichText(text)).toBe("[i][b]X[/i][/b] tail");
+    expect(parseRichText(text)).toEqual([{ ...PLAIN_RUN, bold: true, text: "[i][b]X[/i][/b] tail" }]);
+  });
+});

@@ -1022,7 +1022,9 @@ export class Typesetter {
     const about = { runs, orientation: "stacked" as const };
     if (words.length === 0 || !geometry) return { fontSize: 0, largestFit: 0, lines: [], fits: words.length === 0, ...about, brokenWords: false };
 
-    const spacing = style.line_height ?? STACKED_LINE_HEIGHT;
+    // A line height is read against each orientation's own normal spacing: the usual one (LINE_HEIGHT) means stacked's
+    // own, so the value a style keeps by default (and the editor drops as a default) letters the same either way
+    const spacing = STACKED_LINE_HEIGHT * ((style.line_height ?? LINE_HEIGHT) / LINE_HEIGHT);
     const rowScale = words.flat().reduce((most, letter) => Math.max(most, runs[letter.spans[0]?.run ?? 0].scale), 0);
     const rows = new TextRows(geometry, spacing * rowScale, MEASURE_SIZE);
     const align = style.align ?? "center";

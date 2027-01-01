@@ -202,19 +202,25 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
     async ({ params, body, status }) => {
       const name = body.name?.trim();
       if (name === "") return status(422, { error: "give the workspace a name" });
-      if (body.series_id !== undefined) {
-        const current = await WorkspaceStore.findById(params.id);
-        if (!current) return status(404, { error: "workspace not found" });
-        // Working on a chapter, the chapter's series is the one: changing it would say one thing and translate another
-        if (current.chapterId !== null) return status(409, { error: "this workspace works on a chapter, and its series is that chapter's" });
-        if (body.series_id !== null && !(await SeriesStore.findById(body.series_id))) return status(422, { error: "that series doesn't exist" });
-      }
-      const updated = await WorkspaceStore.update(params.id, {
-        ...(name !== undefined ? { name } : {}),
-        ...(body.adult !== undefined ? { adult: body.adult } : {}),
-        ...(body.series_id !== undefined ? { seriesId: body.series_id } : {}),
+      // Under the workspace's lock, as filing is: filing can't bind it to a chapter between the check and the write
+      const outcome = await withWorkspaceLock(params.id, async () => {
+        if (body.series_id !== undefined) {
+          const current = await WorkspaceStore.findById(params.id);
+          if (!current) return "missing" as const;
+          // Working on a chapter, the chapter's series is the one: changing it would say one thing and translate another
+          if (current.chapterId !== null) return "bound" as const;
+          if (body.series_id !== null && !(await SeriesStore.findById(body.series_id))) return "no series" as const;
+        }
+        const updated = await WorkspaceStore.update(params.id, {
+          ...(name !== undefined ? { name } : {}),
+          ...(body.adult !== undefined ? { adult: body.adult } : {}),
+          ...(body.series_id !== undefined ? { seriesId: body.series_id } : {}),
+        });
+        return updated ? "done" as const : "missing" as const;
       });
-      if (!updated) return status(404, { error: "workspace not found" });
+      if (outcome === "bound") return status(409, { error: "this workspace works on a chapter, and its series is that chapter's" });
+      if (outcome === "no series") return status(422, { error: "that series doesn't exist" });
+      if (outcome === "missing") return status(404, { error: "workspace not found" });
       return (await workspaceDetail(params.id)) ?? status(404, { error: "workspace not found" });
     },
     {

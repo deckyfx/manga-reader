@@ -664,20 +664,20 @@ export class PageStore {
    */
   static askTranslationAgain(pageId: string): number {
     return db.transaction((tx) => {
-      const rows = tx
-        .update(pageBlocks)
+      // Blank as the pipeline judges it (JavaScript's trim: tabs, line breaks, full-width spaces), so what is counted
+      // here is what a run will translate
+      const wanted = tx.select({ idx: pageBlocks.idx, sourceText: pageBlocks.sourceText }).from(pageBlocks)
+        .where(and(eq(pageBlocks.pageId, pageId), eq(pageBlocks.kind, "text"), eq(pageBlocks.include, true), eq(pageBlocks.translationEdited, false)))
+        .all()
+        .filter((row) => Boolean(row.sourceText?.trim()))
+        .map((row) => row.idx);
+      if (wanted.length === 0) return 0;
+      tx.update(pageBlocks)
         .set({ needsTranslate: true, updatedAt: sql`(datetime('now'))` })
-        .where(and(
-          eq(pageBlocks.pageId, pageId),
-          eq(pageBlocks.kind, "text"),
-          eq(pageBlocks.include, true),
-          eq(pageBlocks.translationEdited, false),
-          sql`trim(coalesce(${pageBlocks.sourceText}, '')) <> ''`,
-        ))
-        .returning({ idx: pageBlocks.idx })
-        .all();
-      if (rows.length > 0) markStaleIn(tx, pageId, ["translate"]);
-      return rows.length;
+        .where(and(eq(pageBlocks.pageId, pageId), inArray(pageBlocks.idx, wanted)))
+        .run();
+      markStaleIn(tx, pageId, ["translate"]);
+      return wanted.length;
     });
   }
 
