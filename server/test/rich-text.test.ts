@@ -139,3 +139,18 @@ describe("font families", () => {
     expect(chooseMember([twin, regular], regular, { bold: false, italic: false }).face).toBe("R");
   });
 });
+
+describe("a line break as a tag", () => {
+  test("[br], [br/] and [/br], in any case, are the line break they stand for", () => {
+    for (const tag of ["[br]", "[BR/]", "[br /]", "[/br]"]) {
+      expect(parseRichText(`A${tag}B`)).toEqual([{ ...PLAIN_RUN, text: "A\nB" }]);
+      expect(stripRichText(`A${tag}B`)).toBe("A\nB");
+    }
+    expect(hasRichText("A[br]B")).toBe(true);
+  });
+
+  test("breaks inside other tags keep their style, and [break] isn't one", () => {
+    expect(parseRichText("[b]A[br]B[/b]")).toEqual([{ ...PLAIN_RUN, bold: true, text: "A\nB" }]);
+    expect(stripRichText("A[break]B")).toBe("A[break]B");
+  });
+});

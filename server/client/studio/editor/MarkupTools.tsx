@@ -30,6 +30,8 @@ export function MarkupTools({ field, disabled, onChange }: {
         title="Bold: wrap the selected text in [b]…[/b]" aria-label="Bold" className={`${button} font-bold`}>B</button>
       <button type="button" disabled={disabled} onMouseDown={(e) => e.preventDefault()} onClick={() => wrap("[i]", "[/i]")}
         title="Italic: wrap the selected text in [i]…[/i]" aria-label="Italic" className={`${button} italic`}>I</button>
+      <button type="button" disabled={disabled} onMouseDown={(e) => e.preventDefault()} onClick={() => wrap("[br]", "")}
+        title="Line break: put [br] where the line should end (the same as a typed line break)" aria-label="Line break" className={button}>↵</button>
       <span className="truncate" title="Tags nest; a size is against the block's (50% to 200%). Anything else in brackets is lettered as typed.">
         {RICH_TEXT_TAGS.join(" ")}
       </span>

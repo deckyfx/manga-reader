@@ -190,3 +190,12 @@ describe("an installed font's family", () => {
     }
   });
 });
+
+describe("a line break tag in the lettering", () => {
+  test("[br] letters exactly as a typed line break", () => {
+    const tagged = lay("WHAT![br]YOU THINK I KNOW YOU?");
+    const typed = lay("WHAT!\nYOU THINK I KNOW YOU?");
+    expect(tagged.lines.map((line) => line.text)).toEqual(typed.lines.map((line) => line.text));
+    expect(tagged.lines[0]?.text).toBe("WHAT!");
+  });
+});

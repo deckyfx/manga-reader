@@ -1,7 +1,7 @@
 /**
  * Markup a person types into a block's translation, for the lettering only: `[b]…[/b]` bold, `[i]…[/i]` italic and
- * `[size=150%]…[/size]` a size against the block's own (50% to 200%). Tags nest; a typed line break is still a line
- * break, so there is no tag for one. Browser-safe, like the rest of `shared/`.
+ * `[size=150%]…[/size]` a size against the block's own (50% to 200%), and `[br]` a line break, the same as one typed
+ * (`[br/]` and `[/br]` are read as it too, as people write it). Tags nest. Browser-safe, like the rest of `shared/`.
  *
  * Nothing typed is ever lost: a tag that isn't closed, a close without its open, tags that cross (`[b][i]…[/b][/i]`,
  * all four of them) and a size that isn't a percentage (`[size=10]`) are kept as the characters they are, to be
@@ -31,7 +31,13 @@ export const RUN_SCALE_MIN = 0.5;
 export const RUN_SCALE_MAX = 2;
 
 /** The tags, as the editor's hint lists them. */
-export const RICH_TEXT_TAGS = ["[b]bold[/b]", "[i]italic[/i]", "[size=150%]larger[/size]"] as const;
+export const RICH_TEXT_TAGS = ["[b]bold[/b]", "[i]italic[/i]", "[size=150%]larger[/size]", "[br]"] as const;
+
+/** A line break as a tag: `[br]`, `[br/]`, `[/br]`, in any case. Read as the line break it stands for, before anything else. */
+const BREAK = /\[(?:br\s*\/?|\/br)\]/gi;
+
+/** The text with every break tag made the line break it stands for. */
+const withBreaks = (text: string): string => (text.includes("[") ? text.replace(BREAK, "\n") : text);
 
 /** An open or close tag: `[b]`, `[/i]`, `[size=80%]`. Case doesn't matter; the size is a whole or decimal percentage. */
 const TAG = /\[(\/?)(b|i|size)(?:=(\d{1,3}(?:\.\d+)?)%)?\]/gi;
@@ -90,6 +96,7 @@ function pairedTags(text: string): FoundTag[] {
  * one run in the {@link PLAIN_RUN} style (none for empty text).
  */
 export function parseRichText(text: string): TextRun[] {
+  text = withBreaks(text);
   const runs: TextRun[] = [];
   const push = (piece: string, style: RunStyle): void => {
     if (piece === "") return;
@@ -126,7 +133,7 @@ export function stripRichText(text: string | null | undefined): string | null | 
 
 /** Whether the text has markup that changes how any of it is lettered. */
 export function hasRichText(text: string): boolean {
-  return text.includes("[") && pairedTags(text).length > 0;
+  return text.includes("[") && (pairedTags(text).length > 0 || withBreaks(text) !== text);
 }
 
 export const sameStyle = (a: RunStyle, b: RunStyle): boolean => a.bold === b.bold && a.italic === b.italic && a.scale === b.scale;
