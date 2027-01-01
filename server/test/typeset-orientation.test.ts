@@ -99,8 +99,18 @@ describe("stacked", () => {
 });
 
 describe("auto", () => {
-  test("a long sentence in a tall narrow box is turned sideways", () => {
-    expect(letter(SENTENCE, narrow()).layout.orientation).toBe("sideways");
+  test("a long sentence in a tall narrow box is stacked: upright letters read more easily than turned ones", () => {
+    const chosen = letter(SENTENCE, narrow()).layout;
+    expect(chosen.orientation).toBe("stacked");
+    // Taken only while it letters nearly as large as sideways would
+    expect(chosen.fontSize).toBeGreaterThanOrEqual(0.6 * typesetter.layout(SENTENCE, narrow(), 60, { orientation: "sideways" }).fontSize);
+  });
+
+  test("where stacked can't letter the text at all, it is turned sideways", () => {
+    const area = rectArea({ x: 0, y: 0, w: 30, h: 300 }, false);
+    const text = "Extraordinarily incomprehensible circumstances notwithstanding";
+    expect(typesetter.layout(text, area, 60, { orientation: "stacked" }).fits).toBe(false);
+    expect(letter(text, area).layout.orientation).toBe("sideways");
   });
 
   test("a wide box is always horizontal, whatever the text", () => {
@@ -117,18 +127,16 @@ describe("auto", () => {
     }
   });
 
-  test("a word or two in a very tall, thin box is stacked when that letters it about as large as sideways", () => {
+  test("a word, or several, in a very tall, thin box is stacked", () => {
     const area = rectArea({ x: 0, y: 0, w: 60, h: 600 }, false);
-    const stacked = letter("Office", area);
-    expect(stacked.layout.orientation).toBe("stacked");
-    // Too many words for a title: turned instead
-    expect(letter("Office slave chan is working hard", area).layout.orientation).toBe("sideways");
+    expect(letter("Office", area).layout.orientation).toBe("stacked");
+    expect(letter("Office slave chan is working hard", area).layout.orientation).toBe("stacked");
   });
 
   test("a style's choice is kept, and a page letters blocks with auto unless told", () => {
     expect(letter(SENTENCE, narrow(), { orientation: "horizontal" }).layout.orientation).toBe("horizontal");
     const page = typesetPage(typesetter, [{ id: 7, text: SENTENCE, area: narrow(), style: {} }], PAGE);
-    expect(page.blocks[0].layout.orientation).toBe("sideways");
+    expect(page.blocks[0].layout.orientation).toBe("stacked");
     // The bare layout call, which no page makes, letters across unless told
     expect(typesetter.layout(SENTENCE, narrow(), 60).orientation).toBe("horizontal");
   });

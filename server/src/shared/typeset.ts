@@ -10,7 +10,7 @@ import { chooseMember, faceKindOf, familyOf, type FaceKind } from "./font-family
 import { LetteringFace, letterForms, pathData, transform as movePoints, type FaceTraits } from "./lettering-face";
 import { LineBreaker, type BlockStyle } from "./line-breaks";
 import { isName } from "./name-words";
-import { parseRichText, PLAIN_RUN, sameStyle, stripRichText, type RunStyle } from "./rich-text";
+import { parseRichText, PLAIN_RUN, sameStyle, type RunStyle } from "./rich-text";
 import { RunLook } from "./run-look";
 import { TextRows, type AreaGeometry, type Frame } from "./text-rows";
 
@@ -253,13 +253,11 @@ const AUTO_TALL = 2;
 const AUTO_GAIN = 2;
 const AUTO_GAIN_BROKEN = 1.25;
 /**
- * Stacked is only tried for a short text (a title, a sign) in a box this much taller than wide. Upright letters read
- * more easily than turned ones, so where sideways would do too, stacked is still taken at this share of its size.
+ * Upright letters read more easily than turned ones, so where `auto` would turn a block sideways it stacks it instead,
+ * as long as stacked letters it at this share of the sideways size at least: below that (a long sentence in many thin
+ * columns) the letters get too small to be worth it, and sideways is kept.
  */
-const AUTO_STACKED_TALL = 3;
-const AUTO_STACKED_SHARE = 0.9;
-const AUTO_STACKED_WORDS = 2;
-const AUTO_STACKED_LETTERS = 14;
+const AUTO_STACKED_SHARE = 0.6;
 /** The automatic size is capped at page height / this, so lettering stays in proportion to the page. */
 const PAGE_SIZE_DIVISOR = 40;
 /**
@@ -739,12 +737,6 @@ export function turnedArea(area: TextArea): TextArea {
   return { bound: { x: x + (w - h) / 2, y: y + (h - w) / 2, w: h, h: w }, mask, dark: area.dark };
 }
 
-/** A title or a sign, short enough to stack: a word or two, AUTO_STACKED_LETTERS letters at the most. */
-function isShortTitle(text: string): boolean {
-  const words = text.split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word));
-  const letters = (text.match(/[\p{L}\p{N}]/gu) ?? []).length;
-  return words.length > 0 && words.length <= AUTO_STACKED_WORDS && letters <= AUTO_STACKED_LETTERS;
-}
 
 /** A letter to stack, with its width at MEASURE_SIZE; a word is its letters, and a typed line break starts a column. */
 type StackedLetter = Piece & { width: number };
@@ -906,7 +898,8 @@ export class Typesetter {
    * The text laid out in its area, in the orientation the style asks for, horizontal when it asks for none: a block on a
    * page is lettered through {@link typesetBlock}, which makes that `auto`. `auto` is horizontal, except in an interior
    * at least AUTO_TALL times as tall as it is wide, where the text turned sideways is taken instead when the horizontal
-   * lines are starved (see AUTO_GAIN), and a title of a word or two stacked (see AUTO_STACKED_TALL). The burn and the
+   * lines are starved (see AUTO_GAIN) — stacked rather than sideways, when it letters nearly as large (see
+   * AUTO_STACKED_SHARE), since upright letters read more easily than turned ones. The burn and the
    * Studio's preview both come here, so they decide alike.
    */
   layout(text: string, area: TextArea, maxFontSize: number, style: TextStyle = {}): TextLayout {
@@ -927,12 +920,10 @@ export class Typesetter {
     const starves = (other: TextLayout): boolean => other.fits && !other.brokenWords && (!horizontal.fits
       || other.fontSize >= horizontal.fontSize * (horizontal.brokenWords ? AUTO_GAIN_BROKEN : AUTO_GAIN));
     const sideways = this.horizontal(text, turnedArea(area), maxFontSize, style, "sideways");
-    const best = starves(sideways) ? sideways : horizontal;
-    if (geometry.aspect * AUTO_STACKED_TALL <= 1 && isShortTitle(stripRichText(text))) {
-      const stacked = this.stacked(text, area, maxFontSize, style);
-      if (starves(stacked) && (best === horizontal || stacked.fontSize >= best.fontSize * AUTO_STACKED_SHARE)) return stacked;
-    }
-    return best;
+    const stacked = this.stacked(text, area, maxFontSize, style);
+    // Stacked wherever a turn is due and it letters well: in place of sideways, or where only stacked relieves the lines
+    if (starves(sideways) ? stacked.fits && stacked.fontSize >= sideways.fontSize * AUTO_STACKED_SHARE : starves(stacked)) return stacked;
+    return starves(sideways) ? sideways : horizontal;
   }
 
   /**
