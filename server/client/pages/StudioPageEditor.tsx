@@ -18,6 +18,7 @@ import {
   RotateCcw,
   ScrollText,
   Send,
+  SkipForward,
   Trash2,
   TriangleAlert,
 } from "lucide-react";
@@ -42,6 +43,7 @@ import {
 } from "../api";
 import { PageReportsList } from "./StudioReportsPage";
 import { ActionsMenu, type MenuAction } from "../components/ActionsMenu";
+import { useSkipToggle } from "../hooks/useSkipToggle";
 import { ChapterPicker } from "../components/ChapterPicker";
 import { FinalizeDialog } from "../components/FinalizeDialog";
 import { DiscardPageDialog } from "../components/DiscardPageDialog";
@@ -268,6 +270,7 @@ export function StudioPageEditor() {
   /** The finalize dialog: finalizing the page, or (already finalized) deleting its original too. */
   const [finalizing, setFinalizing] = useState<"finalize" | "raw" | null>(null);
   const confirm = useConfirm();
+  const skip = useSkipToggle();
   // A page inside a chapter can be walked through in reading order, without going back to Manage each time
   const chapterId = pageQ.data?.page.location?.chapter_id ?? null;
   const chapterQ = useQuery({
@@ -741,6 +744,19 @@ export function StudioPageEditor() {
       hint: "Remove the working files, keeping the final image",
       onSelect: () => setFinalizing("finalize"),
       unavailable: unavailableWhen(translating, [!page.has_result, "No finished image yet"]),
+    },
+    {
+      key: "skip",
+      label: page.skipped ? "Unskip this page" : "Skip this page",
+      icon: <SkipForward size={14} />,
+      hint: page.skipped
+        ? "Make it a page to translate again, from its original"
+        : "Leave it as it is (a credit page, a cover): its original is its finished image, and runs pass it by",
+      // After the saves: an edit still waiting would land after the skip and take it back
+      onSelect: () => afterSaves("skip", () => void skip.toggle(page)),
+      unavailable: unavailableWhen(translating, [skip.pendingId === page.id, "Saving…"], [queued.has("skip"), "Waiting for edits to save"]),
+      pending: skip.pendingId === page.id,
+      separated: true,
     },
     {
       key: "rerun",

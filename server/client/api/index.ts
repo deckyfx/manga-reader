@@ -919,6 +919,9 @@ export type FinalizeReport = Awaited<ReturnType<typeof finalizePages>>;
 export const rerunPage = (id: string, body?: { sfx_level?: SfxLevel }) =>
   unwrap(api.studio.api.pages({ id }).rerun.post(body ?? {}));
 
+/** Leaves the page as it is (`true`: its original is its result, runs pass it by) or makes it one to translate again. */
+export const setPageSkipped = (id: string, skipped: boolean) => unwrap(api.studio.api.pages({ id }).skip.post({ skipped }));
+
 export type SeriesSummary = Awaited<ReturnType<typeof listSeries>>[number];
 export type SeriesDetail = Awaited<ReturnType<typeof getSeries>>;
 export type VolumeWithChapters = SeriesDetail["volumes"][number];

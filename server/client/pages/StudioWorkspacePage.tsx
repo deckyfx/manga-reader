@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BookOpen, Check, CheckSquare, FolderInput, Loader2, Pencil, Play, Plus, ScrollText, Send, Trash2 } from "lucide-react";
+import { ArrowLeft, BookOpen, Check, CheckSquare, FolderInput, Loader2, Pencil, Play, Plus, ScrollText, Send, SkipForward, Trash2 } from "lucide-react";
 import {
   deleteWorkspace,
   getWorkspace,
@@ -24,6 +24,7 @@ import { useToast } from "../components/Toast";
 import { useConfirm } from "../components/ConfirmDialog";
 import { publishWarning } from "../studio/editor/ChecksPanel";
 import { Toggle } from "../components/Toggle";
+import { useSkipToggle } from "../hooks/useSkipToggle";
 
 /** A run is going, so progress is worth asking for often; otherwise the counts are enough. */
 const RUN_POLL_MS = 1500;
@@ -79,6 +80,7 @@ export function StudioWorkspacePage() {
   // The close dialog, holding whether the loose pages stay; null while it's shut
   const [closing, setClosing] = useState<{ keepPages: boolean } | null>(null);
   const confirm = useConfirm();
+  const skip = useSkipToggle();
   /** Asking how many checks are open, before a publish. */
   const [askingChecks, setAskingChecks] = useState(false);
 
@@ -355,6 +357,19 @@ export function StudioWorkspacePage() {
                 selecting={selection.selecting}
                 selected={selection.selected.has(page.id)}
                 onToggleSelect={() => selection.toggle(page.id)}
+                actions={
+                  <button
+                    type="button"
+                    onClick={() => void skip.toggle(page)}
+                    disabled={skip.pendingId === page.id || page.status === "queued" || page.status === "running" || page.finalized}
+                    aria-pressed={page.skipped}
+                    aria-label={page.skipped ? "Unskip this page" : "Skip this page"}
+                    title={page.skipped ? "Unskip: make it a page to translate again" : "Skip: leave it as it is (a credit page, a cover); runs pass it by"}
+                    className={`rounded-md p-1.5 disabled:opacity-40 ${page.skipped ? "bg-indigo-600 text-white hover:bg-indigo-500" : "bg-gray-900/90 text-gray-400 hover:bg-gray-800 hover:text-gray-50"}`}
+                  >
+                    {skip.pendingId === page.id ? <Loader2 size={14} className="animate-spin" /> : <SkipForward size={14} />}
+                  </button>
+                }
               />
             ))}
           </div>

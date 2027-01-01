@@ -7,13 +7,17 @@ const STATUS_CLASSES: Record<string, string> = {
   queued: "bg-gray-800 text-gray-400",
   // Neutral on purpose: nothing has happened to the page yet, good or bad
   raw: "bg-gray-800 text-gray-300",
+  // Left as it is on purpose: neither a result to celebrate nor work waiting
+  skipped: "bg-gray-800 text-gray-400",
 };
 
 /**
  * What a page's badge should say. The stored status is "done" whenever nothing is running on a page — including one
- * that was imported and never translated, which "done" misdescribes. Until it has a result, it is "raw".
+ * that was imported and never translated, which "done" misdescribes. Until it has a result, it is "raw". A page left as
+ * it is on purpose is "skipped", though its original is its result.
  */
-export function pageStatus(page: { status: string; has_result: boolean }): string {
+export function pageStatus(page: { status: string; has_result: boolean; skipped?: boolean }): string {
+  if (page.skipped && page.status === "done") return "skipped";
   return page.status === "done" && !page.has_result ? "raw" : page.status;
 }
 
