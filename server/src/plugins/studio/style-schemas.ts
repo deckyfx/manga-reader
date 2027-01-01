@@ -6,7 +6,7 @@ import { t } from "elysia";
 import type { TUnsafe } from "@sinclair/typebox";
 import { optionalEnum } from "@/lib/schemas";
 import type { NamedStyle, StyleUsage } from "@/stores/text-style-store";
-import { FONT_VARIANTS, INSTALLED_FONT_PATTERN, TEXT_ALIGNS, type FontChoice } from "@/shared/typeset";
+import { FONT_VARIANTS, INSTALLED_FONT_PATTERN, ORIENTATIONS, TEXT_ALIGNS, type FontChoice } from "@/shared/typeset";
 
 const HexColor = t.String({ pattern: "^#[0-9a-fA-F]{6}$" });
 
@@ -24,6 +24,7 @@ const LookFields = {
   align: optionalEnum(TEXT_ALIGNS),
   line_height: t.Optional(t.Number({ minimum: 0.6, maximum: 3 })),
   uppercase: t.Optional(t.Boolean()),
+  orientation: optionalEnum(ORIENTATIONS),
 };
 
 /** A named style's look: no placement, which stays with each block. */

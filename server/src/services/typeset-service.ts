@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { env } from "@/env";
 import { childLogger } from "@/lib/logger";
 import { dilateMask, type Box } from "@/lib/mask";
+import { familyOf } from "@/shared/font-family";
 import { isInstalledFont, loadFonts, rectArea, Typesetter, type FontName, type InstalledFont, type TextArea } from "@/shared/typeset";
 
 export type { TextArea } from "@/shared/typeset";
@@ -222,14 +223,24 @@ async function fileState(name: InstalledFont): Promise<string> {
 }
 
 /**
- * Process-wide typesetter (every bundled font parsed), loaded on first use, with these installed fonts added. A font
- * that is missing or isn't one is logged and letters as the default, as it does in the Studio. One loaded stays as it
- * was read until a restart, even if its file is replaced.
+ * The installed fonts named, with the rest of their families that the fonts folder has (`Foo-Bold.ttf` beside
+ * `Foo-Regular.ttf`), so a bold or italic run letters in the family's own face (see `shared/font-family.ts`).
+ */
+async function withFamilies(installed: readonly InstalledFont[]): Promise<InstalledFont[]> {
+  if (installed.length === 0) return [];
+  const available = (await listInstalledFonts()).map((font) => font.file);
+  return [...new Set([...installed, ...installed.flatMap((name) => familyOf(name, available))])];
+}
+
+/**
+ * Process-wide typesetter (every bundled font parsed), loaded on first use, with these installed fonts and their
+ * families added. A font that is missing or isn't one is logged and letters as the default, as it does in the Studio.
+ * One loaded stays as it was read until a restart, even if its file is replaced.
  */
 export async function getTypesetter(installed: readonly InstalledFont[] = []): Promise<Typesetter> {
   sharedTypesetter ??= loadFonts((name) => Bun.file(FONT_FILES[name]).arrayBuffer()).then((buffers) => Typesetter.fromBuffers(buffers));
   const typesetter = await sharedTypesetter;
-  for (const name of installed) {
+  for (const name of await withFamilies(installed)) {
     if (typesetter.hasFont(name)) continue;
     const state = await fileState(name);
     if (unreadable.get(name) === state) continue;

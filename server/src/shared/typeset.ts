@@ -6,9 +6,12 @@
  */
 import { parse, type Font } from "opentype.js";
 import { hyphenateSync } from "hyphen/en";
-import { LetteringFace, letterForms, pathData, type FaceTraits } from "./lettering-face";
+import { chooseMember, faceKindOf, familyOf, type FaceKind } from "./font-family";
+import { LetteringFace, letterForms, pathData, transform as movePoints, type FaceTraits } from "./lettering-face";
 import { LineBreaker, type BlockStyle } from "./line-breaks";
 import { isName } from "./name-words";
+import { parseRichText, PLAIN_RUN, sameStyle, stripRichText, type RunStyle } from "./rich-text";
+import { RunLook } from "./run-look";
 import { TextRows, type AreaGeometry, type Frame } from "./text-rows";
 
 export interface Box {
@@ -47,6 +50,18 @@ export type FontName = (typeof FONT_NAMES)[number];
 export const TEXT_ALIGNS = ["left", "center", "right"] as const;
 export type TextAlign = (typeof TEXT_ALIGNS)[number];
 
+/**
+ * Which way lettering runs in its box. `horizontal` is ordinary lines; `sideways` is the whole block turned a quarter
+ * turn clockwise, so it reads from top to bottom along the box's long side, as scanlations letter a tall narrow caption
+ * or a book's spine; `stacked` is upright letters one under another, a word to a column and the columns left to right,
+ * for a short title or sign; `auto` (the default) is horizontal unless the box is so narrow that one of the others does
+ * plainly better (see {@link Typesetter.layout}).
+ */
+export const ORIENTATIONS = ["auto", "horizontal", "sideways", "stacked"] as const;
+export type Orientation = (typeof ORIENTATIONS)[number];
+/** The orientation a layout came out in: `auto` decides on one of the others. */
+export type LaidOrientation = Exclude<Orientation, "auto">;
+
 /** Every font file, read by `load` — from disk by the server, over HTTP by the Studio. */
 export async function loadFonts(load: (name: FontName) => Promise<ArrayBuffer>): Promise<Record<FontName, ArrayBuffer>> {
   const [regular, bold, italic, symbols] = await Promise.all([load("regular"), load("bold"), load("italic"), load("symbols")]);
@@ -76,6 +91,11 @@ export interface TextStyle {
   uppercase?: boolean;
   /** Clockwise rotation in degrees around the text box centre. */
   rotation?: number;
+  /**
+   * Which way the text runs: absent is `auto` for a block on a page (see {@link typesetBlock}). A `sideways` block is
+   * turned, and then rotated by `rotation` like any other.
+   */
+  orientation?: Orientation;
   /** Explicit text box in page pixels, used instead of the detected bubble interior. */
   box?: Box;
   /** Moves the detected area by this many page pixels, keeping its shape; ignored with an explicit box. */
@@ -97,11 +117,21 @@ export interface StoredArea {
   mask: number[];
 }
 
+/**
+ * Where the runs of a line change (see `rich-text.ts`): each span goes on up to `end`, a position in the line's `text`
+ * and `forms`, in the look of the layout's `runs[run]`. A plain line is one span in run 0, the block's own lettering.
+ */
+export interface LineSpan {
+  end: number;
+  run: number;
+}
+
 export interface LayoutLine {
   /** What the line says. */
   text: string;
   /** The same, as the characters whose glyphs draw it (see {@link letterForms}). */
   forms: string;
+  spans: LineSpan[];
   /** Left edge and baseline, local to the area's bound. */
   x: number;
   baseline: number;
@@ -118,6 +148,15 @@ export interface TextLayout {
   lines: LayoutLine[];
   /** False when the text overflowed its area (auto: even at the minimum size; fixed: at the chosen size). */
   fits: boolean;
+  /** The looks the lines' spans name, the block's own first: one for plain text. */
+  runs: RunStyle[];
+  /**
+   * Which way the lines run. A sideways layout's lines are placed in the area turned a quarter turn (its width and
+   * height swapped, about the same centre), and {@link Typesetter.paths} turns them back.
+   */
+  orientation: LaidOrientation;
+  /** A word had to be broken across lines (at a hyphen added, or between a stacked word's columns). */
+  brokenWords: boolean;
 }
 
 /** A layout's glyph outlines (local to the area's bound) with the colours to draw them in: stroke first, then fill. */
@@ -128,6 +167,11 @@ export interface LetteringPaths {
   strokeWidth: number;
   /** Bounding box of the glyphs (local to the area's bound, stroke not included). */
   bounds: { x1: number; y1: number; x2: number; y2: number };
+  /**
+   * Runs drawn bolder than their face (see `run-look.ts`): their glyphs again, which are stroked this wide in the fill
+   * colour over the fill, and outlined that much wider beneath it. Absent when there are none.
+   */
+  bold?: { d: string; width: number }[];
 }
 
 /** Text rendered as a transparent SVG placed at (x, y) on the page. */
@@ -188,6 +232,30 @@ const SPLIT_BUDGET = 6000;
 const WEIGH_BUDGET = 1200;
 const LEAST_TRIES = 4;
 const SOFT_HYPHEN = "­";
+/** Stacked letters sit closer than lines do: a capital is most of a line's height. */
+const STACKED_LINE_HEIGHT = 1;
+/** Room between stacked columns, as a share of the size. */
+const STACKED_COLUMN_GAP = 0.35;
+/**
+ * When `auto` tries another orientation: the interior is at least this many times as tall as it is wide. A box any
+ * wider — every ordinary speech bubble — is always horizontal, whatever the text.
+ */
+const AUTO_TALL = 2;
+/**
+ * Another orientation wins only where the horizontal lines are starved: they overflow and it doesn't, or it letters at
+ * least AUTO_GAIN times their size — AUTO_GAIN_BROKEN times, when they would break words and it wouldn't. Dialogue in
+ * an ordinary tall bubble stays horizontal, as scanlations letter it; only a box too narrow for its words is turned.
+ */
+const AUTO_GAIN = 2;
+const AUTO_GAIN_BROKEN = 1.25;
+/**
+ * Stacked is only tried for a short text (a title, a sign) in a box this much taller than wide. Upright letters read
+ * more easily than turned ones, so where sideways would do too, stacked is still taken at this share of its size.
+ */
+const AUTO_STACKED_TALL = 3;
+const AUTO_STACKED_SHARE = 0.9;
+const AUTO_STACKED_WORDS = 2;
+const AUTO_STACKED_LETTERS = 14;
 /** The automatic size is capped at page height / this, so lettering stays in proportion to the page. */
 const PAGE_SIZE_DIVISOR = 40;
 /**
@@ -204,14 +272,16 @@ const EMPHASIS_MIN_PEERS = 3;
 /** However large the original, emphasis stops at this multiple of the page cap. */
 const EMPHASIS_CEILING = 2;
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
-/** Part of a word: its letters, and the forms that draw them. */
-type Piece = Pick<Token, "text" | "forms">;
-
-/** A wrappable piece of text; `glue` pieces join the previous piece without a space (e.g. after "/"). */
-interface Token {
+/** Part of a word or of a line: its letters, the forms that draw them, and the runs they are in. */
+interface Piece {
   text: string;
   /** The characters whose glyphs draw it; as long as `text`, so a hyphen cuts both at the same place. */
   forms: string;
+  spans: LineSpan[];
+}
+
+/** A wrappable piece of text; `glue` pieces join the previous piece without a space (e.g. after "/"). */
+interface Token extends Piece {
   glue: boolean;
   /** A line break was typed before this piece: it has to start a line, whatever is left of the one before. */
   startsLine: boolean;
@@ -226,6 +296,8 @@ interface Arrangement {
   size: number;
   largest: number;
   lines: LayoutLine[];
+  /** A word was broken across lines at a hyphen that was added. */
+  broken: boolean;
 }
 
 /** One place a word may be broken in two. */
@@ -242,12 +314,81 @@ interface Split {
 
 /** Everything one layout pass needs, resolved from the style. */
 interface LayoutContext {
+  /** The block's own face: spaces are measured in it, and lines placed by its capitals. */
   face: LetteringFace;
+  /** How each run is drawn, by the index its spans name; the block's own lettering first. */
+  looks: RunLook[];
+  runs: RunStyle[];
   tokens: Token[];
   geometry: AreaGeometry;
   rows: TextRows;
   lineHeight: number;
+  /**
+   * The largest run's size against the block's. Rows are this much taller, so every line has room for it; `mixed` says
+   * some runs are smaller, and then each line is given only the height of its own largest run once the breaks are found.
+   */
+  rowScale: number;
+  mixed: boolean;
   align: TextAlign;
+}
+
+/** The look of a piece of text lettered all alike. */
+const plainSpans = (length: number): LineSpan[] => [{ end: length, run: 0 }];
+
+/** The part of a piece from `from` up to `to`, its spans cut to match. */
+function slicePiece(piece: Piece, from: number, to = piece.text.length): Piece {
+  const spans: LineSpan[] = [];
+  let start = 0;
+  for (const span of piece.spans) {
+    const end = Math.min(span.end, to);
+    if (end > Math.max(start, from)) spans.push({ end: end - from, run: span.run });
+    start = span.end;
+  }
+  return { text: piece.text.slice(from, to), forms: piece.forms.slice(from, to), spans };
+}
+
+/** A piece with `extra` (a hyphen) after it, in the look of its last letter. */
+function extendPiece(piece: Piece, extra: string): Piece {
+  const spans = piece.spans.map((span) => ({ ...span }));
+  const last = spans.at(-1);
+  if (last) last.end += extra.length;
+  else spans.push(...plainSpans(extra.length));
+  return { text: piece.text + extra, forms: piece.forms + extra, spans };
+}
+
+/** Two pieces of a line as one, a space between them when `gap`: the space is in the block's own lettering. */
+function joinPieces(first: Piece, second: Piece, gap: boolean): Piece {
+  const spans = first.spans.map((span) => ({ ...span }));
+  const add = (end: number, run: number): void => {
+    const last = spans.at(-1);
+    if (last?.run === run) last.end = end;
+    else spans.push({ end, run });
+  };
+  const space = gap ? " " : "";
+  if (gap) add(first.text.length + 1, 0);
+  const shift = first.text.length + space.length;
+  for (const span of second.spans) add(span.end + shift, span.run);
+  return { text: first.text + space + second.text, forms: first.forms + space + second.forms, spans };
+}
+
+/** Width of a piece at `size`, each run in its own look. */
+function measure(looks: readonly RunLook[], piece: Piece, size: number): number {
+  let width = 0, start = 0;
+  for (const { end, run } of piece.spans) {
+    width += looks[run].advance(piece.forms.slice(start, end), size);
+    start = end;
+  }
+  return width;
+}
+
+/** The largest size, against the block's, of the runs a line has letters in. A space is never what makes a line tall. */
+function lineScale(runs: readonly RunStyle[], line: Pick<LayoutLine, "forms" | "spans">): number {
+  let scale = 0, start = 0;
+  for (const { end, run } of line.spans) {
+    if (line.forms.slice(start, end).trim()) scale = Math.max(scale, runs[run].scale);
+    start = end;
+  }
+  return scale || 1;
 }
 
 /** A whole-box area: an explicit text box, or a sound-effect region. */
@@ -352,36 +493,62 @@ export function areaFromStored(stored: StoredArea): TextArea {
 const BREAK_INSIDE = /(?<=\/)|(?<=[\p{L}\p{N}](?:--|\.{2,}|…)["'”’]?)(?=["'“‘]?[\p{L}\p{N}])/u;
 
 /**
- * The text as wrappable pieces. Line breaks typed into the text are kept: the first word after one starts a new line.
- * Several breaks in a row count as one — a blank line inside a bubble is wasted space, not a paragraph.
+ * The words of each line typed into `text`, as typed (`typed`) and as they will be lettered (`words`: in capitals when
+ * asked, each with the runs its letters are in). Capitals are made run by run, since a letter's capital may be longer
+ * than it (ŉ) and each run has to keep its own.
  */
-function tokenize(text: string, uppercase: boolean, face: LetteringFace): Token[] {
+function typedLines(text: string, spans: readonly LineSpan[], uppercase: boolean): { typed: string[]; words: Piece[] }[] {
+  const whole: Piece = { text, forms: text, spans: [...spans] };
+  let lineStart = 0;
+  return text.split(/\r\n|[\r\n]/).map((line) => {
+    const found = [...line.matchAll(/\S+/g)];
+    const words = found.map((match) => {
+      const at = lineStart + match.index;
+      const parts = slicePiece(whole, at, at + match[0].length);
+      let word = "", start = 0;
+      const wordSpans: LineSpan[] = [];
+      for (const { end, run } of parts.spans) {
+        const piece = parts.text.slice(start, end);
+        word += uppercase ? piece.toUpperCase() : piece;
+        wordSpans.push({ end: word.length, run });
+        start = end;
+      }
+      return { text: word, forms: word, spans: wordSpans };
+    });
+    lineStart += line.length + (text.startsWith("\r\n", lineStart + line.length) ? 2 : 1);
+    return { typed: found.map((match) => match[0]), words };
+  });
+}
+
+/**
+ * The text as wrappable pieces. Line breaks typed into the text are kept: the first word after one starts a new line.
+ * Several breaks in a row count as one — a blank line inside a bubble is wasted space, not a paragraph. `spans` say
+ * which run each part of `text` is in; a word may be in several.
+ */
+function tokenize(text: string, spans: readonly LineSpan[], uppercase: boolean, face: LetteringFace, looks: readonly RunLook[]): Token[] {
   const tokens: Token[] = [];
   let broken = false;
-  for (const [row, line] of text.split(/\r\n|[\r\n]/).entries()) {
-    // Told from how the words were typed, which capitals hide
-    const typed = line.split(/[^\S\r\n]+/).filter(Boolean);
-    const words = uppercase ? typed.map((word) => word.toUpperCase()) : typed;
+  for (const [row, { typed, words }] of typedLines(text, spans, uppercase).entries()) {
     if (words.length === 0) {
       broken ||= row > 0;
       continue;
     }
     for (const [index, word] of words.entries()) {
       // The forms are decided on the whole word: a piece of it no longer shows which I is the pronoun
-      const forms = letterForms(word, face.traits);
+      const letters: Piece = { ...word, forms: letterForms(word.text, face.traits) };
+      // Told from how the words were typed, which capitals hide
       const name = isName(typed, index, text);
-      let at = 0;
-      word.split(BREAK_INSIDE).forEach((part, i) => {
-        const drawn = forms.slice(at, at + part.length);
+      let cut = 0;
+      word.text.split(BREAK_INSIDE).forEach((part, i) => {
+        const piece = slicePiece(letters, cut, cut + part.length);
         tokens.push({
-          text: part,
-          forms: drawn,
-          width: face.advance(drawn, MEASURE_SIZE),
+          ...piece,
+          width: measure(looks, piece, MEASURE_SIZE),
           glue: i > 0,
           startsLine: broken && index === 0 && i === 0,
           name,
         });
-        at += part.length;
+        cut += part.length;
       });
       broken = false;
     }
@@ -530,6 +697,84 @@ function wordBreaks(word: string): { at: number; own: boolean }[] {
   return breaks.sort((a, b) => a.at - b.at);
 }
 
+/** One of the faces a block's runs may be lettered in, and what it is. */
+interface FamilyFace {
+  face: LetteringFace;
+  kind: FaceKind;
+}
+
+/** What each of Anime Ace's files is. */
+const VARIANT_KINDS: Record<FontVariant, FaceKind> = {
+  regular: { bold: false, italic: false },
+  bold: { bold: true, italic: false },
+  italic: { bold: false, italic: true },
+};
+
+/**
+ * The area turned a quarter turn anticlockwise about its centre, width and height swapped: lines laid out in it and
+ * turned back clockwise (see {@link Typesetter.paths}) read from top to bottom along the area's long side.
+ */
+export function turnedArea(area: TextArea): TextArea {
+  const { x, y, w, h } = area.bound;
+  const mask = new Uint8Array(w * h);
+  // Row v of the turned area is column w - 1 - v of the area, read from the top down
+  for (let v = 0; v < w; v++) {
+    for (let u = 0; u < h; u++) mask[v * h + u] = area.mask[u * w + (w - 1 - v)];
+  }
+  return { bound: { x: x + (w - h) / 2, y: y + (h - w) / 2, w: h, h: w }, mask, dark: area.dark };
+}
+
+/** A title or a sign, short enough to stack: a word or two, AUTO_STACKED_LETTERS letters at the most. */
+function isShortTitle(text: string): boolean {
+  const words = text.split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word));
+  const letters = (text.match(/[\p{L}\p{N}]/gu) ?? []).length;
+  return words.length > 0 && words.length <= AUTO_STACKED_WORDS && letters <= AUTO_STACKED_LETTERS;
+}
+
+/** A letter to stack, with its width at MEASURE_SIZE; a word is its letters, and a typed line break starts a column. */
+type StackedLetter = Piece & { width: number };
+type StackedWord = StackedLetter[] & { newColumn?: boolean };
+
+/** The text's words as letters to stack, in capitals unless the style says otherwise. */
+function stackedWords(text: string, spans: readonly LineSpan[], uppercase: boolean, face: LetteringFace, looks: readonly RunLook[]): StackedWord[] {
+  const stacked: StackedWord[] = [];
+  for (const { words } of typedLines(text, spans, uppercase)) {
+    for (const [index, word] of words.entries()) {
+      const letters: Piece = { ...word, forms: letterForms(word.text, face.traits) };
+      const column: StackedWord = [];
+      let from = 0;
+      for (const char of word.text) {
+        const letter = slicePiece(letters, from, from + char.length);
+        from += char.length;
+        column.push({ ...letter, width: measure(looks, letter, MEASURE_SIZE) });
+      }
+      // A typed line break starts a column of its own
+      if (index === 0 && stacked.length > 0) column.newColumn = true;
+      stacked.push(column);
+    }
+  }
+  return stacked;
+}
+
+/**
+ * Words in columns of at most `cap` letters, left to right: a word shares the column before it, after a blank row, when
+ * both fit, and one longer than a column goes on in the next (`broken`). A blank row is null.
+ */
+function packColumns(words: readonly StackedWord[], cap: number): { columns: (StackedLetter | null)[][]; broken: boolean } {
+  const columns: (StackedLetter | null)[][] = [];
+  let broken = false;
+  for (const word of words) {
+    const column = columns.at(-1);
+    if (column && !word.newColumn && column.length + 1 + word.length <= cap) {
+      column.push(null, ...word);
+      continue;
+    }
+    for (let i = 0; i < word.length; i += cap) columns.push(word.slice(i, i + cap));
+    broken ||= word.length > cap;
+  }
+  return { columns, broken };
+}
+
 /** Left edge of a line of `width` inside the span [l, r], by alignment. */
 function lineX(align: TextAlign, l: number, r: number, width: number): number {
   if (align === "left") return l;
@@ -570,12 +815,67 @@ export class Typesetter {
   }
 
   /**
+   * The block's face and the faces of its family, which a bold or italic run may be lettered in: Anime Ace's three
+   * files, or the installed fonts added that are named as the same family (see `font-family.ts`).
+   */
+  private family(style: TextStyle): { base: FamilyFace; members: FamilyFace[] } {
+    const font = style.font ?? DEFAULT_FONT;
+    const own = isVariant(font) ? undefined : this.installed.get(font);
+    if (own && !isVariant(font)) {
+      const members = familyOf(font, [...this.installed.keys()]).flatMap((name) => {
+        const face = this.installed.get(name);
+        return face ? [{ face, kind: faceKindOf(name) }] : [];
+      });
+      return { base: { face: own, kind: faceKindOf(font) }, members };
+    }
+    // An installed font that isn't loaded letters as the default, as faceFor has it
+    const variant = isVariant(font) ? font : DEFAULT_FONT;
+    return {
+      base: { face: this.faces[variant], kind: VARIANT_KINDS[variant] },
+      members: FONT_VARIANTS.map((v) => ({ face: this.faces[v], kind: VARIANT_KINDS[v] })),
+    };
+  }
+
+  /** How each of these runs is drawn in a block of this style. */
+  private looksFor(style: TextStyle, runs: readonly RunStyle[]): RunLook[] {
+    const { base, members } = this.family(style);
+    return runs.map((run) => {
+      const { face, embolden, slant } = chooseMember(members, base, run);
+      return new RunLook(face, run.scale, embolden, slant);
+    });
+  }
+
+  /**
+   * The text as the characters that will be drawn (see {@link LetteringFace.drawable}), its markup taken out: the runs
+   * it is in, the block's own lettering first, where each starts and ends, and how each is drawn.
+   */
+  private prepare(text: string, style: TextStyle): { text: string; spans: LineSpan[]; runs: RunStyle[]; looks: RunLook[] } {
+    const parsed = parseRichText(text);
+    const runs: RunStyle[] = [PLAIN_RUN];
+    const pieces = parsed.map(({ text: piece, ...run }) => {
+      let index = runs.findIndex((known) => sameStyle(known, run));
+      if (index < 0) index = runs.push(run) - 1;
+      return { piece, run: index };
+    });
+    const looks = this.looksFor(style, runs);
+    let drawn = "";
+    const spans: LineSpan[] = [];
+    for (const { piece, run } of pieces) {
+      drawn += looks[run].face.drawable(piece);
+      const last = spans.at(-1);
+      if (last?.run === run) last.end = drawn.length;
+      else if (drawn.length > (last?.end ?? 0)) spans.push({ end: drawn.length, run });
+    }
+    return { text: drawn, spans, runs, looks };
+  }
+
+  /**
    * The characters of `text` that would be drawn as the font's empty box: no glyph of the block's face draws them, nor
    * anything that stands in for one (see {@link LetteringFace.drawable}). Each once, in the order they come.
    */
   undrawable(text: string, style: TextStyle = {}): string[] {
     const face = this.faceFor(style);
-    const drawn = face.drawable(text);
+    const drawn = face.drawable(stripRichText(text));
     const letters = style.uppercase ?? true ? drawn.toUpperCase() : drawn;
     const missing = new Set<string>();
     for (const char of letters) if (!/\s/.test(char) && !face.has(char)) missing.add(char);
@@ -583,27 +883,160 @@ export class Typesetter {
   }
 
   /**
+   * The text laid out in its area, in the orientation the style asks for, horizontal when it asks for none: a block on a
+   * page is lettered through {@link typesetBlock}, which makes that `auto`. `auto` is horizontal, except in an interior
+   * at least AUTO_TALL times as tall as it is wide, where the text turned sideways is taken instead when the horizontal
+   * lines are starved (see AUTO_GAIN), and a title of a word or two stacked (see AUTO_STACKED_TALL). The burn and the
+   * Studio's preview both come here, so they decide alike.
+   */
+  layout(text: string, area: TextArea, maxFontSize: number, style: TextStyle = {}): TextLayout {
+    const orientation = style.orientation ?? "horizontal";
+    if (orientation === "horizontal") return this.horizontal(text, area, maxFontSize, style);
+    if (orientation === "sideways") return this.horizontal(text, turnedArea(area), maxFontSize, style, "sideways");
+    if (orientation === "stacked") return this.stacked(text, area, maxFontSize, style);
+    return this.automatic(text, area, maxFontSize, style);
+  }
+
+  private automatic(text: string, area: TextArea, maxFontSize: number, style: TextStyle): TextLayout {
+    const horizontal = this.horizontal(text, area, maxFontSize, style);
+    const geometry = areaGeometry(area);
+    if (!geometry || horizontal.lines.length === 0 || geometry.aspect * AUTO_TALL > 1) return horizontal;
+    // Already as large as it may be, and whole: nothing else can do better
+    const ceiling = style.font_size ?? Math.floor(maxFontSize);
+    if (horizontal.fits && !horizontal.brokenWords && horizontal.largestFit >= ceiling) return horizontal;
+    const starves = (other: TextLayout): boolean => other.fits && !other.brokenWords && (!horizontal.fits
+      || other.fontSize >= horizontal.fontSize * (horizontal.brokenWords ? AUTO_GAIN_BROKEN : AUTO_GAIN));
+    const sideways = this.horizontal(text, turnedArea(area), maxFontSize, style, "sideways");
+    const best = starves(sideways) ? sideways : horizontal;
+    if (geometry.aspect * AUTO_STACKED_TALL <= 1 && isShortTitle(stripRichText(text))) {
+      const stacked = this.stacked(text, area, maxFontSize, style);
+      if (starves(stacked) && (best === horizontal || stacked.fontSize >= best.fontSize * AUTO_STACKED_SHARE)) return stacked;
+    }
+    return best;
+  }
+
+  /**
    * Word-wrapped lines of `text` inside the area's shape. With a fixed `style.font_size` the text is wrapped at that
    * size; otherwise at the largest up to `maxFontSize` that fits, or a little less where that makes a better-shaped
    * block (see {@link LineBreaker}). Each line gets the interior's width at its own height, so text follows oval and
    * cloud bubbles. Words are hyphenated as little as they can be without the lettering getting much smaller for it
-   * (see {@link arrange}), and names last of all. A line break typed into `text` is kept.
+   * (see {@link arrange}), and names last of all. A line break typed into `text` is kept. Runs of another size (see
+   * `rich-text.ts`) are measured at it, and lines are made tall enough for the largest of them.
    */
-  layout(text: string, area: TextArea, maxFontSize: number, style: TextStyle = {}): TextLayout {
-    const face = this.faceFor(style);
-    const tokens = tokenize(face.drawable(text), style.uppercase ?? true, face);
+  private horizontal(text: string, area: TextArea, maxFontSize: number, style: TextStyle, orientation: LaidOrientation = "horizontal"): TextLayout {
+    const { text: drawn, spans, runs, looks } = this.prepare(text, style);
+    const face = looks[0].face;
+    const tokens = tokenize(drawn, spans, style.uppercase ?? true, face, looks);
     const geometry = areaGeometry(area);
-    if (tokens.length === 0 || !geometry) return { fontSize: 0, largestFit: 0, lines: [], fits: tokens.length === 0 };
+    const about = { runs, orientation, brokenWords: false };
+    if (tokens.length === 0 || !geometry) return { fontSize: 0, largestFit: 0, lines: [], fits: tokens.length === 0, ...about };
 
     const lineHeight = style.line_height ?? LINE_HEIGHT;
-    const rows = new TextRows(geometry, lineHeight, MEASURE_SIZE);
-    const ctx: LayoutContext = { face, tokens, geometry, rows, lineHeight, align: style.align ?? "center" };
+    const scales = tokens.flatMap((token) => token.spans.map((span) => runs[span.run].scale));
+    const rowScale = scales.reduce((most, scale) => Math.max(most, scale), 0);
+    const mixed = scales.some((scale) => scale !== rowScale);
+    const rows = new TextRows(geometry, lineHeight * rowScale, MEASURE_SIZE);
+    const ctx: LayoutContext = { face, looks, runs, tokens, geometry, rows, lineHeight, rowScale, mixed, align: style.align ?? "center" };
     const most = style.font_size ?? Math.floor(maxFontSize);
     const least = style.font_size ?? MIN_FONT_SIZE;
 
     const found = this.arrange(ctx, most, least);
-    if (found) return { fontSize: found.size, largestFit: found.largest, lines: found.lines, fits: true };
-    return { fontSize: least, largestFit: least, lines: this.overflowLines(ctx, least), fits: false };
+    if (found) {
+      const lines = mixed ? this.compact(ctx, found.lines, found.size) : found.lines;
+      return { fontSize: found.size, largestFit: found.largest, lines, fits: true, ...about, brokenWords: found.broken };
+    }
+    return { fontSize: least, largestFit: least, lines: this.overflowLines(ctx, least), fits: false, ...about };
+  }
+
+  /**
+   * Lines of runs of different sizes, each given the height of its own largest run instead of the height the largest
+   * run of all needs, and centred again. Rows were measured for the tallest, so the lines only move closer together;
+   * where that would take one past the interior's edge (a narrow part of a bubble), they stay as they were.
+   */
+  private compact(ctx: LayoutContext, lines: LayoutLine[], size: number): LayoutLine[] {
+    const { geometry } = ctx;
+    const scales = lines.map((line) => lineScale(ctx.runs, line));
+    const heights = scales.map((scale) => Math.max(1, Math.round(size * ctx.lineHeight * scale)));
+    const total = heights.reduce((sum, height) => sum + height, 0);
+    let top = Math.round(geometry.cy - total / 2);
+    if (top < 0 || top + total > geometry.height) return lines;
+    const placed: LayoutLine[] = [];
+    for (const [i, line] of lines.entries()) {
+      let left = 0, right = geometry.width;
+      for (let y = top; y < top + heights[i]; y++) {
+        left = Math.max(left, geometry.left[y]);
+        right = Math.min(right, geometry.right[y]);
+      }
+      if (line.width > right - left) return lines;
+      placed.push({ ...line, x: lineX(ctx.align, left, right, line.width), baseline: top + (heights[i] + ctx.face.capHeight * size * scales[i]) / 2 });
+      top += heights[i];
+    }
+    return placed;
+  }
+
+  /**
+   * Upright letters one under another: each word a column, or words sharing one with a blank row between them, the
+   * columns left to right and hung from the same top. The largest size at which the fewest columns fit is taken; a word
+   * taller than the area goes on in the next column (`brokenWords`). A hyphen stays a dash: a vertical stroke would
+   * read as an I.
+   */
+  private stacked(text: string, area: TextArea, maxFontSize: number, style: TextStyle): TextLayout {
+    const { text: drawn, spans, runs, looks } = this.prepare(text, style);
+    const face = looks[0].face;
+    const geometry = areaGeometry(area);
+    const words = stackedWords(drawn, spans, style.uppercase ?? true, face, looks);
+    const about = { runs, orientation: "stacked" as const };
+    if (words.length === 0 || !geometry) return { fontSize: 0, largestFit: 0, lines: [], fits: words.length === 0, ...about, brokenWords: false };
+
+    const spacing = style.line_height ?? STACKED_LINE_HEIGHT;
+    const rowScale = words.flat().reduce((most, letter) => Math.max(most, runs[letter.spans[0]?.run ?? 0].scale), 0);
+    const rows = new TextRows(geometry, spacing * rowScale, MEASURE_SIZE);
+    const align = style.align ?? "center";
+    const most = style.font_size ?? Math.floor(maxFontSize);
+    const least = style.font_size ?? MIN_FONT_SIZE;
+
+    /** The letters placed at this size, or null when they don't fit. */
+    const place = (size: number, force: boolean): { lines: LayoutLine[]; broken: boolean } | null => {
+      const lineHeight = Math.max(1, Math.round(size * spacing * rowScale));
+      const tallest = Math.max(1, Math.floor(geometry.height / lineHeight));
+      for (let cap = tallest; cap >= 1; cap--) {
+        const { columns, broken } = packColumns(words, cap);
+        const used = columns.reduce((longest, column) => Math.max(longest, column.length), 0);
+        const frame = rows.at(size, used);
+        const gap = STACKED_COLUMN_GAP * size;
+        const widths = columns.map((column) => column.reduce((widest, letter) => Math.max(widest, letter ? letter.width * (size / MEASURE_SIZE) : 0), 0));
+        const width = widths.reduce((sum, w) => sum + w, 0) + gap * (columns.length - 1);
+        const left = frame ? Math.max(...frame.left) : 0, right = frame ? Math.min(...frame.right) : geometry.width;
+        if (!force && (!frame || width > right - left)) continue;
+        const top = frame?.top ?? Math.round(geometry.cy - (used * lineHeight) / 2);
+        const pitch = frame?.lineHeight ?? lineHeight;
+        let x = force && !frame ? geometry.cx - width / 2 : lineX(align, left, right, width);
+        const lines: LayoutLine[] = [];
+        for (const [c, column] of columns.entries()) {
+          for (const [row, letter] of column.entries()) {
+            if (!letter) continue;
+            const letterWidth = letter.width * (size / MEASURE_SIZE);
+            lines.push({
+              text: letter.text,
+              forms: letter.forms,
+              spans: letter.spans,
+              width: letterWidth,
+              x: x + (widths[c] - letterWidth) / 2,
+              baseline: top + row * pitch + (pitch + face.capHeight * size * rowScale) / 2,
+            });
+          }
+          x += widths[c] + gap;
+        }
+        return { lines, broken };
+      }
+      return null;
+    };
+    for (let size = most; size >= least; size--) {
+      const found = place(size, false);
+      if (found) return { fontSize: size, largestFit: size, lines: found.lines, fits: true, ...about, brokenWords: found.broken };
+    }
+    const spilled = place(least, true);
+    return { fontSize: least, largestFit: least, lines: spilled?.lines ?? [], fits: false, ...about, brokenWords: spilled?.broken ?? false };
   }
 
   /**
@@ -623,7 +1056,10 @@ export class Typesetter {
     const freest = filled === most ? most : this.largestHyphenated(ctx, tiers, most, filled === null ? least : filled + 1) ?? filled;
     if (freest === null) return this.breakAnywhere(ctx, most, least, true);
     const floor = Math.max(least, smallestInstead(freest, most));
-    if (wholeSize !== null && wholeSize >= floor) return this.bestShape(ctx, whole, ctx.tokens, wholeSize, floor, wholeSize);
+    if (wholeSize !== null && wholeSize >= floor) {
+      const found = this.bestShape(ctx, whole, ctx.tokens, wholeSize, floor, wholeSize);
+      return found && { ...found, broken: false };
+    }
 
     for (const tier of tiers.all()) {
       let largest = 0;
@@ -641,7 +1077,7 @@ export class Typesetter {
       for (const { splits, tokens, breaker, size } of fitting) {
         const found = this.bestShape(ctx, breaker, tokens, size, floor, largest);
         const cost = splits.reduce((sum, split) => sum + split.cost, found?.cost ?? 0);
-        if (found && (!best || cost < best.cost)) best = { ...found, cost };
+        if (found && (!best || cost < best.cost)) best = { ...found, cost, broken: splits.some((split) => !split.own) };
       }
       if (best) return best;
     }
@@ -673,9 +1109,8 @@ export class Typesetter {
     return ctx.tokens.flatMap((token) => {
       const cuts = [0, ...wordBreaks(token.text).map(({ at }) => at), token.text.length];
       return cuts.slice(1).map((end, i): Token => {
-        const forms = token.forms.slice(cuts[i], end);
-        const width = ctx.face.advance(forms, MEASURE_SIZE);
-        return { ...token, text: token.text.slice(cuts[i], end), forms, width, ...(i > 0 ? { startsLine: false, glue: true } : {}) };
+        const piece = slicePiece(token, cuts[i], end);
+        return { ...token, ...piece, width: measure(ctx.looks, piece, MEASURE_SIZE), ...(i > 0 ? { startsLine: false, glue: true } : {}) };
       });
     });
   }
@@ -686,11 +1121,9 @@ export class Typesetter {
       const here = splits.filter((split) => split.index === index);
       if (here.length === 0) return [token];
       return [...here, null].map((split, i): Token => {
-        const from = i === 0 ? 0 : here[i - 1].at;
-        const part = (letters: string): string => letters.slice(from, split?.at) + (split && !split.own ? "-" : "");
-        const forms = part(token.forms);
-        const width = ctx.face.advance(forms, MEASURE_SIZE);
-        return { ...token, text: part(token.text), forms, width, ...(i > 0 ? { startsLine: true, glue: false } : {}) };
+        const cut = slicePiece(token, i === 0 ? 0 : here[i - 1].at, split?.at);
+        const piece = split && !split.own ? extendPiece(cut, "-") : cut;
+        return { ...token, ...piece, width: measure(ctx.looks, piece, MEASURE_SIZE), ...(i > 0 ? { startsLine: true, glue: false } : {}) };
       });
     });
   }
@@ -702,7 +1135,7 @@ export class Typesetter {
       typed: ctx.tokens.some((token, i) => i > 0 && token.startsLine),
       aspect: geometry.aspect,
       roundness: Math.min(1, Math.max(0, (BOX_FILL - geometry.fill) / (BOX_FILL - ROUND_FILL))),
-      lineHeight: ctx.lineHeight * MEASURE_SIZE,
+      lineHeight: ctx.lineHeight * ctx.rowScale * MEASURE_SIZE,
     };
     return new LineBreaker(tokens, face.advance(" ", MEASURE_SIZE), style);
   }
@@ -718,7 +1151,7 @@ export class Typesetter {
   /** The best-looking lines from `size` down to as small as looks may make them; smaller costs more, against `largest`. */
   private bestShape(
     ctx: LayoutContext, breaker: LineBreaker, tokens: readonly Token[], most: number, least: number, largest: number,
-  ): (Arrangement & { cost: number }) | null {
+  ): (Omit<Arrangement, "broken"> & { cost: number }) | null {
     let best: { size: number; frame: Frame; ends: number[]; cost: number } | null = null;
     const floor = Math.max(least, Math.ceil(largest * SHAPE_SIZE_RANGE));
     for (let size = most; size >= floor; size--) {
@@ -735,9 +1168,9 @@ export class Typesetter {
     const { size, frame, ends, cost } = best;
     const lines = ends.map((end, i): LayoutLine => {
       const start = i === 0 ? 0 : ends[i - 1];
-      const join = (key: "text" | "forms"): string => tokens.slice(start, end).map((t, k) => (k > 0 && !t.glue ? " " : "") + t[key]).join("");
+      const piece = tokens.slice(start + 1, end).reduce<Piece>((line, token) => joinPieces(line, token, !token.glue), tokens[start]);
       const width = breaker.width(start, end) * (size / MEASURE_SIZE);
-      return this.line(ctx, frame, i, size, { text: join("text"), forms: join("forms") }, width);
+      return this.line(ctx, frame, i, size, piece, width);
     });
     return { size, largest, lines, cost };
   }
@@ -746,10 +1179,12 @@ export class Typesetter {
   private line(ctx: LayoutContext, frame: Frame, row: number, size: number, piece: Piece, width: number): LayoutLine {
     const { top, lineHeight, left, right } = frame;
     return {
-      ...piece,
+      text: piece.text,
+      forms: piece.forms,
+      spans: piece.spans,
       width,
       x: lineX(ctx.align, left[row], right[row], width),
-      baseline: top + row * lineHeight + (lineHeight + ctx.face.capHeight * size) / 2,
+      baseline: top + row * lineHeight + (lineHeight + ctx.face.capHeight * size * ctx.rowScale) / 2,
     };
   }
 
@@ -763,8 +1198,8 @@ export class Typesetter {
     const inked = ctx.tokens.reduce((sum, { width }) => sum + width, 0);
     for (let size = most; size >= least; size--) {
       for (const frame of ctx.rows.for(size, pieces + (spareRow ? 1 : 0), inked)) {
-        const lines = this.fillLines(ctx, frame, size);
-        if (lines && (spareRow || lines.length === frame.left.length)) return { size, largest: size, lines };
+        const filled = this.fillLines(ctx, frame, size);
+        if (filled && (spareRow || filled.lines.length === frame.left.length)) return { size, largest: size, ...filled };
       }
     }
     return null;
@@ -775,104 +1210,129 @@ export class Typesetter {
     const { face, tokens, geometry, align } = ctx;
     const scale = size / MEASURE_SIZE;
     const space = face.advance(" ", size);
-    const rows: { text: string; forms: string; width: number }[] = [];
+    const rows: (Piece & { width: number })[] = [];
     for (const token of tokens) {
       const width = token.width * scale;
       const last = rows.at(-1);
       const gap = token.glue ? 0 : space;
       if (last && !token.startsLine && last.width + gap + width <= geometry.width) {
-        last.text += (gap ? " " : "") + token.text;
-        last.forms += (gap ? " " : "") + token.forms;
-        last.width += gap + width;
+        rows[rows.length - 1] = { ...joinPieces(last, token, gap !== 0), width: last.width + (gap + width) };
       } else {
-        rows.push({ text: token.text, forms: token.forms, width });
+        rows.push({ text: token.text, forms: token.forms, spans: token.spans, width });
       }
     }
-    const lineHeight = Math.round(size * ctx.lineHeight);
-    const capPx = face.capHeight * size;
+    const lineHeight = Math.round(size * ctx.lineHeight * ctx.rowScale);
+    const capPx = face.capHeight * size * ctx.rowScale;
     const top = geometry.cy - (rows.length * lineHeight) / 2;
     return rows.map((row, i) => ({
       text: row.text,
       forms: row.forms,
+      spans: row.spans,
       width: row.width,
       x: lineX(align, 0, geometry.width, row.width),
       baseline: top + i * lineHeight + (lineHeight + capPx) / 2,
     }));
   }
 
-  private fillLines(ctx: LayoutContext, frame: Frame, size: number): LayoutLine[] | null {
-    const { face, tokens } = ctx;
+  private fillLines(ctx: LayoutContext, frame: Frame, size: number): { lines: LayoutLine[]; broken: boolean } | null {
+    const { looks, tokens } = ctx;
     const scale = size / MEASURE_SIZE;
-    const space = face.advance(" ", size);
+    const space = ctx.face.advance(" ", size);
     const lines: LayoutLine[] = [];
-    let next = 0;
+    let next = 0, broken = false;
     let carry: Piece | null = null; // remainder of a hyphenated word
 
     for (const row of frame.left.keys()) {
       if (next === tokens.length && carry === null) break;
       const available = frame.right[row] - frame.left[row];
-      let text = "", forms = "", width = 0;
+      let line: Piece = { text: "", forms: "", spans: [] }, width = 0;
       while (next < tokens.length || carry !== null) {
         const fromCarry = carry !== null;
         // A break typed into the text ends the line here, however much room is left
-        if (!fromCarry && text !== "" && tokens[next].startsLine) break;
+        if (!fromCarry && line.text !== "" && tokens[next].startsLine) break;
         const piece: Piece = carry ?? tokens[next];
-        const pieceWidth = fromCarry ? face.advance(piece.forms, size) : tokens[next].width * scale;
-        const gap = text === "" || (!fromCarry && tokens[next].glue) ? 0 : space;
+        const pieceWidth = fromCarry ? measure(looks, piece, size) : tokens[next].width * scale;
+        const gap = line.text === "" || (!fromCarry && tokens[next].glue) ? 0 : space;
         if (width + gap + pieceWidth <= available) {
-          text += (gap ? " " : "") + piece.text;
-          forms += (gap ? " " : "") + piece.forms;
+          line = joinPieces(line, piece, gap !== 0);
           width += gap + pieceWidth;
           if (fromCarry) carry = null;
           else next++;
           continue;
         }
-        if (text !== "") break;
+        if (line.text !== "") break;
         // The piece alone is wider than the line: hyphenate or give up on this size
-        const split: { head: Piece; tail: Piece; width: number } | null = this.hyphenate(face, piece, available, size);
+        const split: { head: Piece; tail: Piece; width: number; added: boolean } | null = this.hyphenate(looks, piece, available, size);
         if (!split) return null;
-        ({ text, forms } = split.head);
+        line = split.head;
         width = split.width;
         carry = split.tail;
+        broken ||= split.added;
         if (!fromCarry) next++;
         break;
       }
-      lines.push(this.line(ctx, frame, row, size, { text, forms }, width));
+      lines.push(this.line(ctx, frame, row, size, line, width));
     }
-    return next === tokens.length && carry === null ? lines : null;
+    return next === tokens.length && carry === null ? { lines, broken } : null;
   }
 
   /**
    * Split at the rightmost hyphenation point whose "PREFIX-" fits `available`. Null when none does. Punctuation counts
-   * as letters here: the rest of a word already broken (`RAYUKI!`) has to go somewhere.
+   * as letters here: the rest of a word already broken (`RAYUKI!`) has to go somewhere. `added` says a hyphen was
+   * added, rather than the word broken at its own.
    */
-  private hyphenate(face: LetteringFace, piece: Piece, available: number, size: number): { head: Piece; tail: Piece; width: number } | null {
-    const { text: word, forms } = piece;
+  private hyphenate(
+    looks: readonly RunLook[], piece: Piece, available: number, size: number,
+  ): { head: Piece; tail: Piece; width: number; added: boolean } | null {
+    const word = piece.text;
     const points = word.length < HYPHEN_MIN_WORD ? [] : hyphenationPoints(word).map((at) => ({ at, own: false }));
     for (const { at, own } of [...points, ...ownHyphens(word)].sort((a, b) => b.at - a.at)) {
-      const hyphen = own ? "" : "-";
-      const head = { text: word.slice(0, at) + hyphen, forms: forms.slice(0, at) + hyphen };
-      const width = face.advance(head.forms, size);
-      if (width <= available) return { head, tail: { text: word.slice(at), forms: forms.slice(at) }, width };
+      const cut = slicePiece(piece, 0, at);
+      const head = own ? cut : extendPiece(cut, "-");
+      const width = measure(looks, head, size);
+      if (width <= available) return { head, tail: slicePiece(piece, at), width, added: !own };
     }
     return null;
   }
 
-  /** The layout's glyph outlines and resolved colours, or null when there is nothing to draw. */
+  /**
+   * The layout's glyph outlines and resolved colours, or null when there is nothing to draw. Each run is drawn in its
+   * own look; a sideways layout's lines are turned back into the area (see {@link turnedArea}), so the outlines are
+   * always in the area's own coordinates and whoever draws them needs to know nothing of orientation.
+   */
   paths(layout: TextLayout, area: TextArea, style: TextStyle = {}): LetteringPaths | null {
     if (layout.lines.length === 0 || layout.fontSize <= 0) return null;
-    const face = this.faceFor(style);
+    const looks = this.looksFor(style, layout.runs);
+    const { w } = area.bound;
+    // A point of the turned area, back in the area: its top edge is the area's right side, read downwards
+    const turn = layout.orientation === "sideways" ? (u: number, v: number): [number, number] => [w - v, u] : null;
     const bounds = { x1: Infinity, y1: Infinity, x2: -Infinity, y2: -Infinity };
+    const bold = new Map<number, string[]>();
     const d = layout.lines.map((line) => {
-      const path = face.path(line.forms, line.x, line.baseline, layout.fontSize);
-      const box = path.getBoundingBox();
-      if (!box.isEmpty()) {
-        bounds.x1 = Math.min(bounds.x1, box.x1);
-        bounds.y1 = Math.min(bounds.y1, box.y1);
-        bounds.x2 = Math.max(bounds.x2, box.x2);
-        bounds.y2 = Math.max(bounds.y2, box.y2);
+      const parts: string[] = [];
+      let pen = line.x, start = 0;
+      for (const { end, run } of line.spans) {
+        const look = looks[run];
+        const forms = line.forms.slice(start, end);
+        start = end;
+        const path = look.path(forms, pen, line.baseline, layout.fontSize);
+        pen += look.advance(forms, layout.fontSize);
+        if (turn) path.commands = movePoints(path.commands, turn);
+        const box = path.getBoundingBox();
+        if (!box.isEmpty()) {
+          bounds.x1 = Math.min(bounds.x1, box.x1);
+          bounds.y1 = Math.min(bounds.y1, box.y1);
+          bounds.x2 = Math.max(bounds.x2, box.x2);
+          bounds.y2 = Math.max(bounds.y2, box.y2);
+        }
+        const data = pathData(path);
+        parts.push(data);
+        if (look.embolden && data) {
+          const width = look.boldWidth(layout.fontSize);
+          bold.set(width, [...(bold.get(width) ?? []), data]);
+        }
       }
-      return pathData(path);
+      return parts.join(" ");
     }).join(" ").trim();
     if (!d || bounds.x1 > bounds.x2) return null;
     return {
@@ -881,6 +1341,7 @@ export class Typesetter {
       fill: safeColor(style.fill, area.dark ? "#ffffff" : "#000000"),
       stroke: safeColor(style.stroke, area.dark ? "#000000" : "#ffffff"),
       strokeWidth: Math.max(0, style.stroke_width ?? Math.max(2, Math.round(layout.fontSize * STROKE_RATIO))),
+      ...(bold.size > 0 ? { bold: [...bold].map(([width, data]) => ({ d: data.join(" "), width })) } : {}),
     };
   }
 
@@ -892,14 +1353,15 @@ export class Typesetter {
   renderPatch(layout: TextLayout, area: TextArea, style: TextStyle = {}, page?: { width: number; height: number }): TextPatch | null {
     const paths = this.paths(layout, area, style);
     if (!paths) return null;
-    const { d, fill, stroke, strokeWidth } = paths;
+    const { d, fill, stroke, strokeWidth, bold = [] } = paths;
 
     const { bound } = area;
     const rotation = normalizeRotation(style.rotation ?? 0);
     const radians = (rotation * Math.PI) / 180;
     // The patch covers the glyphs themselves (text that doesn't fit can spill well past the area), plus the stroke,
     // rotated around the area's centre like the text
-    const pad = Math.ceil(strokeWidth / 2) + 2;
+    const boldest = bold.reduce((widest, run) => Math.max(widest, run.width), 0);
+    const pad = Math.ceil((strokeWidth + boldest) / 2) + 2;
     const local = {
       x1: Math.min(0, paths.bounds.x1) - pad,
       y1: Math.min(0, paths.bounds.y1) - pad,
@@ -923,11 +1385,15 @@ export class Typesetter {
     if (width <= 0 || height <= 0) return null;
 
     const transform = `translate(${bound.x - x0} ${bound.y - y0})${rotation ? ` rotate(${rotation} ${bound.w / 2} ${bound.h / 2})` : ""}`;
+    const stroked = (data: string, colour: string, strokeAt: number): string =>
+      `<path d="${data}" fill="none" stroke="${colour}" stroke-width="${strokeAt}" stroke-linejoin="round"/>`;
+    // Faux bold runs: outlined as much wider as they are thickened, and thickened in the fill colour over the fill
     const outline = strokeWidth > 0
-      ? `<path d="${d}" fill="none" stroke="${stroke}" stroke-width="${strokeWidth}" stroke-linejoin="round"/>`
+      ? stroked(d, stroke, strokeWidth) + bold.map((run) => stroked(run.d, stroke, strokeWidth + run.width)).join("")
       : "";
+    const thickened = bold.map((run) => stroked(run.d, fill, run.width)).join("");
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">` +
-      `<g transform="${transform}">${outline}<path d="${d}" fill="${fill}"/></g></svg>`;
+      `<g transform="${transform}">${outline}<path d="${d}" fill="${fill}"/>${thickened}</g></svg>`;
     return { x: x0, y: y0, width, height, svg };
   }
 }
@@ -958,6 +1424,10 @@ export interface TypesetBlock {
   patch: TextPatch | null;
 }
 
+/** A block as a page letters it: in the orientation its style names, or `auto`. */
+const lettered = (entry: TypesetEntry): TypesetEntry =>
+  entry.style.orientation === undefined ? { ...entry, style: { ...entry.style, orientation: "auto" } } : entry;
+
 /** The size limit for a block's own best fit: the page cap, or a multiple of it for emphasis. */
 const ceilingFor = (maxFontSize: number, emphasis?: number): number =>
   emphasis === undefined ? maxFontSize : Math.round(maxFontSize * EMPHASIS_CEILING);
@@ -975,6 +1445,7 @@ export function typesetBlock(
   options: { bestFontSize?: number; emphasis?: number } = {},
 ): TypesetBlock | null {
   const maxFontSize = pageMaxFontSize(page.height);
+  entry = lettered(entry);
   const fixed = entry.style.font_size !== undefined;
   const emphasis = fixed ? undefined : options.emphasis;
   const ceiling = ceilingFor(maxFontSize, emphasis);
@@ -1007,6 +1478,7 @@ export function typesetPage(
   page: { width: number; height: number },
 ): { pageFontSize: number; blocks: TypesetBlock[]; skipped: number[] } {
   const maxFontSize = pageMaxFontSize(page.height);
+  entries = entries.map(lettered);
   const scales = emphasisScales(entries);
   const bestSizes = entries.map((e) =>
     e.style.font_size ?? typesetter.layout(e.text, e.area, ceilingFor(maxFontSize, scales.get(e.id)), e.style).largestFit);

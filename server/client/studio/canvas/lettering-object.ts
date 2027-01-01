@@ -23,6 +23,8 @@ export class LetteringObject extends FabricObject {
   /** The text didn't fit its box: the outline turns amber. */
   overflow = false;
   private path2d: Path2D | null = null;
+  /** The faux bold runs' glyphs, with how much they are thickened (see LetteringPaths.bold). */
+  private bold: { path: Path2D; width: number }[] = [];
 
   constructor(blockId: number, options?: FabricObjectOptions) {
     super(options);
@@ -31,6 +33,7 @@ export class LetteringObject extends FabricObject {
 
   setPaths(paths: LetteringPaths | null): void {
     if (paths?.d !== this.paths?.d) this.path2d = paths ? new Path2D(paths.d) : null;
+    if (paths?.bold !== this.paths?.bold) this.bold = (paths?.bold ?? []).map((run) => ({ path: new Path2D(run.d), width: run.width }));
     this.paths = paths;
     this.dirty = true;
   }
@@ -52,14 +55,25 @@ export class LetteringObject extends FabricObject {
       ctx.restore();
     }
     if (this.paths && this.path2d) {
+      ctx.lineJoin = "round";
+      // As the burn draws it: the outline, as much wider round faux bold runs as they are thickened, then the fill,
+      // then the thickening in the fill colour
       if (this.paths.strokeWidth > 0) {
-        ctx.lineJoin = "round";
         ctx.lineWidth = this.paths.strokeWidth;
         ctx.strokeStyle = this.paths.stroke;
         ctx.stroke(this.path2d);
+        for (const run of this.bold) {
+          ctx.lineWidth = this.paths.strokeWidth + run.width;
+          ctx.stroke(run.path);
+        }
       }
       ctx.fillStyle = this.paths.fill;
       ctx.fill(this.path2d);
+      ctx.strokeStyle = this.paths.fill;
+      for (const run of this.bold) {
+        ctx.lineWidth = run.width;
+        ctx.stroke(run.path);
+      }
     }
     ctx.restore();
   }

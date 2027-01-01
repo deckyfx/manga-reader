@@ -11,6 +11,7 @@ import { ExplainPanel } from "../../components/ExplainPanel";
 import { isTyping } from "../canvas/config";
 import { useSaveBlock } from "./block-save";
 import { StyleEditor, IconButton } from "./StyleEditor";
+import { MarkupTools } from "./MarkupTools";
 import { CLEANED_BY, INK_LEFT } from "../../../src/shared/page-checks";
 
 /**
@@ -61,6 +62,7 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
   const translateKey = `block:${block.id}:translate`;
   const source = useSavedText(block.source_text ?? "");
   const translation = useSavedText(block.translated_text ?? "");
+  const translationField = useRef<HTMLTextAreaElement>(null);
   /** The Japanese's words, explained under it; looked up only while shown. */
   const [explaining, setExplaining] = useState(false);
   const saveBlock = useSaveBlock(pageId);
@@ -128,6 +130,7 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
       {/* The text as saved, not as typed: a lookup at every key would be one request a character */}
       {explaining && (block.source_text ?? "").trim() && <ExplainPanel text={block.source_text ?? ""} />}
       <textarea
+        ref={translationField}
         value={translation.text}
         disabled={locked}
         onChange={(e) => translation.setText(e.target.value)}
@@ -137,6 +140,7 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
         title="Enter starts a new line in the lettering; otherwise the text wraps to the bubble"
         className="w-full resize-y bg-gray-950 border border-gray-700 rounded-md px-2 py-1.5 text-sm focus:outline-none focus:border-indigo-500"
       />
+      <MarkupTools field={translationField} disabled={locked} onChange={translation.setText} />
       <StyleEditor pageId={pageId} block={block} disabled={locked} onChanged={onChanged} trackSave={trackSave} setBlockStyle={setBlockStyle} />
       {error && <p className="text-xs text-red-400">{error.message}</p>}
     </div>
