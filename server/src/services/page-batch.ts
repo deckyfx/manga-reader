@@ -60,9 +60,9 @@ export function awaitsStartOver(pageId: string): boolean {
  * names a sound-effect level other than the one its effects were cleaned at.
  */
 export async function needsRun(page: Page, sfxLevel?: SfxLevel): Promise<boolean> {
-  // Finalized pages are finished on purpose; redoing one is a deliberate "Run again", never part of a batch. A skipped
-  // page was left as it is on purpose too, whatever level a run names
-  if (page.finalizedAt !== null || page.skipped) return false;
+  // Finalized pages are finished on purpose; redoing one is a deliberate "Run again", never part of a batch. A locked
+  // page is kept as it is on purpose too, whatever level a run names
+  if (page.finalizedAt !== null || page.locked) return false;
   if (page.status !== "done") return true;
   if (!existsSync(join(pageDir(page.id), "result.png"))) return true;
   const stages = await PageStore.listStages(page.id);
@@ -79,8 +79,8 @@ export async function pagesNeedingRun(pages: readonly Page[], force: boolean, sf
   const selected: Page[] = [];
   for (const page of pages) {
     if (!existsSync(join(pageDir(page.id), "original.png"))) continue;
-    // Not even when forced: "run everything again" means the working pages, not the ones someone finished or skipped
-    if (page.finalizedAt !== null || page.skipped) continue;
+    // Not even when forced: "run everything again" means the working pages, not the ones someone finished or locked
+    if (page.finalizedAt !== null || page.locked) continue;
     if (force || (await needsRun(page, sfxLevel))) selected.push(page);
   }
   return selected;
@@ -177,7 +177,7 @@ export async function startBatchRun(
         const current = await PageStore.findById(page.id);
         if (!current) return { ok: false as const, error: "a page was deleted before its turn came" };
         if (current.finalizedAt !== null) return { ok: false as const, error: "a page was finalized before its turn came, so it was left as it is" };
-        if (current.skipped) return { ok: false as const, error: "a page was skipped before its turn came, so it was left as it is" };
+        if (current.locked) return { ok: false as const, error: "a page was locked before its turn came, so it was left as it is" };
         // Asked under the lock too, so an edit that held it has been noted by now; later ones were refused
         if (editedSince.has(page.id)) return { ok: false as const, error: "a page was edited after this run was asked for, so it was left as it is" };
         return runStoredPage(page.id, { source: page.source, sfxLevel: options.sfxLevel, force: options.force ?? false });

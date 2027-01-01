@@ -1,1 +1,0 @@
-ALTER TABLE `pages` ADD `skipped` integer DEFAULT false NOT NULL;

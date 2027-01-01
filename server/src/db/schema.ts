@@ -433,11 +433,11 @@ export const pages = sqliteTable("pages", {
    */
   rawDeleted: integer("raw_deleted", { mode: "boolean" }).notNull().default(false),
   /**
-   * Left as it is from now on: runs pass it by. One skipped before it was worked on was made a finished page with
-   * nothing found (its original as its result); one worked on keeps its work. Working on it by hand takes the flag
-   * back, and unskipping takes only the flag back (see services/page-skip.ts).
+   * Locked: nothing changes it — no run, no edit — until it is unlocked. One locked before it was worked on was made a
+   * finished page with nothing found (its original as its result); one worked on keeps its work. Publishing, filing,
+   * deleting and discarding its work still work (see services/page-lock.ts).
    */
-  skipped: integer("skipped", { mode: "boolean" }).notNull().default(false),
+  locked: integer("locked", { mode: "boolean" }).notNull().default(false),
   /**
    * What a finalized page said, kept when its blocks go: a JSON array of `{ place, ja, en }`, one per block it was
    * taken to say something with, in reading order (services/translation-context.ts, `TranscriptLine`). The pages after

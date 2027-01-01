@@ -57,7 +57,7 @@ import { publishPage } from "@/services/page-publish";
 import { decodeBase64Image, MAX_IMAGE_BYTES, runStoredPage, submitPageJob } from "@/services/page-jobs";
 import { MASK_LAYER_FILES, PagePipeline, sfxChosen, type BlockShape, type PageBlock } from "@/services/page-pipeline";
 import { runPageStage, sfxLevelFor, type RunnableStage } from "@/services/page-stages";
-import { resetPage, skipPage, unskipPage } from "@/services/page-skip";
+import { lockPage, resetPage, unlockPage } from "@/services/page-lock";
 import { FONT_FILES, installedFontFile, listInstalledFonts } from "@/services/typeset-service";
 import { applyTuning, staleStagesFor, tuningError, type TuningKey } from "@/shared/page-tuning";
 import { bakeStyle, type StyleLook } from "@/shared/text-styles";
@@ -561,7 +561,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
   .delete(
     "/pages/:id",
     ({ params, query, status }) => withPageLock(params.id, async () => {
-      const check = await editablePage(params.id);
+      const check = await editablePage(params.id, { allowLocked: true });
       if ("code" in check) return status(check.code, { error: check.error });
       // Deleting a page that belongs to a chapter takes it out of what people read, so the caller has to mean it
       if (check.page.chapterId !== null && !query.force) {
@@ -913,8 +913,6 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
           const pipeline = new PagePipeline(pageDir(params.id), () => {}, PageStore.repository(params.id));
           return runPageStage(params.id, pipeline, stage, pageEngines, { blockIds: body.block_ids, sfxLevel });
         }, `page ${params.id} ${stage}`);
-        // Running a stage by hand is working on the page: a skipped one is no longer left as it is
-        if (check.page.skipped) await PageStore.update(params.id, { skipped: false });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         log.error({ err, pageId: params.id, stage }, "Studio run failed");
@@ -1199,17 +1197,17 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
   )
 
   .post(
-    "/pages/:id/skip",
+    "/pages/:id/lock",
     ({ params, body, status }) => withPageLock(params.id, async () => {
-      const outcome = body.skipped ? await skipPage(params.id) : await unskipPage(params.id);
+      const outcome = body.locked ? await lockPage(params.id) : await unlockPage(params.id);
       if ("code" in outcome) return status(outcome.code, { error: outcome.error });
       return (await pageDetail(params.id)) ?? status(404, { error: "page not found" });
     }),
     {
       params: IdParams,
       body: t.Object({
-        /** True leaves the page as it is (its original is its result, runs pass it by); false makes it one to translate. */
-        skipped: t.Boolean(),
+        /** True: nothing changes the page until it is unlocked (one never worked on is finished as its original). */
+        locked: t.Boolean(),
       }),
       response: { 200: PageDetail, 404: ErrBody, 409: ErrBody },
     },
@@ -1239,9 +1237,8 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
           sfxLevel: requestedSfxLevel(body),
           force: true,
         });
-        // Only once the run is really under way: a refused start leaves the page finalized (or skipped) as it was
+        // Only once the run is really under way: a refused start leaves the page finalized as it was
         if (result.ok && editable.page.finalizedAt !== null) await PageStore.clearFinalized(params.id);
-        if (result.ok && editable.page.skipped) await PageStore.update(params.id, { skipped: false });
         return { ...editable, result };
       });
       if ("code" in check) return status(check.code, { error: check.error });
@@ -1259,7 +1256,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
   .post(
     "/pages/:id/publish",
     ({ params, status }) => withPageLock(params.id, async () => {
-      const check = await editablePage(params.id);
+      const check = await editablePage(params.id, { allowLocked: true });
       if ("code" in check) return status(check.code, { error: check.error });
       const blocker = publishBlocker(check.page, await PageStore.listStages(params.id));
       if (blocker) return status(409, { error: blocker });

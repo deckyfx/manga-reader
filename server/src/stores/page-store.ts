@@ -172,8 +172,7 @@ const handEditListeners = new Set<(pageId: string) => void>();
 function noteHandEditIn(tx: Tx, pageId: string): void {
   noteEditUnderLock(pageId);
   for (const listener of handEditListeners) listener(pageId);
-  // Working on a skipped page by hand is deciding to work on it: it is no longer left as it is
-  tx.update(pages).set({ handEdited: true, skipped: false }).where(eq(pages.id, pageId)).run();
+  tx.update(pages).set({ handEdited: true }).where(eq(pages.id, pageId)).run();
 }
 
 /** What one block edit stores: see `PageStore.updateBlock`. Undefined leaves a field as it is. */

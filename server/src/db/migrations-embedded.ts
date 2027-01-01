@@ -40,7 +40,7 @@ import m0035 from "./migrations/0035_hesitant_vin_gonzales.sql" with { type: "te
 import m0036 from "./migrations/0036_wet_bloodscream.sql" with { type: "text" };
 import m0037 from "./migrations/0037_bizarre_kylun.sql" with { type: "text" };
 import m0038 from "./migrations/0038_bitter_marvel_zombies.sql" with { type: "text" };
-import m0039 from "./migrations/0039_salty_paper_doll.sql" with { type: "text" };
+import m0039 from "./migrations/0039_plain_nebula.sql" with { type: "text" };
 
 const files: Record<string, string> = {
   "0000_tidy_namor.sql": m0000,
@@ -82,7 +82,7 @@ const files: Record<string, string> = {
   "0036_wet_bloodscream.sql": m0036,
   "0037_bizarre_kylun.sql": m0037,
   "0038_bitter_marvel_zombies.sql": m0038,
-  "0039_salty_paper_doll.sql": m0039,
+  "0039_plain_nebula.sql": m0039,
 };
 
 /** Embedded migration SQL keyed by filename, plus the raw journal JSON. */
