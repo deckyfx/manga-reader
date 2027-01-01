@@ -52,7 +52,6 @@ import { ChapterPicker } from "../components/ChapterPicker";
 import { FinalizeDialog } from "../components/FinalizeDialog";
 import { DiscardPageDialog } from "../components/DiscardPageDialog";
 import { useConfirm } from "../components/ConfirmDialog";
-import { pageStatus, StatusBadge } from "../components/StatusBadge";
 import { usePageJobEvents } from "../hooks/usePageJobEvents";
 import { isTyping } from "../studio/canvas/config";
 import { useToast } from "../components/Toast";
@@ -1062,21 +1061,9 @@ export function StudioPageEditor() {
             <ScrollText size={14} aria-hidden /> Script
           </Link>
         )}
-        <StatusBadge status={pageStatus(page)} />
-        {page.has_edits ? (
-          <span
-            className="rounded-full bg-amber-900/60 px-2 py-0.5 text-xs font-medium text-amber-300"
-            title={page.published
-              ? "Burned since the last publish — readers still get the published version until you publish again"
-              : "This page has never been published, so nobody is reading it yet"}
-          >
-            {page.published ? "edited since publish" : "unpublished"}
-          </span>
-        ) : (
-          <span className="text-xs text-gray-500" title={page.published ? "Readers are seeing this revision" : undefined}>rev {page.revision}</span>
-        )}
         <div className="flex flex-wrap gap-1.5">
-          <StageSummary stages={stages} />
+          {/* The page's state, whether readers have its latest burn, and its stages: two chips at most, the rest folded */}
+          <StageSummary page={page} stages={stages} />
           {openChecks > 0 && (
             <button
               onClick={() => setPanelCollapsed(false)}

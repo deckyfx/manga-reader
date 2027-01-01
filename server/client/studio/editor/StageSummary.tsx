@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, ChevronDown } from "lucide-react";
-import { StatusBadge } from "../../components/StatusBadge";
+import { ChevronDown } from "lucide-react";
+import { pageStatus, StatusBadge } from "../../components/StatusBadge";
+
+/** At most this many chips are shown; the rest are folded behind a count. */
+const SHOWN_MAX = 2;
 
 /** The pipeline's stages in the order they run, with the names a list shows. */
 const ORDER = ["detect", "ocr", "translate", "clean_text", "clean_sfx", "render"] as const;
@@ -13,19 +16,88 @@ interface StageRow {
   updated_at: string;
 }
 
+/** What the page is, as far as its chips say: its state, whether readers have its latest burn, and its stages. */
+interface PageFacts {
+  status: string;
+  has_result: boolean;
+  locked: boolean;
+  published: boolean;
+  has_edits: boolean;
+  revision: number;
+}
+
+/** One thing the strip can show: as a chip, or as a row of the folded list. */
+interface StatusItem {
+  key: string;
+  /** What it is, in the folded list ("page", "readers", a stage's name). */
+  name: string;
+  /** What its chip says, and its badge in the list. */
+  value: string;
+  /** The badge colour (see StatusBadge). */
+  tone: string;
+  /** How much it wants to be seen: higher first; 0 is calm, and only shown when nothing else wants attention. */
+  weight: number;
+  title: string;
+}
+
+/** The page's chips in the order they are read: its state, then readers, then the stages in pipeline order. */
+function statusItems(page: PageFacts, stages: readonly StageRow[]): StatusItem[] {
+  const state = pageStatus(page);
+  const items: StatusItem[] = [{
+    key: "page",
+    name: "page",
+    value: state,
+    tone: state,
+    weight: { error: 5, running: 4, queued: 4, locked: 3, raw: 2 }[state] ?? 0,
+    title: state === "locked" ? "Locked: nothing changes it, no run and no edit, until it is unlocked" : `The page is ${state}`,
+  }];
+  items.push(page.has_edits
+    ? {
+      key: "readers",
+      name: "readers",
+      value: page.published ? "edited since publish" : "unpublished",
+      tone: "stale",
+      weight: 2,
+      title: page.published
+        ? "Burned since the last publish — readers still get the published version until you publish again"
+        : "This page has never been published, so nobody is reading it yet",
+    }
+    : {
+      key: "readers",
+      name: "readers",
+      value: page.published ? `rev ${page.revision}` : "not published",
+      tone: page.published ? "fresh" : "queued",
+      weight: 0,
+      title: page.published ? "Readers are seeing this revision" : "Not published yet",
+    });
+  for (const s of [...stages].sort((a, b) => rank(a.stage) - rank(b.stage))) {
+    items.push({
+      key: `stage:${s.stage}`,
+      name: LABELS[s.stage] ?? s.stage,
+      value: s.status,
+      tone: s.status,
+      weight: s.status === "error" ? 4 : s.status === "fresh" ? 0 : 1,
+      title: s.error ?? `${LABELS[s.stage] ?? s.stage}: ${s.status}, last run ${s.updated_at}`,
+    });
+  }
+  return items;
+}
+
 /**
- * A page's stages in little room: one badge while every stage is fresh, else only the stages that want attention (out
- * of date, failed) with a count of the rest. Pressing it lists what is folded away: every stage behind the one badge,
- * the fresh ones behind the count — never again a stage already shown. With nothing folded there is nothing to open.
+ * A page's state, publish state and stages in little room: at most two chips, the ones that most want attention
+ * (a failure, a run going, a lock, unpublished work, a stage out of date), else the page's state alone; the rest are
+ * folded behind a count. Pressing it lists what is folded away — never again a chip already shown.
  */
-export function StageSummary({ stages }: { stages: readonly StageRow[] }) {
+export function StageSummary({ page, stages }: { page: PageFacts; stages: readonly StageRow[] }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
-  const ordered = [...stages].sort((a, b) => rank(a.stage) - rank(b.stage));
-  const attention = ordered.filter((s) => s.status !== "fresh");
-  const fresh = ordered.length - attention.length;
-  /** What the badges don't show: all of it behind the one "stages" badge, else the fresh stages behind their count. */
-  const folded = attention.length === 0 ? ordered : ordered.filter((s) => s.status === "fresh");
+  const items = statusItems(page, stages);
+  // Most wanting attention first; an equal weight keeps reading order (the sort is stable)
+  const wanting = items.filter((item) => item.weight > 0).sort((a, b) => b.weight - a.weight);
+  const shown = wanting.length > 0 ? wanting.slice(0, SHOWN_MAX) : items.slice(0, 1);
+  const folded = items.filter((item) => !shown.includes(item));
+  const foldedWanting = folded.some((item) => item.weight > 0);
+  const foldable = folded.length > 0;
 
   // A press anywhere else, or Escape, closes the list
   useEffect(() => {
@@ -44,43 +116,34 @@ export function StageSummary({ stages }: { stages: readonly StageRow[] }) {
     };
   }, [open]);
 
-  if (ordered.length === 0) return null;
-  const foldable = folded.length > 0;
   return (
     <div ref={rootRef} className="relative">
       <button
         type="button"
         onClick={() => foldable && setOpen((v) => !v)}
         aria-expanded={foldable ? open : undefined}
-        title={ordered.map((s) => `${LABELS[s.stage] ?? s.stage}: ${s.status}${s.error ? ` (${s.error})` : ""}`).join(" · ")}
-        // A click here isn't a text selection: without this, a double click highlighted the badges
+        title={items.map((item) => `${item.name}: ${item.value}`).join(" · ")}
+        // A click here isn't a text selection: without this, a double click highlighted the chips
         className={`flex select-none items-center gap-1.5 rounded-full ${foldable ? "" : "cursor-default"}`}
       >
-        {attention.length === 0 ? (
-          <span className="flex items-center gap-1 rounded-full bg-emerald-900/60 px-2 py-0.5 text-xs font-medium text-emerald-300">
-            <CheckCircle2 size={12} /> stages
+        {shown.map((item) => (
+          <span key={item.key} title={item.title}>
+            <StatusBadge status={item.tone} label={item.key.startsWith("stage:") ? item.name : item.value} />
           </span>
-        ) : (
-          <>
-            {attention.map((s) => <StatusBadge key={s.stage} status={s.status} label={LABELS[s.stage] ?? s.stage} />)}
-            {fresh > 0 && <span className="text-xs text-gray-500">+{fresh} fresh</span>}
-          </>
+        ))}
+        {foldable && (
+          <span className={`text-xs ${foldedWanting ? "text-amber-400" : "text-gray-500"}`}>+{folded.length}</span>
         )}
         {foldable && <ChevronDown size={12} className={`text-gray-500 transition-transform ${open ? "rotate-180" : ""}`} />}
       </button>
       {open && foldable && (
-        <ul className="absolute left-0 top-full z-30 mt-1 w-56 space-y-1 rounded-lg border border-gray-700 bg-gray-900 p-2 shadow-xl">
-          {folded.map((s) => (
-            <li key={s.stage} className="flex items-center justify-between gap-2 text-xs" title={s.error ?? `Last run ${s.updated_at}`}>
-              <span className="text-gray-300">{LABELS[s.stage] ?? s.stage}</span>
-              <StatusBadge status={s.status} />
+        <ul className="absolute left-0 top-full z-30 mt-1 w-60 space-y-1 rounded-lg border border-gray-700 bg-gray-900 p-2 shadow-xl">
+          {folded.map((item) => (
+            <li key={item.key} className="flex items-center justify-between gap-2 text-xs" title={item.title}>
+              <span className="text-gray-300">{item.name}</span>
+              <StatusBadge status={item.tone} label={item.value} />
             </li>
           ))}
-          {folded.some((s) => s.error) && (
-            <li className="border-t border-gray-800 pt-1 text-[11px] text-red-300">
-              {folded.filter((s) => s.error).map((s) => `${LABELS[s.stage] ?? s.stage}: ${s.error}`).join(" · ")}
-            </li>
-          )}
         </ul>
       )}
     </div>

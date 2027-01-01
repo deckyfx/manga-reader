@@ -21,6 +21,7 @@ import { noteLine, type DictionaryNote } from "@/services/translation-notes";
 import type { GlossaryEntry } from "@/shared/glossary";
 import { mergeSent, type SentNotes } from "@/shared/sent-notes";
 import { seriesBrief, textTokens, type SeriesNotes } from "@/shared/series-brief";
+import { missedRenderings, type Rendering } from "@/shared/page-checks";
 
 const log = childLogger("llm");
 
@@ -294,6 +295,27 @@ function readAnswer(content: string, lines: readonly Line[], targetLang: string)
   return found;
 }
 
+/**
+ * The page's settled lines that agree with the words the series' notes and the glossary render one way. A line that
+ * says such a word otherwise (translated before the entry was added) is left out: given as settled English it is an
+ * example, and the model follows the page's own English over a glossary entry (measured: a bubble asked again beside
+ * "sales rep" lines came back "Sales reps" though the character sheet said "Sales-san"). A whole page asked again has no
+ * settled lines, which is why a rerun followed the glossary and asking one bubble again didn't.
+ */
+export function settledThatAgree(settled: readonly TranslatedLine[], renderings: readonly Rendering[]): TranslatedLine[] {
+  if (renderings.length === 0) return [...settled];
+  return settled.filter((line) => missedRenderings(line.ja, line.en, renderings).length === 0);
+}
+
+/** The words the series' notes and the glossary entries given give one English for, as the glossary check reads them. */
+function renderingsFrom(series: SeriesNotes | null | undefined, glossary: readonly GlossaryEntry[]): Rendering[] {
+  return [
+    ...(series?.terms.map((term) => ({ ja: term.ja, en: term.en })) ?? []),
+    ...(series?.characters.map((c) => ({ ja: c.ja_name, en: c.en_name })) ?? []),
+    ...glossary.map((entry) => ({ ja: entry.ja, en: entry.en })),
+  ];
+}
+
 /** The translations, in the order the texts were given, and what went with them besides (see {@link referenceWithin}). */
 export interface LlmResult {
   translations: string[];
@@ -314,6 +336,8 @@ async function translate(address: LlamaAddress & { model?: string }, texts: read
   const pages = ((await before?.earlier()) ?? []).map(settledTurn).filter((turn) => turn.length > 0);
   let story = pages.slice(storyStart(pages.map(tokensOf), STORY_TOKENS));
   let told = referenceWithin(given.glossary, given.dictionary, series, given.related);
+  // The page's other lines, as far as they don't contradict the series' words
+  const agreeing = settledThatAgree(before?.settled ?? [], renderingsFrom(series, given.glossary));
   // What went with the requests that were answered, for the page's record: a second request may have had to go without
   let sent: SentNotes = { glossary: [], dictionary: [] };
 
@@ -322,7 +346,7 @@ async function translate(address: LlamaAddress & { model?: string }, texts: read
     const left = work.filter((line) => !done.has(line.place));
     if (left.length === 0) break;
     if (attempt === 2) log.warn({ missing: left.length, of: work.length }, "The language model left lines out; asking for those again");
-    const settled = [...(before?.settled ?? []), ...work.flatMap((line) => (done.has(line.place) ? [{ ...line, en: done.get(line.place)! }] : []))].sort((a, b) => a.place - b.place);
+    const settled = [...agreeing, ...work.flatMap((line) => (done.has(line.place) ? [{ ...line, en: done.get(line.place)! }] : []))].sort((a, b) => a.place - b.place);
     for (;;) {
       try {
         // The second time with a little chance in it: the same question would be answered the same way
