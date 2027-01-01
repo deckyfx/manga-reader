@@ -547,7 +547,8 @@ export function StudioPageEditor() {
   const [placeError, setPlaceError] = useState<string | null>(null);
   useEffect(() => {
     const current = pageQ.data;
-    if (!current || isBusy(current.page.status)) return;
+    // A locked page takes no placing: it is shown as it is, and the server would refuse it
+    if (!current || isBusy(current.page.status) || current.page.locked) return;
     if (!current.page.has_result && !current.stages.some((stage) => stage.stage === "clean_text")) return;
     const missing = current.blocks.filter((b) => (b.kind === "text" || b.kind === "sfx") && !b.area);
     if (missing.length === 0) return;
@@ -960,8 +961,13 @@ export function StudioPageEditor() {
             // page shows it only while locked, to be unlocked (and then redone)
             <button
               type="button"
-              // After the saves: an edit still waiting would be refused once the page is locked
-              onClick={() => afterSaves("lock", () => lock.toggle(page))}
+              // After the saves, and after what the canvas was still doing (a region move queued before the click): an edit
+              // still on its way would be refused once the page is locked
+              onClick={() => afterSaves("lock", () => {
+                const canvas = canvasHandle.current;
+                if (canvas) void canvas.exclusive(() => lock.toggleAsync(page));
+                else lock.toggle(page);
+              })}
               disabled={busy || lock.pendingId === page.id || queued.has("lock")}
               aria-pressed={page.locked}
               title={page.locked
@@ -1160,8 +1166,14 @@ export function StudioPageEditor() {
         <DiscardPageDialog
           page={page}
           onClose={() => setDiscarding(false)}
-          onDone={({ deleted }) => {
+          onDone={({ deleted, reset }) => {
             setDiscarding(false);
+            if (reset) {
+              // Its work is gone: the cleaned page and the result shown may be too, and undo would bring back regions
+              // that no longer exist
+              setCanvasImage("original.png");
+              canvasHandle.current?.clearHistory();
+            }
             if (deleted) {
               qc.removeQueries({ queryKey: ["studio-page", id] });
               navigate(workspaceId !== null

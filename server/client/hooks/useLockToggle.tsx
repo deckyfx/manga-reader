@@ -30,6 +30,8 @@ export function useLockToggle() {
   });
 
   const toggle = (page: LockablePage) => lockM.mutate({ id: page.id, locked: !page.locked });
+  /** The same, answering once it is done (a failure is told by the toast, and answers too). */
+  const toggleAsync = (page: LockablePage): Promise<unknown> => lockM.mutateAsync({ id: page.id, locked: !page.locked }).catch(() => undefined);
 
-  return { toggle, pendingId: lockM.isPending ? lockM.variables.id : null };
+  return { toggle, toggleAsync, pendingId: lockM.isPending ? lockM.variables.id : null };
 }
