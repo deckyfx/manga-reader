@@ -749,19 +749,6 @@ export function StudioPageEditor() {
       unavailable: unavailableWhen(translating, [!page.has_result, "No finished image yet"]),
     },
     {
-      key: "lock",
-      label: page.locked ? "Unlock this page" : "Lock this page",
-      icon: page.locked ? <LockOpen size={14} /> : <Lock size={14} />,
-      hint: page.locked
-        ? "Runs and edits may change it again; it stays as it is until they do"
-        : "Nothing changes it, no run and no edit, until it is unlocked (a credit page, a cover, a page finished by hand)",
-      // After the saves: an edit still waiting would be refused once the page is locked
-      onSelect: () => afterSaves("lock", () => lock.toggle(page)),
-      unavailable: unavailableWhen(translating, [lock.pendingId === page.id, "Saving…"], [queued.has("lock"), "Waiting for edits to save"]),
-      pending: lock.pendingId === page.id,
-      separated: true,
-    },
-    {
       key: "rerun",
       label: page.finalized ? "Redo job…" : "Run again…",
       icon: <RotateCcw size={14} />,
@@ -793,10 +780,10 @@ export function StudioPageEditor() {
     },
   ];
 
-  // A locked page takes no change: unlock it, publish or file what it is, or discard it. A finalized page has no working
+  // A locked page takes no change: publish or file what it is, or discard it (unlocking is the toolbar's). A finalized page has no working
   // state left: redo it (original kept), delete its original, or delete it
   const menuActions: MenuAction[] = page.locked && !page.finalized
-    ? pageActions.filter((action) => ["lock", "publish", "file", "delete"].includes(action.key))
+    ? pageActions.filter((action) => ["publish", "file", "delete"].includes(action.key))
     : page.finalized
     ? [
         ...pageActions.filter((action) => action.key === "rerun" && page.raw_kept),
@@ -965,6 +952,25 @@ export function StudioPageEditor() {
               {published.open_checks ? ` · ${published.open_checks} check${published.open_checks === 1 ? "" : "s"} still open` : ""}
             </span>
           )}
+          {!page.finalized && (
+            // A state of the page rather than a step of its work, so beside the Actions menu rather than in it
+            <button
+              type="button"
+              // After the saves: an edit still waiting would be refused once the page is locked
+              onClick={() => afterSaves("lock", () => lock.toggle(page))}
+              disabled={busy || lock.pendingId === page.id || queued.has("lock")}
+              aria-pressed={page.locked}
+              title={page.locked
+                ? "Unlock: runs and edits may change it again (it stays as it is until they do)"
+                : "Lock: nothing changes it, no run and no edit, until it is unlocked (a credit page, a cover, a page finished by hand)"}
+              className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors disabled:opacity-50 ${
+                page.locked ? "bg-indigo-600 text-white hover:bg-indigo-500" : "bg-gray-800 hover:bg-gray-700"
+              }`}
+            >
+              {lock.pendingId === page.id ? <Loader2 size={14} className="animate-spin" /> : page.locked ? <Lock size={14} /> : <LockOpen size={14} />}
+              {page.locked ? "Locked" : "Lock"}
+            </button>
+          )}
           <ActionsMenu actions={menuActions} />
         </div>
       </div>
@@ -972,15 +978,7 @@ export function StudioPageEditor() {
       {page.locked && !page.finalized && (
         <div className="flex flex-wrap items-center gap-3 border-b border-gray-800 bg-gray-900/60 px-4 py-2 text-sm text-gray-300">
           <Lock size={14} className="shrink-0 text-gray-400" aria-hidden />
-          <span>Locked: shown as it is, read-only. Nothing changes it, no run and no edit, until it is unlocked.</span>
-          <button
-            type="button"
-            onClick={() => lock.toggle(page)}
-            disabled={lock.pendingId === page.id}
-            className="flex items-center gap-1.5 rounded-lg border border-gray-700 px-2.5 py-1 text-xs text-gray-200 hover:bg-gray-800 disabled:opacity-50"
-          >
-            {lock.pendingId === page.id ? <Loader2 size={13} className="animate-spin" /> : <LockOpen size={13} />} Unlock
-          </button>
+          <span>Locked: shown as it is, read-only. Nothing changes it, no run and no edit, until it is unlocked with the Locked button above.</span>
         </div>
       )}
 
