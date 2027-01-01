@@ -1221,14 +1221,15 @@ export function StudioPageEditor() {
       {discarding && (
         <DiscardPageDialog
           page={{ ...page, worked: page.has_result || blocks.length > 0 || stages.length > 0 }}
+          inCanvasTurn={canvasHandle.current ? (task) => canvasHandle.current!.exclusive(task) : undefined}
           onClose={() => setDiscarding(false)}
           onDone={({ deleted, reset }) => {
             setDiscarding(false);
-            if (reset) {
-              // Its work is gone: the cleaned page and the result shown may be too, and undo would bring back regions
-              // that no longer exist
+            // Its work is gone: the cleaned page and the result shown may be too, undo would bring back regions that no
+            // longer exist, and the painted layers shown are ones it no longer has. Only in the editor that asked
+            if (reset && thisEditor()) {
               setCanvasImage("original.png");
-              canvasHandle.current?.clearHistory();
+              canvasHandle.current?.forgetWork();
             }
             if (deleted) {
               qc.removeQueries({ queryKey: ["studio-page", id] });

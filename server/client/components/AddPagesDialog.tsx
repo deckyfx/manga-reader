@@ -135,9 +135,13 @@ export function AddPagesDialog({
   const [reading, setReading] = useState(false);
   /** Set when the dialog closes, so a long upload stops after the request it is in. */
   const closed = useRef(false);
-  // Taken away without Close (its workspace left for another): the same, with nothing told to anyone
-  useEffect(() => () => {
-    closed.current = true;
+  // Taken away without Close (its workspace left for another): the same, with nothing told to anyone. Open again at
+  // each setup, since React's development mode sets it up, takes it down and sets it up again
+  useEffect(() => {
+    closed.current = false;
+    return () => {
+      closed.current = true;
+    };
   }, []);
 
   const studio = target.kind === "studio";

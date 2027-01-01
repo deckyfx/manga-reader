@@ -23,6 +23,8 @@ interface DiscardPageDialogProps {
   onClose: () => void;
   /** `deleted` tells the caller the page is gone, so it can navigate away instead of refetching it. */
   onDone: (outcome: { deleted: boolean; reset?: boolean }) => void;
+  /** Runs the reset after what the canvas was still doing, when there is a canvas: a region queued before it lands first. */
+  inCanvasTurn?: <T>(task: () => Promise<T>) => Promise<T>;
 }
 
 /**
@@ -31,7 +33,7 @@ interface DiscardPageDialogProps {
  * what people read, so the choice is spelled out: drop the unpublished edits, discard the work, take the page out of the
  * chapter, or delete it and its images for good.
  */
-export function DiscardPageDialog({ page, onClose, onDone }: DiscardPageDialogProps) {
+export function DiscardPageDialog({ page, onClose, onDone, inCanvasTurn }: DiscardPageDialogProps) {
   const qc = useQueryClient();
   const filed = page.location ?? null;
 
@@ -50,7 +52,7 @@ export function DiscardPageDialog({ page, onClose, onDone }: DiscardPageDialogPr
   const rollbackM = useMutation({ mutationFn: () => rollbackPage(page.id, page.revision), onSuccess: () => refresh(false) });
   const unfileM = useMutation({ mutationFn: () => unfilePage(page.id), onSuccess: () => refresh(false) });
   const resetM = useMutation({
-    mutationFn: () => resetPage(page.id),
+    mutationFn: () => (inCanvasTurn ? inCanvasTurn(() => resetPage(page.id)) : resetPage(page.id)),
     onSuccess: () => {
       refresh(false);
       // Said apart from the other outcomes: the editor shows the original again and forgets what undo could bring back
