@@ -86,7 +86,8 @@ let archiveTurn: Promise<unknown> = Promise.resolve();
 /** Runs `task` after every archive read before it, whatever became of them. */
 function inArchiveTurn<T>(task: () => Promise<T>): Promise<T> {
   const run = archiveTurn.then(task, task);
-  archiveTurn = run.catch(() => undefined);
+  // The queue's tail keeps nothing of the task's answer (its images), only that it is over
+  archiveTurn = run.then(() => undefined, () => undefined);
   return run;
 }
 

@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { FolderOpen, ImageUp, Link2, Loader2 } from "lucide-react";
 import { createPage, createWorkspace, importWorkspacePageUrls, renameWorkspace, uploadWorkspaceArchive, uploadWorkspacePages } from "../api";
@@ -135,6 +135,10 @@ export function AddPagesDialog({
   const [reading, setReading] = useState(false);
   /** Set when the dialog closes, so a long upload stops after the request it is in. */
   const closed = useRef(false);
+  // Taken away without Close (its workspace left for another): the same, with nothing told to anyone
+  useEffect(() => () => {
+    closed.current = true;
+  }, []);
 
   const studio = target.kind === "studio";
   const { urls, rejected, duplicates } = splitUrls(text);

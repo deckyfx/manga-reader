@@ -89,12 +89,13 @@ export async function pickFromDrop(data: DataTransfer): Promise<PickResult> {
   // A folder counts only when it holds images itself, as the rule reads a picked folder or an archive: each is looked
   // into one level, and only when the top has no images of its own
   const listed = new Map<string, FileSystemEntry[]>();
-  if (!topFiles.some((name) => PAGE_IMAGE.test(name))) {
+  // Through the rule's own filter, so a resource fork (`._1.png`) beside the folder is no image of the top
+  if (pickPageFiles(topFiles).pages.length === 0) {
     for (const entry of inside) {
       if (entry.isDirectory) listed.set(entry.name, await listFolder(entry as FileSystemDirectoryEntry));
     }
   }
-  const imageFolders = [...listed].filter(([, list]) => fileEntries(list).some((entry) => PAGE_IMAGE.test(entry.name))).map(([name]) => name);
+  const imageFolders = [...listed].filter(([, list]) => pickPageFiles(fileEntries(list).map((entry) => entry.name)).pages.length > 0).map(([name]) => name);
   const level = pageLevel(topFiles, imageFolders);
   let chosen: FileSystemFileEntry[] = [];
   let source = inside;

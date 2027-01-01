@@ -15,6 +15,7 @@ import { missingPipelineModels, normalisePage, PagePipeline, type PageStage, typ
 import { canResume, recordedSfxLevel, runDueStages, sfxLevelFor } from "@/services/page-stages";
 import { pageDir, PageStore, type StageName } from "@/stores/page-store";
 import { translationJobs, type PageJobEvent } from "@/stores/translation-job-store";
+import { LOCKED } from "@/services/page-editable";
 import type { SfxLevel } from "@/shared/sfx-level";
 
 const log = childLogger("page-jobs");
@@ -169,6 +170,13 @@ async function startRun(
   // holding the lock finishes before this run clears the page's files, stages and blocks
   const done = withPageLock(id, async () => {
     let resume = false;
+    // Locked since it was looked at: left as it is, rather than cleared for a run it refuses
+    const current = await PageStore.findById(id);
+    if (current?.locked) {
+      await PageStore.update(id, { status: "done" });
+      translationJobs.emit(id, { type: "error", stage: "error", message: LOCKED, error: LOCKED });
+      return;
+    }
     try {
       if (!options.force) {
         resume = await canResume(id, options.sfxLevel);
@@ -286,6 +294,16 @@ export async function submitPageJob(load: () => Promise<Buffer>, options: Submit
       // since aren't in it, and aren't run here: burning them is a step somebody takes on purpose. Nor is a page cleaned
       // again because the server's level is another one by now: only a request that names a level gets that
       const resultPath = join(pageDir(id), "result.png");
+      // A locked page is finished as it is: sent again, forced or not, it gives back what it has and is never run
+      if (row.locked) {
+        if (existsSync(resultPath)) {
+          const result = Buffer.from(await Bun.file(resultPath).arrayBuffer()).toString("base64");
+          translationJobs.emit(id, { type: "done", stage: "done", message: "This page is locked: its result as it is", progress: 1, result, result_url: resultUrl(id, row.revision), elapsed_ms: 0 });
+          return { ok: true, job_id: id, cached: true };
+        }
+        translationJobs.emit(id, { type: "error", stage: "error", message: LOCKED, error: LOCKED });
+        return { ok: false, code: 409, error: LOCKED };
+      }
       if (!options.force && row.status === "done" && existsSync(resultPath) && (!options.sfxLevel || ((await recordedSfxLevel(row)) ?? "off") === options.sfxLevel)) {
         const result = Buffer.from(await Bun.file(resultPath).arrayBuffer()).toString("base64");
         translationJobs.emit(id, { type: "done", stage: "done", message: "Loaded previous translation", progress: 1, result, result_url: resultUrl(id, row.revision), elapsed_ms: 0 });

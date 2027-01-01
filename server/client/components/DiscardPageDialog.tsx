@@ -14,11 +14,15 @@ interface DiscardPageDialogProps {
     has_result?: boolean;
     /** Finalized: its work is gone already, and "Redo" is its way back. */
     finalized?: boolean;
+    /** Locked: nothing changes it, so its edits can't be rolled back until it is unlocked. */
+    locked?: boolean;
+    /** Whether there is work on it to discard, when the caller knows better than a result's being there (regions, stages). */
+    worked?: boolean;
     location?: { chapter_title: string; series_title: string; index: number; total: number } | null;
   };
   onClose: () => void;
   /** `deleted` tells the caller the page is gone, so it can navigate away instead of refetching it. */
-  onDone: (outcome: { deleted: boolean }) => void;
+  onDone: (outcome: { deleted: boolean; reset?: boolean }) => void;
 }
 
 /**
@@ -45,7 +49,14 @@ export function DiscardPageDialog({ page, onClose, onDone }: DiscardPageDialogPr
 
   const rollbackM = useMutation({ mutationFn: () => rollbackPage(page.id, page.revision), onSuccess: () => refresh(false) });
   const unfileM = useMutation({ mutationFn: () => unfilePage(page.id), onSuccess: () => refresh(false) });
-  const resetM = useMutation({ mutationFn: () => resetPage(page.id), onSuccess: () => refresh(false) });
+  const resetM = useMutation({
+    mutationFn: () => resetPage(page.id),
+    onSuccess: () => {
+      refresh(false);
+      // Said apart from the other outcomes: the editor shows the original again and forgets what undo could bring back
+      onDone({ deleted: false, reset: true });
+    },
+  });
   const deleteM = useMutation({
     mutationFn: () => deletePage(page.id, filed !== null),
     // Gone from every list at once rather than after the next fetch; put back if the server refuses
@@ -64,7 +75,7 @@ export function DiscardPageDialog({ page, onClose, onDone }: DiscardPageDialogPr
   });
   const busy = rollbackM.isPending || unfileM.isPending || resetM.isPending || deleteM.isPending;
   const error = rollbackM.error ?? unfileM.error ?? resetM.error ?? deleteM.error;
-  const worked = page.has_result === true && page.finalized !== true;
+  const worked = (page.worked ?? page.has_result === true) && page.finalized !== true;
   const resetChoice = (
     <Choice
       icon={<Eraser size={16} />}
@@ -129,7 +140,7 @@ export function DiscardPageDialog({ page, onClose, onDone }: DiscardPageDialogPr
         It belongs to {filed.series_title}, so people reading the chapter would notice it go. What would you like to do?
       </p>
       <div className="mt-4 space-y-2">
-        {page.published && page.has_edits && (
+        {page.published && page.has_edits && !page.locked && (
           <Choice
             icon={<RotateCcw size={16} />}
             title="Discard the edits"
