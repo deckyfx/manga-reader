@@ -282,7 +282,7 @@ export function StudioPageEditor() {
   const confirm = useConfirm();
   const lock = useLockToggle();
   const toast = useToast();
-  /** What Ctrl (⌘) + B, L and R do on this page as it is now; set each render, read by the key handler. */
+  /** What Ctrl (⌘) + B, L, P and R do on this page as it is now; set each render, read by the key handler. */
   const shortcuts = useRef<Record<string, () => void>>({});
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -290,7 +290,7 @@ export function StudioPageEditor() {
       const run = shortcuts.current[e.key.toLowerCase()];
       // Typing keeps its keys (Ctrl+B in a text box is the box's), and so does a dialog while it is open
       if (!run || isTyping(e.target) || document.querySelector("[aria-modal='true']")) return;
-      // Taken from the browser (its bookmarks, address bar and reload) only while the editor has the keyboard
+      // Taken from the browser (its bookmarks, address bar, print and reload) only while the editor has the keyboard
       e.preventDefault();
       run();
     };
@@ -731,6 +731,7 @@ export function StudioPageEditor() {
       key: "publish",
       label: "Publish",
       icon: <Send size={14} />,
+      shortcut: `${MOD}P`,
       hint: "Replace the image in open extension tabs",
       onSelect: () => afterSaves("publish", () => {
         // A text edit it waited for may have made the render stale: publishing would push the old image
@@ -842,6 +843,7 @@ export function StudioPageEditor() {
   shortcuts.current = {
     b: fromMenu("render"),
     r: fromMenu("rerun"),
+    p: fromMenu("publish"),
     l: () => {
       if (page.finalized && !page.locked) return;
       if (busy) toast.info("The page is being translated");
