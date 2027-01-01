@@ -1,7 +1,7 @@
 import { createContext, useContext, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
-import { getSeriesNotes, saveSeriesNotes } from "../../api";
+import { addSeriesNotesEntry, ApiError, getSeriesNotes } from "../../api";
 import { useConfirm } from "../../components/ConfirmDialog";
 import { Modal } from "../../components/Modal";
 import { useToast } from "../../components/Toast";
@@ -44,29 +44,29 @@ export function AddToGlossaryDialog({ seriesId, seriesTitle, ja: startJa, en: st
 
   const addM = useMutation({
     mutationFn: async (): Promise<boolean> => {
+      const entry = { kind, ja: ja.trim(), en: en.trim(), note: note.trim() || null };
       const key = (text: string) => text.replace(/\s+/g, "");
-      const word = ja.trim(), english = en.trim(), remark = note.trim() || null;
-      // Asked first, on the notes as they are now; then read again right before the save, so a save somebody made while
-      // the question was open is kept (the notes are saved whole, so what is sent must be the newest)
-      const asked = await getSeriesNotes(seriesId);
-      if (kind === "term") {
-        const there = asked.terms.find((term) => key(term.ja) === key(word));
-        if (there && !(await confirm({ title: `${word} is in the glossary already`, message: `As “${there.en}”. Replace it with “${english}”?`, confirmLabel: "Replace" }))) return false;
+      // Added on the server in one go, so an addition somebody makes at the same time is kept. Asked only when the word
+      // is there already, with what it is now
+      let saved;
+      try {
+        saved = await addSeriesNotesEntry(seriesId, entry);
+      } catch (err) {
+        if (!(err instanceof ApiError) || err.status !== 409) throw err;
         const notes = await getSeriesNotes(seriesId);
-        const entry = { ja: word, en: english, note: remark };
-        const at = notes.terms.findIndex((term) => key(term.ja) === key(word));
-        const terms = at >= 0 ? notes.terms.map((term, i) => (i === at ? entry : term)) : [...notes.terms, entry];
-        qc.setQueryData(["series-notes", seriesId], await saveSeriesNotes(seriesId, { ...notes, terms }));
-      } else {
-        const there = asked.characters.find((c) => key(c.ja_name) === key(word));
-        if (there && !(await confirm({ title: `${word} is on the character sheet already`, message: `As “${there.en_name}”. Call them “${english}” instead?`, confirmLabel: "Replace" }))) return false;
-        const notes = await getSeriesNotes(seriesId);
-        const at = notes.characters.findIndex((c) => key(c.ja_name) === key(word));
-        const characters = at >= 0
-          ? notes.characters.map((c, i) => (i === at ? { ...c, en_name: english, note: remark ?? c.note } : c))
-          : [...notes.characters, { ja_name: word, en_name: english, pronoun: null, speech: null, first_person: null, calls_others: null, note: remark }];
-        qc.setQueryData(["series-notes", seriesId], await saveSeriesNotes(seriesId, { ...notes, characters }));
+        const now = kind === "term"
+          ? notes.terms.find((term) => key(term.ja) === key(entry.ja))?.en
+          : notes.characters.find((c) => key(c.ja_name) === key(entry.ja))?.en_name;
+        const question = kind === "term"
+          ? { title: `${entry.ja} is in the glossary already`, message: `As “${now ?? "?"}”. Replace it with “${entry.en}”?` }
+          : { title: `${entry.ja} is on the character sheet already`, message: `As “${now ?? "?"}”. Call them “${entry.en}” instead?` };
+        if (!(await confirm({ ...question, confirmLabel: "Replace" }))) return false;
+        saved = await addSeriesNotesEntry(seriesId, { ...entry, replace: true });
       }
+      qc.setQueryData(["series-notes", seriesId], saved);
+      // What the checks found depends on the notes: a word just given its English is looked for again
+      void qc.invalidateQueries({ queryKey: ["studio-checks"] });
+      void qc.invalidateQueries({ queryKey: ["studio-group-checks"] });
       return true;
     },
     onSuccess: (added) => {

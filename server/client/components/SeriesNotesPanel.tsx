@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { ExternalLink, Languages, Loader2, Save, X } from "lucide-react";
 import { useConfirm } from "./ConfirmDialog";
 import { NotesLoading, SeriesNotesForm, useSeriesNotes } from "./SeriesNotesEditor";
@@ -24,6 +24,7 @@ export function SeriesNotesPanel({
   translatingAgain?: boolean;
 }) {
   const confirm = useConfirm();
+  const navigate = useNavigate();
   const { notesQ, draft, setDraft, dirty, blocked, save, saveM, discard } = useSeriesNotes(seriesId);
   const [savedOnce, setSavedOnce] = useState(false);
   const frameRef = useRef<HTMLDivElement>(null);
@@ -80,7 +81,18 @@ export function SeriesNotesPanel({
       >
         <div className="flex flex-wrap items-center gap-2 border-b border-gray-800 px-4 py-3">
           <h2 className="min-w-0 truncate text-sm font-semibold text-gray-100" title={seriesTitle}>Glossary & characters · {seriesTitle}</h2>
-          <Link to={`/manage/series/${seriesId}/notes`} className="text-gray-500 hover:text-gray-200" title="Open on the series' notes page, with every column">
+          <Link
+            to={`/manage/series/${seriesId}/notes`}
+            // Through the same question as closing: leaving for the full page would drop what isn't saved here
+            onClick={(e) => {
+              if (!dirty) return;
+              e.preventDefault();
+              void confirm({ title: "Leave without saving?", message: "The changes to the notes made here since the last save are lost.", confirmLabel: "Leave", danger: true })
+                .then((leave) => leave && navigate(`/manage/series/${seriesId}/notes`));
+            }}
+            className="text-gray-500 hover:text-gray-200"
+            title="Open on the series' notes page, with every column"
+          >
             <ExternalLink size={14} />
           </Link>
           <div className="ml-auto flex items-center gap-2">
@@ -125,7 +137,7 @@ export function SeriesNotesPanel({
             Given to the language model with every page of this series, as reference. DeepL, Sugoi and the built-in model
             don't use them.
           </p>
-          {draft ? <SeriesNotesForm draft={draft} setDraft={setDraft} fileStem={seriesTitle} compact /> : <NotesLoading error={notesQ.error} />}
+          {draft ? <SeriesNotesForm seriesId={seriesId} draft={draft} setDraft={setDraft} fileStem={seriesTitle} compact /> : <NotesLoading error={notesQ.error} />}
         </div>
       </div>
     </div>,

@@ -97,7 +97,7 @@ export function ManageSeriesNotesPage() {
             is who and what things are called. The model treats them as reference, not as instructions. DeepL, Sugoi and the
             built-in model don't use them. Pages already translated keep what they have; translate them again to use new notes.
           </p>
-          <SeriesNotesForm draft={draft} setDraft={setDraft} fileStem={seriesQ.data.series.title} />
+          <SeriesNotesForm seriesId={seriesId} draft={draft} setDraft={setDraft} fileStem={seriesQ.data.series.title} />
         </div>
       </div>
     </div>

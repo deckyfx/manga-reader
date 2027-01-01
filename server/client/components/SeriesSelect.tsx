@@ -48,7 +48,7 @@ export function SeriesSelect({
               if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setMaking(null); }
             }}
             autoFocus
-            maxLength={300}
+            maxLength={200}
             placeholder="Series title"
             disabled={makeM.isPending}
             className="min-w-0 flex-1 rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-100 focus:border-indigo-500 focus:outline-none"
@@ -61,7 +61,8 @@ export function SeriesSelect({
           >
             {makeM.isPending && <Loader2 size={14} className="animate-spin" />} Make
           </button>
-          <button type="button" onClick={() => setMaking(null)} className="rounded-lg px-2 py-1.5 text-sm text-gray-400 hover:bg-gray-800">Cancel</button>
+          {/* Not while it is being made: its answer would choose it after all, over whatever was chosen since */}
+          <button type="button" onClick={() => setMaking(null)} disabled={makeM.isPending} className="rounded-lg px-2 py-1.5 text-sm text-gray-400 hover:bg-gray-800 disabled:opacity-50">Cancel</button>
         </div>
         {makeM.error && <p className="text-xs text-red-400">{makeM.error.message}</p>}
       </div>

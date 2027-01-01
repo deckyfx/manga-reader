@@ -821,6 +821,13 @@ export const updateSeries = (id: number, body: {
 /** The series' notes, character sheet and glossary. Contributors only: readers are never served them. */
 export const getSeriesNotes = (id: number) => unwrap(api.manage.api.series({ id }).notes.get());
 
+/**
+ * Adds one glossary term or character to a series' notes on the server, in one go; `replace` puts it in place of the
+ * entry for the same Japanese, which without it is refused with 409.
+ */
+export const addSeriesNotesEntry = (id: number, body: { kind: "term" | "character"; ja: string; en: string; note?: string | null; replace?: boolean }) =>
+  unwrap(api.manage.api.series({ id }).notes.entry.post(body));
+
 /** Replaces all three at once; the next page translated reads the new ones. */
 export const saveSeriesNotes = (id: number, body: Parameters<ReturnType<typeof api.manage.api.series>["notes"]["put"]>[0]) =>
   unwrap(api.manage.api.series({ id }).notes.put(body));

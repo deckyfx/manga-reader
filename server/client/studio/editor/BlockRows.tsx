@@ -31,7 +31,13 @@ export function cardClick(onSelect: () => void, onPick: () => void) {
 /** A textarea that saves when it loses focus, and follows the server value when that changes. */
 export function useSavedText(saved: string) {
   const [text, setText] = useState(saved);
-  useEffect(() => setText(saved), [saved]);
+  const previous = useRef(saved);
+  useEffect(() => {
+    // The server's new value replaces the draft only while the draft is still the old value, or is the new one: text
+    // changed since the save went (a markup button pressed while it was on its way) stays, to be saved next
+    setText((current) => (current === previous.current || current === saved ? saved : current));
+    previous.current = saved;
+  }, [saved]);
   return { text, setText, dirty: text !== saved };
 }
 

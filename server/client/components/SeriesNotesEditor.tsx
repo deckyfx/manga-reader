@@ -12,6 +12,9 @@ import { parseGlossary, writeGlossary, type GlossaryFormat } from "../../src/sha
 const MAX_NOTES = 4000;
 const MAX_CHARACTERS = 100;
 const MAX_TERMS = 300;
+/** A glossary entry's longest Japanese, English and note, as the notes route keeps them. */
+const MAX_TERM_NAME = 100;
+const MAX_TERM_NOTE = 300;
 
 const inputClass =
   "w-full min-w-0 rounded-md border border-gray-700 bg-gray-950 px-2 py-1 text-sm text-gray-100 placeholder:text-gray-600 focus:border-indigo-500 focus:outline-none";
@@ -110,7 +113,9 @@ function download(name: string, text: string, type: string): void {
  * imported as CSV (`japanese,english,note`) or GalTransl / LinguaGacha JSON, the server glossary's own formats: an
  * import lands in the draft, to be looked over and saved.
  */
-export function SeriesNotesForm({ draft, setDraft, fileStem, compact = false }: {
+export function SeriesNotesForm({ seriesId, draft, setDraft, fileStem, compact = false }: {
+  /** The series being edited: an import that finishes after another has been opened is dropped. */
+  seriesId: number;
   draft: SeriesNotes;
   /** The draft's setter, as `useSeriesNotes` gives it: an import lands on the draft as it is when the import ends. */
   setDraft: Dispatch<SetStateAction<SeriesNotes | null>>;
@@ -122,6 +127,8 @@ export function SeriesNotesForm({ draft, setDraft, fileStem, compact = false }: 
   const confirm = useConfirm();
   const toast = useToast();
   const importRef = useRef<HTMLInputElement>(null);
+  const openSeries = useRef(seriesId);
+  openSeries.current = seriesId;
   const cost = briefTokens(draft);
   const setCharacter = (index: number, change: Partial<CharacterEntry>) =>
     setDraft({ ...draft, characters: draft.characters.map((c, i) => (i === index ? { ...c, ...change } : c)) });
@@ -134,10 +141,18 @@ export function SeriesNotesForm({ draft, setDraft, fileStem, compact = false }: 
   };
 
   const importFile = async (file: File) => {
+    const startedOn = seriesId;
     const format: GlossaryFormat = /\.json$/i.test(file.name) ? "json" : "csv";
     const parsed = parseGlossary(format, await file.text());
     if ("errors" in parsed) {
       toast.error(`Not imported: ${parsed.errors.slice(0, 3).join("; ")}`);
+      return;
+    }
+    // The notes keep shorter entries than a server glossary may: such a file is turned away whole, saying which, rather
+    // than taken in and refused at the save
+    const tooLong = parsed.entries.filter((entry) => entry.ja.length > MAX_TERM_NAME || entry.en.length > MAX_TERM_NAME || (entry.note?.length ?? 0) > MAX_TERM_NOTE);
+    if (tooLong.length > 0) {
+      toast.error(`Not imported: ${tooLong.length} entr${tooLong.length === 1 ? "y is" : "ies are"} longer than the notes keep (${MAX_TERM_NAME} characters for the Japanese and the English, ${MAX_TERM_NOTE} for a note): ${tooLong.slice(0, 3).map((entry) => entry.ja).join(", ")}`);
       return;
     }
     const known = new Set(draft.terms.map((term) => term.ja.replace(/\s+/g, "")));
@@ -152,6 +167,8 @@ export function SeriesNotesForm({ draft, setDraft, fileStem, compact = false }: 
       });
       mode = replace ? "replace" : "keep";
     }
+    // Another series opened meanwhile (the address changed under the question): this import was for the one before
+    if (openSeries.current !== startedOn) return;
     // Onto the draft as it is now: it stayed editable while the file was read and the question asked
     let outcome: ReturnType<typeof mergeTerms> | "too many" | null = null;
     setDraft((current) => {
