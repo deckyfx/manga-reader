@@ -15,7 +15,8 @@ interface StageRow {
 
 /**
  * A page's stages in little room: one badge while every stage is fresh, else only the stages that want attention (out
- * of date, failed) with a count of the rest. Pressing it lists them all.
+ * of date, failed) with a count of the rest. Pressing it lists what is folded away: every stage behind the one badge,
+ * the fresh ones behind the count — never again a stage already shown. With nothing folded there is nothing to open.
  */
 export function StageSummary({ stages }: { stages: readonly StageRow[] }) {
   const [open, setOpen] = useState(false);
@@ -23,6 +24,8 @@ export function StageSummary({ stages }: { stages: readonly StageRow[] }) {
   const ordered = [...stages].sort((a, b) => rank(a.stage) - rank(b.stage));
   const attention = ordered.filter((s) => s.status !== "fresh");
   const fresh = ordered.length - attention.length;
+  /** What the badges don't show: all of it behind the one "stages" badge, else the fresh stages behind their count. */
+  const folded = attention.length === 0 ? ordered : ordered.filter((s) => s.status === "fresh");
 
   // A press anywhere else, or Escape, closes the list
   useEffect(() => {
@@ -42,14 +45,16 @@ export function StageSummary({ stages }: { stages: readonly StageRow[] }) {
   }, [open]);
 
   if (ordered.length === 0) return null;
+  const foldable = folded.length > 0;
   return (
     <div ref={rootRef} className="relative">
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        title={ordered.map((s) => `${LABELS[s.stage] ?? s.stage}: ${s.status}`).join(" · ")}
-        className="flex items-center gap-1.5 rounded-full"
+        onClick={() => foldable && setOpen((v) => !v)}
+        aria-expanded={foldable ? open : undefined}
+        title={ordered.map((s) => `${LABELS[s.stage] ?? s.stage}: ${s.status}${s.error ? ` (${s.error})` : ""}`).join(" · ")}
+        // A click here isn't a text selection: without this, a double click highlighted the badges
+        className={`flex select-none items-center gap-1.5 rounded-full ${foldable ? "" : "cursor-default"}`}
       >
         {attention.length === 0 ? (
           <span className="flex items-center gap-1 rounded-full bg-emerald-900/60 px-2 py-0.5 text-xs font-medium text-emerald-300">
@@ -61,19 +66,19 @@ export function StageSummary({ stages }: { stages: readonly StageRow[] }) {
             {fresh > 0 && <span className="text-xs text-gray-500">+{fresh} fresh</span>}
           </>
         )}
-        <ChevronDown size={12} className={`text-gray-500 transition-transform ${open ? "rotate-180" : ""}`} />
+        {foldable && <ChevronDown size={12} className={`text-gray-500 transition-transform ${open ? "rotate-180" : ""}`} />}
       </button>
-      {open && (
+      {open && foldable && (
         <ul className="absolute left-0 top-full z-30 mt-1 w-56 space-y-1 rounded-lg border border-gray-700 bg-gray-900 p-2 shadow-xl">
-          {ordered.map((s) => (
+          {folded.map((s) => (
             <li key={s.stage} className="flex items-center justify-between gap-2 text-xs" title={s.error ?? `Last run ${s.updated_at}`}>
               <span className="text-gray-300">{LABELS[s.stage] ?? s.stage}</span>
               <StatusBadge status={s.status} />
             </li>
           ))}
-          {ordered.some((s) => s.error) && (
+          {folded.some((s) => s.error) && (
             <li className="border-t border-gray-800 pt-1 text-[11px] text-red-300">
-              {ordered.filter((s) => s.error).map((s) => `${LABELS[s.stage] ?? s.stage}: ${s.error}`).join(" · ")}
+              {folded.filter((s) => s.error).map((s) => `${LABELS[s.stage] ?? s.stage}: ${s.error}`).join(" · ")}
             </li>
           )}
         </ul>
