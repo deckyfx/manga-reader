@@ -1,12 +1,14 @@
 /**
- * Skipping a page: leaving it as it is — a credit page, a cover — without a run deciding so.
+ * Skipping a page: leaving it as it is from now on, without a run deciding so — a credit page, a cover, or a page
+ * finished by hand that no run should touch again.
  *
- * A skipped page is made exactly what a run that found nothing on it leaves: no blocks, an empty text mask, the
- * detection overlay, cleaned page and result each the original, and every stage such a run records fresh. So nothing
- * else needs to know about skipping: publishing, filing and reading use its result as any page's, and the Studio's
- * editor opens it as a finished page with nothing found, where it can be worked on like one. The flag only says a
- * person chose it: runs pass it by (even one naming a sound-effect level the page wasn't cleaned at), the Studio shows
- * it, and working on the page by hand takes it back.
+ * A page nobody has worked on yet is made exactly what a run that found nothing on it leaves: no blocks, an empty text
+ * mask, the detection overlay, cleaned page and result each the original, and every stage such a run records fresh. So
+ * nothing else needs to know about skipping: publishing, filing and reading use its result as any page's, and the
+ * Studio's editor opens it as a finished page with nothing found. A page that has been worked on keeps its work as it
+ * is. Either way the flag only says a person chose it: runs pass it by (even one naming a sound-effect level the page
+ * wasn't cleaned at), the Studio shows it, and working on the page by hand takes it back. Unskipping takes only the flag
+ * back; discarding the work ({@link resetPage}) is what returns a page to its untouched original.
  *
  * Call these under the page's lock.
  */
@@ -31,15 +33,22 @@ async function clearOutputs(dir: string): Promise<void> {
 }
 
 /**
- * Makes the page skipped: finished as it is. What was done to it before (blocks, cleaning, lettering) is replaced, as a
- * run from scratch would replace it. Refused for a page that can't be worked on now (see {@link editBlocker}).
+ * Makes the page skipped: left as it is from now on. A page with work on it (stages, or a result) keeps that work; one
+ * without is made a finished page with nothing found on it. Refused for a page that can't be worked on now (see
+ * {@link editBlocker}).
  */
 export async function skipPage(id: string): Promise<{ ok: true } | EditRefusal> {
   const page = await PageStore.findById(id);
   if (!page) return { code: 404, error: "page not found" };
   const blocked = editBlocker(page);
   if (blocked) return blocked;
+  if (page.skipped) return { ok: true };
   const dir = pageDir(id);
+  // Worked on already: what is there is what is kept, as it is
+  if ((await PageStore.listStages(id)).length > 0 || existsSync(join(dir, "result.png"))) {
+    await PageStore.update(id, { skipped: true });
+    return { ok: true };
+  }
   const original = join(dir, "original.png");
   if (!existsSync(original)) return { code: 409, error: "this page has no original to keep" };
 
@@ -78,9 +87,17 @@ export async function resetPage(id: string): Promise<{ ok: true } | EditRefusal>
   return { ok: true };
 }
 
-/** Takes a skip back: the page becomes one a run translates from the start (see {@link resetPage}). */
+/**
+ * Takes a skip back, and nothing else: the page keeps the state it is in, and runs treat it as any page again — one
+ * skipped before it was worked on is then a finished page with nothing found, which "Run again" or discarding its work
+ * turns back into one to translate.
+ */
 export async function unskipPage(id: string): Promise<{ ok: true } | EditRefusal> {
   const page = await PageStore.findById(id);
   if (!page) return { code: 404, error: "page not found" };
-  return page.skipped ? resetPage(id) : { ok: true };
+  if (!page.skipped) return { ok: true };
+  const blocked = editBlocker(page);
+  if (blocked) return blocked;
+  await PageStore.update(id, { skipped: false });
+  return { ok: true };
 }

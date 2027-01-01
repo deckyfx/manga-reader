@@ -76,15 +76,32 @@ describe("skipping a page", () => {
     expect((await PageStore.findById(pageId!))?.skipped).toBe(false);
   });
 
-  test("taken back, the page is one to translate from the start again", async () => {
+  test("keeps the work of a page worked on already, as it is", async () => {
+    const { pages: [pageId] } = await workspaceOf(1);
+    const dir = pageDir(pageId!);
+    await call("POST", `/studio/api/pages/${pageId}/blocks`, { kind: "text", x: 4, y: 4, w: 20, h: 20, source_text: "あ", translated_text: "a" }, { cookie });
+    const result = await png("#ff0000", 40, 60);
+    await Bun.write(join(dir, "result.png"), result);
+    await PageStore.setStage(pageId!, "render", "stale");
+
+    const res = await skip(pageId!, true);
+    expect(res.status).toBe(200);
+    expect(res.body.page.skipped).toBe(true);
+    expect(res.body.blocks).toHaveLength(1);
+    expect(res.body.stages).toEqual([expect.objectContaining({ stage: "render", status: "stale" })]);
+    expect(await bytesOf(pageId!, "result.png")).toEqual(result);
+    // Out of date as it is, and still no run's business
+    expect(await needsRun((await PageStore.findById(pageId!))!)).toBe(false);
+  });
+
+  test("taken back, only the flag goes: the page keeps the state it is in", async () => {
     const { pages: [pageId] } = await workspaceOf(1);
     await skip(pageId!, true);
     const res = await skip(pageId!, false);
     expect(res.status).toBe(200);
     expect(res.body.page.skipped).toBe(false);
-    expect(res.body.stages).toEqual([]);
-    expect(existsSync(join(pageDir(pageId!), "result.png"))).toBe(false);
-    expect(await needsRun((await PageStore.findById(pageId!))!)).toBe(true);
+    expect(res.body.stages).toHaveLength(5);
+    expect(existsSync(join(pageDir(pageId!), "result.png"))).toBe(true);
   });
 
   test("is refused for a page that can't be worked on now, and for one that isn't there", async () => {

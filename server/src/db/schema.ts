@@ -433,9 +433,9 @@ export const pages = sqliteTable("pages", {
    */
   rawDeleted: integer("raw_deleted", { mode: "boolean" }).notNull().default(false),
   /**
-   * Left as it is: its original is its finished image (copied to result.png, so publishing, filing and reading need
-   * nothing else), runs pass it by, and it can't be edited until it is unskipped — a credit page, a cover. Unskipping
-   * removes that copy, so the page is translated (or re-rendered, if it had been) by the next run.
+   * Left as it is from now on: runs pass it by. One skipped before it was worked on was made a finished page with
+   * nothing found (its original as its result); one worked on keeps its work. Working on it by hand takes the flag
+   * back, and unskipping takes only the flag back (see services/page-skip.ts).
    */
   skipped: integer("skipped", { mode: "boolean" }).notNull().default(false),
   /**
