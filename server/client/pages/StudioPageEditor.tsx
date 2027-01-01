@@ -45,6 +45,7 @@ import {
 import { PageReportsList } from "./StudioReportsPage";
 import { ActionsMenu, type MenuAction } from "../components/ActionsMenu";
 import { useLockToggle } from "../hooks/useLockToggle";
+import { AddToGlossaryDialog, GlossaryTargetContext, type GlossaryTarget } from "../studio/editor/AddToGlossary";
 import { ChapterPicker } from "../components/ChapterPicker";
 import { FinalizeDialog } from "../components/FinalizeDialog";
 import { DiscardPageDialog } from "../components/DiscardPageDialog";
@@ -267,6 +268,8 @@ export function StudioPageEditor() {
   });
   const navigate = useNavigate();
   const [discarding, setDiscarding] = useState(false);
+  /** A word being added to the series' notes, with what it was asked from; null while the dialog is shut. */
+  const [glossaryAdd, setGlossaryAdd] = useState<{ ja: string; en: string } | null>(null);
   const [filing, setFiling] = useState(false);
   /** The finalize dialog: finalizing the page, or (already finalized) deleting its original too. */
   const [finalizing, setFinalizing] = useState<"finalize" | "raw" | null>(null);
@@ -803,7 +806,18 @@ export function StudioPageEditor() {
 
   const findScope = workspaceId !== null ? { workspace_id: workspaceId } : page.location ? { chapter_id: page.location.chapter_id } : null;
 
+  // The series this page is translated for: its chapter's, else its workspace's. Words added from a block go to its notes
+  const seriesOfPage = page.location
+    ? { id: page.location.series_id, title: page.location.series_title }
+    : workspaceQ.data?.workspace.series_id != null
+      ? { id: workspaceQ.data.workspace.series_id, title: workspaceQ.data.workspace.series_title ?? "this series" }
+      : null;
+  const glossaryTarget: GlossaryTarget | null = seriesOfPage && !frozen
+    ? { seriesId: seriesOfPage.id, seriesTitle: seriesOfPage.title, add: (ja, en) => setGlossaryAdd({ ja, en }) }
+    : null;
+
   return (
+    <GlossaryTargetContext.Provider value={glossaryTarget}>
     <LetteringContext.Provider value={lettering}>
     <BlockSaveContext.Provider value={saveBlock}>
     <div className="flex flex-col h-full">
@@ -1199,7 +1213,17 @@ export function StudioPageEditor() {
       )}
     </div>
     </BlockSaveContext.Provider>
+      {glossaryAdd && seriesOfPage && (
+        <AddToGlossaryDialog
+          seriesId={seriesOfPage.id}
+          seriesTitle={seriesOfPage.title}
+          ja={glossaryAdd.ja}
+          en={glossaryAdd.en}
+          onClose={() => setGlossaryAdd(null)}
+        />
+      )}
     </LetteringContext.Provider>
+    </GlossaryTargetContext.Provider>
   );
 }
 

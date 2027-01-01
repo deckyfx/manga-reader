@@ -27,15 +27,18 @@ import {
   CLEANED_BY,
   INK_LEFT,
   japaneseLeft,
+  missedRenderings,
   sourceKey,
   translationKey,
   wrongInterrobangs,
   type CheckGroup,
   type CheckKind,
+  type Rendering,
 } from "@/shared/page-checks";
 import { installedFontsIn, MIN_FONT_SIZE, typesetPage, type InstalledFont, type Typesetter } from "@/shared/typeset";
 import { CheckStore, dismissalKey, runFingerprint, stageFingerprint } from "@/stores/check-store";
 import { PageStore, type StageName } from "@/stores/page-store";
+import { SeriesNotesStore } from "@/stores/series-notes-store";
 import { WorkspaceStore } from "@/stores/workspace-store";
 
 /** One thing to look at. */
@@ -133,6 +136,8 @@ export interface CheckInput {
   stages: readonly (Pick<PageStageRow, "stage" | "status" | "errorMessage"> & { finding?: string | null })[];
   /** The chapter's lines, this page's among them; without it, lines are only compared within the page. */
   lines?: ChapterLines;
+  /** What the page's series calls its words and characters (its glossary and character sheet); none without a series. */
+  renderings?: readonly Rendering[];
 }
 
 /** A found issue before it is matched against dismissals. */
@@ -200,6 +205,11 @@ function textIssues(input: CheckInput, onBlock: OnBlock): void {
     }
 
     if (block.kind !== "text") continue;
+    const missed = missedRenderings(block.source_text ?? "", translation, input.renderings ?? []);
+    if (missed.length > 0) {
+      const message = `The series' notes give ${missed.map((r) => `${r.ja} as “${r.en}”`).join(", ")}, and the translation doesn't say ${missed.length === 1 ? "it" : "them"}`;
+      onBlock(block, "glossary", message, missed.map((r) => `${r.ja}=${r.en}`).sort().join("|"));
+    }
     const source = sourceKey(block.source_text);
     const others = source === null ? [] : (lines.get(source) ?? []).filter((use) =>
       use.key !== translationKey(translation) && !(use.pageId === input.page.id && use.blockId === block.id));
@@ -332,6 +342,21 @@ function fontsOf(pageBlocks: Iterable<readonly PageBlock[]>): InstalledFont[] {
 }
 
 /** One page's checks, its lines compared with the rest of the pages it is read with. Null when there is no such page. */
+/**
+ * What the series a page is translated for calls its words and characters: its glossary terms and character names.
+ * None for a page without a series. Each series is read once per `cache`.
+ */
+async function renderingsOf(pageId: string, cache?: Map<number, Rendering[]>): Promise<Rendering[]> {
+  const seriesId = await SeriesNotesStore.seriesOfPage(pageId);
+  if (seriesId === null) return [];
+  const known = cache?.get(seriesId);
+  if (known) return known;
+  const notes = SeriesNotesStore.read(seriesId);
+  const renderings = [...notes.terms.map((term) => ({ ja: term.ja, en: term.en })), ...notes.characters.map((c) => ({ ja: c.ja_name, en: c.en_name }))];
+  cache?.set(seriesId, renderings);
+  return renderings;
+}
+
 export async function checkPage(pageId: string): Promise<PageChecks | null> {
   const page = await PageStore.findById(pageId);
   if (!page) return null;
@@ -340,7 +365,7 @@ export async function checkPage(pageId: string): Promise<PageChecks | null> {
   const blocks = await blocksOf(group.some((p) => p.id === page.id) ? group : [...group, page]);
   const [stages, typesetter, dismissed] = await Promise.all([PageStore.listStages(page.id), getTypesetter(fontsOf([blocks.get(page.id) ?? []])), CheckStore.dismissed([page.id])]);
   const lines = chapterLines(group.map((p) => ({ id: p.id, blocks: blocks.get(p.id) ?? [] })));
-  const issues = findIssues({ page, blocks: blocks.get(page.id) ?? [], stages, lines }, typesetter);
+  const issues = findIssues({ page, blocks: blocks.get(page.id) ?? [], stages, lines, renderings: await renderingsOf(page.id) }, typesetter);
   return withDismissals(page.id, issues, dismissed.get(page.id));
 }
 
@@ -371,6 +396,7 @@ export async function checkPages(pages: readonly Page[]): Promise<{ pages: Liste
     return lines;
   };
   const listed: ListedPageChecks[] = [];
+  const bySeries = new Map<number, Rendering[]>();
   for (const [i, page] of pages.entries()) {
     const where = { name: page.name, index: i + 1 };
     if (busy(page)) {
@@ -380,7 +406,7 @@ export async function checkPages(pages: readonly Page[]): Promise<{ pages: Liste
     // Lettering a page takes tens of milliseconds, and a chapter is dozens of pages: let other requests in between
     if (i > 0) await Bun.sleep(0);
     const stages = await PageStore.listStages(page.id);
-    const issues = findIssues({ page, blocks: blocks.get(page.id) ?? [], stages, lines: await linesFor(page) }, typesetter);
+    const issues = findIssues({ page, blocks: blocks.get(page.id) ?? [], stages, lines: await linesFor(page), renderings: await renderingsOf(page.id, bySeries) }, typesetter);
     listed.push({ ...withDismissals(page.id, issues, dismissed.get(page.id)), ...where });
   }
   return { pages: listed, open: listed.reduce((sum, page) => sum + page.open, 0) };

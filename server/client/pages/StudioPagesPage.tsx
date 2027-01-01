@@ -173,6 +173,7 @@ export function StudioPagesPage() {
                   </div>
                   <div className="flex min-w-0 flex-1 flex-col gap-1">
                     <div className="line-clamp-2 break-words text-sm font-medium leading-snug text-gray-200" title={workspace.name}>{workspace.name}</div>
+                    {workspace.series_title && <div className="truncate text-xs text-gray-400" title={`Translated for ${workspace.series_title}`}>{workspace.series_title}</div>}
                     <div className="text-xs text-gray-500">
                       {workspace.pages} page{workspace.pages === 1 ? "" : "s"}
                       {workspace.running > 0 && <span className="text-indigo-400"> · {workspace.running} running</span>}

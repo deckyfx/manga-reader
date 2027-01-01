@@ -6,7 +6,7 @@
 
 /** Every check, by the part of the work it is about. */
 export const CHECKS = {
-  text: ["untranslated", "japanese", "doubled_word", "interrobang", "inconsistent"],
+  text: ["untranslated", "japanese", "doubled_word", "interrobang", "inconsistent", "glossary"],
   lettering: ["overflow", "smallest_size", "missing_glyph", "odd_size", "overlap"],
   page: ["stage", "ink_left", "empty_bubble"],
 } as const;
@@ -20,6 +20,28 @@ export type CheckKind = (typeof CHECK_KINDS)[number];
 /** The part of the work a check is about. */
 export function checkGroup(kind: CheckKind): CheckGroup {
   return CHECK_GROUPS.find((group) => (CHECKS[group] as readonly CheckKind[]).includes(kind)) ?? "page";
+}
+
+/** A word the series' notes give one English for: a glossary term, or a character's name. */
+export interface Rendering {
+  ja: string;
+  en: string;
+}
+
+/**
+ * The renderings a line doesn't follow: the Japanese says the word (spaces ignored) and the English doesn't say what the
+ * series' notes give for it (case ignored). A word inside a longer one that is listed too counts only as the longer.
+ */
+export function missedRenderings(source: string, translation: string, renderings: readonly Rendering[]): Rendering[] {
+  const said = source.replace(/\s+/g, "");
+  const english = translation.toLowerCase();
+  const found = renderings.filter((r) => {
+    const word = r.ja.replace(/\s+/g, "");
+    return word !== "" && r.en.trim() !== "" && said.includes(word);
+  });
+  // 社畜 inside 社畜ちゃん is the character, not the common word: only the longest listed word at a place counts
+  const longest = found.filter((r) => !found.some((other) => other !== r && other.ja.replace(/\s+/g, "").includes(r.ja.replace(/\s+/g, "")) && other.ja.length > r.ja.length));
+  return longest.filter((r) => !english.includes(r.en.trim().toLowerCase()));
 }
 
 /**

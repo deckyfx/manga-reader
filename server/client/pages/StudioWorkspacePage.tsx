@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BookOpen, Check, CheckSquare, FolderInput, Loader2, Lock, LockOpen, Pencil, Play, Plus, ScrollText, Send, Trash2 } from "lucide-react";
+import { ArrowLeft, BookMarked, BookOpen, Check, CheckSquare, FolderInput, Library, Loader2, Lock, LockOpen, Pencil, Play, Plus, ScrollText, Send, Trash2 } from "lucide-react";
 import {
   deleteWorkspace,
   getWorkspace,
@@ -10,6 +10,7 @@ import {
   publishWorkspace,
   renameWorkspace,
   startWorkspaceRun,
+  translateWorkspaceAgain,
 } from "../api";
 import { AddPagesDialog, type Placer } from "../components/AddPagesDialog";
 import { ChapterPicker } from "../components/ChapterPicker";
@@ -24,6 +25,8 @@ import { useToast } from "../components/Toast";
 import { useConfirm } from "../components/ConfirmDialog";
 import { publishWarning } from "../studio/editor/ChecksPanel";
 import { Toggle } from "../components/Toggle";
+import { SeriesNotesPanel } from "../components/SeriesNotesPanel";
+import { SeriesSelect } from "../components/SeriesSelect";
 import { useLockToggle } from "../hooks/useLockToggle";
 
 /** A run is going, so progress is worth asking for often; otherwise the counts are enough. */
@@ -39,6 +42,10 @@ export function StudioWorkspacePage() {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [filing, setFiling] = useState(false);
   const [adding, setAdding] = useState(false);
+  /** The series' notes, characters and glossary, open beside the pages. */
+  const [notesOpen, setNotesOpen] = useState(false);
+  /** The series being chosen for the workspace, while the dialog is open (undefined: shut). */
+  const [choosingSeries, setChoosingSeries] = useState<number | null | undefined>(undefined);
   const selection = usePageSelection(`workspace:${id}`);
   const [finalizingIds, setFinalizingIds] = useState<string[] | null>(null);
   // Where the last pick's first send started, so sending the same pick again fills the same positions
@@ -127,6 +134,33 @@ export function StudioWorkspacePage() {
       void qc.invalidateQueries({ queryKey: ["studio-pages"] });
       toast.info(`Published ${result.published} page${result.published === 1 ? "" : "s"}`);
       for (const entry of result.skipped) toast.error(entry.reason);
+    },
+    onError: (error) => toast.error(error.message),
+  });
+  const seriesM = useMutation({
+    mutationFn: (seriesId: number | null) => renameWorkspace(id, { series_id: seriesId }),
+    onSuccess: (detail) => {
+      setChoosingSeries(undefined);
+      refresh();
+      // Chosen to work on its notes: they open at once
+      if (detail.workspace.series_id !== null && openNotesAfter.current) setNotesOpen(true);
+      openNotesAfter.current = false;
+    },
+    onError: (error) => toast.error(error.message),
+  });
+  /** Whether choosing a series was the way to its notes, so they open once it is chosen. */
+  const openNotesAfter = useRef(false);
+  /** The machine's translations asked again, then the run that does them. */
+  const againM = useMutation({
+    mutationFn: () => translateWorkspaceAgain(id),
+    onSuccess: (asked) => {
+      refresh();
+      if (asked.blocks === 0) {
+        toast.info("Nothing to translate again: every line is a person's, or the pages are locked");
+        return;
+      }
+      toast.info(`Translating ${asked.blocks} line${asked.blocks === 1 ? "" : "s"} on ${asked.pages} page${asked.pages === 1 ? "" : "s"} again`);
+      runM.mutate();
     },
     onError: (error) => toast.error(error.message),
   });
@@ -238,6 +272,33 @@ export function StudioWorkspacePage() {
           {workspace.stale > 0 && ` · ${workspace.stale} stale`}
           {workspace.error > 0 && ` · ${workspace.error} failed`}
         </span>
+        <button
+          type="button"
+          onClick={() => setChoosingSeries(workspace.series_id)}
+          disabled={workspace.chapter_id !== null}
+          title={workspace.chapter_id !== null
+            ? "This workspace works on a chapter of this series"
+            : "The series these pages are translated for: its notes, characters and glossary"}
+          className="flex max-w-[16rem] items-center gap-1.5 rounded-full border border-gray-700 px-2.5 py-0.5 text-xs text-gray-300 hover:bg-gray-800 disabled:cursor-default disabled:hover:bg-transparent"
+        >
+          <Library size={12} className="shrink-0" />
+          <span className="truncate">{workspace.series_title ?? "No series"}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (workspace.series_id !== null) setNotesOpen(true);
+            else {
+              // Notes belong to a series: the series first, then its notes
+              openNotesAfter.current = true;
+              setChoosingSeries(null);
+            }
+          }}
+          title="The series' notes, characters and glossary, to edit beside these pages"
+          className="flex items-center gap-1.5 rounded-full border border-gray-700 px-2.5 py-0.5 text-xs text-gray-300 hover:bg-gray-800"
+        >
+          <BookMarked size={12} /> Glossary & characters
+        </button>
         {workspace.source_url && (
           <a href={workspace.source_url} target="_blank" rel="noreferrer" className="truncate text-xs text-gray-500 hover:text-gray-300" title={workspace.source_url}>
             {workspace.source_provider ?? "source"}
@@ -385,6 +446,7 @@ export function StudioWorkspacePage() {
           pageLabel={workspace.name}
           suggestedTags={workspace.tags}
           adult={workspace.adult}
+          initialSeriesId={workspace.series_id}
           onClose={() => setFiling(false)}
           onFiled={(_chapterId, skipped) => {
             setFiling(false);
@@ -423,6 +485,47 @@ export function StudioWorkspacePage() {
             if (report.skipped.length === 0) toast.info(`Added ${report.imported} page${report.imported === 1 ? "" : "s"}`);
           }}
         />
+      )}
+
+      {notesOpen && workspace.series_id !== null && (
+        <SeriesNotesPanel
+          seriesId={workspace.series_id}
+          seriesTitle={workspace.series_title ?? "this series"}
+          onClose={() => setNotesOpen(false)}
+          onTranslateAgain={pages.length > 0 ? () => againM.mutate() : undefined}
+          translatingAgain={againM.isPending || runM.isPending || run?.running === true}
+        />
+      )}
+
+      {choosingSeries !== undefined && (
+        <Modal
+          title="Series"
+          onClose={() => {
+            openNotesAfter.current = false;
+            setChoosingSeries(undefined);
+          }}
+          footer={
+            <>
+              <button type="button" onClick={() => { openNotesAfter.current = false; setChoosingSeries(undefined); }} className="rounded-lg px-3 py-1.5 text-sm text-gray-400 hover:bg-gray-800">Cancel</button>
+              <button
+                type="button"
+                onClick={() => seriesM.mutate(choosingSeries)}
+                disabled={seriesM.isPending || choosingSeries === workspace.series_id}
+                className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+              >
+                {seriesM.isPending && <Loader2 size={14} className="animate-spin" />} Save
+              </button>
+            </>
+          }
+        >
+          <div className="space-y-2 text-sm">
+            <SeriesSelect value={choosingSeries} onChange={setChoosingSeries} disabled={seriesM.isPending} />
+            <p className="text-xs text-gray-500">
+              These pages are translated with the series' notes, characters and glossary. Pages translated already keep
+              what they have until they are translated again.
+            </p>
+          </div>
+        </Modal>
       )}
 
       {closing && (

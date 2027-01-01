@@ -4,13 +4,14 @@
  */
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { BookOpen, CheckCircle2, Languages, Loader2, PencilLine, ScanText, Trash2, TriangleAlert } from "lucide-react";
+import { BookMarked, BookOpen, CheckCircle2, Languages, Loader2, PencilLine, ScanText, Trash2, TriangleAlert } from "lucide-react";
 import { runStage, type TextStyle, type StudioBlock, type StudioPageDetail } from "../../api";
 import { Toggle } from "../../components/Toggle";
 import { ExplainPanel } from "../../components/ExplainPanel";
 import { isTyping } from "../canvas/config";
 import { useSaveBlock } from "./block-save";
 import { StyleEditor, IconButton } from "./StyleEditor";
+import { useGlossaryTarget } from "./AddToGlossary";
 import { CLEANED_BY, INK_LEFT } from "../../../src/shared/page-checks";
 
 /**
@@ -111,6 +112,7 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
           <IconButton title={explaining ? "Hide what the words mean" : "Explain the Japanese: what its words mean"} disabled={!(block.source_text ?? "").trim()} onClick={() => setExplaining(!explaining)}>
             <BookOpen size={13} />
           </IconButton>
+          <AddToGlossaryButton cardRef={cardRef} sourceText={block.source_text ?? ""} translatedText={block.translated_text ?? ""} />
           <IconButton title="Delete this region" disabled={locked} onClick={onDelete}>
             <Trash2 size={13} />
           </IconButton>
@@ -279,4 +281,33 @@ export function blockCheck(block: StudioBlock): { label: string; detail: string 
     return { label: "no text read", detail: "This block was cleaned, but reading it found no text. Check the region, or read it again." };
   }
   return null;
+}
+
+/** The selected part of a text box, or all of it when nothing is selected. */
+function selectedOr(box: HTMLTextAreaElement | undefined, whole: string): string {
+  if (!box) return whole;
+  const part = box.value.slice(box.selectionStart, box.selectionEnd).trim();
+  return part || whole.trim();
+}
+
+/**
+ * Adds a word of this block to the series' notes: the Japanese and the English as selected in the block's two text
+ * boxes (or the whole of each). Offered only for a page that has a series to add to.
+ */
+function AddToGlossaryButton({ cardRef, sourceText, translatedText }: { cardRef: React.RefObject<HTMLDivElement | null>; sourceText: string; translatedText: string }) {
+  const target = useGlossaryTarget();
+  if (!target) return null;
+  return (
+    <IconButton
+      title={`Add to ${target.seriesTitle}'s glossary or characters (select part of the text first to add just that)`}
+      disabled={!sourceText.trim()}
+      onClick={() => {
+        // The first box is the Japanese, the second the English; their selections outlast the click that blurs them
+        const [source, translation] = Array.from(cardRef.current?.querySelectorAll("textarea") ?? []);
+        target.add(selectedOr(source, sourceText), selectedOr(translation, translatedText));
+      }}
+    >
+      <BookMarked size={13} />
+    </IconButton>
+  );
 }

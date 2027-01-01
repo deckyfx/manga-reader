@@ -411,6 +411,9 @@ export const uploadWorkspacePages = (id: number, files: File[], startIndex: numb
 export const uploadWorkspaceArchive = (id: number, file: File, startIndex: number) =>
   unwrap(api.studio.api.workspaces({ id }).pages.archive.post({ file, start_index: startIndex }));
 
+/** Asks every page's machine translations again (after the series' notes changed); a run then does it. 409 while one runs. */
+export const translateWorkspaceAgain = (id: number) => unwrap(api.studio.api.workspaces({ id })["translate-again"].post());
+
 /** Translates the pages that need it, each carrying on from where it is (`force` starts them over); 409 when a run is already going. */
 export const startWorkspaceRun = (id: number, body: { force?: boolean; sfx_level?: SfxLevel } = {}) =>
   unwrap(api.studio.api.workspaces({ id }).run.post(body));
