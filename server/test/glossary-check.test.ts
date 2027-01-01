@@ -76,6 +76,12 @@ describe("renderings as words", () => {
     expect(missedRenderings("杏は行けない", "Ann cannot go.", ann)).toEqual([]);
     expect(missedRenderings("杏は行けない", "“Ann!” she cried.", ann)).toEqual([]);
   });
+
+  test("a rendering broken over a line (a typed break, or [br]) is still said", () => {
+    const king = [{ ja: "魔王", en: "Demon King" }];
+    expect(missedRenderings("魔王だ", "The Demon\nKing is here.", king)).toEqual([]);
+    expect(missedRenderings("魔王だ", "The Demon King is here.", king)).toEqual([]);
+  });
 });
 
 describe("adding one entry to a series' notes", () => {
@@ -104,5 +110,20 @@ describe("adding one entry to a series' notes", () => {
     expect([a.status, b.status]).toEqual([200, 200]);
     const notes = await call<{ characters: { en_name: string }[] }>("GET", `/manage/api/series/${series.body.series.id}/notes`, undefined, { cookie });
     expect(notes.body.characters.map((c) => c.en_name).sort()).toEqual(["Kouhai-chan", "Senpai-chan"]);
+
+    // Blank once trimmed: refused, and the entry it would have replaced stays
+    expect((await call("POST", base, { kind: "term", ja: "社畜", en: "   ", replace: true }, { cookie })).status).toBe(422);
+    const kept = await call<{ terms: { en: string }[] }>("GET", `/manage/api/series/${series.body.series.id}/notes`, undefined, { cookie });
+    expect(kept.body.terms.map((t) => t.en)).toEqual(["wage slave"]);
+  });
+
+  test("is refused past the sheet's own limits, which the whole-sheet save keeps", async () => {
+    const series = await call<{ series: { id: number } }>("POST", "/manage/api/series", { title: `Full ${crypto.randomUUID()}` }, { cookie });
+    const id = series.body.series.id;
+    const terms = Array.from({ length: 300 }, (_, i) => ({ ja: `語${i}`, en: `w${i}`, note: null }));
+    expect((await call("PUT", `/manage/api/series/${id}/notes`, { notes: "", characters: [], terms }, { cookie })).status).toBe(200);
+    expect((await call("POST", `/manage/api/series/${id}/notes/entry`, { kind: "term", ja: "語X", en: "x" }, { cookie })).status).toBe(422);
+    // Replacing one at the limit is no addition
+    expect((await call("POST", `/manage/api/series/${id}/notes/entry`, { kind: "term", ja: "語1", en: "one", replace: true }, { cookie })).status).toBe(200);
   });
 });

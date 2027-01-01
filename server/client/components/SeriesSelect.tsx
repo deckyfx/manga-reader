@@ -38,7 +38,8 @@ export function SeriesSelect({
 
   if (making !== null) {
     return (
-      <div className="space-y-1">
+      // Escape cancels the making, not the dialog it is in
+      <div className="space-y-1" data-closes-on-escape>
         <div className="flex gap-2">
           <input
             value={making}

@@ -9,6 +9,10 @@ import { briefTooLong, normaliseNotes, type SeriesNotes } from "@/shared/series-
 
 export type { CharacterEntry, SeriesNotes, TermEntry } from "@/shared/series-brief";
 
+/** How many glossary terms and characters a series' notes keep, as the notes route does. */
+const MAX_TERMS = 300;
+const MAX_CHARACTERS = 100;
+
 export class SeriesNotesStore {
   /**
    * What is written down for this series; empty for one nobody has written anything for. Read in one transaction, as
@@ -70,6 +74,9 @@ export class SeriesNotesStore {
           : [...notes.characters, { ja_name: entry.ja, en_name: entry.en, pronoun: null, speech: null, first_person: null, calls_others: null, note: entry.note }],
       };
     }
+    // The sheet's own limits too, as the whole-sheet save keeps them: past them, no later save of these notes would go
+    if (next.terms.length > MAX_TERMS) return { ok: false, tooLong: `a series' glossary holds ${MAX_TERMS} entries at the most` };
+    if (next.characters.length > MAX_CHARACTERS) return { ok: false, tooLong: `a series' character sheet holds ${MAX_CHARACTERS} characters at the most` };
     const tooLong = briefTooLong(next);
     if (tooLong) return { ok: false, tooLong };
     SeriesNotesStore.replace(seriesId, next);

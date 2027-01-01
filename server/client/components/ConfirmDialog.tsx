@@ -111,7 +111,8 @@ function ConfirmDialogView({ dialog, onClose }: { dialog: ChoiceOptions; onClose
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4"
+      // Above the app's dialogs: a question asked from one (Replace?) must not open behind it
+      className="fixed inset-0 z-[110] flex items-center justify-center bg-black/60 p-4"
       onMouseDown={(e) => e.target === e.currentTarget && onClose(false)}
     >
       <div

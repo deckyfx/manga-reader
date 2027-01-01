@@ -158,8 +158,9 @@ export function AddPagesDialog({
   /** The Studio's placer for `sent`: a new workspace for a new pick, the one it made before for the same pick again. */
   const studioPlace = (sent: PagePick | string): Placer => async (resend, send) => {
     const reuse = resend && made.current?.sent === sent ? made.current.id : null;
-    // The same pick again goes back into its workspace, with the series chosen now
-    if (reuse !== null && made.current?.series !== seriesId) await renameWorkspace(reuse, { series_id: seriesId });
+    // The same pick again goes back into its workspace, with the series chosen now: always said, since an earlier
+    // answer may have been lost with the series saved all the same
+    if (reuse !== null) await renameWorkspace(reuse, { series_id: seriesId });
     const workspaceId = reuse ?? (await createWorkspace({ name, series_id: seriesId })).id;
     made.current = { sent, id: workspaceId, series: seriesId };
     return send(workspaceId, 0, () => {});

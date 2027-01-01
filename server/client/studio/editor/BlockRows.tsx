@@ -34,8 +34,10 @@ export function useSavedText(saved: string) {
   const previous = useRef(saved);
   useEffect(() => {
     // The server's new value replaces the draft only while the draft is still the old value, or is the new one: text
-    // changed since the save went (a markup button pressed while it was on its way) stays, to be saved next
-    setText((current) => (current === previous.current || current === saved ? saved : current));
+    // changed since the save went (a markup button pressed while it was on its way) stays, to be saved next. The old
+    // value is taken now, not when the update runs, which may be after the ref has moved on
+    const before = previous.current;
+    setText((current) => (current === before || current === saved ? saved : current));
     previous.current = saved;
   }, [saved]);
   return { text, setText, dirty: text !== saved };

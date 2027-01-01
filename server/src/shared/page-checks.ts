@@ -35,7 +35,8 @@ export interface Rendering {
  */
 export function missedRenderings(source: string, translation: string, renderings: readonly Rendering[]): Rendering[] {
   const said = source.replace(/\s+/g, "");
-  const english = translation.toLowerCase();
+  // Spaces of any kind (a line break where [br] was) count as one space, in the line and in the rendering alike
+  const english = translation.toLowerCase().replace(/\s+/g, " ");
   const listed = renderings
     .map((r) => ({ r, word: r.ja.replace(/\s+/g, "") }))
     .filter(({ r, word }) => word !== "" && r.en.trim() !== "");
@@ -50,7 +51,7 @@ export function missedRenderings(source: string, translation: string, renderings
     other.word.length > entry.word.length && other.at.some((o) => o <= start && start + entry.word.length <= o + other.word.length))));
   // A rendering is said when it stands as words of its own: "Ann" in "Ann cannot go", not inside "cannot"
   const says = (en: string): boolean => {
-    const escaped = en.trim().toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const escaped = en.trim().toLowerCase().replace(/\s+/g, " ").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, "u").test(english);
   };
   return counted.map(({ r }) => r).filter((r) => !says(r.en));

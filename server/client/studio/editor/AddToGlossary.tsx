@@ -69,14 +69,18 @@ export function AddToGlossaryDialog({ seriesId, seriesTitle, ja: startJa, en: st
       void qc.invalidateQueries({ queryKey: ["studio-group-checks"] });
       return true;
     },
+  });
+
+  const ready = ja.trim() !== "" && en.trim() !== "" && !addM.isPending;
+  // Told on this call, not the mutation: a dialog closed while it was on its way is told nothing, and so can't close a
+  // newer one opened since
+  const add = () => addM.mutate(undefined, {
     onSuccess: (added) => {
       if (!added) return;
       toast.success(`Added to ${seriesTitle}'s ${kind === "term" ? "glossary" : "characters"}. Translate again to use it.`);
       onClose();
     },
   });
-
-  const ready = ja.trim() !== "" && en.trim() !== "" && !addM.isPending;
 
   return (
     <Modal
@@ -89,7 +93,7 @@ export function AddToGlossaryDialog({ seriesId, seriesTitle, ja: startJa, en: st
           <button type="button" onClick={onClose} className="rounded-lg px-3 py-1.5 text-sm text-gray-300 hover:bg-gray-800">Cancel</button>
           <button
             type="button"
-            onClick={() => addM.mutate()}
+            onClick={add}
             disabled={!ready}
             className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
           >
@@ -98,7 +102,7 @@ export function AddToGlossaryDialog({ seriesId, seriesTitle, ja: startJa, en: st
         </>
       }
     >
-      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); if (ready) addM.mutate(); }}>
+      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); if (ready) add(); }}>
         <div className="flex gap-1" role="radiogroup" aria-label="Kind of entry">
           {(["term", "character"] as const).map((value) => (
             <button
