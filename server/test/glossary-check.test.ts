@@ -117,6 +117,14 @@ describe("adding one entry to a series' notes", () => {
     expect(kept.body.terms.map((t) => t.en)).toEqual(["wage slave"]);
   });
 
+  test("replacing a term's English without a note keeps the note it had", async () => {
+    const series = await call<{ series: { id: number } }>("POST", "/manage/api/series", { title: `Noted ${crypto.randomUUID()}` }, { cookie });
+    const base = `/manage/api/series/${series.body.series.id}/notes/entry`;
+    await call("POST", base, { kind: "term", ja: "社畜", en: "corporate slave", note: "a running joke" }, { cookie });
+    const replaced = await call<{ terms: { en: string; note: string | null }[] }>("POST", base, { kind: "term", ja: "社畜", en: "wage slave", replace: true }, { cookie });
+    expect(replaced.body.terms).toEqual([expect.objectContaining({ en: "wage slave", note: "a running joke" })]);
+  });
+
   test("is refused past the sheet's own limits, which the whole-sheet save keeps", async () => {
     const series = await call<{ series: { id: number } }>("POST", "/manage/api/series", { title: `Full ${crypto.randomUUID()}` }, { cookie });
     const id = series.body.series.id;

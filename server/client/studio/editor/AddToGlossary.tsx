@@ -1,4 +1,4 @@
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { addSeriesNotesEntry, ApiError, getSeriesNotes } from "../../api";
@@ -41,6 +41,14 @@ export function AddToGlossaryDialog({ seriesId, seriesTitle, ja: startJa, en: st
   const [ja, setJa] = useState(startJa);
   const [en, setEn] = useState(startEn);
   const [note, setNote] = useState("");
+  /** Whether the dialog is still open: an answer that comes after it closed asks nothing and replaces nothing. */
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+    };
+  }, []);
 
   const addM = useMutation({
     mutationFn: async (): Promise<boolean> => {
@@ -53,6 +61,7 @@ export function AddToGlossaryDialog({ seriesId, seriesTitle, ja: startJa, en: st
         saved = await addSeriesNotesEntry(seriesId, entry);
       } catch (err) {
         if (!(err instanceof ApiError) || err.status !== 409) throw err;
+        if (!open.current) return false;
         const notes = await getSeriesNotes(seriesId);
         const now = kind === "term"
           ? notes.terms.find((term) => key(term.ja) === key(entry.ja))?.en
@@ -60,7 +69,7 @@ export function AddToGlossaryDialog({ seriesId, seriesTitle, ja: startJa, en: st
         const question = kind === "term"
           ? { title: `${entry.ja} is in the glossary already`, message: `As “${now ?? "?"}”. Replace it with “${entry.en}”?` }
           : { title: `${entry.ja} is on the character sheet already`, message: `As “${now ?? "?"}”. Call them “${entry.en}” instead?` };
-        if (!(await confirm({ ...question, confirmLabel: "Replace" }))) return false;
+        if (!open.current || !(await confirm({ ...question, confirmLabel: "Replace" })) || !open.current) return false;
         saved = await addSeriesNotesEntry(seriesId, { ...entry, replace: true });
       }
       qc.setQueryData(["series-notes", seriesId], saved);

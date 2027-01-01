@@ -61,7 +61,8 @@ export class SeriesNotesStore {
       const at = notes.terms.findIndex((term) => key(term.ja) === key(entry.ja));
       const there = notes.terms[at];
       if (there && !replace) return { ok: false, existing: there.en };
-      const term = { ja: entry.ja, en: entry.en, note: entry.note };
+      // A note not given keeps the one the word had: replacing its English says nothing of its note
+      const term = { ja: entry.ja, en: entry.en, note: entry.note ?? there?.note ?? null };
       next = { ...notes, terms: there ? notes.terms.map((t, i) => (i === at ? term : t)) : [...notes.terms, term] };
     } else {
       const at = notes.characters.findIndex((c) => key(c.ja_name) === key(entry.ja));

@@ -318,7 +318,9 @@ function AddToGlossaryButton({ cardRef, sourceText, translatedText }: { cardRef:
         // The first box is the Japanese, the second the English; their selections outlast the click that blurs them
         const [source, translation] = Array.from(cardRef.current?.querySelectorAll("textarea") ?? []);
         // The English as it reads: markup ([b], [size=…]) is how a line is lettered, not what it says
-        target.add(selectedOr(source, sourceText), stripRichText(selectedOr(translation, translatedText)).trim());
+        // A selection can cut through markup ("Black Cat[/b]"): stripped, and whatever pieces of tags it cut are dropped too
+        const english = stripRichText(selectedOr(translation, translatedText)).replace(/\[\/?(?:b|i|size(?:=[\d.]+%)?|br\s*\/?)\]/gi, " ").replace(/\s+/g, " ").trim();
+        target.add(selectedOr(source, sourceText), english);
       }}
     >
       <BookMarked size={13} />
