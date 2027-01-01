@@ -750,10 +750,10 @@ export function StudioPageEditor() {
       label: page.skipped ? "Unskip this page" : "Skip this page",
       icon: <SkipForward size={14} />,
       hint: page.skipped
-        ? "Make it a page to translate again, from its original"
-        : "Leave it as it is (a credit page, a cover): its original is its finished image, and runs pass it by",
+        ? "Let runs work on it again; it stays as it is until one does"
+        : "Leave it as it is from now on (a credit page, a cover, a page finished by hand): runs pass it by",
       // After the saves: an edit still waiting would land after the skip and take it back
-      onSelect: () => afterSaves("skip", () => void skip.toggle(page)),
+      onSelect: () => afterSaves("skip", () => skip.toggle(page)),
       unavailable: unavailableWhen(translating, [skip.pendingId === page.id, "Saving…"], [queued.has("skip"), "Waiting for edits to save"]),
       pending: skip.pendingId === page.id,
       separated: true,

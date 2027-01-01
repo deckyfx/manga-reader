@@ -360,11 +360,11 @@ export function StudioWorkspacePage() {
                 actions={
                   <button
                     type="button"
-                    onClick={() => void skip.toggle(page)}
+                    onClick={() => skip.toggle(page)}
                     disabled={skip.pendingId === page.id || page.status === "queued" || page.status === "running" || page.finalized}
                     aria-pressed={page.skipped}
                     aria-label={page.skipped ? "Unskip this page" : "Skip this page"}
-                    title={page.skipped ? "Unskip: make it a page to translate again" : "Skip: leave it as it is (a credit page, a cover); runs pass it by"}
+                    title={page.skipped ? "Unskip: let runs work on it again (it stays as it is until one does)" : "Skip: leave it as it is from now on (a credit page, a cover); runs pass it by"}
                     className={`rounded-md p-1.5 disabled:opacity-40 ${page.skipped ? "bg-indigo-600 text-white hover:bg-indigo-500" : "bg-gray-900/90 text-gray-400 hover:bg-gray-800 hover:text-gray-50"}`}
                   >
                     {skip.pendingId === page.id ? <Loader2 size={14} className="animate-spin" /> : <SkipForward size={14} />}

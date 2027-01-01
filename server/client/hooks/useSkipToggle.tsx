@@ -1,22 +1,20 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { setPageSkipped } from "../api";
-import { useConfirm } from "../components/ConfirmDialog";
 import { useToast } from "../components/Toast";
 
 /** What the toggle needs of a page. */
 interface SkippablePage {
   id: string;
   skipped: boolean;
-  has_result: boolean;
 }
 
 /**
- * Skips a page (left as it is: its original is its finished image, and runs pass it by) or takes that back. Skipping a
- * page that has a result asks first, since what was done to it is replaced; the cards and the editor share this.
+ * Skips a page (left as it is from now on: runs pass it by; one never worked on becomes a finished page with nothing
+ * found) or takes that back, which keeps the page as it is. Nothing is lost either way, so nothing is asked; the cards
+ * and the editor share this.
  */
 export function useSkipToggle() {
   const qc = useQueryClient();
-  const confirm = useConfirm();
   const toast = useToast();
   const skipM = useMutation({
     mutationFn: ({ id, skipped }: { id: string; skipped: boolean }) => setPageSkipped(id, skipped),
@@ -31,18 +29,7 @@ export function useSkipToggle() {
     onError: (error) => toast.error(error.message),
   });
 
-  const toggle = async (page: SkippablePage) => {
-    if (!page.skipped && page.has_result) {
-      const ok = await confirm({
-        title: "Skip this page?",
-        message: "It is left as it is: its original becomes its finished image, and what was done to it — regions, text and lettering — is replaced. Working on it again starts from the original.",
-        confirmLabel: "Skip",
-        danger: true,
-      });
-      if (!ok) return;
-    }
-    skipM.mutate({ id: page.id, skipped: !page.skipped });
-  };
+  const toggle = (page: SkippablePage) => skipM.mutate({ id: page.id, skipped: !page.skipped });
 
   return { toggle, pendingId: skipM.isPending ? skipM.variables.id : null };
 }
