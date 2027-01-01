@@ -228,7 +228,14 @@ async function fileState(name: InstalledFont): Promise<string> {
  */
 async function withFamilies(installed: readonly InstalledFont[]): Promise<InstalledFont[]> {
   if (installed.length === 0) return [];
-  const available = (await listInstalledFonts()).map((font) => font.file);
+  let available: InstalledFont[];
+  try {
+    available = (await listInstalledFonts()).map((font) => font.file);
+  } catch (err) {
+    // Without the folder's list the fonts asked for are still loaded, each as it can be; only their families are missed
+    log.warn({ err: err instanceof Error ? err.message : String(err) }, "The fonts folder couldn't be listed; installed fonts load without their families");
+    return [...installed];
+  }
   return [...new Set([...installed, ...installed.flatMap((name) => familyOf(name, available))])];
 }
 

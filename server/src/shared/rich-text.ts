@@ -3,8 +3,9 @@
  * `[size=150%]…[/size]` a size against the block's own (50% to 200%). Tags nest; a typed line break is still a line
  * break, so there is no tag for one. Browser-safe, like the rest of `shared/`.
  *
- * Nothing typed is ever lost: a tag that isn't closed, a close without its open, tags that cross (`[b][i]…[/b][/i]`)
- * and a size that isn't a percentage (`[size=10]`) are kept as the characters they are, to be lettered and noticed.
+ * Nothing typed is ever lost: a tag that isn't closed, a close without its open, tags that cross (`[b][i]…[/b][/i]`,
+ * all four of them) and a size that isn't a percentage (`[size=10]`) are kept as the characters they are, to be
+ * lettered and noticed.
  * Everything that reads the translation as words — readers' bubbles, the translator's context, transcripts, search,
  * the checks — reads it through {@link stripRichText}.
  */
@@ -48,7 +49,9 @@ interface FoundTag {
 
 /**
  * The tags in `text` that pair up properly, each by where it starts. An open tag pairs with the next close of the same
- * name only if nothing opened since is still open: tags must nest. What doesn't pair is text.
+ * name only if nothing opened since is still open: tags must nest. A close that would cut across tags opened inside
+ * its own makes them all text — it, its open tag and every tag opened since — so that nothing half-applies. What
+ * doesn't pair is text.
  */
 function pairedTags(text: string): FoundTag[] {
   const found: FoundTag[] = [];
@@ -68,10 +71,16 @@ function pairedTags(text: string): FoundTag[] {
       open.push(tag);
       continue;
     }
-    const top = open.at(-1);
-    if (top?.name !== tag.name) continue;
+    const at = open.findLastIndex((opened) => opened.name === tag.name);
+    // A close with nothing of its name open is text
+    if (at < 0) continue;
+    // One that crosses tags opened inside it is text, and so are they and its own open tag: none of them can pair now
+    if (at < open.length - 1) {
+      open.length = at;
+      continue;
+    }
+    paired.push(open[at], tag);
     open.pop();
-    paired.push(top, tag);
   }
   return paired.sort((a, b) => a.start - b.start);
 }
