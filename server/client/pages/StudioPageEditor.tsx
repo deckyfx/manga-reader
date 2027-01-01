@@ -845,7 +845,12 @@ export function StudioPageEditor() {
     l: () => {
       if (page.finalized && !page.locked) return;
       if (busy) toast.info("The page is being translated");
-      else afterSaves("lock", () => lock.toggle(page));
+      // As the Lock button does: after the saves and what the canvas was still doing
+      else afterSaves("lock", () => {
+        const canvas = canvasHandle.current;
+        if (canvas) void canvas.exclusive(() => lock.toggleAsync(page));
+        else lock.toggle(page);
+      });
     },
   };
 

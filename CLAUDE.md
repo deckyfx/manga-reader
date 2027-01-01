@@ -268,7 +268,8 @@ anything unbalanced stays literal text), lettered run by run in the family's rea
 style's `orientation` is horizontal, sideways (turned 90° clockwise), stacked (upright letters in columns) or, left out,
 auto, which turns only a box at least twice as tall as wide whose horizontal lines would overflow or come out far
 smaller, and then stacks rather than turns sideways while stacked letters at least 60% as large (upright letters read
-more easily); `Typesetter.layout()` itself stays horizontal, and auto applies through `typesetBlock` / `typesetPage`. Fonts beyond Anime Ace are whatever `.ttf` / `.otf` files are in `data/fonts` (`FONTS_DIR`).
+more easily); `Typesetter.layout()` letters horizontally unless the style it is given names an orientation, and a style that
+names none gets auto only through `typesetBlock` / `typesetPage`. Fonts beyond Anime Ace are whatever `.ttf` / `.otf` files are in `data/fonts` (`FONTS_DIR`).
 
 **Client** (`client/`): React 19 + TanStack Query + Tailwind v4, Fabric.js canvas for the Studio editor (`client/studio/canvas/`).
 

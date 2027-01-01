@@ -977,7 +977,9 @@ export class Typesetter {
     }
     if (best) {
       const { found, lines } = best;
-      return { fontSize: found.size, largestFit: found.largest, lines, fits: true, ...about, brokenWords: found.broken };
+      // Mixed sizes: the largest the uniform search found may not be one whose lines, each as tall as it is, fit; the
+      // size they were found to fit at is what a page's shared size may be made of
+      return { fontSize: found.size, largestFit: mixed ? found.size : found.largest, lines, fits: true, ...about, brokenWords: found.broken };
     }
     return { fontSize: least, largestFit: least, lines: this.overflowLines(ctx, least), fits: false, ...about };
   }

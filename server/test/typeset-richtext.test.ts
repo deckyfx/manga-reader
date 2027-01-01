@@ -199,3 +199,15 @@ describe("a line break tag in the lettering", () => {
     expect(tagged.lines[0]?.text).toBe("WHAT!");
   });
 });
+
+describe("the largest size of mixed text", () => {
+  test("is the size its lines were found to fit at, each as tall as it is", () => {
+    // Where the uniform search's largest (28, 18) is more than the lines fit at each as tall as they are
+    for (const [w, h] of [[600, 120], [400, 80]]) {
+      const area = rectArea({ x: 0, y: 0, w, h }, false);
+      const layout = typesetter.layout("[size=200%]WHAT![/size] You think I know you? Really, after all this time?", area, 90);
+      expect(layout.fits).toBe(true);
+      expect(layout.largestFit).toBe(layout.fontSize);
+    }
+  });
+});
