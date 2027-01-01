@@ -472,8 +472,9 @@ describe("the Studio's page list and workspaces", () => {
     const id = await create({ name });
     const uploaded = await call("POST", `/studio/api/workspaces/${id}/pages`, await batch(0, ["a.png"]), { cookie });
     const pageId: string = uploaded.body.pages[0].id;
-    // Before filing it is the workspace's only: listed with it, not among the loose pages
-    const before = await call<Listed[]>("GET", "/studio/api/pages?filed=all&q=a.png", undefined, { cookie });
+    // Before filing it is the workspace's only: listed with it, not among the loose pages (the newest page, so the
+    // list's limit can't be what leaves it out)
+    const before = await call<Listed[]>("GET", "/studio/api/pages?filed=all", undefined, { cookie });
     expect(before.body.some((p) => p.id === pageId)).toBe(false);
 
     await call("POST", `/studio/api/workspaces/${id}/file`, { chapter_id: chapterId }, { cookie });

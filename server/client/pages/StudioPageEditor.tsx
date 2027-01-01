@@ -36,6 +36,7 @@ import {
   rerunPage,
   runStage,
   listFonts,
+  type BlockPatch,
   type TextStyle,
   type PageImage,
   type StudioPageDetail,
@@ -171,6 +172,10 @@ export function StudioPageEditor() {
   // Actions waiting on saves, by key: the ref rejects a second click synchronously, the state disables its control
   const queuedRef = useRef(new Set<string>());
   const [queued, setQueued] = useState<ReadonlySet<string>>(() => new Set());
+  /** Sends the edits still waiting out their pause, so what comes next is queued after them. */
+  const flushPending = useCallback(() => {
+    for (const flush of flushers.current) flush();
+  }, []);
   const afterSaves = useCallback((key: string, action: () => void) => {
     if (queuedRef.current.has(key)) return;
     queuedRef.current.add(key);
@@ -847,29 +852,43 @@ export function StudioPageEditor() {
   };
   /**
    * Turns the selected block's lettering to the next orientation (or the previous one): Auto → Horizontal → Sideways →
-   * Stacked → Auto. It changes the block's own style as the Lettering form does, after the saves still pending (the
-   * form's among them), working from the block as it then is, so a quick press after an edit builds on the edit.
+   * Stacked → Auto, as the Lettering form would. Every press counts, in order: each is a save on the block's queue
+   * (the canvas's), worked out from the block as the server has it when its turn comes, so presses made while one is
+   * still saving, an Undo before it, the Lettering form's pending change (sent first) or a named style just chosen
+   * are built on, never lost. The preview steps on at once from what is shown.
    */
   const cycleOrientation = (step: 1 | -1) => {
     const blockId = selectedBlock;
     if (blockId === null) return;
     if (page.locked) return void toast.info("This page is locked: unlock it first (Ctrl+L)");
     if (busy || page.finalized) return;
-    afterSaves("orientation", () => {
-      const current = qc.getQueryData<StudioPageDetail>(["studio-page", id]);
-      const block = current?.blocks.find((b) => b.id === blockId);
-      if (!current || !block || !thisEditor()) return;
-      const base = block.style_id === null ? undefined : current.styles.find((s) => s.id === block.style_id)?.style;
-      const { style, orientation: next } = orientationStep(block.style as TextStyle | null, base, step);
-      setBlockStyle(blockId, style);
-      const save = saveBlock(blockId, { style }, { label: "Change orientation", merge: `orientation:${blockId}`, mergeWithin: 2000 })
-        .then(setDetail, (error: Error) => {
-          toast.error(error.message);
-          void qc.invalidateQueries({ queryKey: ["studio-page", id] });
-        });
-      trackSave(save);
-      toast.info(`Orientation: ${ORIENTATION_NAMES[next]}`);
-    });
+    const current = qc.getQueryData<StudioPageDetail>(["studio-page", id]);
+    const block = current?.blocks.find((b) => b.id === blockId);
+    if (!current || !block) return;
+    const baseOf = (styleId: number | null) => (styleId === null ? undefined : current.styles.find((s) => s.id === styleId)?.style);
+    // Edits still waiting out their pause (the Lettering form's) go into the queue ahead of this one
+    flushPending();
+    const shown = orientationStep(block.style as TextStyle | null, baseOf(block.style_id), step);
+    setBlockStyle(blockId, shown.style);
+    toast.info(`Orientation: ${ORIENTATION_NAMES[shown.orientation]}`);
+    // …and so do named styles chosen and still waiting their turn (`applyStyle`): a press after a choice turns the
+    // chosen style's orientation, as the preview does. Presses don't wait for each other here, only for those
+    // choices: each joins the canvas's queue a microtask later, in the order pressed and before any later key (an
+    // Undo) can join it
+    const save = styleChoices.current.then(() => saveBlock(
+      blockId,
+      (stored) => ({ style: orientationStep(stored.style as TextStyle | null, baseOf(stored.style_id), step).style as BlockPatch["style"] }),
+      { label: "Change orientation", merge: `orientation:${blockId}`, mergeWithin: 2000 },
+    ));
+    // Tracked as it is, so an action waiting on the saves doesn't run after this one failed
+    trackSave(save);
+    save.then(
+      (detail) => { if (thisEditor()) setDetail(detail); },
+      (error: Error) => {
+        toast.error(error.message);
+        void qc.invalidateQueries({ queryKey: ["studio-page", id] });
+      },
+    );
   };
   shortcuts.current = {
     arrowright: () => cycleOrientation(1),

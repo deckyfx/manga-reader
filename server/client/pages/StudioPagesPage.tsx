@@ -269,9 +269,9 @@ export function StudioPagesPage() {
               <PageGrid pages={group.pages} card={card} />
             </section>
           ) : (
-            <details key={group.chapter.chapter_id} open className="group mb-6">
+            <details key={group.chapter.chapter_id} open className="group/chapter mb-6">
               <summary className="mb-2 flex cursor-pointer list-none items-center gap-2 text-xs text-gray-500 hover:text-gray-300 [&::-webkit-details-marker]:hidden">
-                <ChevronRight size={13} className="transition-transform group-open:rotate-90" aria-hidden />
+                <ChevronRight size={13} className="transition-transform group-open/chapter:rotate-90" aria-hidden />
                 <span className="font-medium uppercase tracking-wide">{group.chapter.series_title}</span>
                 <span className="truncate text-gray-400">· {chapterName(group.chapter)}</span>
                 <span>— {group.pages.length} page{group.pages.length === 1 ? "" : "s"}</span>
