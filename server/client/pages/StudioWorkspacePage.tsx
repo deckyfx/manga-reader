@@ -120,6 +120,19 @@ export function StudioWorkspacePage() {
     void qc.invalidateQueries({ queryKey: ["workspaces"] });
   }, [finishedAt, id, qc]);
 
+  // While a run goes, pages are queued one at a time as their turn comes, so the grid is reloaded each time the run
+  // moves on (a page starts, one finishes or fails), showing each page's state and thumbnail as it changes rather
+  // than only once the whole run is over
+  const progress = runQ.data && "running" in runQ.data && runQ.data.running
+    ? `${id}:${runQ.data.currentPageId ?? ""}:${runQ.data.done}:${runQ.data.failed}`
+    : null;
+  const seenProgress = useRef<string | null>(null);
+  useEffect(() => {
+    if (progress === null || seenProgress.current === progress) return;
+    seenProgress.current = progress;
+    void qc.invalidateQueries({ queryKey: ["workspace", id] });
+  }, [progress, id, qc]);
+
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["workspace", id] });
     void qc.invalidateQueries({ queryKey: ["workspaces"] });

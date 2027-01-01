@@ -22,6 +22,8 @@ interface StudioPageCardProps {
   caption?: ReactNode;
   /** Buttons shown in the corner on hover (file, discard, …). */
   actions?: ReactNode;
+  /** Always shown in the top-left corner (a link to where the page is worked on, …), except while picking pages. */
+  badge?: ReactNode;
   /** Selection mode: a click picks the page instead of opening it. */
   selecting?: boolean;
   selected?: boolean;
@@ -29,7 +31,7 @@ interface StudioPageCardProps {
 }
 
 /** One page in a Studio grid: its latest image, how far it got, and what it is called. */
-export function StudioPageCard({ page, caption, actions, selecting = false, selected = false, onToggleSelect }: StudioPageCardProps) {
+export function StudioPageCard({ page, caption, actions, badge, selecting = false, selected = false, onToggleSelect }: StudioPageCardProps) {
   return (
     <div className="group relative">
       <Link
@@ -91,6 +93,7 @@ export function StudioPageCard({ page, caption, actions, selecting = false, sele
           {selected ? "✓" : ""}
         </span>
       )}
+      {badge && !selecting && <div className="absolute left-2 top-2 max-w-[calc(100%-5rem)]">{badge}</div>}
       {actions && !selecting && (
         <div className="absolute right-2 top-2 flex gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
           {actions}

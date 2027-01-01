@@ -60,6 +60,8 @@ import { pageTurner } from "../studio/canvas/page-turner";
 import { PageCanvas, type PageCanvasHandle } from "../studio/canvas/PageCanvas";
 import { buildLettering, relayoutBlock, useInstalledFonts, useTypesetter } from "../studio/text/typesetter";
 import { placementOf } from "../../src/shared/text-styles";
+import type { Orientation } from "../../src/shared/typeset";
+import { orientationStep } from "../studio/editor/orientation-step";
 import { LetteringContext, type LetteringContextValue } from "../studio/editor/lettering-context";
 import { StylesPanel } from "../studio/editor/StylesPanel";
 import { readToolset, saveToolset, toolsetScope } from "../studio/toolset";
@@ -73,6 +75,9 @@ import { SentNotesPanel } from "../studio/editor/SentNotesPanel";
 import { BlockSaveContext, saveBlockNow, type SaveBlock } from "../studio/editor/block-save";
 import { FindReplaceDialog } from "../studio/editor/FindReplaceDialog";
 import { ChecksPanel, GroupChecks, publishWarning, type CheckScope } from "../studio/editor/ChecksPanel";
+
+/** How the orientation shortcut names what it chose. */
+const ORIENTATION_NAMES: Record<Orientation, string> = { auto: "Auto", horizontal: "Horizontal", sideways: "Sideways", stacked: "Stacked" };
 
 /** How the shortcuts' modifier is written on this machine. */
 const MOD = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl+";
@@ -282,7 +287,7 @@ export function StudioPageEditor() {
   const confirm = useConfirm();
   const lock = useLockToggle();
   const toast = useToast();
-  /** What Ctrl (⌘) + B, L, P and R do on this page as it is now; set each render, read by the key handler. */
+  /** What Ctrl (⌘) + B, L, P, R and ← / → do on this page as it is now; set each render, read by the key handler. */
   const shortcuts = useRef<Record<string, () => void>>({});
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -840,7 +845,35 @@ export function StudioPageEditor() {
     else if (action.unavailable) toast.info(action.unavailable);
     else action.onSelect();
   };
+  /**
+   * Turns the selected block's lettering to the next orientation (or the previous one): Auto → Horizontal → Sideways →
+   * Stacked → Auto. It changes the block's own style as the Lettering form does, after the saves still pending (the
+   * form's among them), working from the block as it then is, so a quick press after an edit builds on the edit.
+   */
+  const cycleOrientation = (step: 1 | -1) => {
+    const blockId = selectedBlock;
+    if (blockId === null) return;
+    if (page.locked) return void toast.info("This page is locked: unlock it first (Ctrl+L)");
+    if (busy || page.finalized) return;
+    afterSaves("orientation", () => {
+      const current = qc.getQueryData<StudioPageDetail>(["studio-page", id]);
+      const block = current?.blocks.find((b) => b.id === blockId);
+      if (!current || !block || !thisEditor()) return;
+      const base = block.style_id === null ? undefined : current.styles.find((s) => s.id === block.style_id)?.style;
+      const { style, orientation: next } = orientationStep(block.style as TextStyle | null, base, step);
+      setBlockStyle(blockId, style);
+      const save = saveBlock(blockId, { style }, { label: "Change orientation", merge: `orientation:${blockId}`, mergeWithin: 2000 })
+        .then(setDetail, (error: Error) => {
+          toast.error(error.message);
+          void qc.invalidateQueries({ queryKey: ["studio-page", id] });
+        });
+      trackSave(save);
+      toast.info(`Orientation: ${ORIENTATION_NAMES[next]}`);
+    });
+  };
   shortcuts.current = {
+    arrowright: () => cycleOrientation(1),
+    arrowleft: () => cycleOrientation(-1),
     b: fromMenu("render"),
     r: fromMenu("rerun"),
     p: fromMenu("publish"),

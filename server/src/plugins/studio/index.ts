@@ -50,7 +50,7 @@ import { fetchImage } from "@/services/image-fetch";
 import { enginesNotReady, ocrNotReady, pageEngines } from "@/services/page-engines";
 import { historyFile, listHistory, restoreResult } from "@/services/page-history";
 import { finalizePage, planFinalize } from "@/services/page-finalize";
-import { pageLocation, pageLocations } from "@/services/page-location";
+import { pageLocation, pageLocations, pageWorkspaces } from "@/services/page-location";
 import { publishBlocker, publishDraft } from "@/services/draft-publish";
 import { discardPage } from "@/services/page-discard";
 import { publishPage } from "@/services/page-publish";
@@ -501,8 +501,8 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
         ...(query.chapter_id !== undefined ? { chapterId: query.chapter_id } : {}),
         ...(query.q !== undefined ? { search: query.q } : {}),
       });
-      const located = await pageLocations(pages);
-      return pages.map((page) => ({ ...toSummary(page), location: located.get(page.id) ?? null }));
+      const [located, workedIn] = await Promise.all([pageLocations(pages), pageWorkspaces(pages)]);
+      return pages.map((page) => ({ ...toSummary(page), location: located.get(page.id) ?? null, worked_in: workedIn.get(page.id) ?? null }));
     },
     {
       query: t.Object({

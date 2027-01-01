@@ -52,6 +52,8 @@ export const PageSummary = t.Object({
   locked: t.Boolean(),
   /** Series, chapter and reading position, for pages filed into a chapter. */
   location: t.Optional(t.Nullable(PageLocationSchema)),
+  /** The workspace it is worked on in: its own, or the one holding a draft of it. The page list only. */
+  worked_in: t.Optional(t.Nullable(t.Object({ id: t.Integer(), name: t.String() }))),
 });
 
 /** A page row as the Studio lists it (without its location, which callers look up in bulk). */

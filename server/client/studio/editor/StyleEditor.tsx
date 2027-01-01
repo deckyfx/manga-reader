@@ -80,6 +80,9 @@ const FIELD_LABELS: Record<LookField, string> = {
   orientation: "orientation",
 };
 
+/** How the editor's shortcuts' modifier is written on this machine. */
+const SHORTCUT_MOD = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl+";
+
 /** How each orientation is offered (see ORIENTATIONS in src/shared/typeset.ts). */
 const ORIENTATION_LABELS: Record<Orientation, string> = {
   auto: "Auto",
@@ -162,7 +165,7 @@ export function LookFields({ shown, base, onChange, disabled, installedFonts }: 
       </div>
       <label
         className="flex items-center justify-between gap-2"
-        title="Auto letters across unless the box is too narrow for its words; Sideways turns the text to read downwards; Stacked puts one letter under another, for a short title or sign"
+        title={`Auto letters across unless the box is too narrow for its words; Sideways turns the text to read downwards; Stacked puts one letter under another, for a short title or sign. ${SHORTCUT_MOD}← / ${SHORTCUT_MOD}→ turn the selected block to the next one`}
       >
         Orientation
         <select

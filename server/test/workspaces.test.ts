@@ -460,3 +460,61 @@ describe("an archive's pages", () => {
     expect(refused.body.error).toContain("isn't an archive");
   });
 });
+
+describe("the Studio's page list and workspaces", () => {
+  type Listed = { id: string; workspace_id: number | null; worked_in: { id: number; name: string } | null };
+
+  test("a workspace's page filed into a chapter is in 'chapter' and 'all', and names its workspace", async () => {
+    const series = await call<{ series: { id: number } }>("POST", "/manage/api/series", { title: `Listed ${crypto.randomUUID()}` }, { cookie });
+    const made = await call<{ unsorted: { id: number }[] }>("POST", "/manage/api/chapters", { series_id: series.body.series.id, title: "One" }, { cookie });
+    const chapterId = made.body.unsorted[0]!.id;
+    const name = `Filed list ${crypto.randomUUID()}`;
+    const id = await create({ name });
+    const uploaded = await call("POST", `/studio/api/workspaces/${id}/pages`, await batch(0, ["a.png"]), { cookie });
+    const pageId: string = uploaded.body.pages[0].id;
+    // Before filing it is the workspace's only: listed with it, not among the loose pages
+    const before = await call<Listed[]>("GET", "/studio/api/pages?filed=all&q=a.png", undefined, { cookie });
+    expect(before.body.some((p) => p.id === pageId)).toBe(false);
+
+    await call("POST", `/studio/api/workspaces/${id}/file`, { chapter_id: chapterId }, { cookie });
+
+    for (const filed of ["chapter", "all"]) {
+      const listed = await call<Listed[]>("GET", `/studio/api/pages?filed=${filed}`, undefined, { cookie });
+      const page = listed.body.find((p) => p.id === pageId);
+      expect(page, `listed under ${filed}`).toBeDefined();
+      expect(page!.worked_in).toEqual({ id, name });
+    }
+    const inbox = await call<Listed[]>("GET", "/studio/api/pages?filed=inbox", undefined, { cookie });
+    expect(inbox.body.some((p) => p.id === pageId)).toBe(false);
+  });
+
+  test("a chapter page sent to the Studio names the workspace its draft is in", async () => {
+    const series = await call<{ series: { id: number } }>("POST", "/manage/api/series", { title: `Drafted ${crypto.randomUUID()}` }, { cookie });
+    const made = await call<{ unsorted: { id: number }[] }>("POST", "/manage/api/chapters", { series_id: series.body.series.id, title: "One" }, { cookie });
+    const chapterId = made.body.unsorted[0]!.id;
+    const form = new FormData();
+    form.append("files", new File([await png("#335577")], "p0.png"));
+    await call("POST", `/manage/api/chapters/${chapterId}/pages`, form, { cookie });
+    const before = await call<Listed[]>("GET", `/studio/api/pages?filed=chapter&chapter_id=${chapterId}`, undefined, { cookie });
+    const originId = before.body[0]!.id;
+    // Worked on nowhere yet
+    expect(before.body[0]!.worked_in).toBeNull();
+
+    const sent = await call("POST", `/manage/api/chapters/${chapterId}/to-studio`, undefined, { cookie });
+    const workspace = await call("GET", `/studio/api/workspaces/${sent.body.workspace_id}`, undefined, { cookie });
+
+    const listed = await call<Listed[]>("GET", "/studio/api/pages?filed=chapter", undefined, { cookie });
+    const origin = listed.body.find((p) => p.id === originId);
+    expect(origin!.workspace_id).toBeNull();
+    expect(origin!.worked_in).toEqual({ id: sent.body.workspace_id, name: workspace.body.workspace.name });
+  });
+
+  test("a loose Inbox page is worked on nowhere", async () => {
+    const { page: made } = await PageStore.findOrCreate(crypto.randomUUID(), "upload");
+    const pageId = made.id;
+    const inbox = await call<Listed[]>("GET", "/studio/api/pages?filed=inbox", undefined, { cookie });
+    const page = inbox.body.find((p) => p.id === pageId);
+    expect(page).toBeDefined();
+    expect(page!.worked_in).toBeNull();
+  });
+});
