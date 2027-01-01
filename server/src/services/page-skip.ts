@@ -59,19 +59,28 @@ export async function skipPage(id: string): Promise<{ ok: true } | EditRefusal> 
 }
 
 /**
- * Takes the skip back: the page becomes one a run translates from the start — its stages and everything made from its
- * original are gone, as after an import.
+ * Discards the work done on a page: it becomes what an import leaves — its original and nothing made from it, no
+ * blocks, no stages — so the next run translates it from the start. A skip is taken back the same way. What readers see
+ * doesn't change: a published page keeps its published image until the next publish. Refused for a page that can't be
+ * worked on now (see {@link editBlocker}), a finalized one included: its work is gone already, and "Redo" is its way back.
  */
-export async function unskipPage(id: string): Promise<{ ok: true } | EditRefusal> {
+export async function resetPage(id: string): Promise<{ ok: true } | EditRefusal> {
   const page = await PageStore.findById(id);
   if (!page) return { code: 404, error: "page not found" };
-  if (!page.skipped) return { ok: true };
   const blocked = editBlocker(page);
   if (blocked) return blocked;
-  // Outputs first: stopped part-way, the page is still skipped, and skipping or unskipping again finishes the job
+  if (!existsSync(join(pageDir(id), "original.png"))) return { code: 409, error: "this page has no original to go back to" };
+  // Outputs first: stopped part-way, the page still says it was worked on (or skipped), and resetting again finishes it
   await clearOutputs(pageDir(id));
   await PageStore.clearStages(id);
   PageStore.writeJob(id, { source: page.source, width: page.width, height: page.height, blocks: [] });
-  await PageStore.update(id, { skipped: false });
+  await PageStore.update(id, { skipped: false, handEdited: false, status: "done", errorMessage: null });
   return { ok: true };
+}
+
+/** Takes a skip back: the page becomes one a run translates from the start (see {@link resetPage}). */
+export async function unskipPage(id: string): Promise<{ ok: true } | EditRefusal> {
+  const page = await PageStore.findById(id);
+  if (!page) return { code: 404, error: "page not found" };
+  return page.skipped ? resetPage(id) : { ok: true };
 }

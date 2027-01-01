@@ -94,3 +94,31 @@ describe("skipping a page", () => {
     expect((await skip(crypto.randomUUID(), true)).status).toBe(404);
   });
 });
+
+describe("discarding a page's work", () => {
+  test("puts it back as imported: its original and nothing made from it, no blocks, no stages", async () => {
+    const { pages: [pageId] } = await workspaceOf(1);
+    const dir = pageDir(pageId!);
+    // A page somebody worked on: a block by hand, and the files a run leaves
+    await call("POST", `/studio/api/pages/${pageId}/blocks`, { kind: "text", x: 4, y: 4, w: 20, h: 20, source_text: "あ", translated_text: "a" }, { cookie });
+    for (const file of ["mask.png", "overlay.png", "clean-text.png", "result.png"]) await Bun.write(join(dir, file), await bytesOf(pageId!, "original.png"));
+    await PageStore.setStage(pageId!, "render", "fresh");
+
+    const res = await call<{ page: { skipped: boolean; has_result: boolean }; blocks: unknown[]; stages: unknown[] }>("POST", `/studio/api/pages/${pageId}/reset`, undefined, { cookie });
+    expect(res.status).toBe(200);
+    expect(res.body.blocks).toEqual([]);
+    expect(res.body.stages).toEqual([]);
+    expect(res.body.page.has_result).toBe(false);
+    for (const file of ["mask.png", "overlay.png", "clean-text.png", "result.png"]) expect(existsSync(join(dir, file))).toBe(false);
+    expect(existsSync(join(dir, "original.png"))).toBe(true);
+    const after = await PageStore.findById(pageId!);
+    expect(after?.handEdited).toBe(false);
+    expect(await needsRun(after!)).toBe(true);
+  });
+
+  test("is refused for a finalized page, whose work is gone already", async () => {
+    const { pages: [pageId] } = await workspaceOf(1);
+    await PageStore.update(pageId!, { finalizedAt: new Date().toISOString() });
+    expect((await call("POST", `/studio/api/pages/${pageId}/reset`, undefined, { cookie })).status).toBe(409);
+  });
+});

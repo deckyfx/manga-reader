@@ -57,7 +57,7 @@ import { publishPage } from "@/services/page-publish";
 import { decodeBase64Image, MAX_IMAGE_BYTES, runStoredPage, submitPageJob } from "@/services/page-jobs";
 import { MASK_LAYER_FILES, PagePipeline, sfxChosen, type BlockShape, type PageBlock } from "@/services/page-pipeline";
 import { runPageStage, sfxLevelFor, type RunnableStage } from "@/services/page-stages";
-import { skipPage, unskipPage } from "@/services/page-skip";
+import { resetPage, skipPage, unskipPage } from "@/services/page-skip";
 import { FONT_FILES, installedFontFile, listInstalledFonts } from "@/services/typeset-service";
 import { applyTuning, staleStagesFor, tuningError, type TuningKey } from "@/shared/page-tuning";
 import { bakeStyle, type StyleLook } from "@/shared/text-styles";
@@ -1213,6 +1213,16 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       }),
       response: { 200: PageDetail, 404: ErrBody, 409: ErrBody },
     },
+  )
+
+  .post(
+    "/pages/:id/reset",
+    ({ params, status }) => withPageLock(params.id, async () => {
+      const outcome = await resetPage(params.id);
+      if ("code" in outcome) return status(outcome.code, { error: outcome.error });
+      return (await pageDetail(params.id)) ?? status(404, { error: "page not found" });
+    }),
+    { params: IdParams, response: { 200: PageDetail, 404: ErrBody, 409: ErrBody } },
   )
 
   .post(
