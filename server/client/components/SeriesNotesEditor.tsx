@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, Loader2, Plus, Trash2, Upload } from "lucide-react";
 import { getSeriesNotes, saveSeriesNotes, type CharacterEntry, type SeriesNotes, type TermEntry } from "../api";
@@ -112,7 +112,8 @@ function download(name: string, text: string, type: string): void {
  */
 export function SeriesNotesForm({ draft, setDraft, fileStem, compact = false }: {
   draft: SeriesNotes;
-  setDraft: (draft: SeriesNotes) => void;
+  /** The draft's setter, as `useSeriesNotes` gives it: an import lands on the draft as it is when the import ends. */
+  setDraft: Dispatch<SetStateAction<SeriesNotes | null>>;
   /** The start of an exported file's name, e.g. the series title. */
   fileStem: string;
   /** Narrower: the character sheet shows fewer columns (the panel on a workspace). */
@@ -151,13 +152,24 @@ export function SeriesNotesForm({ draft, setDraft, fileStem, compact = false }: 
       });
       mode = replace ? "replace" : "keep";
     }
-    const merged = mergeTerms(draft.terms, parsed.entries, mode);
-    if (merged.terms.length > MAX_TERMS) {
-      toast.error(`Not imported: the glossary would hold ${merged.terms.length} entries, and ${MAX_TERMS} is the most`);
-      return;
-    }
-    setDraft({ ...draft, terms: merged.terms });
-    toast.info(`Imported: ${merged.added} added, ${merged.replaced} replaced. Save to keep them.`);
+    // Onto the draft as it is now: it stayed editable while the file was read and the question asked
+    let outcome: ReturnType<typeof mergeTerms> | "too many" | null = null;
+    setDraft((current) => {
+      if (!current) return current;
+      const merged = mergeTerms(current.terms, parsed.entries, mode);
+      if (merged.terms.length > MAX_TERMS) {
+        outcome = "too many";
+        return current;
+      }
+      outcome = merged;
+      return { ...current, terms: merged.terms };
+    });
+    // The updater has run by the next task; told then, once, whatever React did with it meanwhile
+    setTimeout(() => {
+      const told = outcome as ReturnType<typeof mergeTerms> | "too many" | null;
+      if (told === "too many") toast.error(`Not imported: the glossary would hold more than ${MAX_TERMS} entries`);
+      else if (told) toast.info(`Imported: ${told.added} added, ${told.replaced} replaced. Save to keep them.`);
+    }, 0);
   };
 
   return (

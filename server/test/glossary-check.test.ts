@@ -20,6 +20,15 @@ describe("missed renderings", () => {
     expect(missedRenderings("社畜ちゃん", "Shachiku-chan", renderings)).toEqual([]);
   });
 
+  test("a shorter word said by itself as well still counts there", () => {
+    expect(missedRenderings("社畜ちゃんは社畜だ", "Shachiku-chan is a slave", renderings)).toEqual([renderings[1]]);
+  });
+
+  test("lengths are compared without spaces, as the words are matched", () => {
+    const spaced = [{ ja: "社    畜", en: "corporate slave" }, { ja: "社畜ちゃん", en: "Shachiku-chan" }];
+    expect(missedRenderings("社畜ちゃん", "Shachiku-chan", spaced)).toEqual([]);
+  });
+
   test("spaces in the Japanese are ignored, and a word not said is no miss", () => {
     expect(missedRenderings("先輩 ちゃん", "the senior", renderings)).toEqual([renderings[2]]);
     expect(missedRenderings("こんにちは", "Hello", renderings)).toEqual([]);

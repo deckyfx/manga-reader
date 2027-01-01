@@ -44,19 +44,24 @@ export function AddToGlossaryDialog({ seriesId, seriesTitle, ja: startJa, en: st
 
   const addM = useMutation({
     mutationFn: async (): Promise<boolean> => {
-      // Read now, not when the dialog opened: somebody may have saved the notes since
-      const notes = await getSeriesNotes(seriesId);
       const key = (text: string) => text.replace(/\s+/g, "");
       const word = ja.trim(), english = en.trim(), remark = note.trim() || null;
+      // Asked first, on the notes as they are now; then read again right before the save, so a save somebody made while
+      // the question was open is kept (the notes are saved whole, so what is sent must be the newest)
+      const asked = await getSeriesNotes(seriesId);
       if (kind === "term") {
-        const at = notes.terms.findIndex((term) => key(term.ja) === key(word));
-        if (at >= 0 && !(await confirm({ title: `${word} is in the glossary already`, message: `As “${notes.terms[at]!.en}”. Replace it with “${english}”?`, confirmLabel: "Replace" }))) return false;
+        const there = asked.terms.find((term) => key(term.ja) === key(word));
+        if (there && !(await confirm({ title: `${word} is in the glossary already`, message: `As “${there.en}”. Replace it with “${english}”?`, confirmLabel: "Replace" }))) return false;
+        const notes = await getSeriesNotes(seriesId);
         const entry = { ja: word, en: english, note: remark };
+        const at = notes.terms.findIndex((term) => key(term.ja) === key(word));
         const terms = at >= 0 ? notes.terms.map((term, i) => (i === at ? entry : term)) : [...notes.terms, entry];
         qc.setQueryData(["series-notes", seriesId], await saveSeriesNotes(seriesId, { ...notes, terms }));
       } else {
+        const there = asked.characters.find((c) => key(c.ja_name) === key(word));
+        if (there && !(await confirm({ title: `${word} is on the character sheet already`, message: `As “${there.en_name}”. Call them “${english}” instead?`, confirmLabel: "Replace" }))) return false;
+        const notes = await getSeriesNotes(seriesId);
         const at = notes.characters.findIndex((c) => key(c.ja_name) === key(word));
-        if (at >= 0 && !(await confirm({ title: `${word} is on the character sheet already`, message: `As “${notes.characters[at]!.en_name}”. Call them “${english}” instead?`, confirmLabel: "Replace" }))) return false;
         const characters = at >= 0
           ? notes.characters.map((c, i) => (i === at ? { ...c, en_name: english, note: remark ?? c.note } : c))
           : [...notes.characters, { ja_name: word, en_name: english, pronoun: null, speech: null, first_person: null, calls_others: null, note: remark }];

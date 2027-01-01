@@ -41,16 +41,31 @@ export function SeriesNotesPanel({
   const closeRef = useRef(close);
   closeRef.current = close;
 
+  // Focus comes in when it opens, stays in while it is open, and goes back to what opened it when it closes
   useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     frameRef.current?.focus();
+    const focusable = (): HTMLElement[] => Array.from(frameRef.current?.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea") ?? [])
+      .filter((el) => el.offsetParent !== null && !el.matches(":disabled"));
     const onKeyDown = (e: KeyboardEvent) => {
-      // A dialog over the panel (the close question) takes its own keys
-      if (e.key !== "Escape" || document.querySelector("[role='alertdialog']")) return;
-      e.preventDefault();
-      void closeRef.current();
+      // A dialog over the panel (the close question, an import's question) takes its own keys
+      if (document.querySelector("[role='alertdialog']")) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        void closeRef.current();
+      } else if (e.key === "Tab") {
+        const items = focusable();
+        if (items.length === 0) return;
+        const at = items.indexOf(document.activeElement as HTMLElement);
+        e.preventDefault();
+        items[(at + (e.shiftKey ? items.length - 1 : 1) + (at < 0 && e.shiftKey ? 1 : 0)) % items.length]?.focus();
+      }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      opener?.focus();
+    };
   }, []);
 
   return createPortal(

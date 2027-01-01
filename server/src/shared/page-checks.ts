@@ -30,18 +30,25 @@ export interface Rendering {
 
 /**
  * The renderings a line doesn't follow: the Japanese says the word (spaces ignored) and the English doesn't say what the
- * series' notes give for it (case ignored). A word inside a longer one that is listed too counts only as the longer.
+ * series' notes give for it (case ignored). Where a listed word is part of a longer listed word said at the same place
+ * (社畜 in 社畜ちゃん), only the longer counts there; the shorter still counts wherever it is said by itself.
  */
 export function missedRenderings(source: string, translation: string, renderings: readonly Rendering[]): Rendering[] {
   const said = source.replace(/\s+/g, "");
   const english = translation.toLowerCase();
-  const found = renderings.filter((r) => {
-    const word = r.ja.replace(/\s+/g, "");
-    return word !== "" && r.en.trim() !== "" && said.includes(word);
-  });
-  // 社畜 inside 社畜ちゃん is the character, not the common word: only the longest listed word at a place counts
-  const longest = found.filter((r) => !found.some((other) => other !== r && other.ja.replace(/\s+/g, "").includes(r.ja.replace(/\s+/g, "")) && other.ja.length > r.ja.length));
-  return longest.filter((r) => !english.includes(r.en.trim().toLowerCase()));
+  const listed = renderings
+    .map((r) => ({ r, word: r.ja.replace(/\s+/g, "") }))
+    .filter(({ r, word }) => word !== "" && r.en.trim() !== "");
+  /** Where each word is said: the start of every occurrence. */
+  const places = (word: string): number[] => {
+    const at: number[] = [];
+    for (let i = said.indexOf(word); i >= 0; i = said.indexOf(word, i + 1)) at.push(i);
+    return at;
+  };
+  const found = listed.map((entry) => ({ ...entry, at: places(entry.word) })).filter((entry) => entry.at.length > 0);
+  const counted = found.filter((entry) => entry.at.some((start) => !found.some((other) =>
+    other.word.length > entry.word.length && other.at.some((o) => o <= start && start + entry.word.length <= o + other.word.length))));
+  return counted.map(({ r }) => r).filter((r) => !english.includes(r.en.trim().toLowerCase()));
 }
 
 /**

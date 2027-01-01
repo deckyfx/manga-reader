@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, Plus } from "lucide-react";
 import { createSeries, listSeries } from "../api";
@@ -12,17 +12,21 @@ export function SeriesSelect({
   onChange,
   disabled = false,
   id,
+  onMaking,
 }: {
   value: number | null;
   onChange: (seriesId: number | null) => void;
   disabled?: boolean;
   /** For a label's `htmlFor`. */
   id?: string;
+  /** Told while a new series is being named or made, so what depends on the choice can wait for it. */
+  onMaking?: (making: boolean) => void;
 }) {
   const qc = useQueryClient();
   // Asked as the library, not as a reader: an adult series is as much a series to translate for
   const seriesQ = useQuery({ queryKey: ["series", {}, "library"], queryFn: () => listSeries({ library: true }) });
   const [making, setMaking] = useState<string | null>(null);
+  useEffect(() => onMaking?.(making !== null), [making, onMaking]);
   const makeM = useMutation({
     mutationFn: (title: string) => createSeries({ title }),
     onSuccess: (made) => {
@@ -65,13 +69,25 @@ export function SeriesSelect({
   }
 
   const list = seriesQ.data ?? [];
+  return <SeriesChoice list={list} value={value} onChange={onChange} disabled={disabled || seriesQ.isLoading} id={id} onMake={() => setMaking("")} />;
+}
+
+/** The select and its New button, apart so the making form can replace them. */
+function SeriesChoice({ list, value, onChange, disabled, id, onMake }: {
+  list: readonly { id: number; title: string }[];
+  value: number | null;
+  onChange: (seriesId: number | null) => void;
+  disabled: boolean;
+  id?: string;
+  onMake: () => void;
+}) {
   return (
     <div className="flex gap-2">
       <select
         id={id}
         value={value ?? ""}
         onChange={(e) => onChange(e.target.value === "" ? null : Number(e.target.value))}
-        disabled={disabled || seriesQ.isLoading}
+        disabled={disabled}
         className="min-w-0 flex-1 rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-100 focus:border-indigo-500 focus:outline-none"
       >
         <option value="">No series</option>
@@ -79,7 +95,7 @@ export function SeriesSelect({
       </select>
       <button
         type="button"
-        onClick={() => setMaking("")}
+        onClick={onMake}
         disabled={disabled}
         title="Make a new series"
         className="flex items-center gap-1 rounded-lg border border-gray-700 px-2.5 py-1.5 text-sm text-gray-300 hover:bg-gray-800 disabled:opacity-50"

@@ -37,6 +37,7 @@ export function StudioPagesPage() {
   const [newWorkspace, setNewWorkspace] = useState<string | null>(null);
   /** The series the new workspace is translated for. */
   const [newSeries, setNewSeries] = useState<number | null>(null);
+  const [makingSeries, setMakingSeries] = useState(false);
   const toast = useToast();
 
 
@@ -301,7 +302,7 @@ export function StudioPagesPage() {
               <button onClick={() => setNewWorkspace(null)} className="rounded-lg px-3 py-1.5 text-sm text-gray-400 hover:bg-gray-800">Cancel</button>
               <button
                 onClick={() => createM.mutate(newWorkspace.trim())}
-                disabled={!newWorkspace.trim() || createM.isPending}
+                disabled={!newWorkspace.trim() || createM.isPending || makingSeries}
                 className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
               >
                 {createM.isPending && <Loader2 size={14} className="animate-spin" />} Create
@@ -312,7 +313,7 @@ export function StudioPagesPage() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (newWorkspace.trim()) createM.mutate(newWorkspace.trim());
+              if (newWorkspace.trim() && !makingSeries) createM.mutate(newWorkspace.trim());
             }}
           >
             <label className="block text-sm">
@@ -328,8 +329,8 @@ export function StudioPagesPage() {
             </label>
             <p className="mt-2 text-xs text-gray-500">A folder of pages worked on together: add pages to it, run them all, then file them into a chapter.</p>
             <div className="mt-4 space-y-1 text-sm">
-              <span className="block text-gray-400">Series</span>
-              <SeriesSelect value={newSeries} onChange={setNewSeries} disabled={createM.isPending} />
+              <label htmlFor="new-workspace-series" className="block text-gray-400">Series</label>
+              <SeriesSelect id="new-workspace-series" value={newSeries} onChange={setNewSeries} disabled={createM.isPending} onMaking={setMakingSeries} />
               <span className="block text-xs text-gray-500">Its notes, characters and glossary are what the pages are translated with.</span>
             </div>
           </form>

@@ -112,7 +112,7 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
           <IconButton title={explaining ? "Hide what the words mean" : "Explain the Japanese: what its words mean"} disabled={!(block.source_text ?? "").trim()} onClick={() => setExplaining(!explaining)}>
             <BookOpen size={13} />
           </IconButton>
-          <AddToGlossaryButton cardRef={cardRef} sourceText={block.source_text ?? ""} translatedText={block.translated_text ?? ""} />
+          <AddToGlossaryButton cardRef={cardRef} sourceText={source.text} translatedText={translation.text} />
           <IconButton title="Delete this region" disabled={locked} onClick={onDelete}>
             <Trash2 size={13} />
           </IconButton>

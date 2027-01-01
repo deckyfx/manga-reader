@@ -46,6 +46,7 @@ export function StudioWorkspacePage() {
   const [notesOpen, setNotesOpen] = useState(false);
   /** The series being chosen for the workspace, while the dialog is open (undefined: shut). */
   const [choosingSeries, setChoosingSeries] = useState<number | null | undefined>(undefined);
+  const [makingSeries, setMakingSeries] = useState(false);
   const selection = usePageSelection(`workspace:${id}`);
   const [finalizingIds, setFinalizingIds] = useState<string[] | null>(null);
   // Where the last pick's first send started, so sending the same pick again fills the same positions
@@ -90,7 +91,13 @@ export function StudioWorkspacePage() {
   const lock = useLockToggle();
   // The add dialog belongs to one workspace: moving to another (the page stays mounted) closes it, so a pick half sent
   // here can't be sent again into there
-  useEffect(() => setAdding(false), [id]);
+  useEffect(() => {
+    setAdding(false);
+    // …and so do the series dialog and the notes panel: a choice made for one workspace mustn't be saved to another
+    setChoosingSeries(undefined);
+    setNotesOpen(false);
+    openNotesAfter.current = false;
+  }, [id]);
   /** Asking how many checks are open, before a publish. */
   const [askingChecks, setAskingChecks] = useState(false);
 
@@ -152,15 +159,20 @@ export function StudioWorkspacePage() {
   const openNotesAfter = useRef(false);
   /** The machine's translations asked again, then the run that does them. */
   const againM = useMutation({
-    mutationFn: () => translateWorkspaceAgain(id),
-    onSuccess: (asked) => {
-      refresh();
-      if (asked.blocks === 0) {
-        toast.info("Nothing to translate again: every line is a person's, or the pages are locked");
-        return;
-      }
-      toast.info(`Translating ${asked.blocks} line${asked.blocks === 1 ? "" : "s"} on ${asked.pages} page${asked.pages === 1 ? "" : "s"} again`);
-      runM.mutate();
+    // The workspace goes in with the call: the page stays mounted when the route moves on, and the run that follows
+    // must be the one asked for, not whichever workspace is open when the answer comes
+    mutationFn: async (target: number) => {
+      const asked = await translateWorkspaceAgain(target);
+      if (asked.blocks > 0) await startWorkspaceRun(target);
+      return asked;
+    },
+    onSuccess: (asked, target) => {
+      void qc.invalidateQueries({ queryKey: ["workspace", target] });
+      void qc.invalidateQueries({ queryKey: ["workspaces"] });
+      void qc.invalidateQueries({ queryKey: ["workspace-run", target] });
+      toast.info(asked.blocks === 0
+        ? "Nothing to translate again: every line is a person's, or the pages are locked"
+        : `Translating ${asked.blocks} line${asked.blocks === 1 ? "" : "s"} on ${asked.pages} page${asked.pages === 1 ? "" : "s"} again`);
     },
     onError: (error) => toast.error(error.message),
   });
@@ -492,7 +504,7 @@ export function StudioWorkspacePage() {
           seriesId={workspace.series_id}
           seriesTitle={workspace.series_title ?? "this series"}
           onClose={() => setNotesOpen(false)}
-          onTranslateAgain={pages.length > 0 ? () => againM.mutate() : undefined}
+          onTranslateAgain={pages.length > 0 ? () => againM.mutate(id) : undefined}
           translatingAgain={againM.isPending || runM.isPending || run?.running === true}
         />
       )}
@@ -510,7 +522,7 @@ export function StudioWorkspacePage() {
               <button
                 type="button"
                 onClick={() => seriesM.mutate(choosingSeries)}
-                disabled={seriesM.isPending || choosingSeries === workspace.series_id}
+                disabled={seriesM.isPending || makingSeries || choosingSeries === workspace.series_id}
                 className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
               >
                 {seriesM.isPending && <Loader2 size={14} className="animate-spin" />} Save
@@ -519,7 +531,8 @@ export function StudioWorkspacePage() {
           }
         >
           <div className="space-y-2 text-sm">
-            <SeriesSelect value={choosingSeries} onChange={setChoosingSeries} disabled={seriesM.isPending} />
+            <label htmlFor="workspace-series" className="block text-xs text-gray-400">The series these pages are translated for</label>
+            <SeriesSelect id="workspace-series" value={choosingSeries} onChange={setChoosingSeries} disabled={seriesM.isPending} onMaking={setMakingSeries} />
             <p className="text-xs text-gray-500">
               These pages are translated with the series' notes, characters and glossary. Pages translated already keep
               what they have until they are translated again.
