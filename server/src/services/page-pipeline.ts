@@ -246,6 +246,17 @@ export function letteringOf({ mask, detected, erased, width, height }: MaskLayer
 }
 
 /** Bubble covering most of the block, if any. */
+/** Blocks with each one of a kind in a place kept once, the first: a second in the very same box adds nothing. */
+export function withoutDuplicates<T extends Box & { kind: string }>(blocks: readonly T[]): T[] {
+  const seen = new Set<string>();
+  return blocks.filter((b) => {
+    const key = `${b.kind} ${b.x} ${b.y} ${b.w} ${b.h}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 function matchBubble(block: Box, bubbles: Box[]): Box | null {
   let best: Box | null = null, bestShare = 0.5;
   for (const bubble of bubbles) {
@@ -345,7 +356,8 @@ export class PagePipeline {
       height: result.height,
       // Page numbers, texture specks and slivers of tone start out of cleaning (see block-filter): cleaning is the
       // expensive stage and the one that paints over artwork, so it is the slowest way to be wrong
-      blocks: result.blocks.map((b, i) => ({
+      // The detector can group two text boxes into the same block; the copy would only fight it for room
+      blocks: withoutDuplicates(result.blocks).map((b, i) => ({
         id: i + 1,
         ...b,
         include: blockExclusion(b.kind, b, result.width, result.height) === null,

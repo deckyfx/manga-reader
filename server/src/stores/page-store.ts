@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, notInArray, sql, type SQL } from "drizzle-orm";
 import { randomUUIDv7 } from "bun";
 import { existsSync } from "node:fs";
 import { readdir, rename, rm } from "node:fs/promises";
@@ -164,6 +164,23 @@ function insertBlockIn(tx: Tx, pageId: string, idx: number, { kind, geometry, in
 
 /** Whether two texts differ as stored text (null and "" both say nothing). */
 const textDiffers = (a: string | null | undefined, b: string | null | undefined): boolean => (a ?? "") !== (b ?? "");
+
+/** How far past its box a block's text area may reach when no bubble bounds it (as `findTextArea` floods). */
+const AREA_REACH = 16;
+
+/** The room a block's lettering takes or may take: its found area's bounds, or its box with the reach an area may have. */
+function roomOf(row: { x: number; y: number; w: number; h: number; areaJson: string | null }): { x: number; y: number; w: number; h: number } {
+  if (row.areaJson) {
+    const { bound } = JSON.parse(row.areaJson) as StoredArea;
+    return bound;
+  }
+  return { x: row.x - AREA_REACH, y: row.y - AREA_REACH, w: row.w + 2 * AREA_REACH, h: row.h + 2 * AREA_REACH };
+}
+
+/** Whether two rectangles share any pixel. */
+function overlaps(a: { x: number; y: number; w: number; h: number }, b: { x: number; y: number; w: number; h: number }): boolean {
+  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
 
 /** Told of every edit as it is saved, while they listen: see `PageStore.onHandEdit`. */
 const handEditListeners = new Set<(pageId: string) => void>();
@@ -902,6 +919,18 @@ export class PageStore {
         .where(and(eq(pageBlocks.pageId, pageId), inArray(pageBlocks.idx, wanted)))
         .all();
       if (wanted.length === 0 || rows.length !== wanted.length) return false;
+      // The areas of the blocks beside them were found with them there, and cut where they met: found again without them,
+      // those blocks get back the room the gone ones took. The Studio finds missing areas again by itself
+      const gone = tx.select().from(pageBlocks).where(and(eq(pageBlocks.pageId, pageId), inArray(pageBlocks.idx, wanted))).all().map(roomOf);
+      const overlapping = tx.select().from(pageBlocks).where(and(eq(pageBlocks.pageId, pageId), notInArray(pageBlocks.idx, wanted))).all()
+        .filter((row) => row.areaJson !== null && gone.some((box) => overlaps(box, roomOf(row))))
+        .map((row) => row.idx);
+      if (overlapping.length > 0) {
+        tx.update(pageBlocks)
+          .set({ areaJson: null, renderJson: null, needsRender: true, updatedAt: sql`(datetime('now'))` })
+          .where(and(eq(pageBlocks.pageId, pageId), inArray(pageBlocks.idx, overlapping)))
+          .run();
+      }
       tx.delete(pageBlocks).where(and(eq(pageBlocks.pageId, pageId), inArray(pageBlocks.idx, wanted))).run();
       markStaleIn(tx, pageId, staleStages);
       noteHandEditIn(tx, pageId);
