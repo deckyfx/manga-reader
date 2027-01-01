@@ -66,11 +66,12 @@ export function DialogueSearchPage() {
   const seriesQ = useQuery({ queryKey: ["series", seriesId], queryFn: () => getSeries(seriesId!), enabled: seriesId !== undefined });
   // Whether adult series count is part of the question: results fetched before the reader turned them off must not
   // answer it after
-  const { account, loading: whoLoading, error: whoError } = useAuth();
+  const { account, loading: whoLoading, error: whoError, retry: retryWho } = useAuth();
   const adult = account?.show_adult === true;
-  // Held until it is known who is asking: the server answers by the session, and a signed-in reader's answer must not
-  // be kept as a guest's. A confirmed guest searches at once
-  const whoKnown = !whoLoading && whoError === null;
+  // Held until it is known who is asking: the server answers by the session's current preference, and whether adult
+  // series count is part of the key, so a search is sent only while the account is confirmed. A background lookup that
+  // fails holds new searches but keeps the answer on screen; only a search with nothing to show says why
+  const whoKnown = !whoLoading && account !== null && whoError === null;
   const searchQ = useQuery({
     queryKey: ["dialogue-search", q.trim(), seriesId, adult],
     queryFn: () => searchDialogue(q.trim(), seriesId),
@@ -122,10 +123,24 @@ export function DialogueSearchPage() {
       </div>
 
       <div className="flex-1 overflow-y-auto hud-clear px-4 py-3">
+        {/* Held, the answer on screen stays; what holds new searches is said above it, with a way to ask again */}
+        {whoError && q.trim() !== "" && searchQ.data !== undefined && (
+          <p className="mb-3 flex flex-wrap items-center gap-2 text-sm text-amber-300">
+            Couldn't ask the server who you are ({whoError.message}), so new searches wait until it answers.
+            <button type="button" onClick={() => void retryWho()} className="rounded bg-gray-800 px-2 py-0.5 text-gray-100 hover:bg-gray-700">
+              Retry
+            </button>
+          </p>
+        )}
         {q.trim() === "" ? (
           <p className="text-sm text-gray-500">Type a word or a line, in Japanese or English. Only published pages are searched.</p>
-        ) : whoError ? (
-          <p className="text-sm text-red-400">Couldn't ask the server who you are: {whoError.message}</p>
+        ) : whoError && searchQ.data === undefined ? (
+          <p className="flex flex-wrap items-center gap-2 text-sm text-red-400">
+            Couldn't ask the server who you are: {whoError.message}
+            <button type="button" onClick={() => void retryWho()} className="rounded bg-gray-800 px-2 py-0.5 text-gray-100 hover:bg-gray-700">
+              Retry
+            </button>
+          </p>
         ) : whoLoading || searchQ.isLoading ? (
           <Loader2 className="animate-spin text-gray-500" />
         ) : searchQ.error ? (

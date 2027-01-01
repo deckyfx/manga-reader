@@ -33,6 +33,8 @@ const block = (id: number, x: number, y: number, ja: string | null, en: string |
 
 /** Somebody to make the library with. */
 const owner = await signedIn("contributor");
+/** Somebody to read it as, with no rights beyond reading: reading needs an account. */
+const reading = await signedIn("reader");
 
 /** A series with one chapter of `pages` pages, adult when asked; the pages are uploaded but not translated. */
 async function chapterOf(pages = 1, { adult = false, title = `Bubbles ${crypto.randomUUID()}` } = {}) {
@@ -59,10 +61,10 @@ async function translateAndPublish(pageId: string, blocks: PageBlock[]): Promise
   return published.body.revision;
 }
 
-const bubblesOf = async (chapterId: number, cookie?: string) =>
+const bubblesOf = async (chapterId: number, cookie = reading.cookie) =>
   call<ChapterBubbles>("GET", `/read/api/chapters/${chapterId}/bubbles`, undefined, { cookie });
 
-const search = (q: string, cookie?: string, seriesId?: number) =>
+const search = (q: string, cookie = reading.cookie, seriesId?: number) =>
   call<SearchReply>("GET", `/read/api/search?q=${encodeURIComponent(q)}${seriesId ? `&series_id=${seriesId}` : ""}`, undefined, { cookie });
 
 /** A report, about revision 1 unless said otherwise: what the reader was shown. */
@@ -150,16 +152,18 @@ describe("a published page's bubbles", () => {
     expect((await bubblesOf(chapterId, reader.cookie)).body.pages[0]!.bubbles[0]).toMatchObject({ ja: "秘密" });
   });
 
-  test("are open to a guest, like the pages", async () => {
+  test("are refused to a guest, like the pages, and any reader's", async () => {
     const { chapterId, pageIds } = await chapterOf();
     await translateAndPublish(pageIds[0]!, [block(1, 10, 10, "誰でも", "Anyone")]);
+    expect((await call("GET", `/read/api/chapters/${chapterId}/bubbles`)).status).toBe(401);
+    expect((await call("GET", `/read/api/pages/${pageIds[0]}/image`)).status).toBe(401);
     expect((await bubblesOf(chapterId)).status).toBe(200);
   });
 });
 
 describe("the original beside the translation", () => {
-  const get = (path: string, cookie?: string): Promise<Response> =>
-    app.handle(new Request(`http://localhost${path}`, { headers: cookie ? { cookie: `${SESSION_COOKIE}=${cookie}` } : {} }));
+  const get = (path: string, cookie = reading.cookie): Promise<Response> =>
+    app.handle(new Request(`http://localhost${path}`, { headers: { cookie: `${SESSION_COOKIE}=${cookie}` } }));
   /** "dark" for the translated result these tests write, "light" for the white original. */
   const colourOf = async (res: Response): Promise<"dark" | "light"> =>
     (await sharp(Buffer.from(await res.arrayBuffer())).stats()).dominant.r < 128 ? "dark" : "light";
@@ -198,7 +202,7 @@ describe("the original beside the translation", () => {
     const { chapterId, pageIds } = await chapterOf();
     const pageId = pageIds[0]!;
     await translateAndPublish(pageId, [block(1, 10, 10, "一", "One")]);
-    const pageOf = async () => (await call<{ pages: { has_original: boolean }[] }>("GET", `/read/api/chapters/${chapterId}`)).body.pages[0]!;
+    const pageOf = async () => (await call<{ pages: { has_original: boolean }[] }>("GET", `/read/api/chapters/${chapterId}`, undefined, { cookie: reading.cookie })).body.pages[0]!;
     expect((await pageOf()).has_original).toBe(true);
     await call("POST", "/studio/api/pages/finalize", { ids: [pageId], delete_raw: true }, { cookie: owner.cookie });
     expect((await pageOf()).has_original).toBe(false);
@@ -519,7 +523,7 @@ describe("search in the dialogue", () => {
 test("the reader's page list says nothing about a page's blocks or reports", async () => {
   // Readers get bubbles from their own route; the chapter itself stays as it was
   const { chapterId } = await chapterOf();
-  const reply = await call<{ pages: Record<string, unknown>[] }>("GET", `/read/api/chapters/${chapterId}`);
+  const reply = await call<{ pages: Record<string, unknown>[] }>("GET", `/read/api/chapters/${chapterId}`, undefined, { cookie: reading.cookie });
   expect(Object.keys(reply.body.pages[0]!).sort()).toEqual(
     ["chapter_id", "has_edits", "has_original", "has_result", "height", "id", "name", "published", "revision", "sort_order", "status", "updated_at", "width"],
   );

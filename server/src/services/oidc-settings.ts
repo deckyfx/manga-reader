@@ -7,8 +7,9 @@
  * `server_settings` (`oidc_verified`) as the issuer, the client ID and a fingerprint of the secret: change any of them
  * and the proof no longer matches.
  */
-import { runtime } from "@/runtime-config";
-import { OIDC_PROOF_KEY, ServerSettingStore } from "@/stores/settings-store";
+import { heldSetting, normalisedSetting, RUNTIME_SETTINGS, runtime, type SettingChanges } from "@/runtime-config";
+import { OauthAccountStore, UserStore } from "@/stores/user-store";
+import { OIDC_PROOF_KEY, ServerSettingStore, type LastWord } from "@/stores/settings-store";
 import type { OidcClientConfig } from "@/services/oidc-client";
 
 /** The settings a flow runs with, as they are now. */
@@ -108,6 +109,78 @@ export function markOidcVerified(
 /** Whether the sign-in screen offers the provider: switched on, set up, and proven with these settings. */
 export async function oidcUsable(): Promise<boolean> {
   return runtime.OIDC_ENABLED && oidcConfigured() && (await oidcVerified());
+}
+
+/**
+ * Whether passwords are refused: signing in with the provider only, and the provider usable. Not usable — switched
+ * off, or its settings changed since the last test — and every password works again, so a provider that stops working
+ * locks nobody out for longer than it takes an admin to switch it off.
+ */
+export async function passwordsRefused(): Promise<boolean> {
+  return runtime.OIDC_ONLY && (await oidcUsable());
+}
+
+/**
+ * The issuer whose last identity an account must keep, answered at once for a check inside the unlink's transaction:
+ * the provider's, while passwords are switched off, else null. The switch is read as stored as well as as held, since
+ * what is held follows a save a moment after it commits. The proof is the one already read (`oidcUsable` first).
+ */
+export function issuerToKeepNow(): string | null {
+  return passwordsRefusedNow() ? oidcConfig().issuer : null;
+}
+
+/**
+ * `passwordsRefused`, answered at once for a check inside a transaction: the switch as stored as well as as held (what
+ * is held follows a save a moment after it commits), and the provider's proof already read (`passwordsRefused` first).
+ */
+export function passwordsRefusedNow(): boolean {
+  const only = runtime.OIDC_ONLY || ServerSettingStore.getNow(RUNTIME_SETTINGS.OIDC_ONLY.key) === "true";
+  return only && oidcUsableNow();
+}
+
+const LINK_FIRST = "Link your own identity first (your account page → Security), so you can still sign in to switch this off.";
+
+/**
+ * The save's last word when it switches signing in with the provider only on: the saving account still an active
+ * admin, and its identity at the provider, both looked for again inside the save's transaction, so an unlink, a
+ * demotion or a suspension landing after `oidcOnlyProblem` looked can't leave the switch on with nobody able to sign in. Undefined when the save doesn't switch it on.
+ */
+export function oidcOnlyLastWord(changes: SettingChanges, userId: number): LastWord | undefined {
+  if (changes.OIDC_ONLY === undefined || normalisedSetting("OIDC_ONLY", changes.OIDC_ONLY) !== "true" || runtime.OIDC_ONLY) return undefined;
+  const issuer = oidcConfig().issuer;
+  return () => {
+    // Still an admin, and still one who can sign in: demoted or suspended since the save began, they couldn't
+    if (!UserStore.isActiveAdminNow(userId)) return { OIDC_ONLY: "Only an active admin switches passwords off, and this account isn't one any more." };
+    return OauthAccountStore.hasLinkNow(userId, issuer) ? null : { OIDC_ONLY: LINK_FIRST };
+  };
+}
+
+/** The settings a test proves: a save that changes one leaves the provider untested. */
+const PROVEN: readonly ("OIDC_ISSUER" | "OIDC_CLIENT_ID" | "OIDC_CLIENT_SECRET")[] = ["OIDC_ISSUER", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET"];
+
+/**
+ * Why this save can't switch on signing in with the provider only, or null when it can. It needs the provider usable
+ * once the save is in (switched on, these settings tested, none of them changed by it), and the admin saving it linked
+ * at that provider: then at least the one who could switch it off again can still sign in. Other accounts aren't
+ * asked about; an admin switches it off for a while when somebody needs a password.
+ */
+export async function oidcOnlyProblem(changes: SettingChanges, userId: number): Promise<string | null> {
+  // Read as the save will write them, so a value it would normalise to "true" is checked as "true"
+  const asked = (name: "OIDC_ONLY" | "OIDC_ENABLED") => (changes[name] === undefined ? undefined : normalisedSetting(name, changes[name]!));
+  if (asked("OIDC_ONLY") !== "true" || runtime.OIDC_ONLY) return null;
+  const enabled = asked("OIDC_ENABLED");
+  const enabledAfter = enabled !== undefined ? enabled === "true" : runtime.OIDC_ENABLED;
+  if (!enabledAfter) return "Switch the provider on first: signing in with it only needs it on the sign-in screen.";
+  const changesClient = PROVEN.some((name) => changes[name] !== undefined && normalisedSetting(name, changes[name]!) !== (heldSetting(name) ?? ""));
+  if (changesClient || !oidcConfigured() || !(await oidcVerified())) {
+    return "Save the provider's settings and test them first: passwords can only be turned off for a provider that works.";
+  }
+  const issuer = oidcConfig().issuer;
+  const links = await OauthAccountStore.listByUser(userId);
+  if (!links.some((link) => link.provider === issuer)) {
+    return LINK_FIRST;
+  }
+  return null;
 }
 
 /**

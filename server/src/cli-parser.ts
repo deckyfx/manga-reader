@@ -14,6 +14,8 @@ export type CliResult =
   | { type: "licenses" }
   /** Say what this machine can and cannot run, then stop. */
   | { type: "doctor" }
+  /** Switch signing in with the provider only off, so passwords work again, then stop: for a provider that is down. */
+  | { type: "allow-passwords" }
   /** Start the server, asking the setup questions first if there are no settings and somebody is watching. */
   | { type: "serve" };
 
@@ -38,6 +40,7 @@ ${BOLD}Usage:${RESET}
   ${cyan}app${RESET}                  Start the server (sets it up first on a first run: here, or in a browser)
   ${cyan}app --setup${RESET}          Answer the setup questions again: where it listens goes to .env, the rest to Settings
   ${cyan}app --doctor${RESET}         Check this machine: libraries, models, fonts, folders
+  ${cyan}app --allow-passwords${RESET} Let passwords sign in again, when signing in with the provider only has locked you out
   ${cyan}app --help${RESET}           Show this
   ${cyan}app --version${RESET}        Print the version
   ${cyan}app --licenses${RESET}       Print the licence of the font that comes with it
@@ -72,5 +75,6 @@ export function parseCli(argv: readonly string[] = Bun.argv): CliResult {
   if (argv.includes("--licenses")) return { type: "licenses" };
   if (argv.includes("--setup")) return { type: "setup" };
   if (argv.includes("--doctor")) return { type: "doctor" };
+  if (argv.includes("--allow-passwords")) return { type: "allow-passwords" };
   return { type: "serve" };
 }

@@ -20,6 +20,8 @@ interface AuthState {
   registrationEnabled: boolean;
   /** What the sign-in button for the OpenID Connect provider says; null while the provider isn't offered. */
   oidcButton: string | null;
+  /** Whether passwords are switched off, so the sign-in screen offers the provider alone. */
+  oidcOnly: boolean;
   loading: boolean;
   /** Whether the account is at least this role; guests are below all of them. */
   can: (role: UserRole) => boolean;
@@ -84,6 +86,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       needsSetup: meQ.data?.needs_setup ?? false,
       registrationEnabled: meQ.data?.registration_enabled ?? false,
       oidcButton: meQ.data?.oidc?.button_text ?? null,
+      oidcOnly: meQ.data?.oidc?.only ?? false,
       loading: meQ.isLoading,
       // A 401 is the guest answer (see `retry` above), not a failure to ask
       error: meQ.isError && !signedOut ? (meQ.error as Error) : null,

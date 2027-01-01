@@ -42,8 +42,8 @@ describe("a reader who hasn't asked for adult series", () => {
     const owner = await signedIn("contributor");
     const { seriesId } = await adultSeries(owner.cookie);
 
-    const asGuest = await call<{ id: number }[]>("GET", "/read/api/series");
-    expect(asGuest.body.some((entry) => entry.id === seriesId)).toBe(false);
+    // A guest sees no library at all
+    expect((await call("GET", "/read/api/series")).status).toBe(401);
 
     const reader = await signedIn("reader");
     const asReader = await call<{ id: number }[]>("GET", "/read/api/series", undefined, { cookie: reader.cookie });
@@ -57,7 +57,8 @@ describe("a reader who hasn't asked for adult series", () => {
     await call("POST", "/manage/api/series", { title: `Adult ${crypto.randomUUID()}`, adult: true, tags: [secret, shared] }, { cookie: owner.cookie });
     await call("POST", "/manage/api/series", { title: `Plain ${crypto.randomUUID()}`, tags: [shared] }, { cookie: owner.cookie });
 
-    const tags = await call<{ tag: string; count: number }[]>("GET", "/read/api/series/tags");
+    const plain = await signedIn("reader");
+    const tags = await call<{ tag: string; count: number }[]>("GET", "/read/api/series/tags", undefined, { cookie: plain.cookie });
     // A tag only a hidden series carries would say it exists, and a shared tag's count would be a headcount of what
     // this reader can't see
     expect(tags.body.some((entry) => entry.tag === secret)).toBe(false);
@@ -75,16 +76,19 @@ describe("a reader who hasn't asked for adult series", () => {
     const { seriesId, chapterId, pageId } = await adultSeries(owner.cookie);
     const reader = await signedIn("reader");
 
-    for (const as of [{}, { cookie: reader.cookie }]) {
-      expect((await call("GET", `/read/api/series/${seriesId}`, undefined, as)).status).toBe(404);
-      expect((await call("GET", `/read/api/series/${seriesId}/cover`, undefined, as)).status).toBe(404);
-      expect((await call("GET", `/read/api/series/${seriesId}/covers`, undefined, as)).status).toBe(404);
-      expect((await call("GET", `/read/api/series/${seriesId}/reviews`, undefined, as)).status).toBe(404);
-      expect((await call("GET", `/read/api/chapters/${chapterId}`, undefined, as)).status).toBe(404);
-      expect((await call("GET", `/read/api/chapters/${chapterId}/reviews`, undefined, as)).status).toBe(404);
-      // The page id is handed out freely elsewhere, so this is the one that would leak by being different
-      expect((await call("GET", `/read/api/pages/${pageId}/image`, undefined, as)).status).toBe(404);
-    }
+    // A guest is refused before anything is looked up, the same for this series as for one that never existed
+    expect((await call("GET", `/read/api/series/${seriesId}`)).status).toBe(401);
+    expect((await call("GET", `/read/api/pages/${pageId}/image`)).status).toBe(401);
+
+    const as = { cookie: reader.cookie };
+    expect((await call("GET", `/read/api/series/${seriesId}`, undefined, as)).status).toBe(404);
+    expect((await call("GET", `/read/api/series/${seriesId}/cover`, undefined, as)).status).toBe(404);
+    expect((await call("GET", `/read/api/series/${seriesId}/covers`, undefined, as)).status).toBe(404);
+    expect((await call("GET", `/read/api/series/${seriesId}/reviews`, undefined, as)).status).toBe(404);
+    expect((await call("GET", `/read/api/chapters/${chapterId}`, undefined, as)).status).toBe(404);
+    expect((await call("GET", `/read/api/chapters/${chapterId}/reviews`, undefined, as)).status).toBe(404);
+    // The page id is handed out freely elsewhere, so this is the one that would leak by being different
+    expect((await call("GET", `/read/api/pages/${pageId}/image`, undefined, as)).status).toBe(404);
   });
 });
 
@@ -212,17 +216,19 @@ describe("working on the library rather than reading it", () => {
     expect((await call("GET", `/read/api/pages/${pageId}/image?library=true`, undefined, as)).status).toBe(200);
   });
 
-  test("gives a reader or a guest nothing extra", async () => {
+  test("gives a reader nothing extra, and a guest nothing at all", async () => {
     const owner = await signedIn("contributor");
     const { seriesId, chapterId } = await adultSeries(owner.cookie);
     const reader = await signedIn("reader");
 
-    for (const cookie of [reader.cookie, undefined]) {
-      const options = cookie ? { cookie } : {};
-      const list = await call<{ id: number }[]>("GET", "/read/api/series?library=true", undefined, options);
-      expect(list.body.some((entry) => entry.id === seriesId)).toBe(false);
-      expect((await call("GET", `/read/api/series/${seriesId}?library=true`, undefined, options)).status).toBe(404);
-      expect((await call("GET", `/read/api/chapters/${chapterId}?library=true`, undefined, options)).status).toBe(404);
-    }
+    const options = { cookie: reader.cookie };
+    const list = await call<{ id: number }[]>("GET", "/read/api/series?library=true", undefined, options);
+    expect(list.body.some((entry) => entry.id === seriesId)).toBe(false);
+    expect((await call("GET", `/read/api/series/${seriesId}?library=true`, undefined, options)).status).toBe(404);
+    expect((await call("GET", `/read/api/chapters/${chapterId}?library=true`, undefined, options)).status).toBe(404);
+
+    expect((await call("GET", "/read/api/series?library=true")).status).toBe(401);
+    expect((await call("GET", `/read/api/series/${seriesId}?library=true`)).status).toBe(401);
+    expect((await call("GET", `/read/api/chapters/${chapterId}?library=true`)).status).toBe(401);
   });
 });

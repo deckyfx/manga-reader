@@ -73,6 +73,10 @@ import { ChapterStore, normaliseTags, SeriesStore, SERIES_STATUSES, VolumeStore 
 import { SeriesNotesStore } from "@/stores/series-notes-store";
 import { holdsHandEdits } from "@/services/hand-edits";
 import { SessionStore, UserStore } from "@/stores/user-store";
+import { issuerToKeepNow, oidcUsable } from "@/services/oidc-settings";
+
+/** Why the last admin who can sign in through the provider stays an admin while passwords are switched off. */
+const LAST_LINKED_ADMIN = "passwords are switched off, and this is the last admin linked at the provider: nobody else could sign in to manage the server";
 import { hashSecret, SESSION_COOKIE } from "@/services/auth";
 import { hashPassword } from "@/services/auth";
 import { MAX_SCAN_LOG_DAYS, REGISTRATION_ROLES, serverPolicy, updateServerPolicy } from "@/services/server-settings";
@@ -908,14 +912,17 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
 
       // The last admin keeps the keys: counted and applied together, so two demotions can't pass each other
       const costsAdmin = (body.role !== undefined && body.role !== "admin") || body.disabled === true;
+      // The provider's proof read first, so the transaction's check of who can still sign in answers at once
+      await oidcUsable();
       const outcome = await UserStore.updateGuardingLastAdmin(params.id, {
         ...(body.role !== undefined ? { role: body.role } : {}),
         ...(name !== undefined ? { displayName: name.value } : {}),
         ...(body.password !== undefined ? { passwordHash: await hashPassword(body.password) } : {}),
         ...(body.disabled !== undefined ? { disabledAt: body.disabled ? new Date().toISOString() : null } : {}),
-      }, costsAdmin);
+      }, costsAdmin, issuerToKeepNow);
       if (outcome === "missing") return status(404, { error: "user not found" });
       if (outcome === "last-admin") return status(409, { error: "this is the last admin" });
+      if (outcome === "last-linked-admin") return status(409, { error: LAST_LINKED_ADMIN });
       // A new password, a lost role or a suspension all end the sessions that were running under the old terms
       if (body.password !== undefined || body.role !== undefined || body.disabled === true) await SessionStore.deleteForUser(params.id);
       const updated = await UserStore.findById(params.id);
@@ -938,14 +945,16 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
     async ({ params, principal, status }) => {
       if (principal?.user.id === params.id) return status(409, { error: "you can't delete your own account" });
       // Under the picture's lock, so an upload running beside it can't save a picture after the row has gone
+      await oidcUsable();
       const result = await withAvatarLock(params.id, async () => {
-        const outcome = await UserStore.deleteGuardingLastAdmin(params.id);
+        const outcome = await UserStore.deleteGuardingLastAdmin(params.id, issuerToKeepNow);
         // The row is gone, so nothing names the picture any more
         if (outcome.outcome === "deleted") await discardAvatar(outcome.avatar);
         return outcome;
       });
       if (result.outcome === "missing") return status(404, { error: "user not found" });
       if (result.outcome === "last-admin") return status(409, { error: "this is the last admin" });
+      if (result.outcome === "last-linked-admin") return status(409, { error: LAST_LINKED_ADMIN });
       log.info({ userId: params.id }, "Account deleted");
       return { deleted: true };
     },

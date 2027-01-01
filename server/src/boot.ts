@@ -65,6 +65,14 @@ if (command.type === "setup") {
   process.exit(0);
 }
 
+if (command.type === "allow-passwords") {
+  // The way back in when the provider is down and passwords are switched off: written to Settings as any change is
+  const { keepSetupChoices } = await import("@/setup/keep-choices");
+  await keepSetupChoices({ OIDC_ONLY: "false" });
+  console.log("Passwords sign in again. Switch signing in with the provider only back on in Settings → Authentication.");
+  process.exit(0);
+}
+
 // A first run: nothing set up yet. Asked here or in the browser, and the answers used by this run rather than
 // asking anyone to start the server a second time
 const { firstRunFacts, needsFirstRunSetup } = await import("@/setup/first-run");

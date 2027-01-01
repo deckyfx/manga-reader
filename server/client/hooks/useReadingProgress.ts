@@ -25,10 +25,11 @@ const carryGate = new CarryGate(sessionEpoch);
 
 /**
  * Passes a request's failure on; when it was a 409 — refused as meant for another account, because another tab
- * switched the browser's session — asks who is signed in, so this page catches up.
+ * switched the browser's session — or a 401 — the session ended — asks who is signed in, so this page catches up
+ * (a guest is sent to sign in, and back here).
  */
 const onRefused = (qc: QueryClient) => (error: unknown): never => {
-  if (error instanceof ApiError && error.status === 409) void qc.invalidateQueries({ queryKey: ["me"] });
+  if (error instanceof ApiError && (error.status === 409 || error.status === 401)) void qc.invalidateQueries({ queryKey: ["me"] });
   throw error;
 };
 

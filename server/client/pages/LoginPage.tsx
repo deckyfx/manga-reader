@@ -22,7 +22,7 @@ import { LoadFailure } from "../components/LoadFailure";
 export function LoginPage() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const { account, needsSetup, registrationEnabled, oidcButton, loading, error: authError, retry, refresh } = useAuth();
+  const { account, needsSetup, registrationEnabled, oidcButton, oidcOnly, loading, error: authError, retry, refresh } = useAuth();
   // Where the server sent us from, when a link needed signing in first; only ever a path on this server
   const next = params.get("next");
   const destination = next && next.startsWith("/") && !next.startsWith("//") ? next : "/home";
@@ -97,7 +97,6 @@ export function LoginPage() {
       {registrationEnabled && !pending && (
         <p>No account? <Link to="/register" className="text-indigo-300 hover:text-indigo-200">Create one</Link></p>
       )}
-      <p><Link to="/read" className="text-gray-400 hover:text-gray-200">Browse the library without signing in →</Link></p>
     </div>
   );
 
@@ -106,10 +105,21 @@ export function LoginPage() {
       title={pending ? "One more step" : "Sign in"}
       subtitle={pending
         ? "This account is protected by something beyond its password."
-        : "Reading is open to everyone; signing in is for managing the library."}
+        : "Sign in to read the library, or to work on it."}
       footer={footer}
     >
-      {!pending ? (
+      {!pending && oidcOnly && oidcButton ? (
+        // Passwords are switched off here: the provider is the only way in
+        <div className="space-y-4">
+          <AuthButton type="button" onClick={() => oidcM.mutate()} pending={oidcM.isPending || oidcM.isSuccess} icon={<Fingerprint size={15} />}>
+            {oidcButton}
+          </AuthButton>
+          <p className="text-xs text-gray-500">
+            This server signs people in with its provider only. If your account isn't linked to it yet, ask an admin to
+            let passwords in for a while, then link it from your account page.
+          </p>
+        </div>
+      ) : !pending ? (
         <form
           className="space-y-4"
           onSubmit={(e) => {

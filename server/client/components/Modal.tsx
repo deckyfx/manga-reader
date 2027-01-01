@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
+import { useDialogHold } from "../stores/dialog-hold";
 
 interface ModalProps {
   title: string;
@@ -18,15 +20,16 @@ interface ModalProps {
 export function Modal({ title, onClose, children, footer, width = "max-w-lg" }: ModalProps) {
   const titleId = useId();
   const frameRef = useRef<HTMLDivElement>(null);
+  const held = useDialogHold((state) => state.reason);
+  // Read by the key handler without making it a dependency: a new callback (a parent whose close depends on a request's
+  // state) must not move focus again or forget what opened the dialog
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
 
+  // Once, when the dialog opens
   useEffect(() => {
     const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const focusable = () =>
-      Array.from(
-        frameRef.current?.querySelectorAll<HTMLElement>(
-          "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled])",
-        ) ?? [],
-      ).filter((el) => el.offsetParent !== null);
+    const focusable = () => focusableIn(frameRef.current);
     focusable()[0]?.focus();
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -35,7 +38,7 @@ export function Modal({ title, onClose, children, footer, width = "max-w-lg" }: 
         if (e.target instanceof Element && e.target.closest("[data-closes-on-escape]")) return;
         e.preventDefault();
         e.stopPropagation();
-        onClose();
+        closeRef.current();
       } else if (e.key === "Tab") {
         const items = focusable();
         if (items.length === 0) return;
@@ -50,9 +53,22 @@ export function Modal({ title, onClose, children, footer, width = "max-w-lg" }: 
       window.removeEventListener("keydown", onKeyDown, true);
       previouslyFocused?.focus();
     };
-  }, [onClose]);
+  }, []);
 
-  return (
+  // After every render: a control that had focus may have been disabled (a request started, a hold began) or removed
+  // (a hold ended and the footer came back), and the browser leaves focus on the body. The first control still usable
+  // takes it, so focus stays inside and Tab and Escape go on working
+  useEffect(() => {
+    const frame = frameRef.current;
+    const active = document.activeElement;
+    const lost = active === null || active === document.body || (frame?.contains(active) === true && active.matches(":disabled"));
+    if (lost) focusableIn(frame)[0]?.focus();
+  });
+
+  // On the body, not where it was opened: a page that holds its controls (a disabled fieldset) must not hold the dialog's
+  // own Close with them (a hold reaches dialogs through `useDialogHold`), and no ancestor's overflow or transform can
+  // clip or move it
+  return createPortal(
     <div
       className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
@@ -66,13 +82,34 @@ export function Modal({ title, onClose, children, footer, width = "max-w-lg" }: 
       >
         <div className="flex items-center gap-3 border-b border-gray-800 px-5 py-3">
           <h2 id={titleId} className="text-sm font-semibold text-gray-100">{title}</h2>
-          <button onClick={onClose} aria-label="Close" className="ml-auto rounded-md p-1 text-gray-400 hover:bg-gray-800 hover:text-gray-50">
+          <button type="button" onClick={onClose} aria-label="Close" className="ml-auto rounded-md p-1 text-gray-400 hover:bg-gray-800 hover:text-gray-50">
             <X size={16} />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
-        {footer && <div className="flex justify-end gap-2 border-t border-gray-800 px-5 py-3">{footer}</div>}
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          {/* Held, what was typed stays in sight but nothing can be changed or sent, and the footer's actions give way to
+              Close */}
+          <fieldset disabled={held !== null} className="contents">{children}</fieldset>
+        </div>
+        {held !== null ? (
+          <div className="flex items-center gap-3 border-t border-gray-800 px-5 py-3">
+            <p className="text-sm text-amber-300">Couldn't confirm who is signed in ({held}), so this can't be sent until it is.</p>
+            <button type="button" onClick={onClose} className="ml-auto shrink-0 rounded-lg border border-gray-700 px-3 py-1.5 text-sm text-gray-300 hover:bg-gray-800">
+              Close
+            </button>
+          </div>
+        ) : (
+          footer && <div className="flex justify-end gap-2 border-t border-gray-800 px-5 py-3">{footer}</div>
+        )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
+}
+
+/** The controls inside `frame` that can take focus now, in order: shown, and not disabled (by themselves or a fieldset). */
+function focusableIn(frame: HTMLElement | null): HTMLElement[] {
+  return Array.from(
+    frame?.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea") ?? [],
+  ).filter((el) => el.offsetParent !== null && !el.matches(":disabled"));
 }

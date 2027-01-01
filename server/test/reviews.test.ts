@@ -1,11 +1,11 @@
 /**
- * Reviews and ratings: one per account per thing, readable by anyone, writable by anyone signed in.
+ * Reviews and ratings: one per account per thing, readable and writable by any account.
  *
  * The decisions being pinned down here (made unattended on 2026-09-20, in the absence of the user): any signed-in
  * account may review, may rewrite or remove its own, and an admin may remove anybody's. A tool's API key may not
  * review at all — a key exists to run OCR, not to have opinions.
  */
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { ReviewStore } from "@/stores/review-store";
 import { call, signedIn } from "./harness";
 
@@ -13,6 +13,12 @@ interface ReviewPage {
   rating: { average: number | null; count: number };
   reviews: { id: number; username: string; rating: number; body: string | null; mine: boolean }[];
 }
+
+/** A reader who reviews nothing, to read reviews and ratings as somebody else would. */
+let viewer: { cookie: string };
+beforeAll(async () => {
+  viewer = await signedIn("reader");
+});
 
 async function aSeries(cookie: string): Promise<number> {
   const made = await call<{ series: { id: number } }>("POST", "/manage/api/series", { title: `Reviews ${crypto.randomUUID()}` }, { cookie });
@@ -47,7 +53,7 @@ describe("writing a review", () => {
       const voter = await signedIn("reader");
       await call("PUT", `/manage/api/reviews/series/${id}`, { rating }, { cookie: voter.cookie });
     }
-    const page = await call<ReviewPage>("GET", `/read/api/series/${id}/reviews`);
+    const page = await call<ReviewPage>("GET", `/read/api/series/${id}/reviews`, undefined, { cookie: viewer.cookie });
     expect(page.body.rating).toEqual({ average: 4.3, count: 3 });
   });
 
@@ -60,8 +66,8 @@ describe("writing a review", () => {
     await call("PUT", `/manage/api/reviews/series/${seriesId}`, { rating: 5 }, { cookie: reader.cookie });
     await call("PUT", `/manage/api/reviews/chapter/${chapterId}`, { rating: 1 }, { cookie: reader.cookie });
 
-    expect((await call<ReviewPage>("GET", `/read/api/series/${seriesId}/reviews`)).body.rating.average).toBe(5);
-    expect((await call<ReviewPage>("GET", `/read/api/chapters/${chapterId}/reviews`)).body.rating.average).toBe(1);
+    expect((await call<ReviewPage>("GET", `/read/api/series/${seriesId}/reviews`, undefined, { cookie: viewer.cookie })).body.rating.average).toBe(5);
+    expect((await call<ReviewPage>("GET", `/read/api/chapters/${chapterId}/reviews`, undefined, { cookie: viewer.cookie })).body.rating.average).toBe(1);
   });
 
   test("a rating outside 1–5, or a review of something that isn't there, is refused", async () => {
@@ -77,10 +83,11 @@ describe("writing a review", () => {
 });
 
 describe("who may review, and who may remove one", () => {
-  test("a guest may read reviews but not write one", async () => {
+  test("a guest may neither read reviews nor write one; a reader may read them", async () => {
     const owner = await signedIn("contributor");
     const id = await aSeries(owner.cookie);
-    expect((await call("GET", `/read/api/series/${id}/reviews`)).status).toBe(200);
+    expect((await call("GET", `/read/api/series/${id}/reviews`)).status).toBe(401);
+    expect((await call("GET", `/read/api/series/${id}/reviews`, undefined, { cookie: viewer.cookie })).status).toBe(200);
     expect((await call("PUT", `/manage/api/reviews/series/${id}`, { rating: 3 })).status).toBe(401);
   });
 
@@ -170,7 +177,7 @@ describe("what happens to reviews when their subject goes", () => {
 
     expect((await call("DELETE", `/manage/api/users/${reader.id}`, undefined, { cookie: admin.cookie })).status).toBe(200);
     // The row cascades away with the account, so the average is of people who still exist
-    expect((await call<ReviewPage>("GET", `/read/api/series/${id}/reviews`)).body.rating).toEqual({ average: null, count: 0 });
+    expect((await call<ReviewPage>("GET", `/read/api/series/${id}/reviews`, undefined, { cookie: viewer.cookie })).body.rating).toEqual({ average: null, count: 0 });
   });
 });
 
@@ -180,11 +187,11 @@ describe("the rating on a series", () => {
     const reader = await signedIn("reader");
     const id = await aSeries(owner.cookie);
 
-    const before = await call<{ series: { rating: { average: number | null; count: number } } }>("GET", `/read/api/series/${id}`);
+    const before = await call<{ series: { rating: { average: number | null; count: number } } }>("GET", `/read/api/series/${id}`, undefined, { cookie: viewer.cookie });
     expect(before.body.series.rating).toEqual({ average: null, count: 0 });
 
     await call("PUT", `/manage/api/reviews/series/${id}`, { rating: 4 }, { cookie: reader.cookie });
-    const after = await call<{ series: { rating: { average: number | null; count: number } } }>("GET", `/read/api/series/${id}`);
+    const after = await call<{ series: { rating: { average: number | null; count: number } } }>("GET", `/read/api/series/${id}`, undefined, { cookie: viewer.cookie });
     expect(after.body.series.rating).toEqual({ average: 4, count: 1 });
   });
 });

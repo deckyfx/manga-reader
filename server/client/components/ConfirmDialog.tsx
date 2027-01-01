@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { TriangleAlert } from "lucide-react";
 import { ChoiceRequests, isConfirmed, type Choice } from "../lib/choice-requests";
+import { useDialogHold } from "../stores/dialog-hold";
 
 export type { Choice } from "../lib/choice-requests";
 
@@ -76,6 +77,8 @@ function ConfirmDialogView({ dialog, onClose }: { dialog: ChoiceOptions; onClose
   closeRef.current = onClose;
   // A destructive second action makes the dialog a dangerous one too: focus starts on Cancel
   const safeStart = dialog.danger || dialog.alternative?.danger;
+  // While a page can't confirm whose session it is, only Cancel answers: the choice would act for whoever it turns out to be
+  const held = useDialogHold((state) => state.reason);
 
   // Focus the safe choice, trap Tab inside the dialog, cancel on Escape, and hand focus back afterwards
   useEffect(() => {
@@ -87,7 +90,7 @@ function ConfirmDialogView({ dialog, onClose }: { dialog: ChoiceOptions; onClose
         e.stopPropagation();
         closeRef.current(false);
       } else if (e.key === "Tab") {
-        const buttons = [cancelRef.current, alternativeRef.current, confirmRef.current].filter((b): b is HTMLButtonElement => b !== null);
+        const buttons = [cancelRef.current, alternativeRef.current, confirmRef.current].filter((b): b is HTMLButtonElement => b !== null && !b.disabled);
         const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
         e.preventDefault();
         buttons[(index + (e.shiftKey ? buttons.length - 1 : 1)) % buttons.length]?.focus();
@@ -100,6 +103,11 @@ function ConfirmDialogView({ dialog, onClose }: { dialog: ChoiceOptions; onClose
       previouslyFocused?.focus();
     };
   }, [dialog, safeStart]);
+
+  // A hold disables Confirm and the alternative, and a disabled button keeps no focus: Cancel, the one answer left, takes it
+  useEffect(() => {
+    if (held !== null) cancelRef.current?.focus();
+  }, [held]);
 
   return (
     <div
@@ -122,6 +130,7 @@ function ConfirmDialogView({ dialog, onClose }: { dialog: ChoiceOptions; onClose
           <div className="min-w-0 space-y-1.5">
             <h2 id={titleId} className="text-sm font-semibold text-gray-100">{dialog.title}</h2>
             {dialog.message && <div id={messageId} className="text-sm text-gray-400">{dialog.message}</div>}
+            {held !== null && <p className="text-sm text-amber-300">Couldn't confirm who is signed in ({held}), so only Cancel answers until it is.</p>}
           </div>
         </div>
         <div className="flex flex-wrap justify-end gap-2 border-t border-gray-800 px-5 py-3">
@@ -136,6 +145,7 @@ function ConfirmDialogView({ dialog, onClose }: { dialog: ChoiceOptions; onClose
             // Outlined rather than solid, so the main action stays the obvious one
             <button
               ref={alternativeRef}
+              disabled={held !== null}
               onClick={() => onClose("alternative")}
               className={`rounded-lg border px-3 py-1.5 text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-gray-900 ${
                 dialog.alternative.danger
@@ -148,6 +158,7 @@ function ConfirmDialogView({ dialog, onClose }: { dialog: ChoiceOptions; onClose
           )}
           <button
             ref={confirmRef}
+            disabled={held !== null}
             onClick={() => onClose("confirm")}
             className={`rounded-lg px-3 py-1.5 text-sm font-medium text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-gray-900 ${
               dialog.danger ? "bg-red-600 hover:bg-red-500 focus-visible:ring-red-500" : "bg-indigo-600 hover:bg-indigo-500 focus-visible:ring-indigo-500"

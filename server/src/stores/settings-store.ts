@@ -105,7 +105,10 @@ export function settingsProblems(changes: Record<string, unknown>): Record<strin
  *
  * Never logs a value: some are keys.
  */
-export async function saveRuntimeSettings(asked: SettingChanges): Promise<RuntimeSettingName[]> {
+/** A check made inside the save's transaction, at the moment it commits: problems by setting, or null to go on. */
+export type LastWord = () => Partial<Record<RuntimeSettingName, string>> | null;
+
+export async function saveRuntimeSettings(asked: SettingChanges, lastWord?: LastWord): Promise<RuntimeSettingName[]> {
   // A client secret belongs to its provider: a new issuer saved without a secret of its own forgets the old one, so no
   // sign-in or link in between can send it to the new provider's token endpoint
   const issuerChanges = asked.OIDC_ISSUER !== undefined && normalisedSetting("OIDC_ISSUER", asked.OIDC_ISSUER) !== (heldSetting("OIDC_ISSUER") ?? "");
@@ -120,6 +123,15 @@ export async function saveRuntimeSettings(asked: SettingChanges): Promise<Runtim
   const names = Object.keys(changes) as RuntimeSettingName[];
   const values = new Map(names.map((name) => [name, normalisedSetting(name, changes[name] ?? "")] as const));
   const changed = names.filter((name) => (heldSetting(name) ?? "") !== values.get(name));
+  const provenChanged = changed.some((name) => OIDC_PROVEN_SETTINGS.includes(name));
+  const providerOff = changed.includes("OIDC_ENABLED") && values.get("OIDC_ENABLED") !== "true";
+  // Signing in with the provider only was switched on for the provider that was proven, while it was on: another one,
+  // another client there, or the provider switched off, turns it off in the same write. It never comes back by itself,
+  // only through a save that checks the admin is linked (oidcOnlyProblem)
+  if (provenChanged || providerOff) {
+    if ((heldSetting("OIDC_ONLY") ?? "") !== "" && !changed.includes("OIDC_ONLY")) changed.push("OIDC_ONLY");
+    values.set("OIDC_ONLY", "");
+  }
   const written: Record<string, string> = {};
   const removed: string[] = [];
   for (const [name, value] of values) {
@@ -128,8 +140,8 @@ export async function saveRuntimeSettings(asked: SettingChanges): Promise<Runtim
   }
   // A sign-in provider's proof is of the settings it was made with: changing the issuer, client or secret removes it in
   // the same write, so no failure or restart after this one can leave it for settings changed back later
-  if (changed.some((name) => OIDC_PROVEN_SETTINGS.includes(name))) removed.push(OIDC_PROOF_KEY);
-  await ServerSettingStore.apply(written, removed);
+  if (provenChanged) removed.push(OIDC_PROOF_KEY);
+  await ServerSettingStore.apply(written, removed, lastWord);
   for (const [name, value] of values) holdSetting(name, value === "" ? undefined : value);
   if (changed.length > 0) log.info({ settings: changed }, "Settings changed");
   return changed;
@@ -198,8 +210,11 @@ export class ServerSettingStore {
   }
 
   /** Writes some settings and removes others, in one transaction. */
-  static async apply(written: Record<string, string>, removed: readonly string[]): Promise<void> {
+  static async apply(written: Record<string, string>, removed: readonly string[], lastWord?: LastWord): Promise<void> {
     db.transaction((tx) => {
+      // Refused here, nothing is written
+      const problems = lastWord?.();
+      if (problems) throw new SettingsRefused(problems);
       for (const [key, value] of Object.entries(written)) {
         tx.insert(serverSettings)
           .values({ key, value })
@@ -223,6 +238,11 @@ export class ServerSettingStore {
         .run();
       return true;
     });
+  }
+
+  /** One setting as stored, read at once: for a check inside a transaction, where nothing may be awaited. */
+  static getNow(key: string): string | undefined {
+    return db.select().from(serverSettings).where(eq(serverSettings.key, key)).get()?.value;
   }
 
   static async get(key: string): Promise<string | undefined> {

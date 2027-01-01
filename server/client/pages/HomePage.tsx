@@ -2,30 +2,39 @@ import { Link } from "react-router";
 import { BookOpen, FolderCog, Layers } from "lucide-react";
 import { ApiKeyNotice } from "../components/ApiKeyNotice";
 import { ContinueReading } from "../components/ContinueReading";
+import { useAuth } from "../auth/AuthProvider";
 
 const AREAS = [
   {
     to: "/studio",
+    needs: "contributor",
     icon: Layers,
     title: "Studio",
     description: "Translate pages, review each stage, fix regions and text, then publish to open browser tabs.",
   },
   {
     to: "/manage",
+    needs: "contributor",
     icon: FolderCog,
     title: "Manage",
     description: "Build the library: series, volumes, chapters, and the pages inside them.",
   },
   {
     to: "/read",
+    needs: "reader",
     icon: BookOpen,
     title: "Read",
     description: "Browse the library by title or tag and read translated chapters.",
   },
 ] as const;
 
-/** Landing page: `/` redirects here so browsers pick an area instead of hitting a bare route. */
+/**
+ * Landing page: `/` redirects here so browsers pick an area instead of hitting a bare route. Only the areas this account
+ * can open, as the sidebar does: a reader is shown Read alone.
+ */
 export function HomePage() {
+  const { can } = useAuth();
+  const areas = AREAS.filter((area) => can(area.needs));
   return (
     <div className="h-full overflow-y-auto hud-clear">
       <div className="max-w-3xl mx-auto px-4 py-12">
@@ -34,7 +43,7 @@ export function HomePage() {
         <ApiKeyNotice className="mt-8" />
         <ContinueReading className="mt-8" />
         <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {AREAS.map(({ to, icon: Icon, title, description }) => (
+          {areas.map(({ to, icon: Icon, title, description }) => (
             <Link
               key={to}
               to={to}

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { ReaderBubble, ReadPage } from "../api";
 import { boxStyle, bubbleAt, contentOrigin, pageRects, viewToContent } from "./bubbles";
 import {
@@ -83,6 +84,10 @@ export function ReaderView(props: ReaderViewProps) {
    * Until then such a page is drawn at the image's own size and takes no room in the layout's arithmetic.
    */
   const [measured, setMeasured] = useState<Record<string, Size>>({});
+  const qc = useQueryClient();
+  // A page that won't load may be a session that ended: asking who is signed in lets the layout send a guest to sign in
+  // and back here. An image has no status to read, so every failure asks; one small request each
+  const recheckSession = useCallback(() => void qc.invalidateQueries({ queryKey: ["me"] }), [qc]);
   /** The zoom images are fetched for: follows `zoom` once it rests. */
   const [detailZoom, setDetailZoom] = useState(1);
   /** Where to scroll once the render at the new zoom is on screen. */
@@ -356,7 +361,10 @@ export function ReaderView(props: ReaderViewProps) {
                   }}
                   // One that fails has no size to give: it takes a page's usual shape, so the pages below it can
                   // still be placed rather than waiting on it for good
-                  onError={() => setMeasured((known) => ({ ...known, [page.id]: standInShape(pages.map(shapeOf), index) }))}
+                  onError={() => {
+                    setMeasured((known) => ({ ...known, [page.id]: standInShape(pages.map(shapeOf), index) }));
+                    recheckSession();
+                  }}
                 />
               );
             }
@@ -378,6 +386,7 @@ export function ReaderView(props: ReaderViewProps) {
                   draggable={false}
                   alt={page.name ?? `Page ${index + 1}`}
                   className="block max-w-none"
+                  onError={recheckSession}
                 />
                 {/* Where the bubbles are, so a reader knows what a tap will open; they take no pointer of their own */}
                 {pageBubbles?.map((bubble) => {

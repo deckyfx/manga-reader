@@ -51,7 +51,6 @@ export function RegisterPage() {
       <AuthShell
         title="Create an account"
         subtitle="This server isn't taking new accounts. Ask an admin to make you one, or to switch registration on."
-        footer={<Link to="/read" className="text-gray-400 hover:text-gray-200">Browse the library without an account →</Link>}
       >
         <Link
           to="/login"

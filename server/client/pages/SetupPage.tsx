@@ -79,7 +79,7 @@ export function SetupPage() {
   return (
     <AuthShell
       title="Set up this server"
-      subtitle="One admin account, which manages the library and everyone else. Reading stays open to anyone."
+      subtitle="One admin account, which manages the library and everyone else. Everyone signs in, readers too."
       footer="An authenticator app or a passkey can be added afterwards, from your account page."
     >
       <form

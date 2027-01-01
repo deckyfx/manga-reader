@@ -113,3 +113,19 @@ describe("the settings file's permissions", () => {
     expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 });
+
+describe("letting passwords in again", () => {
+  test("is a command of its own, and says so in the help, for a provider that is down", async () => {
+    expect(parseCli(argv("--allow-passwords"))).toEqual({ type: "allow-passwords" });
+    const { printUsage } = await import("@/cli-parser");
+    const said: string[] = [];
+    const log = console.log;
+    console.log = (line: string) => said.push(line);
+    try {
+      printUsage();
+    } finally {
+      console.log = log;
+    }
+    expect(said.join("\n")).toContain("--allow-passwords");
+  });
+});

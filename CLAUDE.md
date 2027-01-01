@@ -212,11 +212,11 @@ bytes, cropped square and kept as 256 and 64 pixel WebP in `<DATA_DIR>/avatars/<
 Changing either is a browser session's only (the guard's table). An admin can take a picture down
 (`DELETE /manage/api/users/:id/avatar`) but not put one up, and deleting an account removes its files. One change to a
 picture runs at a time per account (`withAvatarLock`); files a failed removal left are swept, at start and daily,
-once nothing names them and they are an hour old (`sweepAvatars`). A guest is
-given no picture beside reviews (it couldn't fetch one); the client draws initials on a colour from the account's id.
+once nothing names them and they are an hour old (`sweepAvatars`). An account without a picture is drawn as its
+initials on a colour from its id.
 
 **Sign-in with an OpenID Connect provider** (`services/oidc-client.ts`, `oidc-flows.ts`, `oidc-settings.ts`, routes
-under `/auth/api/oidc` in `plugins/auth/index.ts`; set up in Settings → Sign-in, docs/SERVER.md says how). Any provider
+under `/auth/api/oidc` in `plugins/auth/index.ts`; set up in Settings → Authentication, one form with one Save; docs/SERVER.md says how). Any provider
 with a discovery document that takes a client secret (Basic, or POST when it lists only that) or a public client, through
 `jose` alone; `private_key_jwt` isn't supported. The settings are runtime settings (`OIDC_*`), the secret sealed. The
 sign-in screen offers it only while it is switched on and a round trip with exactly these settings has worked
@@ -226,7 +226,12 @@ proof is written in one transaction with its last checks, a test's with its admi
 whose Origin is this server's own; it is held on the server under its `state` and bound to the browser by a cookie.
 The callback answers with a page that moves on, not a redirect. An identity (issuer + `sub`, in `oauth_accounts`) signs
 in only an account it was linked to from that account's page, with the password; email is never matched and no
-account is created. No second factor is asked after it. The design follows AnpanOS's, which is proven against Pocket ID.
+account is created. No second factor is asked after it. `OIDC_ONLY` turns passwords off for everyone while the provider is
+usable (`passwordsRefused`, checked before the password is, at every step of a password sign-in and over Basic), and
+an admin switches it on only with the provider working after the save and their own identity linked (`oidcOnlyProblem`,
+and `oidcOnlyLastWord` again inside the save's transaction). Switching the provider off or changing its client switches
+it off in the same write; an account's last identity at the provider can't be unlinked while it is on (checked inside
+the unlink's transaction, against the stored switch); `--allow-passwords` switches it off from the command line. The design follows AnpanOS's, which is proven against Pocket ID.
 
 **About** (`/about`, `client/pages/AboutPage.tsx`) is made from `/health`, open to anyone like it: `version.revision`
 is the commit `build.ts` stamped (`--revision`, else the checkout's HEAD with `-dirty`; the Dockerfile and the

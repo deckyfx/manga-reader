@@ -431,8 +431,8 @@ export async function visibleChapter(id: number, principal: Principal | null | u
 }
 
 export const readPlugin = new Elysia({ prefix: "/read/api" })
-  // Reading is open to everyone. `principal` marks a reader's own review, and decides whether adult series exist
-  // as far as this caller is concerned
+  // Every caller here is signed in (the guard's table). `principal` marks a reader's own review, and decides whether
+  // adult series exist as far as this caller is concerned
   .use(authContext)
 
   .get(

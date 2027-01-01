@@ -28,10 +28,12 @@ async function chapterPage(cookie: string, { width = 1600, height = 2200, adult 
   return page.id;
 }
 
+/** A reader with no rights beyond reading, whom every request is from unless it says otherwise: reading needs an account. */
+const reading = await signedIn("reader");
+
 /** The raw answer, for the bytes and headers `call` doesn't keep. */
-function get(path: string, { cookie, headers = {} }: { cookie?: string; headers?: Record<string, string> } = {}): Promise<Response> {
-  const all: Record<string, string> = { ...headers };
-  if (cookie) all.cookie = `${SESSION_COOKIE}=${cookie}`;
+function get(path: string, { cookie = reading.cookie, headers = {} }: { cookie?: string; headers?: Record<string, string> } = {}): Promise<Response> {
+  const all: Record<string, string> = { ...headers, cookie: `${SESSION_COOKIE}=${cookie}` };
   return app.handle(new Request(`http://localhost${path}`, { headers: all }));
 }
 
@@ -209,9 +211,9 @@ describe("who may have it", () => {
     const owner = await signedIn("contributor");
     const pageId = await chapterPage(owner.cookie, { width: 300, height: 400, adult: true });
     const reader = await signedIn("reader");
-    for (const as of [{}, { cookie: reader.cookie }]) {
-      expect((await get(`/read/api/pages/${pageId}/image?w=720`, as)).status).toBe(404);
-    }
+    expect((await get(`/read/api/pages/${pageId}/image?w=720`, { cookie: reader.cookie })).status).toBe(404);
+    // A guest is refused before the page is looked up
+    expect((await call("GET", `/read/api/pages/${pageId}/image?w=720`)).status).toBe(401);
     // Nothing was made for somebody who may not see it
     expect(cacheFiles(pageId)).toEqual([]);
 

@@ -158,18 +158,15 @@ export class UserStore {
     id: number,
     fields: Partial<Omit<NewUser, "id" | "username">>,
     costsAdmin: boolean,
-  ): Promise<"updated" | "last-admin" | "missing"> {
+    linkedAt: () => string | null = () => null,
+  ): Promise<"updated" | "last-admin" | "last-linked-admin" | "missing"> {
     return db.transaction((tx) => {
       const user = tx.select().from(users).where(eq(users.id, id)).get();
       if (!user) return "missing";
       // Only an admin who can still sign in counts: a suspended one leaving changes nobody's access
       if (costsAdmin && user.role === "admin" && user.disabledAt === null) {
-        const row = tx
-          .select({ count: sql<number>`count(*)` })
-          .from(users)
-          .where(and(eq(users.role, "admin"), isNull(users.disabledAt)))
-          .get();
-        if ((row?.count ?? 0) <= 1) return "last-admin";
+        const lost = UserStore.adminLost(id, linkedAt());
+        if (lost) return lost;
       }
       tx.update(users).set({ ...fields, updatedAt: sql`(datetime('now'))` }).where(eq(users.id, id)).run();
       return "updated";
@@ -180,21 +177,48 @@ export class UserStore {
    * Deletes an account unless it is the last admin, again as one transaction. A deleted account answers the picture
    * it had, whose files the caller removes.
    */
-  static async deleteGuardingLastAdmin(id: number): Promise<{ outcome: "deleted"; avatar: string | null } | { outcome: "last-admin" } | { outcome: "missing" }> {
+  static async deleteGuardingLastAdmin(
+    id: number,
+    linkedAt: () => string | null = () => null,
+  ): Promise<{ outcome: "deleted"; avatar: string | null } | { outcome: "last-admin" | "last-linked-admin" } | { outcome: "missing" }> {
     return db.transaction((tx) => {
       const user = tx.select().from(users).where(eq(users.id, id)).get();
       if (!user) return { outcome: "missing" } as const;
       if (user.role === "admin" && user.disabledAt === null) {
-        const row = tx
-          .select({ count: sql<number>`count(*)` })
-          .from(users)
-          .where(and(eq(users.role, "admin"), isNull(users.disabledAt)))
-          .get();
-        if ((row?.count ?? 0) <= 1) return { outcome: "last-admin" } as const;
+        const lost = UserStore.adminLost(id, linkedAt());
+        if (lost) return { outcome: lost } as const;
       }
       tx.delete(users).where(eq(users.id, id)).run();
       return { outcome: "deleted", avatar: user.avatar } as const;
     });
+  }
+
+  /**
+   * What taking this active admin away would cost, read inside the caller's transaction: the last active admin, or —
+   * while passwords are switched off, `issuer` naming the provider — the last active admin with an identity there, who
+   * is the only one able to sign in. Null when it costs neither. An admin with no identity there may still go while
+   * another admin stays: they couldn't sign in anyway.
+   */
+  private static adminLost(id: number, issuer: string | null): "last-admin" | "last-linked-admin" | null {
+    const active = and(eq(users.role, "admin"), isNull(users.disabledAt));
+    const admins = db.select({ count: sql<number>`count(*)` }).from(users).where(active).get();
+    if ((admins?.count ?? 0) <= 1) return "last-admin";
+    if (issuer === null || !UserStore.isLinkedNow(id, issuer)) return null;
+    const linked = db.select({ count: sql<number>`count(distinct ${users.id})` }).from(users)
+      .innerJoin(oauthAccounts, and(eq(oauthAccounts.userId, users.id), eq(oauthAccounts.provider, issuer)))
+      .where(active).get();
+    return (linked?.count ?? 0) <= 1 ? "last-linked-admin" : null;
+  }
+
+  private static isLinkedNow(userId: number, issuer: string): boolean {
+    return db.select({ id: oauthAccounts.id }).from(oauthAccounts)
+      .where(and(eq(oauthAccounts.userId, userId), eq(oauthAccounts.provider, issuer))).get() !== undefined;
+  }
+
+  /** Whether the account is an active admin, read at once: for a check inside a transaction. */
+  static isActiveAdminNow(userId: number): boolean {
+    return db.select({ id: users.id }).from(users)
+      .where(and(eq(users.id, userId), eq(users.role, "admin"), isNull(users.disabledAt))).get() !== undefined;
   }
 
   /** How many admins are left, so the last one can't lock everybody out. */
@@ -209,6 +233,15 @@ export class UserStore {
 }
 
 export class SessionStore {
+  /** Writes a session in one transaction with `allowed()`, checked at that moment: false, and nothing written, if not. */
+  static createIf(tokenHash: string, userId: number, expiresAt: string, userAgent: string | null, allowed: () => boolean): boolean {
+    return db.transaction((tx) => {
+      if (!allowed()) return false;
+      tx.insert(sessions).values({ tokenHash, userId, expiresAt, userAgent }).run();
+      return true;
+    });
+  }
+
   static async create(tokenHash: string, userId: number, expiresAt: string, userAgent: string | null): Promise<Session> {
     const [row] = await db.insert(sessions).values({ tokenHash, userId, expiresAt, userAgent }).returning();
     if (!row) throw new Error("failed to create the session");
@@ -485,6 +518,33 @@ export class OauthAccountStore {
       tx.insert(oauthAccounts).values({ userId, provider, providerAccountId, email: label }).run();
       return "created";
     });
+  }
+
+  /**
+   * Unlinks one of the account's identities, in one transaction with the check `keep` asks for: when it names an issuer
+   * (passwords are switched off), an identity there may go only while another one there stays, so the account keeps a
+   * way in. Identities at another issuer sign nobody in and always go. `missing` when it isn't this account's.
+   */
+  static unlinkKeepingOne(id: number, userId: number, keep: () => string | null): "unlinked" | "missing" | "last" {
+    return db.transaction((tx) => {
+      const row = tx.select().from(oauthAccounts).where(and(eq(oauthAccounts.id, id), eq(oauthAccounts.userId, userId))).get();
+      if (!row) return "missing";
+      // Asked here, inside the transaction, so a save switching passwords off can't land between the check and the unlink
+      const keepIssuer = keep();
+      if (keepIssuer !== null && row.provider === keepIssuer) {
+        const others = tx.select({ id: oauthAccounts.id }).from(oauthAccounts)
+          .where(and(eq(oauthAccounts.userId, userId), eq(oauthAccounts.provider, keepIssuer))).all();
+        if (others.length <= 1) return "last";
+      }
+      tx.delete(oauthAccounts).where(eq(oauthAccounts.id, id)).run();
+      return "unlinked";
+    });
+  }
+
+  /** Whether the account has an identity at this issuer, read at once: for a check inside a transaction. */
+  static hasLinkNow(userId: number, issuer: string): boolean {
+    return db.select({ id: oauthAccounts.id }).from(oauthAccounts)
+      .where(and(eq(oauthAccounts.userId, userId), eq(oauthAccounts.provider, issuer))).get() !== undefined;
   }
 
   static async unlink(id: number, userId: number): Promise<boolean> {

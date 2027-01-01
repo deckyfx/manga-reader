@@ -76,6 +76,16 @@ export async function startSession(userId: number, userAgent: string | null): Pr
 }
 
 /**
+ * A session for a sign-in that used a password, started only if `refused()` still says no as it is written: a check
+ * made before the password was verified can't let a session through that a switch landing meanwhile refuses.
+ */
+export function startPasswordSession(userId: number, userAgent: string | null, refused: () => boolean): { token: string; expiresAt: Date } | null {
+  const token = randomToken();
+  const expiresAt = new Date(Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000);
+  return SessionStore.createIf(sha256(token), userId, expiresAt.toISOString(), userAgent, () => !refused()) ? { token, expiresAt } : null;
+}
+
+/**
  * A new session's cookie token and the row that stores it (only the token's hash), for a caller that writes the row in
  * a transaction of its own, with whatever must still hold when it is written.
  */

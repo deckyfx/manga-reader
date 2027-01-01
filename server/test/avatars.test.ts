@@ -256,7 +256,7 @@ describe("an admin and the pictures of others", () => {
 });
 
 describe("pictures beside reviews", () => {
-  test("a signed-in reader sees the author's picture; a guest, who couldn't fetch it, gets initials", async () => {
+  test("a signed-in reader sees the author's picture; a guest is refused the reviews", async () => {
     const owner = await signedIn("contributor");
     const made = await call<{ series: { id: number } }>("POST", "/manage/api/series", { title: `Avatars ${crypto.randomUUID()}` }, { cookie: owner.cookie });
     const seriesId = made.body.series.id;
@@ -265,10 +265,10 @@ describe("pictures beside reviews", () => {
     await call("PUT", `/manage/api/reviews/series/${seriesId}`, { rating: 5 }, { cookie: author.cookie });
 
     type Reviews = { reviews: { user_id: number; avatar: Urls }[] };
-    const signedInView = await call<Reviews>("GET", `/read/api/series/${seriesId}/reviews`, undefined, { cookie: owner.cookie });
+    const reader = await signedIn("reader");
+    const signedInView = await call<Reviews>("GET", `/read/api/series/${seriesId}/reviews`, undefined, { cookie: reader.cookie });
     expect(signedInView.body.reviews[0]).toMatchObject({ user_id: author.id, avatar });
-    const guestView = await call<Reviews>("GET", `/read/api/series/${seriesId}/reviews`);
-    expect(guestView.body.reviews[0]).toMatchObject({ user_id: author.id, avatar: null });
+    expect((await call("GET", `/read/api/series/${seriesId}/reviews`)).status).toBe(401);
   });
 });
 
