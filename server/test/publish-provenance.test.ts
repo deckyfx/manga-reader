@@ -72,6 +72,25 @@ describe("unpublished work", () => {
     expect(await hasWork(origin)).toBe(false);
   });
 
+  test("a draft isn't published over a locked chapter page, and keeps its work for once that is unlocked", async () => {
+    const { cookie } = await signedIn("contributor");
+    const { chapterId, pageId: origin } = await chapterPage(cookie);
+    await burn(origin);
+    await call("POST", `/manage/api/pages/${origin}/publish`, undefined, { cookie });
+    const sent = await call<{ workspace_id: number }>("POST", `/manage/api/chapters/${chapterId}/to-studio`, undefined, { cookie });
+    const draft = (await WorkspaceStore.pages(sent.body.workspace_id)).find((page) => page.originPageId === origin)!;
+    await burn(draft.id);
+
+    await PageStore.update(origin, { locked: true });
+    const refused = await call<{ error: string }>("POST", `/studio/api/pages/${draft.id}/publish`, undefined, { cookie });
+    expect(refused.status).toBe(409);
+    expect(refused.body.error).toContain("locked");
+    expect(await hasWork(draft.id)).toBe(true);
+
+    await PageStore.update(origin, { locked: false });
+    expect((await call("POST", `/studio/api/pages/${draft.id}/publish`, undefined, { cookie })).status).toBe(200);
+  });
+
   test("a draft of a page with unpublished work starts with that work to publish", async () => {
     const { cookie } = await signedIn("contributor");
     const { chapterId, pageId: origin } = await chapterPage(cookie);

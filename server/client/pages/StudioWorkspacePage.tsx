@@ -42,7 +42,8 @@ export function StudioWorkspacePage() {
   const selection = usePageSelection(`workspace:${id}`);
   const [finalizingIds, setFinalizingIds] = useState<string[] | null>(null);
   // Where the last pick's first send started, so sending the same pick again fills the same positions
-  const pickStart = useRef<{ workspaceId: number; index: number } | null>(null);
+  // One per workspace, as nextIndex is: another workspace's import can't move where this one's pick is sent again
+  const pickStart = useRef(new Map<number, number>());
   // Where the next batch goes (files or addresses), from the last import's own answer: the cached workspace may not
   // have refetched yet, and a batch started at a filled position is skipped as a retry
   // One per workspace: this page stays mounted when the route moves to another, and a batch still going in the one
@@ -70,9 +71,9 @@ export function StudioWorkspacePage() {
   const place: Placer = (resend, send) =>
     inTurn(async () => {
       // Only this workspace's first send: the dialog can outlive a route change (browser back with it open)
-      const first = pickStart.current?.workspaceId === id ? pickStart.current.index : null;
+      const first = pickStart.current.get(id) ?? null;
       const start = resend && first !== null ? first : startIndex();
-      pickStart.current = { workspaceId: id, index: start };
+      pickStart.current.set(id, start);
       const answer = await send(id, start, noteNextIndex);
       noteNextIndex(answer.next);
       return answer;

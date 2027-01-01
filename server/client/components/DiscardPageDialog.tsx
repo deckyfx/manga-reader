@@ -16,6 +16,8 @@ interface DiscardPageDialogProps {
     finalized?: boolean;
     /** Locked: nothing changes it, so its edits can't be rolled back until it is unlocked. */
     locked?: boolean;
+    /** Whether there is work on it to discard, when the caller knows better than a result's being there (regions, stages). */
+    worked?: boolean;
     location?: { chapter_title: string; series_title: string; index: number; total: number } | null;
   };
   onClose: () => void;
@@ -73,7 +75,7 @@ export function DiscardPageDialog({ page, onClose, onDone }: DiscardPageDialogPr
   });
   const busy = rollbackM.isPending || unfileM.isPending || resetM.isPending || deleteM.isPending;
   const error = rollbackM.error ?? unfileM.error ?? resetM.error ?? deleteM.error;
-  const worked = page.has_result === true && page.finalized !== true;
+  const worked = (page.worked ?? page.has_result === true) && page.finalized !== true;
   const resetChoice = (
     <Choice
       icon={<Eraser size={16} />}

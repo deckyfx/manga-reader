@@ -1164,7 +1164,7 @@ export function StudioPageEditor() {
 
       {discarding && (
         <DiscardPageDialog
-          page={page}
+          page={{ ...page, worked: page.has_result || blocks.length > 0 || stages.length > 0 }}
           onClose={() => setDiscarding(false)}
           onDone={({ deleted, reset }) => {
             setDiscarding(false);

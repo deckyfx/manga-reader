@@ -94,6 +94,8 @@ export async function publishDraft(draft: Page, { countChecks = false }: { count
     }
     // Readers would get the draft's work for as long as it takes the run to replace it
     if (awaitsStartOver(origin.id)) return { ok: false as const, code: 409 as const, error: "the chapter page is about to start over as part of a run" };
+    // Copied over, a locked chapter page would change: refused, the draft keeping its work for once it is unlocked
+    if (origin.locked) return { ok: false as const, code: 409 as const, error: "the chapter page is locked — unlock it to publish this draft over it" };
     await PageStore.update(origin.id, {
       width: draft.width,
       height: draft.height,

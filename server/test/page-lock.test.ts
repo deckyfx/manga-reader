@@ -209,10 +209,14 @@ describe("locking, with what the page already has", () => {
     const job = (await PageStore.readJob(pageId!))!;
     await call("PATCH", `/studio/api/pages/${pageId}/blocks/${job.blocks[0]!.id}`, { style_id: style.body.id }, { cookie });
     await PageStore.setStage(pageId!, "render", "fresh");
+    // Burnt as it is: nothing waits for a burn yet, so only the style's new look can make the page due
+    const settled = (await PageStore.readJob(pageId!))!;
+    PageStore.writeJob(pageId!, { ...settled, blocks: settled.blocks.map((block) => ({ ...block, needs_render: false })) });
     await lock(pageId!, true);
 
     const changed = await call("PATCH", `/studio/api/workspaces/${workspaceId}/styles/${style.body.id}`, { style: { fill: "#0000ff" } }, { cookie });
     expect(changed.status).toBe(200);
+    expect((await PageStore.readJob(pageId!))!.blocks[0]!.needs_render).toBe(true);
     const render = async () => (await PageStore.listStages(pageId!)).find((s) => s.stage === "render")?.status;
     expect(await render()).toBe("fresh");
     await lock(pageId!, false);
