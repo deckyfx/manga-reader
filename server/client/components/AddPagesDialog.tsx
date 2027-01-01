@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { FolderOpen, ImageUp, Link2, Loader2 } from "lucide-react";
-import { createPage, createWorkspace, importWorkspacePageUrls, uploadWorkspaceArchive, uploadWorkspacePages } from "../api";
+import { createPage, createWorkspace, importWorkspacePageUrls, renameWorkspace, uploadWorkspaceArchive, uploadWorkspacePages } from "../api";
 import { usePageJobEvents } from "../hooks/usePageJobEvents";
 import { pickFromDrop, pickFromFiles, pickFromFolderInput, pickCount, type PagePick } from "../lib/page-picks";
 import { splitUrls } from "./AddPageUrlsDialog";
 import { useConfirm } from "./ConfirmDialog";
 import { JobProgress } from "./JobProgress";
 import { Modal } from "./Modal";
+import { SeriesSelect } from "./SeriesSelect";
 import { SfxLevelSelect } from "./SfxLevelSelect";
 import { Toggle } from "./Toggle";
 import type { SfxLevel } from "../../src/shared/sfx-level";
@@ -110,6 +111,10 @@ export function AddPagesDialog({
   const [text, setText] = useState("");
   /** The name typed for the new workspace, or null while the suggestion from the pick stands. */
   const [typedName, setTypedName] = useState<string | null>(null);
+  /** The series a new workspace is translated for, so its pages get that series' notes, characters and glossary. */
+  const [seriesId, setSeriesId] = useState<number | null>(null);
+  /** A new series is being named or made: the workspace waits for it, or it would be made without. */
+  const [makingSeries, setMakingSeries] = useState(false);
   const [sfxLevel, setSfxLevel] = useState<SfxLevel | "">("");
   const [force, setForce] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -124,7 +129,7 @@ export function AddPagesDialog({
    * The workspace the Studio made, with the pick it was made for: only that pick, sent again, goes back into it (at 0,
    * where it started). Set once the workspace exists, so a pick whose workspace failed to be made never borrows another's.
    */
-  const made = useRef<{ sent: PagePick | string; id: number } | null>(null);
+  const made = useRef<{ sent: PagePick | string; id: number; series: number | null } | null>(null);
   /** Which choice of files is the latest: a folder still being read when another is chosen is dropped when it's done. */
   const pickSeq = useRef(0);
   const [reading, setReading] = useState(false);
@@ -157,8 +162,11 @@ export function AddPagesDialog({
   /** The Studio's placer for `sent`: a new workspace for a new pick, the one it made before for the same pick again. */
   const studioPlace = (sent: PagePick | string): Placer => async (resend, send) => {
     const reuse = resend && made.current?.sent === sent ? made.current.id : null;
-    const workspaceId = reuse ?? (await createWorkspace({ name })).id;
-    made.current = { sent, id: workspaceId };
+    // The same pick again goes back into its workspace, with the series chosen now: always said, since an earlier
+    // answer may have been lost with the series saved all the same
+    if (reuse !== null) await renameWorkspace(reuse, { series_id: seriesId });
+    const workspaceId = reuse ?? (await createWorkspace({ name, series_id: seriesId })).id;
+    made.current = { sent, id: workspaceId, series: seriesId };
     return send(workspaceId, 0, () => {});
   };
 
@@ -248,7 +256,7 @@ export function AddPagesDialog({
   const busy = addM.isPending || translateM.isPending || translating;
   const report = addM.data;
   const error = addM.error ?? translateM.error;
-  const canSubmit = !busy && !reading && count !== 0 && !tooManyUrls && (!needsName || name !== "") && !(source === "files" && pick === null);
+  const canSubmit = !busy && !reading && !(needsName && makingSeries) && count !== 0 && !tooManyUrls && (!needsName || name !== "") && !(source === "files" && pick === null);
 
   const close = () => {
     closed.current = true;
@@ -424,6 +432,13 @@ export function AddPagesDialog({
               className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-100 focus:border-indigo-500 focus:outline-none"
             />
           </label>
+        )}
+        {needsName && count !== 0 && (
+          <div className="space-y-1">
+            <label htmlFor="add-pages-series" className="block text-xs text-gray-400">Series</label>
+            <SeriesSelect id="add-pages-series" value={seriesId} onChange={setSeriesId} disabled={busy} onMaking={setMakingSeries} />
+            <span className="block text-xs text-gray-500">Its notes, characters and glossary are what these pages are translated with.</span>
+          </div>
         )}
         {studio && !single && count !== 0 && (
           <p className="text-xs text-gray-500">More than one page becomes a workspace, opened once they are in: run it there.</p>

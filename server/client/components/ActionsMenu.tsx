@@ -19,6 +19,8 @@ export interface MenuAction {
   danger?: boolean;
   /** Draws a divider above the item. */
   separated?: boolean;
+  /** The key that does the same from the page, shown beside the label ("Ctrl+B"). */
+  shortcut?: string;
 }
 
 /**
@@ -153,6 +155,7 @@ export function ActionsMenu({
                     <span className="flex items-center gap-1.5">
                       {action.label}
                       {action.attention && !disabled && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden />}
+                      {action.shortcut && <kbd className="ml-auto pl-3 font-sans text-[11px] text-gray-500">{action.shortcut}</kbd>}
                     </span>
                     {secondary && (
                       <span className={`block text-xs ${action.attention && !disabled ? "text-amber-400/90" : "text-gray-500"}`}>{secondary}</span>

@@ -42,6 +42,7 @@ import m0037 from "./migrations/0037_bizarre_kylun.sql" with { type: "text" };
 import m0038 from "./migrations/0038_bitter_marvel_zombies.sql" with { type: "text" };
 import m0039 from "./migrations/0039_salty_paper_doll.sql" with { type: "text" };
 import m0040 from "./migrations/0040_pages_locked.sql" with { type: "text" };
+import m0041 from "./migrations/0041_wild_stark_industries.sql" with { type: "text" };
 
 const files: Record<string, string> = {
   "0000_tidy_namor.sql": m0000,
@@ -85,6 +86,7 @@ const files: Record<string, string> = {
   "0038_bitter_marvel_zombies.sql": m0038,
   "0039_salty_paper_doll.sql": m0039,
   "0040_pages_locked.sql": m0040,
+  "0041_wild_stark_industries.sql": m0041,
 };
 
 /** Embedded migration SQL keyed by filename, plus the raw journal JSON. */

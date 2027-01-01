@@ -45,6 +45,8 @@ import {
 import { PageReportsList } from "./StudioReportsPage";
 import { ActionsMenu, type MenuAction } from "../components/ActionsMenu";
 import { useLockToggle } from "../hooks/useLockToggle";
+import { StageSummary } from "../studio/editor/StageSummary";
+import { AddToGlossaryDialog, GlossaryTargetContext, type GlossaryTarget } from "../studio/editor/AddToGlossary";
 import { ChapterPicker } from "../components/ChapterPicker";
 import { FinalizeDialog } from "../components/FinalizeDialog";
 import { DiscardPageDialog } from "../components/DiscardPageDialog";
@@ -52,6 +54,8 @@ import { useConfirm } from "../components/ConfirmDialog";
 import { pageStatus, StatusBadge } from "../components/StatusBadge";
 import { usePageJobEvents } from "../hooks/usePageJobEvents";
 import { isTyping } from "../studio/canvas/config";
+import { useToast } from "../components/Toast";
+
 import { pageTurner } from "../studio/canvas/page-turner";
 import { PageCanvas, type PageCanvasHandle } from "../studio/canvas/PageCanvas";
 import { buildLettering, relayoutBlock, useInstalledFonts, useTypesetter } from "../studio/text/typesetter";
@@ -69,6 +73,9 @@ import { SentNotesPanel } from "../studio/editor/SentNotesPanel";
 import { BlockSaveContext, saveBlockNow, type SaveBlock } from "../studio/editor/block-save";
 import { FindReplaceDialog } from "../studio/editor/FindReplaceDialog";
 import { ChecksPanel, GroupChecks, publishWarning, type CheckScope } from "../studio/editor/ChecksPanel";
+
+/** How the shortcuts' modifier is written on this machine. */
+const MOD = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl+";
 
 const isBusy = (status: string | undefined) => status === "queued" || status === "running";
 
@@ -267,11 +274,29 @@ export function StudioPageEditor() {
   });
   const navigate = useNavigate();
   const [discarding, setDiscarding] = useState(false);
+  /** A word being added to the series' notes, with what it was asked from; null while the dialog is shut. */
+  const [glossaryAdd, setGlossaryAdd] = useState<{ ja: string; en: string } | null>(null);
   const [filing, setFiling] = useState(false);
   /** The finalize dialog: finalizing the page, or (already finalized) deleting its original too. */
   const [finalizing, setFinalizing] = useState<"finalize" | "raw" | null>(null);
   const confirm = useConfirm();
   const lock = useLockToggle();
+  const toast = useToast();
+  /** What Ctrl (⌘) + B, L, P and R do on this page as it is now; set each render, read by the key handler. */
+  const shortcuts = useRef<Record<string, () => void>>({});
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.repeat) return;
+      const run = shortcuts.current[e.key.toLowerCase()];
+      // Typing keeps its keys (Ctrl+B in a text box is the box's), and so does a dialog while it is open
+      if (!run || isTyping(e.target) || document.querySelector("[aria-modal='true']")) return;
+      // Taken from the browser (its bookmarks, address bar, print and reload) only while the editor has the keyboard
+      e.preventDefault();
+      run();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
   // A page inside a chapter can be walked through in reading order, without going back to Manage each time
   const chapterId = pageQ.data?.page.location?.chapter_id ?? null;
   const chapterQ = useQuery({
@@ -492,14 +517,14 @@ export function StudioPageEditor() {
   // Lettering as the burn would draw it, from the same shared typesetter the server uses
   const { typesetter, error: typesetterError } = useTypesetter();
   const previewDetail = pageQ.data;
-  const fontArrivals = useInstalledFonts(typesetter, previewDetail);
+  const fontsQ = useQuery({ queryKey: ["studio-fonts"], queryFn: listFonts, staleTime: 60_000 });
+  const fontArrivals = useInstalledFonts(typesetter, previewDetail, fontsQ.data?.installed);
   const letteringPlan = useMemo(
     () => (typesetter && previewDetail ? buildLettering(previewDetail, typesetter) : { items: [], pageFontSize: 0 }),
     // A font that arrived since letters differently with the same page
     // eslint-disable-next-line react-hooks/exhaustive-deps -- fontArrivals isn't read: it builds the lettering again when a font arrives
     [typesetter, previewDetail, fontArrivals],
   );
-  const fontsQ = useQuery({ queryKey: ["studio-fonts"], queryFn: listFonts, staleTime: 60_000 });
   const pageStyles = previewDetail?.styles;
   const lettering = useMemo<LetteringContextValue>(() => ({
     styles: pageStyles ?? [],
@@ -696,6 +721,7 @@ export function StudioPageEditor() {
       label: "Burn lettering",
       icon: <RefreshCw size={14} />,
       hint: "Draw the lettering into the page image",
+      shortcut: `${MOD}B`,
       onSelect: () => afterSaves("render", () => renderM.mutate()),
       unavailable: unavailableWhen(translating, [renderM.isPending, "Already rendering"], [queued.has("render"), "Waiting for edits to save"]),
       pending: renderM.isPending,
@@ -705,6 +731,7 @@ export function StudioPageEditor() {
       key: "publish",
       label: "Publish",
       icon: <Send size={14} />,
+      shortcut: `${MOD}P`,
       hint: "Replace the image in open extension tabs",
       onSelect: () => afterSaves("publish", () => {
         // A text edit it waited for may have made the render stale: publishing would push the old image
@@ -755,6 +782,7 @@ export function StudioPageEditor() {
       key: "rerun",
       label: page.finalized ? "Redo job…" : "Run again…",
       icon: <RotateCcw size={14} />,
+      shortcut: `${MOD}R`,
       hint: "Detect, read, translate and clean the page again from its original",
       onSelect: () => {
         void (async () => {
@@ -805,9 +833,43 @@ export function StudioPageEditor() {
       ]
     : pageActions;
 
+  // The keys do what the menu and the Lock button would, asked the same way, and say why when they can't
+  const fromMenu = (key: string) => () => {
+    const action = menuActions.find((a) => a.key === key);
+    if (!action) toast.info(page.locked ? "This page is locked: unlock it first (Ctrl+L)" : "Not something this page can do now");
+    else if (action.unavailable) toast.info(action.unavailable);
+    else action.onSelect();
+  };
+  shortcuts.current = {
+    b: fromMenu("render"),
+    r: fromMenu("rerun"),
+    p: fromMenu("publish"),
+    l: () => {
+      if (page.finalized && !page.locked) return;
+      if (busy) toast.info("The page is being translated");
+      // As the Lock button does: after the saves and what the canvas was still doing
+      else afterSaves("lock", () => {
+        const canvas = canvasHandle.current;
+        if (canvas) void canvas.exclusive(() => lock.toggleAsync(page));
+        else lock.toggle(page);
+      });
+    },
+  };
+
   const findScope = workspaceId !== null ? { workspace_id: workspaceId } : page.location ? { chapter_id: page.location.chapter_id } : null;
 
+  // The series this page is translated for: its chapter's, else its workspace's. Words added from a block go to its notes
+  const seriesOfPage = page.location
+    ? { id: page.location.series_id, title: page.location.series_title }
+    : workspaceQ.data?.workspace.series_id != null
+      ? { id: workspaceQ.data.workspace.series_id, title: workspaceQ.data.workspace.series_title ?? "this series" }
+      : null;
+  const glossaryTarget: GlossaryTarget | null = seriesOfPage && !frozen
+    ? { seriesId: seriesOfPage.id, seriesTitle: seriesOfPage.title, add: (ja, en) => setGlossaryAdd({ ja, en }) }
+    : null;
+
   return (
+    <GlossaryTargetContext.Provider value={glossaryTarget}>
     <LetteringContext.Provider value={lettering}>
     <BlockSaveContext.Provider value={saveBlock}>
     <div className="flex flex-col h-full">
@@ -907,11 +969,7 @@ export function StudioPageEditor() {
           <span className="text-xs text-gray-500" title={page.published ? "Readers are seeing this revision" : undefined}>rev {page.revision}</span>
         )}
         <div className="flex flex-wrap gap-1.5">
-          {stages.map((s) => (
-            <span key={s.stage} title={s.error ?? s.updated_at}>
-              <StatusBadge status={s.status} label={s.stage} />
-            </span>
-          ))}
+          <StageSummary stages={stages} />
           {openChecks > 0 && (
             <button
               onClick={() => setPanelCollapsed(false)}
@@ -971,8 +1029,8 @@ export function StudioPageEditor() {
               disabled={busy || lock.pendingId === page.id || queued.has("lock")}
               aria-pressed={page.locked}
               title={page.locked
-                ? "Unlock: runs and edits may change it again (it stays as it is until they do)"
-                : "Lock: nothing changes it, no run and no edit, until it is unlocked (a credit page, a cover, a page finished by hand)"}
+                ? `Unlock (${MOD}L): runs and edits may change it again (it stays as it is until they do)`
+                : `Lock (${MOD}L): nothing changes it, no run and no edit, until it is unlocked (a credit page, a cover, a page finished by hand)`}
               className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors disabled:opacity-50 ${
                 page.locked ? "bg-indigo-600 text-white hover:bg-indigo-500" : "bg-gray-800 hover:bg-gray-700"
               }`}
@@ -1215,7 +1273,17 @@ export function StudioPageEditor() {
       )}
     </div>
     </BlockSaveContext.Provider>
+      {glossaryAdd && seriesOfPage && (
+        <AddToGlossaryDialog
+          seriesId={seriesOfPage.id}
+          seriesTitle={seriesOfPage.title}
+          ja={glossaryAdd.ja}
+          en={glossaryAdd.en}
+          onClose={() => setGlossaryAdd(null)}
+        />
+      )}
     </LetteringContext.Provider>
+    </GlossaryTargetContext.Provider>
   );
 }
 

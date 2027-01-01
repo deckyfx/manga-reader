@@ -133,7 +133,7 @@ const FULL_WIDTH_OFFSET = 0xfee0;
 const DISPENSABLE = /[\p{S}\p{M}\p{Cf}]/u;
 
 /** The commands with every point moved by `point`. */
-function transform(commands: readonly PathCommand[], point: (x: number, y: number) => [number, number]): PathCommand[] {
+export function transform(commands: readonly PathCommand[], point: (x: number, y: number) => [number, number]): PathCommand[] {
   return commands.map((c) => {
     if (c.type === "Z") return c;
     const [x, y] = point(c.x, c.y);

@@ -14,6 +14,7 @@ import { withPageLock } from "@/queue/page-queue";
 import { readsAsNothing } from "@/services/block-filter";
 import { hasUnpublishedEdits } from "@/services/page-history";
 import type { PageBlock } from "@/services/page-pipeline";
+import { stripRichText } from "@/shared/rich-text";
 import { PageBubbleStore, type BubbleSnapshot } from "@/stores/bubble-store";
 import { pageDir, PageStore } from "@/stores/page-store";
 import { ServerSettingStore } from "@/stores/settings-store";
@@ -22,7 +23,7 @@ const log = childLogger("published-bubbles");
 
 /**
  * What readers get of a page's blocks: the included text blocks that say something, in reading order, each with its
- * place. Sound effects are drawn art rather than lines; a block left out of cleaning is a page number, a speck or
+ * place, the translation without its lettering markup (`[b]`, `[size=…]`). Sound effects are drawn art rather than lines; a block left out of cleaning is a page number, a speck or
  * something somebody decided against; and `……` is no line — the same choices the translation context makes.
  */
 export function bubblesToPublish(blocks: readonly PageBlock[]): BubbleSnapshot[] {
@@ -37,7 +38,8 @@ export function bubblesToPublish(blocks: readonly PageBlock[]): BubbleSnapshot[]
       w: Math.round(block.w),
       h: Math.round(block.h),
       sourceText: (block.source_text ?? "").trim(),
-      translatedText: block.translated_text?.trim() || null,
+      // Readers get the words, not the lettering's markup
+      translatedText: stripRichText(block.translated_text)?.trim() || null,
     }));
 }
 

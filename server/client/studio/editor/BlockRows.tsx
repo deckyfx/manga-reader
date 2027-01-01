@@ -4,13 +4,16 @@
  */
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { BookOpen, CheckCircle2, Languages, Loader2, PencilLine, ScanText, Trash2, TriangleAlert } from "lucide-react";
+import { BookMarked, BookOpen, CheckCircle2, Languages, Loader2, PencilLine, ScanText, Trash2, TriangleAlert } from "lucide-react";
 import { runStage, type TextStyle, type StudioBlock, type StudioPageDetail } from "../../api";
 import { Toggle } from "../../components/Toggle";
 import { ExplainPanel } from "../../components/ExplainPanel";
 import { isTyping } from "../canvas/config";
 import { useSaveBlock } from "./block-save";
 import { StyleEditor, IconButton } from "./StyleEditor";
+import { useGlossaryTarget } from "./AddToGlossary";
+import { MarkupTools } from "./MarkupTools";
+import { stripRichText } from "../../../src/shared/rich-text";
 import { CLEANED_BY, INK_LEFT } from "../../../src/shared/page-checks";
 
 /**
@@ -28,7 +31,15 @@ export function cardClick(onSelect: () => void, onPick: () => void) {
 /** A textarea that saves when it loses focus, and follows the server value when that changes. */
 export function useSavedText(saved: string) {
   const [text, setText] = useState(saved);
-  useEffect(() => setText(saved), [saved]);
+  const previous = useRef(saved);
+  useEffect(() => {
+    // The server's new value replaces the draft only while the draft is still the old value, or is the new one: text
+    // changed since the save went (a markup button pressed while it was on its way) stays, to be saved next. The old
+    // value is taken now, not when the update runs, which may be after the ref has moved on
+    const before = previous.current;
+    setText((current) => (current === before || current === saved ? saved : current));
+    previous.current = saved;
+  }, [saved]);
   return { text, setText, dirty: text !== saved };
 }
 
@@ -61,6 +72,7 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
   const translateKey = `block:${block.id}:translate`;
   const source = useSavedText(block.source_text ?? "");
   const translation = useSavedText(block.translated_text ?? "");
+  const translationField = useRef<HTMLTextAreaElement>(null);
   /** The Japanese's words, explained under it; looked up only while shown. */
   const [explaining, setExplaining] = useState(false);
   const saveBlock = useSaveBlock(pageId);
@@ -111,6 +123,7 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
           <IconButton title={explaining ? "Hide what the words mean" : "Explain the Japanese: what its words mean"} disabled={!(block.source_text ?? "").trim()} onClick={() => setExplaining(!explaining)}>
             <BookOpen size={13} />
           </IconButton>
+          <AddToGlossaryButton cardRef={cardRef} sourceText={source.text} translatedText={translation.text} />
           <IconButton title="Delete this region" disabled={locked} onClick={onDelete}>
             <Trash2 size={13} />
           </IconButton>
@@ -128,6 +141,7 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
       {/* The text as saved, not as typed: a lookup at every key would be one request a character */}
       {explaining && (block.source_text ?? "").trim() && <ExplainPanel text={block.source_text ?? ""} />}
       <textarea
+        ref={translationField}
         value={translation.text}
         disabled={locked}
         onChange={(e) => translation.setText(e.target.value)}
@@ -137,6 +151,7 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
         title="Enter starts a new line in the lettering; otherwise the text wraps to the bubble"
         className="w-full resize-y bg-gray-950 border border-gray-700 rounded-md px-2 py-1.5 text-sm focus:outline-none focus:border-indigo-500"
       />
+      <MarkupTools field={translationField} disabled={locked} onChange={translation.setText} />
       <StyleEditor pageId={pageId} block={block} disabled={locked} onChanged={onChanged} trackSave={trackSave} setBlockStyle={setBlockStyle} />
       {error && <p className="text-xs text-red-400">{error.message}</p>}
     </div>
@@ -279,4 +294,36 @@ export function blockCheck(block: StudioBlock): { label: string; detail: string 
     return { label: "no text read", detail: "This block was cleaned, but reading it found no text. Check the region, or read it again." };
   }
   return null;
+}
+
+/** The selected part of a text box, or all of it when nothing is selected. */
+function selectedOr(box: HTMLTextAreaElement | undefined, whole: string): string {
+  if (!box) return whole;
+  const part = box.value.slice(box.selectionStart, box.selectionEnd).trim();
+  return part || whole.trim();
+}
+
+/**
+ * Adds a word of this block to the series' notes: the Japanese and the English as selected in the block's two text
+ * boxes (or the whole of each). Offered only for a page that has a series to add to.
+ */
+function AddToGlossaryButton({ cardRef, sourceText, translatedText }: { cardRef: React.RefObject<HTMLDivElement | null>; sourceText: string; translatedText: string }) {
+  const target = useGlossaryTarget();
+  if (!target) return null;
+  return (
+    <IconButton
+      title={`Add to ${target.seriesTitle}'s glossary or characters (select part of the text first to add just that)`}
+      disabled={!sourceText.trim()}
+      onClick={() => {
+        // The first box is the Japanese, the second the English; their selections outlast the click that blurs them
+        const [source, translation] = Array.from(cardRef.current?.querySelectorAll("textarea") ?? []);
+        // The English as it reads: markup ([b], [size=…]) is how a line is lettered, not what it says
+        // A selection can cut through markup ("Black Cat[/b]"): stripped, and whatever pieces of tags it cut are dropped too
+        const english = stripRichText(selectedOr(translation, translatedText)).replace(/\[\/?(?:b|i|size(?:=[\d.]+%)?|br\s*\/?)\]/gi, " ").replace(/\s+/g, " ").trim();
+        target.add(selectedOr(source, sourceText), english);
+      }}
+    >
+      <BookMarked size={13} />
+    </IconButton>
+  );
 }

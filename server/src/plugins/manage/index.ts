@@ -384,6 +384,32 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
     { params: t.Object({ id: IdParam }), response: { 200: SeriesNotesReply, 404: ErrBody } },
   )
 
+  .post(
+    "/series/:id/notes/entry",
+    async ({ params, body, status }) => {
+      if (!(await SeriesStore.findById(params.id))) return status(404, { error: "series not found" });
+      const ja = body.ja.trim(), en = body.en.trim();
+      // Blank once trimmed would be dropped by the notes, taking the entry it replaces with it
+      if (!ja || !en) return status(422, { error: "give both the Japanese and the English" });
+      const outcome = SeriesNotesStore.addEntry(params.id, { kind: body.kind, ja, en, note: body.note?.trim() || null }, body.replace ?? false);
+      if (outcome.ok) return outcome.notes;
+      if ("existing" in outcome) return status(409, { error: "that word is in the notes already", existing: outcome.existing });
+      return status(422, { error: outcome.tooLong });
+    },
+    {
+      params: t.Object({ id: IdParam }),
+      body: t.Object({
+        kind: t.UnionEnum(["term", "character"]),
+        ja: Name,
+        en: Name,
+        note: NoteField,
+        /** Put in place of the entry for the same Japanese; without it, one already there is answered with 409. */
+        replace: t.Optional(t.Boolean()),
+      }),
+      response: { 200: SeriesNotesReply, 404: ErrBody, 409: t.Object({ error: t.String(), existing: t.String() }), 422: ErrBody },
+    },
+  )
+
   .put(
     "/series/:id/notes",
     async ({ params, body, status }) => {

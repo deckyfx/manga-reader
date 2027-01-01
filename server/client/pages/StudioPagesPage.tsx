@@ -12,6 +12,7 @@ import { usePageSelection } from "../stores/selection";
 import { Modal } from "../components/Modal";
 import { ActionsMenu } from "../components/ActionsMenu";
 import { AddPagesDialog } from "../components/AddPagesDialog";
+import { SeriesSelect } from "../components/SeriesSelect";
 import { StudioPageCard, pageLabel } from "../components/StudioPageCard";
 import { useToast } from "../components/Toast";
 
@@ -34,6 +35,9 @@ export function StudioPagesPage() {
   /** The picked pages, while the finalize dialog asks about them. */
   const [finalizingIds, setFinalizingIds] = useState<string[] | null>(null);
   const [newWorkspace, setNewWorkspace] = useState<string | null>(null);
+  /** The series the new workspace is translated for. */
+  const [newSeries, setNewSeries] = useState<number | null>(null);
+  const [makingSeries, setMakingSeries] = useState(false);
   const toast = useToast();
 
 
@@ -47,7 +51,7 @@ export function StudioPagesPage() {
   const workspaces = workspacesQ.data ?? [];
 
   const createM = useMutation({
-    mutationFn: (name: string) => createWorkspace({ name }),
+    mutationFn: (name: string) => createWorkspace({ name, series_id: newSeries }),
     onSuccess: (workspace) => {
       setNewWorkspace(null);
       void qc.invalidateQueries({ queryKey: ["workspaces"] });
@@ -119,7 +123,10 @@ export function StudioPagesPage() {
               label: "Workspace",
               icon: <FolderPlus size={14} />,
               hint: "An empty folder of pages to work on together",
-              onSelect: () => setNewWorkspace(""),
+              onSelect: () => {
+                setNewSeries(null);
+                setNewWorkspace("");
+              },
             },
           ]}
         />
@@ -167,6 +174,7 @@ export function StudioPagesPage() {
                   </div>
                   <div className="flex min-w-0 flex-1 flex-col gap-1">
                     <div className="line-clamp-2 break-words text-sm font-medium leading-snug text-gray-200" title={workspace.name}>{workspace.name}</div>
+                    {workspace.series_title && <div className="truncate text-xs text-gray-400" title={`Translated for ${workspace.series_title}`}>{workspace.series_title}</div>}
                     <div className="text-xs text-gray-500">
                       {workspace.pages} page{workspace.pages === 1 ? "" : "s"}
                       {workspace.running > 0 && <span className="text-indigo-400"> · {workspace.running} running</span>}
@@ -294,7 +302,7 @@ export function StudioPagesPage() {
               <button onClick={() => setNewWorkspace(null)} className="rounded-lg px-3 py-1.5 text-sm text-gray-400 hover:bg-gray-800">Cancel</button>
               <button
                 onClick={() => createM.mutate(newWorkspace.trim())}
-                disabled={!newWorkspace.trim() || createM.isPending}
+                disabled={!newWorkspace.trim() || createM.isPending || makingSeries}
                 className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
               >
                 {createM.isPending && <Loader2 size={14} className="animate-spin" />} Create
@@ -305,7 +313,7 @@ export function StudioPagesPage() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (newWorkspace.trim()) createM.mutate(newWorkspace.trim());
+              if (newWorkspace.trim() && !makingSeries) createM.mutate(newWorkspace.trim());
             }}
           >
             <label className="block text-sm">
@@ -320,6 +328,11 @@ export function StudioPagesPage() {
               />
             </label>
             <p className="mt-2 text-xs text-gray-500">A folder of pages worked on together: add pages to it, run them all, then file them into a chapter.</p>
+            <div className="mt-4 space-y-1 text-sm">
+              <label htmlFor="new-workspace-series" className="block text-gray-400">Series</label>
+              <SeriesSelect id="new-workspace-series" value={newSeries} onChange={setNewSeries} disabled={createM.isPending} onMaking={setMakingSeries} />
+              <span className="block text-xs text-gray-500">Its notes, characters and glossary are what the pages are translated with.</span>
+            </div>
           </form>
         </Modal>
       )}

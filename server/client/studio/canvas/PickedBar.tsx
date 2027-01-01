@@ -131,7 +131,7 @@ export function PickedBar({ count, disabled, onStyle, styles, onNamedStyle, onIn
         title="Every lettering setting of the chosen regions back to automatic"
         onClick={() => onStyle({
           font: undefined, font_size: undefined, fill: undefined, stroke: undefined, stroke_width: undefined, align: undefined,
-          line_height: undefined, uppercase: undefined, rotation: undefined, box: undefined, offset: undefined,
+          line_height: undefined, uppercase: undefined, orientation: undefined, rotation: undefined, box: undefined, offset: undefined,
         }, `Reset the lettering of ${count} regions`)}
         className={button}
       >

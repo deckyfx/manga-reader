@@ -7,6 +7,7 @@
  * PATCH  /studio/api/workspaces/:id           rename it, or flip its adult flag
  * DELETE /studio/api/workspaces/:id           remove the workspace; its pages stay, loose
  * POST   /studio/api/workspaces/:id/pages     append uploaded images at `start_index` (a retried batch skips pages it already stored)
+ * POST   /studio/api/workspaces/:id/translate-again  ask every page's machine translations again (the notes changed); a run does it
  * POST   /studio/api/workspaces/:id/pages/archive  the same for the pages of one zip or tar archive (its top, or its one folder)
  * POST   /studio/api/workspaces/:id/file      move its pages into a chapter, publishing the translated ones
  * POST   /studio/api/workspaces/:id/publish   publish every page holding work readers can't see yet
@@ -22,11 +23,12 @@ import { PageSummary, toSummary } from "@/plugins/studio/page-summary";
 import { publishBlocker, publishDraft } from "@/services/draft-publish";
 import { batchRun, pagesNeedingRun, startBatchRun } from "@/services/page-batch";
 import { discardPage } from "@/services/page-discard";
+import { editBlocker } from "@/services/page-editable";
 import { fileWorkspaceIntoChapter } from "@/services/workspace-file";
 import { ArchiveRefused, importArchiveIntoWorkspace, importIntoWorkspace, type WorkspaceUpload } from "@/services/workspace-import";
 import { importUrlsIntoWorkspace, MAX_URLS_PER_IMPORT, tidyUrls } from "@/services/url-import";
 import { withPageLock, withWorkspaceLock } from "@/queue/page-queue";
-import { ChapterStore, normaliseTags } from "@/stores/library-store";
+import { ChapterStore, normaliseTags, SeriesStore } from "@/stores/library-store";
 import { PageStore } from "@/stores/page-store";
 import { WorkspaceStore, type WorkspaceCounts } from "@/stores/workspace-store";
 import { requestedSfxLevel, SfxRequest } from "@/lib/sfx-request";
@@ -41,6 +43,12 @@ const WorkspaceSummary = t.Object({
   name: t.String(),
   /** The chapter it works on (sent to the Studio, or filed into); null for a plain import. */
   chapter_id: t.Nullable(t.Integer()),
+  /**
+   * The series it is translated for (its pages get that series' notes, characters and glossary): its chapter's, once it
+   * works on one, else the one it was given. Null for neither.
+   */
+  series_id: t.Nullable(t.Integer()),
+  series_title: t.Nullable(t.String()),
   created_by: t.Nullable(t.Integer()),
   source_url: t.Nullable(t.String()),
   source_provider: t.Nullable(t.String()),
@@ -98,12 +106,14 @@ function parseTags(json: string): string[] {
 /** A workspace name: trimmed, and not blank. */
 const Name = t.String({ minLength: 1, maxLength: 200 });
 
-function toWorkspace(workspace: Workspace, counts: WorkspaceCounts | undefined) {
+function toWorkspace(workspace: Workspace, counts: WorkspaceCounts | undefined, seriesOf?: { id: number; title: string }) {
   const c = counts ?? { pages: 0, done: 0, idle: 0, stale: 0, error: 0, running: 0, firstPageId: null, nextIndex: 0 };
   return {
     id: workspace.id,
     name: workspace.name,
     chapter_id: workspace.chapterId,
+    series_id: seriesOf?.id ?? null,
+    series_title: seriesOf?.title ?? null,
     created_by: workspace.createdBy,
     source_url: workspace.sourceUrl,
     source_provider: workspace.sourceProvider,
@@ -126,8 +136,8 @@ function toWorkspace(workspace: Workspace, counts: WorkspaceCounts | undefined) 
 async function workspaceDetail(id: number) {
   const workspace = await WorkspaceStore.findById(id);
   if (!workspace) return null;
-  const [pages, counts] = await Promise.all([WorkspaceStore.pages(id), WorkspaceStore.countsFor([id])]);
-  return { workspace: toWorkspace(workspace, counts.get(id)), pages: pages.map((page) => ({ ...toSummary(page), location: null })) };
+  const [pages, counts, seriesOf] = await Promise.all([WorkspaceStore.pages(id), WorkspaceStore.countsFor([id]), WorkspaceStore.seriesFor([workspace])]);
+  return { workspace: toWorkspace(workspace, counts.get(id), seriesOf.get(id)), pages: pages.map((page) => ({ ...toSummary(page), location: null })) };
 }
 
 export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
@@ -138,8 +148,8 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
     "/",
     async ({ query }) => {
       const list = await WorkspaceStore.list(query.source_url !== undefined ? { sourceUrl: query.source_url } : {});
-      const counts = await WorkspaceStore.countsFor(list.map((workspace) => workspace.id));
-      return list.map((workspace) => toWorkspace(workspace, counts.get(workspace.id)));
+      const [counts, seriesOf] = await Promise.all([WorkspaceStore.countsFor(list.map((workspace) => workspace.id)), WorkspaceStore.seriesFor(list)]);
+      return list.map((workspace) => toWorkspace(workspace, counts.get(workspace.id), seriesOf.get(workspace.id)));
     },
     {
       query: t.Object({ source_url: t.Optional(t.String({ maxLength: 4096 })) }),
@@ -152,6 +162,8 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
     async ({ body, principal, status }) => {
       const name = body.name.trim();
       if (!name) return status(422, { error: "give the workspace a name" });
+      const given = body.series_id === undefined || body.series_id === null ? null : await SeriesStore.findById(body.series_id);
+      if (body.series_id !== undefined && body.series_id !== null && !given) return status(422, { error: "that series doesn't exist" });
       const workspace = await WorkspaceStore.create({
         name,
         createdBy: principal?.user.id ?? null,
@@ -159,8 +171,9 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
         sourceProvider: body.source_provider ?? null,
         adult: body.adult ?? false,
         tagsJson: JSON.stringify(normaliseTags(body.tags ?? [])),
+        seriesId: given?.id ?? null,
       });
-      return status(201, toWorkspace(workspace, undefined));
+      return status(201, toWorkspace(workspace, undefined, given ? { id: given.id, title: given.title } : undefined));
     },
     {
       body: t.Object({
@@ -171,6 +184,8 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
         adult: t.Optional(t.Boolean()),
         /** The site's own tags, kept as suggestions for a series made from this workspace later. */
         tags: t.Optional(t.Array(t.String({ maxLength: 80 }), { maxItems: 100 })),
+        /** The series it is translated for, so its pages get that series' notes, characters and glossary. */
+        series_id: t.Optional(t.Nullable(t.Integer({ minimum: 1 }))),
       }),
       response: { 201: WorkspaceSummary, 422: ErrBody },
     },
@@ -187,17 +202,36 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
     async ({ params, body, status }) => {
       const name = body.name?.trim();
       if (name === "") return status(422, { error: "give the workspace a name" });
-      const updated = await WorkspaceStore.update(params.id, {
-        ...(name !== undefined ? { name } : {}),
-        ...(body.adult !== undefined ? { adult: body.adult } : {}),
+      // Under the workspace's lock, as filing is: filing can't bind it to a chapter between the check and the write
+      const outcome = await withWorkspaceLock(params.id, async () => {
+        if (body.series_id !== undefined) {
+          const current = await WorkspaceStore.findById(params.id);
+          if (!current) return "missing" as const;
+          // Working on a chapter, the chapter's series is the one: changing it would say one thing and translate another
+          if (current.chapterId !== null) return "bound" as const;
+          if (body.series_id !== null && !(await SeriesStore.findById(body.series_id))) return "no series" as const;
+        }
+        const updated = await WorkspaceStore.update(params.id, {
+          ...(name !== undefined ? { name } : {}),
+          ...(body.adult !== undefined ? { adult: body.adult } : {}),
+          ...(body.series_id !== undefined ? { seriesId: body.series_id } : {}),
+        });
+        return updated ? "done" as const : "missing" as const;
       });
-      if (!updated) return status(404, { error: "workspace not found" });
+      if (outcome === "bound") return status(409, { error: "this workspace works on a chapter, and its series is that chapter's" });
+      if (outcome === "no series") return status(422, { error: "that series doesn't exist" });
+      if (outcome === "missing") return status(404, { error: "workspace not found" });
       return (await workspaceDetail(params.id)) ?? status(404, { error: "workspace not found" });
     },
     {
       params: WorkspaceParams,
-      body: t.Object({ name: t.Optional(Name), adult: t.Optional(t.Boolean()) }),
-      response: { 200: WorkspaceDetail, 404: ErrBody, 422: ErrBody },
+      body: t.Object({
+        name: t.Optional(Name),
+        adult: t.Optional(t.Boolean()),
+        /** The series it is translated for; null takes it away. Refused while it works on a chapter (409). */
+        series_id: t.Optional(t.Nullable(t.Integer({ minimum: 1 }))),
+      }),
+      response: { 200: WorkspaceDetail, 404: ErrBody, 409: ErrBody, 422: ErrBody },
     },
   )
 
@@ -366,6 +400,37 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
         404: ErrBody,
         422: ErrBody,
       },
+    },
+  )
+
+  .post(
+    "/:id/translate-again",
+    async ({ params, status }) => {
+      // Under the lock, where a run can neither be going nor start: a run mid-page would translate with what it read
+      const outcome = await withWorkspaceLock(params.id, async () => {
+        if (batchRun(runKey(params.id))?.running) return "running" as const;
+        if (!(await WorkspaceStore.findById(params.id))) return "missing" as const;
+        let pages = 0, blocks = 0;
+        for (const page of await WorkspaceStore.pages(params.id)) {
+          // Only pages that may be worked on now: not running, not locked, not finalized, not about to start over
+          const asked = await withPageLock(page.id, async () => {
+            const current = await PageStore.findById(page.id);
+            return current && !editBlocker(current) ? PageStore.askTranslationAgain(page.id) : 0;
+          });
+          if (asked > 0) {
+            pages++;
+            blocks += asked;
+          }
+        }
+        return { pages, blocks };
+      });
+      if (outcome === "running") return status(409, { error: "this workspace is being translated — wait for the run to finish" });
+      if (outcome === "missing") return status(404, { error: "workspace not found" });
+      return outcome;
+    },
+    {
+      params: WorkspaceParams,
+      response: { 200: t.Object({ pages: t.Integer(), blocks: t.Integer() }), 404: ErrBody, 409: ErrBody },
     },
   )
 

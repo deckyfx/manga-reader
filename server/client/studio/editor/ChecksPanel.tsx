@@ -17,6 +17,7 @@ export const CHECK_LABELS: Record<CheckKind, string> = {
   doubled_word: "doubled word",
   interrobang: "!? for ?!",
   inconsistent: "two translations",
+  glossary: "glossary not followed",
   overflow: "overflow",
   smallest_size: "smallest size",
   missing_glyph: "missing character",

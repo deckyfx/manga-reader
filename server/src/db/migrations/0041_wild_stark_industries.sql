@@ -1,0 +1,1 @@
+ALTER TABLE `workspaces` ADD `series_id` integer REFERENCES series(id) ON DELETE set null;

@@ -5,9 +5,13 @@
 import { asc, eq, sql } from "drizzle-orm";
 import { db } from "@/db/index";
 import { chapters, pages, seriesCharacters, seriesNotes, seriesTerms, workspaces } from "@/db/schema";
-import { normaliseNotes, type SeriesNotes } from "@/shared/series-brief";
+import { briefTooLong, normaliseNotes, type SeriesNotes } from "@/shared/series-brief";
 
 export type { CharacterEntry, SeriesNotes, TermEntry } from "@/shared/series-brief";
+
+/** How many glossary terms and characters a series' notes keep, as the notes route does. */
+const MAX_TERMS = 300;
+const MAX_CHARACTERS = 100;
 
 export class SeriesNotesStore {
   /**
@@ -40,6 +44,46 @@ export class SeriesNotesStore {
    * a half-saved one would be a sheet nobody wrote. Entries are kept in the order given, as {@link normaliseNotes} keeps
    * them: the same rows the size limit was checked against.
    */
+  /**
+   * Adds one glossary term or character to the series' notes, or puts it in place of the one for the same Japanese
+   * (spaces ignored) when `replace`. Read, merged and written with no await between, so two additions at once each keep
+   * the other's. Says what the entry for that word is already, instead, when there is one and `replace` isn't asked;
+   * and why not, when the notes would then be too long for the model.
+   */
+  static addEntry(seriesId: number, entry: { kind: "term" | "character"; ja: string; en: string; note: string | null }, replace: boolean):
+    | { ok: true; notes: SeriesNotes }
+    | { ok: false; existing: string }
+    | { ok: false; tooLong: string } {
+    const notes = SeriesNotesStore.read(seriesId);
+    const key = (text: string) => text.replace(/\s+/g, "");
+    let next: SeriesNotes;
+    if (entry.kind === "term") {
+      const at = notes.terms.findIndex((term) => key(term.ja) === key(entry.ja));
+      const there = notes.terms[at];
+      if (there && !replace) return { ok: false, existing: there.en };
+      // A note not given keeps the one the word had: replacing its English says nothing of its note
+      const term = { ja: entry.ja, en: entry.en, note: entry.note ?? there?.note ?? null };
+      next = { ...notes, terms: there ? notes.terms.map((t, i) => (i === at ? term : t)) : [...notes.terms, term] };
+    } else {
+      const at = notes.characters.findIndex((c) => key(c.ja_name) === key(entry.ja));
+      const there = notes.characters[at];
+      if (there && !replace) return { ok: false, existing: there.en_name };
+      next = {
+        ...notes,
+        characters: there
+          ? notes.characters.map((c, i) => (i === at ? { ...c, en_name: entry.en, note: entry.note ?? c.note } : c))
+          : [...notes.characters, { ja_name: entry.ja, en_name: entry.en, pronoun: null, speech: null, first_person: null, calls_others: null, note: entry.note }],
+      };
+    }
+    // The sheet's own limits too, as the whole-sheet save keeps them: past them, no later save of these notes would go
+    if (next.terms.length > MAX_TERMS) return { ok: false, tooLong: `a series' glossary holds ${MAX_TERMS} entries at the most` };
+    if (next.characters.length > MAX_CHARACTERS) return { ok: false, tooLong: `a series' character sheet holds ${MAX_CHARACTERS} characters at the most` };
+    const tooLong = briefTooLong(next);
+    if (tooLong) return { ok: false, tooLong };
+    SeriesNotesStore.replace(seriesId, next);
+    return { ok: true, notes: SeriesNotesStore.read(seriesId) };
+  }
+
   static replace(seriesId: number, next: SeriesNotes): void {
     const kept = normaliseNotes(next);
     db.transaction((tx) => {
@@ -70,17 +114,20 @@ export class SeriesNotesStore {
 
   /**
    * The series a page is translated for: its chapter's, or — for a draft or an import still in the Studio — that of the
-   * chapter its workspace works on. Null for a loose page, or a workspace that isn't tied to a chapter yet: those have
-   * no series, so no notes either.
+   * chapter its workspace works on, or else the series its workspace was given. Null for a loose page, or a workspace
+   * with neither: those have no series, so no notes either.
    */
   static async seriesOfPage(pageId: string): Promise<number | null> {
     const page = await db.select({ chapterId: pages.chapterId, workspaceId: pages.workspaceId }).from(pages).where(eq(pages.id, pageId)).get();
     if (!page) return null;
     let chapterId = page.chapterId;
+    let workspaceSeries: number | null = null;
     if (chapterId === null && page.workspaceId !== null) {
-      chapterId = (await db.select({ chapterId: workspaces.chapterId }).from(workspaces).where(eq(workspaces.id, page.workspaceId)).get())?.chapterId ?? null;
+      const workspace = await db.select({ chapterId: workspaces.chapterId, seriesId: workspaces.seriesId }).from(workspaces).where(eq(workspaces.id, page.workspaceId)).get();
+      chapterId = workspace?.chapterId ?? null;
+      workspaceSeries = workspace?.seriesId ?? null;
     }
-    if (chapterId === null) return null;
+    if (chapterId === null) return workspaceSeries;
     return (await db.select({ seriesId: chapters.seriesId }).from(chapters).where(eq(chapters.id, chapterId)).get())?.seriesId ?? null;
   }
 }

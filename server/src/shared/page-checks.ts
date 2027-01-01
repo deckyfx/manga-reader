@@ -6,7 +6,7 @@
 
 /** Every check, by the part of the work it is about. */
 export const CHECKS = {
-  text: ["untranslated", "japanese", "doubled_word", "interrobang", "inconsistent"],
+  text: ["untranslated", "japanese", "doubled_word", "interrobang", "inconsistent", "glossary"],
   lettering: ["overflow", "smallest_size", "missing_glyph", "odd_size", "overlap"],
   page: ["stage", "ink_left", "empty_bubble"],
 } as const;
@@ -20,6 +20,41 @@ export type CheckKind = (typeof CHECK_KINDS)[number];
 /** The part of the work a check is about. */
 export function checkGroup(kind: CheckKind): CheckGroup {
   return CHECK_GROUPS.find((group) => (CHECKS[group] as readonly CheckKind[]).includes(kind)) ?? "page";
+}
+
+/** A word the series' notes give one English for: a glossary term, or a character's name. */
+export interface Rendering {
+  ja: string;
+  en: string;
+}
+
+/**
+ * The renderings a line doesn't follow: the Japanese says the word (spaces ignored) and the English doesn't say what the
+ * series' notes give for it (case ignored). Where a listed word is part of a longer listed word said at the same place
+ * (社畜 in 社畜ちゃん), only the longer counts there; the shorter still counts wherever it is said by itself.
+ */
+export function missedRenderings(source: string, translation: string, renderings: readonly Rendering[]): Rendering[] {
+  const said = source.replace(/\s+/g, "");
+  // Spaces of any kind (a line break where [br] was) count as one space, in the line and in the rendering alike
+  const english = translation.toLowerCase().replace(/\s+/g, " ");
+  const listed = renderings
+    .map((r) => ({ r, word: r.ja.replace(/\s+/g, "") }))
+    .filter(({ r, word }) => word !== "" && r.en.trim() !== "");
+  /** Where each word is said: the start of every occurrence. */
+  const places = (word: string): number[] => {
+    const at: number[] = [];
+    for (let i = said.indexOf(word); i >= 0; i = said.indexOf(word, i + 1)) at.push(i);
+    return at;
+  };
+  const found = listed.map((entry) => ({ ...entry, at: places(entry.word) })).filter((entry) => entry.at.length > 0);
+  const counted = found.filter((entry) => entry.at.some((start) => !found.some((other) =>
+    other.word.length > entry.word.length && other.at.some((o) => o <= start && start + entry.word.length <= o + other.word.length))));
+  // A rendering is said when it stands as words of its own: "Ann" in "Ann cannot go", not inside "cannot"
+  const says = (en: string): boolean => {
+    const escaped = en.trim().toLowerCase().replace(/\s+/g, " ").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, "u").test(english);
+  };
+  return counted.map(({ r }) => r).filter((r) => !says(r.en));
 }
 
 /**

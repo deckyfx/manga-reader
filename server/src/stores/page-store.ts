@@ -657,6 +657,30 @@ export class PageStore {
       .where(and(eq(pageStages.pageId, pageId), inArray(pageStages.stage, stages)));
   }
 
+  /**
+   * Asks for the page's machine translations again — after the series' notes or glossary changed, say: each text block
+   * a run translates (included, with Japanese, its English not typed by a person) waits for translation again, and the
+   * translate stage goes out of date, so the next run translates them and letters the page anew. How many were asked.
+   */
+  static askTranslationAgain(pageId: string): number {
+    return db.transaction((tx) => {
+      // Blank as the pipeline judges it (JavaScript's trim: tabs, line breaks, full-width spaces), so what is counted
+      // here is what a run will translate
+      const wanted = tx.select({ idx: pageBlocks.idx, sourceText: pageBlocks.sourceText }).from(pageBlocks)
+        .where(and(eq(pageBlocks.pageId, pageId), eq(pageBlocks.kind, "text"), eq(pageBlocks.include, true), eq(pageBlocks.translationEdited, false)))
+        .all()
+        .filter((row) => Boolean(row.sourceText?.trim()))
+        .map((row) => row.idx);
+      if (wanted.length === 0) return 0;
+      tx.update(pageBlocks)
+        .set({ needsTranslate: true, updatedAt: sql`(datetime('now'))` })
+        .where(and(eq(pageBlocks.pageId, pageId), inArray(pageBlocks.idx, wanted)))
+        .run();
+      markStaleIn(tx, pageId, ["translate"]);
+      return wanted.length;
+    });
+  }
+
   /** Records that a person worked on the page, for work that isn't in its blocks (a painted mask, a re-cleaned area). */
   static async noteHandEdit(pageId: string): Promise<void> {
     db.transaction((tx) => noteHandEditIn(tx, pageId));

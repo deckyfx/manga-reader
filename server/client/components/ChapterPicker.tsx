@@ -21,6 +21,8 @@ interface ChapterPickerProps {
   suggestedTags?: string[];
   /** Starts a series made here as adult, as the workspace it's filed from is. */
   adult?: boolean;
+  /** The series to open on: the one the workspace is translated for, whose chapters it most likely belongs to. */
+  initialSeriesId?: number | null;
   onClose: () => void;
   /** `skipped` is filled when a whole workspace was filed: pages moved but not published, or left behind. */
   onFiled: (chapterId: number, skipped?: { pageId: string; reason: string }[]) => void;
@@ -39,6 +41,7 @@ export function ChapterPicker({
   suggestedTags,
   adult = false,
   filed = false,
+  initialSeriesId = null,
   onClose,
   onFiled,
 }: ChapterPickerProps) {
@@ -47,7 +50,7 @@ export function ChapterPicker({
   const [search, setSearch] = useState("");
   // A one-shot made here whose pages haven't gone in yet: if filing fails, the dialog says what was made
   const [madeOneshot, setMadeOneshot] = useState<string | null>(null);
-  const [seriesId, setSeriesId] = useState<number | null>(null);
+  const [seriesId, setSeriesId] = useState<number | null>(initialSeriesId);
   const [keepDraft, setKeepDraft] = useState(true);
   // The new-series and new-chapter forms, null while closed
   const [newSeries, setNewSeries] = useState<{ title: string; tags: string; adult: boolean } | null>(null);

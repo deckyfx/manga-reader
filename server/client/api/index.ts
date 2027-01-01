@@ -382,10 +382,11 @@ export const listWorkspaces = (query: { source_url?: string } = {}) => unwrap(ap
 
 export const getWorkspace = (id: number) => unwrap(api.studio.api.workspaces({ id }).get());
 
-export const createWorkspace = (body: { name: string; source_url?: string; source_provider?: string; adult?: boolean }) =>
+export const createWorkspace = (body: { name: string; source_url?: string; source_provider?: string; adult?: boolean; series_id?: number | null }) =>
   unwrap(api.studio.api.workspaces.post(body));
 
-export const renameWorkspace = (id: number, body: { name?: string; adult?: boolean }) =>
+/** Renames a workspace, marks it adult, or gives it a series (null takes it away; refused while it works on a chapter). */
+export const renameWorkspace = (id: number, body: { name?: string; adult?: boolean; series_id?: number | null }) =>
   unwrap(api.studio.api.workspaces({ id }).patch(body));
 
 /**
@@ -410,6 +411,9 @@ export const uploadWorkspacePages = (id: number, files: File[], startIndex: numb
 export const uploadWorkspaceArchive = (id: number, file: File, startIndex: number) =>
   unwrap(api.studio.api.workspaces({ id }).pages.archive.post({ file, start_index: startIndex }));
 
+/** Asks every page's machine translations again (after the series' notes changed); a run then does it. 409 while one runs. */
+export const translateWorkspaceAgain = (id: number) => unwrap(api.studio.api.workspaces({ id })["translate-again"].post());
+
 /** Translates the pages that need it, each carrying on from where it is (`force` starts them over); 409 when a run is already going. */
 export const startWorkspaceRun = (id: number, body: { force?: boolean; sfx_level?: SfxLevel } = {}) =>
   unwrap(api.studio.api.workspaces({ id }).run.post(body));
@@ -432,7 +436,7 @@ export const fileWorkspace = (id: number, chapterId: number) =>
 export type StudioWorkspace = Awaited<ReturnType<typeof listWorkspaces>>[number];
 export type WorkspaceRunState = Awaited<ReturnType<typeof getWorkspaceRun>>;
 
-export type { FontChoice, FontVariant, InstalledFont, LetteringPaths, TextAlign, TextPatch, TextStyle } from "../../src/shared/typeset";
+export type { FontChoice, FontVariant, InstalledFont, LetteringPaths, Orientation, TextAlign, TextPatch, TextStyle } from "../../src/shared/typeset";
 export type { LookField, StyleLook } from "../../src/shared/text-styles";
 
 /**
@@ -816,6 +820,13 @@ export const updateSeries = (id: number, body: {
 
 /** The series' notes, character sheet and glossary. Contributors only: readers are never served them. */
 export const getSeriesNotes = (id: number) => unwrap(api.manage.api.series({ id }).notes.get());
+
+/**
+ * Adds one glossary term or character to a series' notes on the server, in one go; `replace` puts it in place of the
+ * entry for the same Japanese, which without it is refused with 409.
+ */
+export const addSeriesNotesEntry = (id: number, body: { kind: "term" | "character"; ja: string; en: string; note?: string | null; replace?: boolean }) =>
+  unwrap(api.manage.api.series({ id }).notes.entry.post(body));
 
 /** Replaces all three at once; the next page translated reads the new ones. */
 export const saveSeriesNotes = (id: number, body: Parameters<ReturnType<typeof api.manage.api.series>["notes"]["put"]>[0]) =>

@@ -86,7 +86,9 @@ export function fileWorkspaceIntoChapter(workspaceId: number, chapterId: number)
       }
     }
 
-    await WorkspaceStore.update(workspaceId, { chapterId });
+    // The chapter's series is the workspace's from now on, whatever it was given before
+    const filedInto = await ChapterStore.findById(chapterId);
+    await WorkspaceStore.update(workspaceId, { chapterId, ...(filedInto ? { seriesId: filedInto.seriesId } : {}) });
     log.info({ workspaceId, chapterId, ...report, skipped: report.skipped.length }, "Filed a workspace into a chapter");
     return { ok: true as const, report };
   });
