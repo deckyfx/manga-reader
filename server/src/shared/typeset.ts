@@ -232,6 +232,10 @@ const SPLIT_BUDGET = 6000;
 const WEIGH_BUDGET = 1200;
 const LEAST_TRIES = 4;
 const SOFT_HYPHEN = "­";
+/** How many row heights between a mixed text's largest and smallest runs are tried for it (see mixedRowScales). */
+const MIXED_ROW_STEPS = 4;
+/** How many sizes, one under another, each of those row heights is tried at before it is given up. */
+const MIXED_SIZE_TRIES = 16;
 /** Stacked letters sit closer than lines do: a capital is most of a line's height. */
 const STACKED_LINE_HEIGHT = 1;
 /** Room between stacked columns, as a share of the size. */
@@ -389,6 +393,17 @@ function lineScale(runs: readonly RunStyle[], line: Pick<LayoutLine, "forms" | "
     start = end;
   }
   return scale || 1;
+}
+
+/**
+ * The row heights, against the block's size, that text of runs of these sizes is fitted in: as tall as its largest
+ * run first, which always holds it, and then shorter, down to its smallest, since most lines hold no large run. Each
+ * fit is kept only when its lines fit as tall as they really are (see {@link Typesetter.compact}).
+ */
+function mixedRowScales(scales: readonly number[]): number[] {
+  const most = scales.reduce((top, scale) => Math.max(top, scale), 0);
+  const least = scales.reduce((bottom, scale) => Math.min(bottom, scale), most);
+  return Array.from({ length: MIXED_ROW_STEPS + 1 }, (_, step) => most - ((most - least) * step) / MIXED_ROW_STEPS);
 }
 
 /** A whole-box area: an explicit text box, or a sound-effect region. */
@@ -870,15 +885,20 @@ export class Typesetter {
   }
 
   /**
-   * The characters of `text` that would be drawn as the font's empty box: no glyph of the block's face draws them, nor
-   * anything that stands in for one (see {@link LetteringFace.drawable}). Each once, in the order they come.
+   * The characters of `text` that would be drawn as the font's empty box: no glyph of the face that draws them — the
+   * block's, or the one its run is in (a family's bold may cover less than its regular) — nor anything that stands in
+   * for one (see {@link LetteringFace.drawable}). Each once, in the order they come.
    */
   undrawable(text: string, style: TextStyle = {}): string[] {
-    const face = this.faceFor(style);
-    const drawn = face.drawable(stripRichText(text));
-    const letters = style.uppercase ?? true ? drawn.toUpperCase() : drawn;
+    const { text: drawn, spans, looks } = this.prepare(text, style);
     const missing = new Set<string>();
-    for (const char of letters) if (!/\s/.test(char) && !face.has(char)) missing.add(char);
+    let start = 0;
+    for (const { end, run } of spans) {
+      const { face } = looks[run];
+      const piece = drawn.slice(start, end);
+      start = end;
+      for (const char of style.uppercase ?? true ? piece.toUpperCase() : piece) if (!/\s/.test(char) && !face.has(char)) missing.add(char);
+    }
     return [...missing];
   }
 
@@ -935,31 +955,54 @@ export class Typesetter {
     const scales = tokens.flatMap((token) => token.spans.map((span) => runs[span.run].scale));
     const rowScale = scales.reduce((most, scale) => Math.max(most, scale), 0);
     const mixed = scales.some((scale) => scale !== rowScale);
-    const rows = new TextRows(geometry, lineHeight * rowScale, MEASURE_SIZE);
-    const ctx: LayoutContext = { face, looks, runs, tokens, geometry, rows, lineHeight, rowScale, mixed, align: style.align ?? "center" };
+    const contextAt = (scale: number): LayoutContext => ({
+      face, looks, runs, tokens, geometry, lineHeight, mixed, align: style.align ?? "center",
+      rows: new TextRows(geometry, lineHeight * scale, MEASURE_SIZE),
+      rowScale: scale,
+    });
+    const ctx = contextAt(rowScale);
     const most = style.font_size ?? Math.floor(maxFontSize);
     const least = style.font_size ?? MIN_FONT_SIZE;
 
-    const found = this.arrange(ctx, most, least);
-    if (found) {
-      const lines = mixed ? this.compact(ctx, found.lines, found.size) : found.lines;
+    let best: { found: Arrangement; lines: LayoutLine[] } | null = null;
+    for (const scale of mixed ? mixedRowScales(scales) : [rowScale]) {
+      const at = scale === rowScale ? ctx : contextAt(scale);
+      // Shorter rows than the largest run needs let more lines in than fit as tall as they are: smaller sizes are tried
+      // until they do, a few at the most, and never below what is found already
+      for (let cap = most, tries = 0; cap >= least && tries < MIXED_SIZE_TRIES && (!best || cap > best.found.size); tries++) {
+        const found = this.arrange(at, cap, least);
+        if (!found || (best && found.size <= best.found.size)) break;
+        // Rows as tall as the largest run always hold the lines, packed closer or not; shorter ones only when the
+        // lines, each as tall as its own largest run, turn out to fit
+        const packed = mixed ? this.compact(at, found.lines, found.size) : found.lines;
+        const lines = packed ?? (scale === rowScale ? found.lines : null);
+        if (lines) {
+          best = { found, lines };
+          break;
+        }
+        cap = found.size - 1;
+      }
+      if (best?.found.size === most) break;
+    }
+    if (best) {
+      const { found, lines } = best;
       return { fontSize: found.size, largestFit: found.largest, lines, fits: true, ...about, brokenWords: found.broken };
     }
     return { fontSize: least, largestFit: least, lines: this.overflowLines(ctx, least), fits: false, ...about };
   }
 
   /**
-   * Lines of runs of different sizes, each given the height of its own largest run instead of the height the largest
-   * run of all needs, and centred again. Rows were measured for the tallest, so the lines only move closer together;
-   * where that would take one past the interior's edge (a narrow part of a bubble), they stay as they were.
+   * Lines of runs of different sizes, each given the height of its own largest run, and centred again. Null when they
+   * don't fit that way: past the interior's top or bottom, or a line wider than the interior where it now sits (a narrow
+   * part of a bubble).
    */
-  private compact(ctx: LayoutContext, lines: LayoutLine[], size: number): LayoutLine[] {
+  private compact(ctx: LayoutContext, lines: LayoutLine[], size: number): LayoutLine[] | null {
     const { geometry } = ctx;
     const scales = lines.map((line) => lineScale(ctx.runs, line));
     const heights = scales.map((scale) => Math.max(1, Math.round(size * ctx.lineHeight * scale)));
     const total = heights.reduce((sum, height) => sum + height, 0);
     let top = Math.round(geometry.cy - total / 2);
-    if (top < 0 || top + total > geometry.height) return lines;
+    if (top < 0 || top + total > geometry.height) return null;
     const placed: LayoutLine[] = [];
     for (const [i, line] of lines.entries()) {
       let left = 0, right = geometry.width;
@@ -967,7 +1010,7 @@ export class Typesetter {
         left = Math.max(left, geometry.left[y]);
         right = Math.min(right, geometry.right[y]);
       }
-      if (line.width > right - left) return lines;
+      if (line.width > right - left) return null;
       placed.push({ ...line, x: lineX(ctx.align, left, right, line.width), baseline: top + (heights[i] + ctx.face.capHeight * size * scales[i]) / 2 });
       top += heights[i];
     }

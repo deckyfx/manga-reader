@@ -4,8 +4,11 @@
  * as it always did (the other typeset tests pin that).
  */
 import { beforeAll, describe, expect, test } from "bun:test";
-import { rectArea, type TextStyle, type Typesetter, typesetBlock } from "@/shared/typeset";
-import { getTypesetter } from "@/services/typeset-service";
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
+import { env } from "@/env";
+import { loadFonts, rectArea, type TextStyle, Typesetter, typesetBlock } from "@/shared/typeset";
+import { FONT_FILES, getTypesetter } from "@/services/typeset-service";
 
 let typesetter: Typesetter;
 
@@ -122,6 +125,24 @@ describe("runs of another size", () => {
     expect(Math.abs(doubled.fontSize * 2 - plain.fontSize)).toBeLessThanOrEqual(2);
   });
 
+  test("are fitted as tall as each line really is, not every line as tall as the largest run", () => {
+    // 66 + 33 + 33 pixels of lines: as three rows of 66 they would be 198, and overflow
+    const area = rectArea({ x: 0, y: 0, w: 900, h: 150 }, false);
+    const style = { font_size: 30 };
+    const layout = typesetter.layout("[size=200%]First[/size]\nsecond\nthird", area, 40, style);
+    expect(layout.fits).toBe(true);
+    expect(layout.lines.map((line) => line.text)).toEqual(["FIRST", "SECOND", "THIRD"]);
+    const paths = typesetter.paths(layout, area, style)!;
+    expect(paths.bounds.y1).toBeGreaterThanOrEqual(0);
+    expect(paths.bounds.y2).toBeLessThanOrEqual(area.bound.h);
+    expect(paths.bounds.x1).toBeGreaterThanOrEqual(0);
+    expect(paths.bounds.x2).toBeLessThanOrEqual(area.bound.w);
+    // And at an automatic size, larger than rows as tall as the largest run would allow
+    const auto = typesetter.layout("[size=200%]First[/size]\nsecond\nthird", area, 60);
+    expect(auto.fits).toBe(true);
+    expect(auto.fontSize).toBeGreaterThan(30);
+  });
+
   test("still fit, the block as large as the largest run lets it be", () => {
     const area = rectArea({ x: 0, y: 0, w: 320, h: 260 }, false);
     const result = typesetBlock(typesetter, { id: 1, text: "[b][size=150%]WHAT![/size][/b]\n...\n[i]You[/i] think I know you?", area, style: {} }, { width: 2000, height: 3000 }, 60);
@@ -137,5 +158,35 @@ describe("runs of another size", () => {
 describe("what a page checks", () => {
   test("a missing glyph is looked for in the words, not the tags", () => {
     expect(typesetter.undrawable("[b]Hello[/b] [size=150%]there[/size]")).toEqual([]);
+  });
+
+  test("a missing glyph is looked for in the face that draws its run", async () => {
+    // A family whose bold is a font of symbols alone: a letter it lacks is missing in a bold run, and only there
+    const buffers = await loadFonts((name) => Bun.file(FONT_FILES[name]).arrayBuffer());
+    const own = Typesetter.fromBuffers(buffers);
+    own.addFont("Family-Regular.ttf", buffers.regular);
+    own.addFont("Family-Bold.ttf", buffers.symbols);
+    const style: TextStyle = { font: "Family-Regular.ttf" };
+    expect(own.undrawable("Ab", style)).toEqual([]);
+    expect(own.undrawable("[b]Ab[/b]", style)).toEqual(["A", "B"]);
+    expect(own.undrawable("[b]Ab[/b]", { ...style, uppercase: false })).toEqual(["A", "b"]);
+  });
+});
+
+describe("an installed font's family", () => {
+  test("a fonts folder that can't be listed still loads the fonts asked for", async () => {
+    const previous = Bun.env.FONTS_DIR;
+    // A file where the folder should be: listing it fails with something other than "no such folder"
+    const file = join(env.DATA_DIR, `fonts-${crypto.randomUUID()}.txt`);
+    await Bun.write(file, "not a folder");
+    try {
+      Bun.env.FONTS_DIR = file;
+      const loaded = await getTypesetter(["Nowhere-Regular.ttf"]);
+      expect(loaded.hasFont("Nowhere-Regular.ttf")).toBe(false);
+    } finally {
+      if (previous === undefined) delete Bun.env.FONTS_DIR;
+      else Bun.env.FONTS_DIR = previous;
+      await rm(file, { force: true });
+    }
   });
 });

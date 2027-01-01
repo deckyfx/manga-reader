@@ -55,9 +55,15 @@ describe("what isn't markup is kept as typed", () => {
     expect(parseRichText("Stray[/i] close")).toEqual([run("Stray[/i] close")]);
   });
 
-  test("tags that cross keep the one that can't pair", () => {
-    // [/b] comes while [i] is open: it is text, and so is the [b] it would have closed
-    expect(parseRichText("[b][i]x[/b][/i]")).toEqual([run("[b]"), run("x[/b]", { italic: true })]);
+  test("tags that cross are all kept as text, none of them half applied", () => {
+    // [/b] comes while [i] is open: it, its [b] and the [i] opened inside it are text, and so the [/i] has nothing to close
+    expect(parseRichText("[b][i]X[/b][/i]")).toEqual([run("[b][i]X[/b][/i]")]);
+    expect(stripRichText("[b][i]X[/b][/i]")).toBe("[b][i]X[/b][/i]");
+    // Tags round the crossing still pair
+    expect(parseRichText("[size=150%][b][i]X[/b][/i][/size]")).toEqual([run("[b][i]X[/b][/i]", { scale: 1.5 })]);
+    // Only a close with something of its name open can cross: a stray one leaves the nesting alone
+    expect(parseRichText("[b]a[/i]b[/b]")).toEqual([run("a[/i]b", { bold: true })]);
+    expect(parseRichText("[b][i]both[/i] bold[/b]")).toEqual([run("both", { bold: true, italic: true }), run(" bold", { bold: true })]);
   });
 
   test("a size that isn't a percentage, a value on the wrong tag, and brackets that aren't tags", () => {
