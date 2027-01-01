@@ -107,7 +107,8 @@ export function LookFields({ shown, base, onChange, disabled, installedFonts }: 
   installedFonts: readonly InstalledFont[];
 }) {
   const pick = <K extends LookField>(key: K, value: StyleLook[K]) =>
-    onChange(lookOverride({ [key]: value }, base) as Partial<StyleLook>);
+    // A number being stepped through stays set even at the automatic value (see lookOverride)
+    onChange(lookOverride({ [key]: value }, base, key !== "line_height" && key !== "font_size") as Partial<StyleLook>);
   const font = shown.font ?? "bold";
   // A font a style names that the folder no longer has is still shown, so it can be seen and changed
   const fonts = installedFonts.includes(font as InstalledFont) || !isInstalledFont(font) ? installedFonts : [...installedFonts, font as InstalledFont];
@@ -135,11 +136,11 @@ export function LookFields({ shown, base, onChange, disabled, installedFonts }: 
           )}
         </select>
       </label>
-      <NumberField label="Size" value={shown.font_size} min={6} max={400} step={1} placeholder="auto" disabled={disabled}
+      <NumberField label="Size" value={shown.font_size} min={6} max={400} step={1} start={12} placeholder="auto" disabled={disabled}
         onChange={(v) => pick("font_size", v === undefined ? undefined : Math.round(v))} />
       <NumberField label="Scale" value={shown.scale} min={0.3} max={3} step={0.05} placeholder="1" disabled={disabled || shown.font_size !== undefined}
         onChange={(v) => pick("scale", v)} />
-      <NumberField label="Line height" value={shown.line_height} min={0.6} max={3} step={0.05} placeholder="1.1" disabled={disabled}
+      <NumberField label="Line height" value={shown.line_height} min={0.6} max={3} step={0.05} start={1} placeholder="1.1" disabled={disabled}
         onChange={(v) => pick("line_height", v)} />
       <ColorField label="Fill" value={shown.fill} fallback="#000000" disabled={disabled} onChange={(v) => pick("fill", v)} />
       <ColorField label="Outline" value={shown.stroke} fallback="#ffffff" disabled={disabled} onChange={(v) => pick("stroke", v)} />
@@ -436,12 +437,17 @@ export function LetteringPanel({ pageId, block, disabled, onChanged, trackSave, 
 }
 
 /** A number input that only reports values inside [min, max]; empty means unset. Shows the saved value on blur. */
-export function NumberField({ label, value, min, max, step, placeholder, disabled, onChange }: {
+export function NumberField({ label, value, min, max, step, start, placeholder, disabled, onChange }: {
   label: string;
   value: number | undefined;
   min: number;
   max: number;
   step: number;
+  /**
+   * Where stepping an empty (automatic) field starts, with the arrow keys or the spinner: the browser would start from
+   * `min`. Left out, the browser decides.
+   */
+  start?: number;
   placeholder: string;
   disabled: boolean;
   onChange: (value: number | undefined) => void;
@@ -449,6 +455,11 @@ export function NumberField({ label, value, min, max, step, placeholder, disable
   const shown = value === undefined ? "" : String(value);
   const [text, setText] = useState(shown);
   useEffect(() => setText(shown), [shown]);
+  const begin = () => {
+    if (start === undefined) return;
+    setText(String(start));
+    onChange(start);
+  };
   return (
     <label className="flex items-center justify-between gap-2">
       {label}
@@ -461,8 +472,15 @@ export function NumberField({ label, value, min, max, step, placeholder, disable
         step={step}
         placeholder={placeholder}
         disabled={disabled}
+        onKeyDown={(e) => {
+          if (text !== "" || start === undefined || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+          e.preventDefault();
+          begin();
+        }}
         onChange={(e) => {
           const next = e.target.value;
+          // The spinner stepping an empty field: typing and pasting say what they insert, a step says nothing
+          if (text === "" && next !== "" && start !== undefined && !(e.nativeEvent as InputEvent).inputType) return begin();
           setText(next);
           if (next === "") return onChange(undefined);
           const n = Number(next);

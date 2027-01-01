@@ -390,6 +390,9 @@ describe("a block in a style", () => {
     expect(lookOverride({ font_size: undefined }, { font_size: 30 })).toEqual({ font_size: undefined });
     // The typesetter's own line height is what an unset one is; another one set by the style is overridden by it
     expect(lookOverride({ line_height: 1.1 }, undefined)).toEqual({ line_height: undefined });
+    // …unless only the style's value counts (a number being stepped through in the form stays set)
+    expect(lookOverride({ line_height: 1.1 }, undefined, false)).toEqual({ line_height: 1.1 });
+    expect(lookOverride({ line_height: 1.3 }, { line_height: 1.3 }, false)).toEqual({ line_height: undefined });
     expect(lookOverride({ line_height: 1.1 }, { line_height: 1.4 })).toEqual({ line_height: 1.1 });
     // A colour in another case is the same colour
     expect(lookOverride({ fill: "#ff0000", stroke: "#00FF00" }, { fill: "#FF0000", stroke: "#00ff00" })).toEqual({ fill: undefined, stroke: undefined });

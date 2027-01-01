@@ -212,6 +212,8 @@ describe("running a workspace", () => {
     }
     expect(state).toMatchObject({ running: false, total: 2, done: 0, failed: 2 });
     expect(state.error).toContain("not ready");
+    // A finished run still says what a new one would take, so Run all can tell there's nothing left (here: both)
+    expect((await call("GET", `/studio/api/workspaces/${id}/run`, undefined, { cookie })).body).toMatchObject({ running: false, pending: 2 });
   });
 });
 

@@ -522,10 +522,12 @@ const BREAK_INSIDE = /(?<=\/)|(?<=[\p{L}\p{N}](?:--|\.{2,}|…)["'”’]?)(?=["
  * asked, each with the runs its letters are in). Capitals are made run by run, since a letter's capital may be longer
  * than it (ŉ) and each run has to keep its own.
  */
-function typedLines(text: string, spans: readonly LineSpan[], uppercase: boolean): { typed: string[]; words: Piece[] }[] {
+function typedLines(text: string, spans: readonly LineSpan[], uppercase: boolean): { typed: string[]; words: Piece[]; exactBefore: boolean; exactAfter: boolean }[] {
   const whole: Piece = { text, forms: text, spans: [...spans] };
   let lineStart = 0;
-  return text.split(/\r\n|[\r\n]/).map((line) => {
+  // What ends each line: a newline, or `[br]`'s line separator (EXACT_BREAK), which is kept exactly
+  const ends = [...text.matchAll(/\r\n|[\r\n\u2028]/g)].map((match) => match[0] === "\u2028");
+  return text.split(/\r\n|[\r\n\u2028]/).map((line, row) => {
     const found = [...line.matchAll(/\S+/g)];
     const words = found.map((match) => {
       const at = lineStart + match.index;
@@ -541,20 +543,27 @@ function typedLines(text: string, spans: readonly LineSpan[], uppercase: boolean
       return { text: word, forms: word, spans: wordSpans };
     });
     lineStart += line.length + (text.startsWith("\r\n", lineStart + line.length) ? 2 : 1);
-    return { typed: found.map((match) => match[0]), words };
+    return { typed: found.map((match) => match[0]), words, exactBefore: ends[row - 1] ?? false, exactAfter: ends[row] ?? false };
   });
 }
 
 /**
  * The text as wrappable pieces. Line breaks typed into the text are kept: the first word after one starts a new line.
- * Several breaks in a row count as one — a blank line inside a bubble is wasted space, not a paragraph. `spans` say
- * which run each part of `text` is in; a word may be in several.
+ * Several newlines in a row count as one — a blank line inside a bubble is mostly wasted space, left by a reader or an
+ * engine. `[br]` is kept exactly (EXACT_BREAK): an empty line between two of them is a blank line, an empty piece of
+ * its own. `spans` say which run each part of `text` is in; a word may be in several.
  */
 function tokenize(text: string, spans: readonly LineSpan[], uppercase: boolean, face: LetteringFace, looks: readonly RunLook[]): Token[] {
   const tokens: Token[] = [];
   let broken = false;
-  for (const [row, { typed, words }] of typedLines(text, spans, uppercase).entries()) {
+  for (const [row, { typed, words, exactBefore, exactAfter }] of typedLines(text, spans, uppercase).entries()) {
     if (words.length === 0) {
+      // Between two `[br]`s, after some text: a blank line that was asked for
+      if (exactBefore && exactAfter && tokens.length > 0) {
+        tokens.push({ text: "", forms: "", spans: [], width: 0, glue: false, startsLine: true, name: false });
+        broken = true;
+        continue;
+      }
       broken ||= row > 0;
       continue;
     }
@@ -579,6 +588,8 @@ function tokenize(text: string, spans: readonly LineSpan[], uppercase: boolean, 
     }
     broken = true;
   }
+  // A blank line with nothing after it would only push the text up
+  while (tokens.length > 0 && tokens.at(-1)!.text === "") tokens.pop();
   return tokens;
 }
 

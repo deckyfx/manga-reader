@@ -218,7 +218,8 @@ export class LetteringFace {
     let result = "";
     for (const char of text.normalize("NFC")) {
       const plain = FULL_WIDTH.test(char) ? String.fromCharCode(char.charCodeAt(0) - FULL_WIDTH_OFFSET) : char;
-      if (/[\r\n]/.test(plain) || this.has(plain)) result += plain;
+      // Line breaks pass as they are, `[br]`'s line separator among them (see EXACT_BREAK in rich-text.ts)
+      if (/[\r\n\u2028]/.test(plain) || this.has(plain)) result += plain;
       else result += STAND_INS[plain] ?? (DISPENSABLE.test(plain) ? "" : plain);
     }
     return result;

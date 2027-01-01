@@ -198,4 +198,17 @@ describe("a line break tag in the lettering", () => {
     expect(tagged.lines.map((line) => line.text)).toEqual(typed.lines.map((line) => line.text));
     expect(tagged.lines[0]?.text).toBe("WHAT!");
   });
+
+  test("each [br] counts: two in a row leave a blank line, where typed newlines count as one", () => {
+    expect(lay("ONE[br][br]TWO").lines.map((line) => line.text)).toEqual(["ONE", "", "TWO"]);
+    expect(lay("ONE[br][br][br]TWO").lines.map((line) => line.text)).toEqual(["ONE", "", "", "TWO"]);
+    expect(lay("ONE\n\nTWO").lines.map((line) => line.text)).toEqual(["ONE", "TWO"]);
+    // The blank line takes a line's room: the two lines are further apart than with one break
+    const one = lay("ONE[br]TWO").lines, two = lay("ONE[br][br]TWO").lines;
+    expect(two[2]!.baseline - two[0]!.baseline).toBeGreaterThan(one[1]!.baseline - one[0]!.baseline);
+  });
+
+  test("blank lines before the text or after it aren't lettered", () => {
+    expect(lay("[br][br]ONE[br][br]").lines.map((line) => line.text)).toEqual(["ONE"]);
+  });
 });

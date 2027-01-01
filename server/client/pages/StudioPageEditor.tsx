@@ -80,7 +80,7 @@ import { ChecksPanel, GroupChecks, publishWarning, type CheckScope } from "../st
 /** Keys whose shortcut may be held down: the text size's. */
 const REPEATABLE_KEYS = new Set(["+", "=", "-"]);
 /** How far one press of the size keys moves a block's text size, in page pixels. */
-const SIZE_STEP = 2;
+const SIZE_STEP = 1;
 const MIN_SIZE = 6, MAX_SIZE = 400;
 
 /** How the orientation shortcut names what it chose. */
@@ -163,11 +163,12 @@ export function StudioPageEditor() {
 
   // Text saves run on blur, which fires just before a button's click: actions wait for them so they see the new text
   const pendingSaves = useRef(new Set<Promise<unknown>>());
-  const trackSave = useCallback((save: Promise<unknown>) => {
+  const trackSave = useCallback((save: Promise<unknown>): Promise<unknown> => {
     const tracked = save.finally(() => pendingSaves.current.delete(tracked));
     // The block shows its own save error; this only keeps the rejection from being reported as unhandled
     void tracked.catch(() => {});
     pendingSaves.current.add(tracked);
+    return tracked;
   }, []);
   // Edits that wait before saving (the page tuning panel's): an action sends them first, so it waits for them too
   const flushers = useRef(new Set<() => void>());
@@ -446,6 +447,10 @@ export function StudioPageEditor() {
    * waiting are saved in the order they were made, and the last one stands.
    */
   const styleChoices = useRef(Promise.resolve());
+  /** The shortcuts' own saves, which later presses don't wait for (see stepBlockStyle). */
+  const shortcutSaves = useRef(new Set<Promise<unknown>>());
+  /** When the next press may be queued: once the one before is on the canvas's queue, or saved without a canvas. */
+  const shortcutTurn = useRef<Promise<void>>(Promise.resolve());
   /** Style choices still waiting to be saved, per block; the block's look controls are held while any is. */
   const choicesWaiting = useRef(new Map<number, number>());
   const [choosingStyle, setChoosingStyle] = useState<ReadonlySet<number>>(() => new Set());
@@ -895,16 +900,23 @@ export function StudioPageEditor() {
     const shown = change(block.style as TextStyle | null, baseOf(block.style_id));
     setBlockStyle(blockId, shown.style);
     toast.info(shown.said);
-    // …and so do named styles chosen and still waiting their turn (`applyStyle`): a press after a choice changes the
-    // chosen style's look, as the preview does. Presses don't wait for each other here, only for those choices: each
-    // joins the canvas's queue a microtask later, in the order pressed and before any later key (an Undo) can join it
-    const save = styleChoices.current.then(() => saveBlock(
+    // It waits for the saves made before it that aren't presses (a Lettering form edit in flight holds its next one
+    // back until it lands, and that one saves the form's whole style), and for named styles still waiting their turn
+    // (`applyStyle`), so a press after either changes what they made, as the preview does. Presses wait for each other
+    // only until the one before is queued on the canvas, which keeps them in order without holding each back for the
+    // server; with no canvas (Compare), nothing queues them, so each waits for the one before to finish
+    const earlier = [...pendingSaves.current].filter((tracked) => !shortcutSaves.current.has(tracked));
+    const ready = shortcutTurn.current.then(() => Promise.allSettled(earlier)).then(() => styleChoices.current);
+    const save = ready.then(() => saveBlock(
       blockId,
       (stored) => ({ style: change(stored.style as TextStyle | null, baseOf(stored.style_id)).style as BlockPatch["style"] }),
       { label, merge: `${label}:${blockId}`, mergeWithin: 2000 },
     ));
+    shortcutTurn.current = (canvasHandle.current ? ready : save).then(() => {}, () => {});
     // Tracked as it is, so an action waiting on the saves doesn't run after this one failed
-    trackSave(save);
+    const tracked = trackSave(save);
+    shortcutSaves.current.add(tracked);
+    void tracked.catch(() => {}).finally(() => shortcutSaves.current.delete(tracked));
     save.then(
       (detail) => { if (thisEditor()) setDetail(detail); },
       (error: Error) => {

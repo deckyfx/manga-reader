@@ -80,6 +80,8 @@ const WorkspaceRun = t.Object({
   startedAt: t.String(),
   finishedAt: t.Nullable(t.String()),
   error: t.Nullable(t.String()),
+  /** How many pages a run would take now; sent with a run that has finished, so Run all knows there is nothing left. */
+  pending: t.Optional(t.Integer()),
 });
 
 const Skipped = t.Object({ name: t.String(), index: t.Integer(), reason: t.String() });
@@ -477,8 +479,10 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
     async ({ params, status }) => {
       if (!(await WorkspaceStore.findById(params.id))) return status(404, { error: "workspace not found" });
       const state = batchRun(runKey(params.id));
-      // No run yet: report what one would do now, so the button can show the count
-      if (state) return { ...state, workspaceId: params.id };
+      // No run yet, or one that has finished: what one would do now, so the button can show the count (a run going
+      // has its own count)
+      if (state?.running) return { ...state, workspaceId: params.id };
+      if (state) return { ...state, workspaceId: params.id, pending: (await pagesToRun(params.id, false)).length };
       return { workspace_id: params.id, pending: (await pagesToRun(params.id, false)).length };
     },
     {

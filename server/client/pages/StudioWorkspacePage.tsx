@@ -232,8 +232,11 @@ export function StudioWorkspacePage() {
   const pending = runQ.data && "pending" in runQ.data ? runQ.data.pending : null;
   // A draft's badge is measured against the chapter page it replaces, so this counts what readers can't see yet
   const pickedToPublish = pages.filter((page) => selection.selected.has(page.id) && page.has_edits).map((page) => page.id);
-  /** Of the picked pages, those a re-run would start over: not locked, not finalized without their original. */
-  const pickedToRerun = pages.filter((page) => selection.selected.has(page.id) && !page.locked && !(page.finalized && !page.raw_kept));
+  /**
+   * Of the picked pages, those a re-run would start over: not locked, not finalized (a batch never takes a finalized
+   * page; one with its original is redone from its own editor, with Redo job).
+   */
+  const pickedToRerun = pages.filter((page) => selection.selected.has(page.id) && !page.locked && !page.finalized);
   /**
    * Publishes the picked pages that have something new for readers, first saying how many checks are open on them.
    * Never refused for them: the person decides, and a failure to ask is no reason to hold the publish back either.
@@ -258,7 +261,7 @@ export function StudioWorkspacePage() {
     const ok = await confirm({
       title: going.length === 1 ? "Run this page again?" : `Run ${going.length} pages again?`,
       message: `Every stage runs again from the original image. Regions you drew, text you edited and lettering styles are replaced by what the run finds. What readers see doesn't change until you publish.${
-        skipped > 0 ? ` ${skipped} picked page${skipped === 1 ? " is" : "s are"} locked or finalized without an original, and left as ${skipped === 1 ? "it is" : "they are"}.` : ""
+        skipped > 0 ? ` ${skipped} picked page${skipped === 1 ? " is" : "s are"} locked or finalized, and left as ${skipped === 1 ? "it is" : "they are"} (a finalized page is redone from its own editor, with Redo job).` : ""
       }`,
       confirmLabel: "Run again",
       danger: true,
@@ -471,7 +474,7 @@ export function StudioWorkspacePage() {
             onSelect: () => void rerunPicked(),
             pending: rerunM.isPending,
             unavailable: run?.running ? "A run is going"
-              : picked.length > 0 && pickedToRerun.length === 0 ? "The picked pages are locked or finalized without an original"
+              : picked.length > 0 && pickedToRerun.length === 0 ? "The picked pages are locked or finalized (a finalized page is redone from its own editor, with Redo job)"
               : pickedToRerun.length > MAX_RERUN_PAGES ? `At most ${MAX_RERUN_PAGES} pages at a time` : null,
           }}
         />

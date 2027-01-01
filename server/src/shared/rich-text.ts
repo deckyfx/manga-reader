@@ -36,8 +36,15 @@ export const RICH_TEXT_TAGS = ["[b]bold[/b]", "[i]italic[/i]", "[size=150%]large
 /** A line break as a tag: `[br]`, `[br/]`, `[/br]`, in any case. Read as the line break it stands for, before anything else. */
 const BREAK = /\[(?:br\s*\/?|\/br)\]/gi;
 
+/**
+ * What a break tag becomes in the lettered text: the Unicode line separator, not a newline. A newline in the text (from
+ * a reader or an engine) is lettered loosely, several in a row as one; a `[br]` was typed on purpose, and each is a
+ * break of its own, so two in a row leave a blank line. Plain text (`stripRichText`) has it as a newline again.
+ */
+export const EXACT_BREAK = "\u2028";
+
 /** The text with every break tag made the line break it stands for. */
-const withBreaks = (text: string): string => (text.includes("[") ? text.replace(BREAK, "\n") : text);
+const withBreaks = (text: string): string => (text.includes("[") ? text.replace(BREAK, EXACT_BREAK) : text);
 
 /** An open or close tag: `[b]`, `[/i]`, `[size=80%]`. Case doesn't matter; the size is a whole or decimal percentage. */
 const TAG = /\[(\/?)(b|i|size)(?:=(\d{1,3}(?:\.\d+)?)%)?\]/gi;
@@ -137,7 +144,7 @@ export function stripRichText(text: string | null): string | null;
 export function stripRichText(text: string | undefined): string | undefined;
 export function stripRichText(text: string | null | undefined): string | null | undefined {
   if (!text || !text.includes("[")) return text;
-  return parseRichText(text).map((run) => run.text).join("");
+  return parseRichText(text).map((run) => run.text).join("").replaceAll(EXACT_BREAK, "\n");
 }
 
 /** Whether the text has markup that changes how any of it is lettered. */
