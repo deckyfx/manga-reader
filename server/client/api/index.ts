@@ -922,8 +922,8 @@ export const rerunPage = (id: string, body?: { sfx_level?: SfxLevel }) =>
 /** Discards the work done on a page: it goes back to its original, untouched, as an import leaves it. */
 export const resetPage = (id: string) => unwrap(api.studio.api.pages({ id }).reset.post());
 
-/** Leaves the page as it is (`true`: its original is its result, runs pass it by) or makes it one to translate again. */
-export const setPageSkipped = (id: string, skipped: boolean) => unwrap(api.studio.api.pages({ id }).skip.post({ skipped }));
+/** Locks the page (nothing changes it, no run and no edit, until it is unlocked) or unlocks it, keeping it as it is. */
+export const setPageLocked = (id: string, locked: boolean) => unwrap(api.studio.api.pages({ id }).lock.post({ locked }));
 
 export type SeriesSummary = Awaited<ReturnType<typeof listSeries>>[number];
 export type SeriesDetail = Awaited<ReturnType<typeof getSeries>>;

@@ -125,6 +125,12 @@ model changes. Sizes shown for downloads are decimal (`shared/download-size.ts`)
   are added to it. A folder (read by the browser) and a zip or tar archive (`POST …/workspaces/:id/pages/archive`,
   unpacked by `Bun.Archive`) give only the images at their top, or directly inside their one folder
   (`shared/page-files.ts`); nothing deeper is read.
+  A page can be locked (`pages.locked`, `services/page-lock.ts`, `POST /studio/api/pages/:id/lock`): nothing changes it,
+  no run and no edit (`editBlocker` refuses, but publishing, deleting and discarding its work pass `allowLocked`), and
+  the editor shows it read-only. Locking a page nobody worked on makes it what a run that found nothing leaves (its
+  original as every image, no blocks, those stages fresh), so publishing and filing need nothing else; a worked page
+  keeps its work. Unlocking takes only the lock off. "Discard the work" (`POST …/pages/:id/reset`) returns any page to
+  what an import leaves.
 - `src/plugins/read/`: the `/read/api/*` reader skeleton.
 - `src/plugins/route-spa.ts`: the React SPA (`client/`) is served through Bun's `serve.routes` (`/home`, `/studio/*`, `/read/*`, `/settings`); `/` redirects to `/home`.
 

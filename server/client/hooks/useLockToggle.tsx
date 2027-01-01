@@ -1,23 +1,23 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { setPageSkipped } from "../api";
+import { setPageLocked } from "../api";
 import { useToast } from "../components/Toast";
 
 /** What the toggle needs of a page. */
-interface SkippablePage {
+interface LockablePage {
   id: string;
-  skipped: boolean;
+  locked: boolean;
 }
 
 /**
- * Skips a page (left as it is from now on: runs pass it by; one never worked on becomes a finished page with nothing
- * found) or takes that back, which keeps the page as it is. Nothing is lost either way, so nothing is asked; the cards
- * and the editor share this.
+ * Locks a page (nothing changes it, no run and no edit, until it is unlocked; one never worked on becomes a finished
+ * page with nothing found) or unlocks it, which keeps the page as it is. Nothing is lost either way, so nothing is
+ * asked; the cards and the editor share this.
  */
-export function useSkipToggle() {
+export function useLockToggle() {
   const qc = useQueryClient();
   const toast = useToast();
-  const skipM = useMutation({
-    mutationFn: ({ id, skipped }: { id: string; skipped: boolean }) => setPageSkipped(id, skipped),
+  const lockM = useMutation({
+    mutationFn: ({ id, locked }: { id: string; locked: boolean }) => setPageLocked(id, locked),
     onSuccess: (detail, { id }) => {
       qc.setQueryData(["studio-page", id], detail);
       void qc.invalidateQueries({ queryKey: ["studio-page", id] });
@@ -29,7 +29,7 @@ export function useSkipToggle() {
     onError: (error) => toast.error(error.message),
   });
 
-  const toggle = (page: SkippablePage) => skipM.mutate({ id: page.id, skipped: !page.skipped });
+  const toggle = (page: LockablePage) => lockM.mutate({ id: page.id, locked: !page.locked });
 
-  return { toggle, pendingId: skipM.isPending ? skipM.variables.id : null };
+  return { toggle, pendingId: lockM.isPending ? lockM.variables.id : null };
 }

@@ -18,7 +18,8 @@ import {
   RotateCcw,
   ScrollText,
   Send,
-  SkipForward,
+  Lock,
+  LockOpen,
   Trash2,
   TriangleAlert,
 } from "lucide-react";
@@ -43,7 +44,7 @@ import {
 } from "../api";
 import { PageReportsList } from "./StudioReportsPage";
 import { ActionsMenu, type MenuAction } from "../components/ActionsMenu";
-import { useSkipToggle } from "../hooks/useSkipToggle";
+import { useLockToggle } from "../hooks/useLockToggle";
 import { ChapterPicker } from "../components/ChapterPicker";
 import { FinalizeDialog } from "../components/FinalizeDialog";
 import { DiscardPageDialog } from "../components/DiscardPageDialog";
@@ -270,7 +271,7 @@ export function StudioPageEditor() {
   /** The finalize dialog: finalizing the page, or (already finalized) deleting its original too. */
   const [finalizing, setFinalizing] = useState<"finalize" | "raw" | null>(null);
   const confirm = useConfirm();
-  const skip = useSkipToggle();
+  const lock = useLockToggle();
   // A page inside a chapter can be walked through in reading order, without going back to Manage each time
   const chapterId = pageQ.data?.page.location?.chapter_id ?? null;
   const chapterQ = useQuery({
@@ -520,7 +521,7 @@ export function StudioPageEditor() {
       if (document.querySelector("[aria-modal='true']")) return;
       const { selectedBlock: selected, picked: chosen } = useEditorStore.getState();
       const style = lettering.styles.filter((s) => s.workspace_id === workspaceId)[Number(e.key) - 1];
-      if (!style || isBusy(pageQ.data?.page.status) || pageQ.data?.page.finalized) return;
+      if (!style || isBusy(pageQ.data?.page.status) || pageQ.data?.page.finalized || pageQ.data?.page.locked) return;
       // Several chosen: all of them, as the strip's Style menu does
       if (chosen.length > 1) {
         e.preventDefault();
@@ -615,6 +616,8 @@ export function StudioPageEditor() {
   const stageStatus = (name: string) => stages.find((s) => s.stage === name)?.status;
   const renderStage = stages.find((s) => s.stage === "render");
   const busy = isBusy(page.status);
+  /** Nothing on the page can be changed: it is being translated, or it is locked (shown as it is, read-only). */
+  const frozen = busy || page.locked;
   const textBlocks = blocks.filter((b) => b.kind === "text");
   const sfxBlocks = blocks.filter((b) => b.kind !== "text");
   const openChecks = checksQ.data?.open ?? 0;
@@ -746,16 +749,16 @@ export function StudioPageEditor() {
       unavailable: unavailableWhen(translating, [!page.has_result, "No finished image yet"]),
     },
     {
-      key: "skip",
-      label: page.skipped ? "Unskip this page" : "Skip this page",
-      icon: <SkipForward size={14} />,
-      hint: page.skipped
-        ? "Let runs work on it again; it stays as it is until one does"
-        : "Leave it as it is from now on (a credit page, a cover, a page finished by hand): runs pass it by",
-      // After the saves: an edit still waiting would land after the skip and take it back
-      onSelect: () => afterSaves("skip", () => skip.toggle(page)),
-      unavailable: unavailableWhen(translating, [skip.pendingId === page.id, "Saving…"], [queued.has("skip"), "Waiting for edits to save"]),
-      pending: skip.pendingId === page.id,
+      key: "lock",
+      label: page.locked ? "Unlock this page" : "Lock this page",
+      icon: page.locked ? <LockOpen size={14} /> : <Lock size={14} />,
+      hint: page.locked
+        ? "Runs and edits may change it again; it stays as it is until they do"
+        : "Nothing changes it, no run and no edit, until it is unlocked (a credit page, a cover, a page finished by hand)",
+      // After the saves: an edit still waiting would be refused once the page is locked
+      onSelect: () => afterSaves("lock", () => lock.toggle(page)),
+      unavailable: unavailableWhen(translating, [lock.pendingId === page.id, "Saving…"], [queued.has("lock"), "Waiting for edits to save"]),
+      pending: lock.pendingId === page.id,
       separated: true,
     },
     {
@@ -790,8 +793,11 @@ export function StudioPageEditor() {
     },
   ];
 
-  // A finalized page has no working state left: redo it (original kept), delete its original, or delete it
-  const menuActions: MenuAction[] = page.finalized
+  // A locked page takes no change: unlock it, publish or file what it is, or discard it. A finalized page has no working
+  // state left: redo it (original kept), delete its original, or delete it
+  const menuActions: MenuAction[] = page.locked && !page.finalized
+    ? pageActions.filter((action) => ["lock", "publish", "file", "delete"].includes(action.key))
+    : page.finalized
     ? [
         ...pageActions.filter((action) => action.key === "rerun" && page.raw_kept),
         ...(page.raw_kept
@@ -963,6 +969,21 @@ export function StudioPageEditor() {
         </div>
       </div>
 
+      {page.locked && !page.finalized && (
+        <div className="flex flex-wrap items-center gap-3 border-b border-gray-800 bg-gray-900/60 px-4 py-2 text-sm text-gray-300">
+          <Lock size={14} className="shrink-0 text-gray-400" aria-hidden />
+          <span>Locked: shown as it is, read-only. Nothing changes it, no run and no edit, until it is unlocked.</span>
+          <button
+            type="button"
+            onClick={() => lock.toggle(page)}
+            disabled={lock.pendingId === page.id}
+            className="flex items-center gap-1.5 rounded-lg border border-gray-700 px-2.5 py-1 text-xs text-gray-200 hover:bg-gray-800 disabled:opacity-50"
+          >
+            {lock.pendingId === page.id ? <Loader2 size={13} className="animate-spin" /> : <LockOpen size={13} />} Unlock
+          </button>
+        </div>
+      )}
+
       {page.finalized && !busy ? (
         <FinalizedView pageId={page.id} rawKept={page.raw_kept} version={version} onTurnPage={turnPage} />
       ) : busy ? (
@@ -981,7 +1002,7 @@ export function StudioPageEditor() {
             styles={detail.styles}
             workspaceId={workspaceId}
             onNamedStyle={applyStyleToMany}
-            disabled={busy}
+            disabled={frozen}
             selectedId={selectedBlock}
             onSelect={selectBlock}
             picked={picked}
@@ -1010,7 +1031,7 @@ export function StudioPageEditor() {
                   key={block.id}
                   pageId={page.id}
                   block={block}
-                  disabled={busy}
+                  disabled={frozen}
                   onChanged={setDetail}
                   trackSave={trackSave}
                   setBlockStyle={setBlockStyle}
@@ -1090,21 +1111,21 @@ export function StudioPageEditor() {
           {typesetterError && <p className="text-xs text-red-400">Lettering preview unavailable: {typesetterError}</p>}
           {placeError && <p className="text-xs text-amber-400">Couldn't place the lettering yet: {placeError}</p>}
           {textBlocks.map((block) => (
-            <BlockEditor key={block.id} pageId={page.id} block={block} disabled={busy} onChanged={setDetail} trackSave={trackSave} afterSaves={afterSaves} queued={queued} selected={selectedBlock === block.id} picked={picked.includes(block.id)} onSelect={() => selectBlock(block.id)} onPick={() => pickBlock(block.id)} setBlockStyle={setBlockStyle} onDelete={() => void removeBlock(block.id)} />
+            <BlockEditor key={block.id} pageId={page.id} block={block} disabled={frozen} onChanged={setDetail} trackSave={trackSave} afterSaves={afterSaves} queued={queued} selected={selectedBlock === block.id} picked={picked.includes(block.id)} onSelect={() => selectBlock(block.id)} onPick={() => pickBlock(block.id)} setBlockStyle={setBlockStyle} onDelete={() => void removeBlock(block.id)} />
           ))}
           {sfxBlocks.length > 0 && (
             <div className="pt-2 border-t border-gray-800 space-y-1.5">
               <div className="text-xs text-gray-400">Sound effects · ticked ones are removed by Clean SFX; give one lettering to draw it again</div>
               {sfxBlocks.map((block) => (
-                <SfxBlockRow key={block.id} pageId={page.id} block={block} disabled={busy} onChanged={setDetail} trackSave={trackSave} selected={selectedBlock === block.id} picked={picked.includes(block.id)} onSelect={() => selectBlock(block.id)} onPick={() => pickBlock(block.id)} setBlockStyle={setBlockStyle} onDelete={() => void removeBlock(block.id)} />
+                <SfxBlockRow key={block.id} pageId={page.id} block={block} disabled={frozen} onChanged={setDetail} trackSave={trackSave} selected={selectedBlock === block.id} picked={picked.includes(block.id)} onSelect={() => selectBlock(block.id)} onPick={() => pickBlock(block.id)} setBlockStyle={setBlockStyle} onDelete={() => void removeBlock(block.id)} />
               ))}
             </div>
           )}
           <SentNotesPanel sent={detail.translation_notes} />
-          <StylesPanel pageId={page.id} selectedBlock={selectedBlock} disabled={busy} trackSave={trackSave} />
+          <StylesPanel pageId={page.id} selectedBlock={selectedBlock} disabled={frozen} trackSave={trackSave} />
           {/* Not while an action waits for saves: an edit made then would miss the wait already under way */}
-          <TuningPanel pageId={page.id} tuning={detail.tuning} disabled={busy || queued.size > 0} onChanged={setDetail} trackSave={trackSave} registerFlush={registerFlush} />
-          <HistoryPanel pageId={page.id} currentRevision={page.revision} disabled={busy} onRolledBack={onPublished} />
+          <TuningPanel pageId={page.id} tuning={detail.tuning} disabled={frozen || queued.size > 0} onChanged={setDetail} trackSave={trackSave} registerFlush={registerFlush} />
+          <HistoryPanel pageId={page.id} currentRevision={page.revision} disabled={frozen} onRolledBack={onPublished} />
         </aside>
         )}
       </div>
