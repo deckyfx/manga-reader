@@ -3,6 +3,7 @@ import { fontUrl, installedFontUrl, type LetteringPaths, type StudioBlock, type 
 import { resolveStyle, type StyleLook } from "../../../src/shared/text-styles";
 import {
   installedFontsIn,
+  isInstalledFont,
   loadFonts,
   rectArea,
   Typesetter,
@@ -13,6 +14,7 @@ import {
   type TypesetEntry,
 } from "../../../src/shared/typeset";
 import { planLettering } from "../../../src/shared/lettering-plan";
+import { familyOf } from "../../../src/shared/font-family";
 
 let shared: Promise<Typesetter> | null = null;
 
@@ -74,12 +76,19 @@ export async function addInstalledFonts(typesetter: Typesetter, fonts: readonly 
 }
 
 /**
- * Loads the installed fonts the page's lettering uses, and says how many times fonts arrived, so a preview built
- * before one did is built again.
+ * Loads the installed fonts the page's lettering uses, with the rest of their families among the fonts folder's
+ * (`available`, as listed), so bold and italic runs letter in the family's own faces as the burn does. Says how many
+ * times fonts arrived, so a preview built before one did is built again.
  */
-export function useInstalledFonts(typesetter: Typesetter | null, detail: StudioPageDetail | undefined): number {
+export function useInstalledFonts(
+  typesetter: Typesetter | null,
+  detail: StudioPageDetail | undefined,
+  available: readonly { file: string }[] = [],
+): number {
   const [arrivals, setArrivals] = useState(0);
-  const fonts = detail ? installedFontsIn([...detail.styles.map((style) => style.style), ...detail.blocks.map((block) => block.style ?? {})]) : [];
+  const used = detail ? installedFontsIn([...detail.styles.map((style) => style.style), ...detail.blocks.map((block) => block.style ?? {})]) : [];
+  const listed = available.map((font) => font.file).filter(isInstalledFont);
+  const fonts = [...new Set([...used, ...used.flatMap((font) => familyOf(font, listed))])];
   const key = fonts.join("\n");
   useEffect(() => {
     if (!typesetter || fonts.length === 0) return;

@@ -17,6 +17,7 @@ import type { Page, PageStageRow } from "@/db/schema";
 import type { PageBlock } from "@/services/page-pipeline";
 import { getTypesetter } from "@/services/typeset-service";
 import { planLettering } from "@/shared/lettering-plan";
+import { stripRichText } from "@/shared/rich-text";
 import { resolveStyle } from "@/shared/text-styles";
 import {
   checkGroup,
@@ -120,7 +121,8 @@ export function chapterLines(pages: readonly { id: string; blocks: readonly Page
       if (block.kind !== "text" || !lettered(block)) continue;
       const source = sourceKey(block.source_text);
       if (source === null) continue;
-      const translation = block.translated_text!.trim();
+      // The same words are the same line, however they are lettered
+      const translation = stripRichText(block.translated_text!).trim();
       const uses = lines.get(source) ?? [];
       uses.push({ pageId: page.id, index: i + 1, blockId: block.id, translation, key: translationKey(translation) });
       lines.set(source, uses);
@@ -188,7 +190,8 @@ function textIssues(input: CheckInput, onBlock: OnBlock): void {
   const lines = input.lines ?? chapterLines([{ id: input.page.id, blocks: input.blocks }]);
   for (const block of input.blocks) {
     if (!block.include || (block.kind !== "text" && block.kind !== "sfx")) continue;
-    const translation = block.translated_text?.trim() ?? "";
+    // The words, not the markup that letters them: `[b]THE[/b] THE` is a doubled word, and `[i]` is no Japanese
+    const translation = stripRichText(block.translated_text)?.trim() ?? "";
     if (block.kind === "text" && translation === "" && block.source_text?.trim()) {
       onBlock(block, "untranslated", "It has Japanese text and no translation");
       continue;

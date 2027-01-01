@@ -16,6 +16,7 @@ import type { PageBlock } from "@/services/page-pipeline";
 import type { SeriesNotes } from "@/stores/series-notes-store";
 import type { DictionaryNote } from "@/services/translation-notes";
 import type { GlossaryEntry } from "@/shared/glossary";
+import { stripRichText } from "@/shared/rich-text";
 
 /** The language pages are written in: the server's text readers are both Japanese ones. */
 export const PAGE_LANGUAGE = "ja";
@@ -96,13 +97,19 @@ const spokenLines = (ordered: readonly PageBlock[]): string[] =>
   ordered.filter((b) => !readsAsNothing(b.source_text)).map((b) => (b.source_text ?? "").trim());
 
 /**
+ * The English of a block as words, for a translator or a transcript: without the lettering's markup, which would be
+ * read as part of the line (and copied into the next one).
+ */
+const englishOf = (b: PageBlock): string | undefined => stripRichText(b.translated_text)?.trim();
+
+/**
  * The lines of ordered blocks that are translated, as they stand now. One whose source text changed since isn't: its
  * English is of something the page no longer says.
  */
 const translatedLines = (ordered: readonly PageBlock[]): TranslatedLine[] =>
   ordered.flatMap((b, i) => {
     const ja = b.source_text?.trim();
-    const en = b.translated_text?.trim();
+    const en = englishOf(b);
     return ja && en && !b.needs_translate ? [{ place: i + 1, ja, en }] : [];
   });
 
@@ -120,7 +127,7 @@ export const pageSpokenLines = (blocks: readonly PageBlock[]): string[] => spoke
 export const transcriptOf = (blocks: readonly PageBlock[]): TranscriptLine[] =>
   inOrder(blocks).flatMap((b, i) => {
     const ja = b.source_text?.trim();
-    return ja ? [{ place: i + 1, ja, en: (!b.needs_translate && b.translated_text?.trim()) || "" }] : [];
+    return ja ? [{ place: i + 1, ja, en: (!b.needs_translate && englishOf(b)) || "" }] : [];
   });
 
 /** A finalized page's translated lines, for the pages after it. */

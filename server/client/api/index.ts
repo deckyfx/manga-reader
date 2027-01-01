@@ -436,7 +436,7 @@ export const fileWorkspace = (id: number, chapterId: number) =>
 export type StudioWorkspace = Awaited<ReturnType<typeof listWorkspaces>>[number];
 export type WorkspaceRunState = Awaited<ReturnType<typeof getWorkspaceRun>>;
 
-export type { FontChoice, FontVariant, InstalledFont, LetteringPaths, TextAlign, TextPatch, TextStyle } from "../../src/shared/typeset";
+export type { FontChoice, FontVariant, InstalledFont, LetteringPaths, Orientation, TextAlign, TextPatch, TextStyle } from "../../src/shared/typeset";
 export type { LookField, StyleLook } from "../../src/shared/text-styles";
 
 /**

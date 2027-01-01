@@ -496,14 +496,14 @@ export function StudioPageEditor() {
   // Lettering as the burn would draw it, from the same shared typesetter the server uses
   const { typesetter, error: typesetterError } = useTypesetter();
   const previewDetail = pageQ.data;
-  const fontArrivals = useInstalledFonts(typesetter, previewDetail);
+  const fontsQ = useQuery({ queryKey: ["studio-fonts"], queryFn: listFonts, staleTime: 60_000 });
+  const fontArrivals = useInstalledFonts(typesetter, previewDetail, fontsQ.data?.installed);
   const letteringPlan = useMemo(
     () => (typesetter && previewDetail ? buildLettering(previewDetail, typesetter) : { items: [], pageFontSize: 0 }),
     // A font that arrived since letters differently with the same page
     // eslint-disable-next-line react-hooks/exhaustive-deps -- fontArrivals isn't read: it builds the lettering again when a font arrives
     [typesetter, previewDetail, fontArrivals],
   );
-  const fontsQ = useQuery({ queryKey: ["studio-fonts"], queryFn: listFonts, staleTime: 60_000 });
   const pageStyles = previewDetail?.styles;
   const lettering = useMemo<LetteringContextValue>(() => ({
     styles: pageStyles ?? [],

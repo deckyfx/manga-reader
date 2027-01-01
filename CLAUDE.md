@@ -262,7 +262,12 @@ changes. They never block a publish; the Studio warns with the count, and the pa
 
 **Lettering** is shared code: `src/shared/typeset.ts` (browser-safe, opentype.js + hyphen) lays out and draws text for both the server burn and the Studio's live preview, so they match. Beside it, `lettering-face.ts` decides which glyphs draw a character (the crossbar I, accents, the symbol font) and `line-breaks.ts` scores where lines end. Text areas are stored unshifted on blocks; style offset / box are applied on top (see `.coderabbit.yaml`).
 A block may also be in a workspace's named style (`text_styles`, `shared/text-styles.ts`): the style's look first, the
-block's own style over it. Fonts beyond Anime Ace are whatever `.ttf` / `.otf` files are in `data/fonts` (`FONTS_DIR`).
+block's own style over it. A translation may carry markup (`shared/rich-text.ts`: `[b]`, `[i]`, `[size=NN%]`, nested;
+anything unbalanced stays literal text), lettered run by run in the family's real face or a made one
+(`font-family.ts`, `run-look.ts`) and stripped wherever the text leaves as plain (bubbles, engine context, checks). A
+style's `orientation` is horizontal, sideways (turned 90° clockwise), stacked (upright letters in columns) or, left out,
+auto, which turns only a box at least twice as tall as wide whose horizontal lines would overflow or come out far
+smaller; `Typesetter.layout()` itself stays horizontal, and auto applies through `typesetBlock` / `typesetPage`. Fonts beyond Anime Ace are whatever `.ttf` / `.otf` files are in `data/fonts` (`FONTS_DIR`).
 
 **Client** (`client/`): React 19 + TanStack Query + Tailwind v4, Fabric.js canvas for the Studio editor (`client/studio/canvas/`).
 

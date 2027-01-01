@@ -1,0 +1,141 @@
+/**
+ * Lettering a translation with markup in it: each run measured and drawn in its own face and size, lines broken across
+ * runs, a line as tall as its largest run, and bold or italic made where the font has no such face. Plain text letters
+ * as it always did (the other typeset tests pin that).
+ */
+import { beforeAll, describe, expect, test } from "bun:test";
+import { rectArea, type TextStyle, type Typesetter, typesetBlock } from "@/shared/typeset";
+import { getTypesetter } from "@/services/typeset-service";
+
+let typesetter: Typesetter;
+
+beforeAll(async () => {
+  typesetter = await getTypesetter();
+});
+
+const wide = () => rectArea({ x: 0, y: 0, w: 900, h: 300 }, false);
+const lay = (text: string, style: TextStyle = {}, area = wide()) => typesetter.layout(text, area, 40, { font_size: 30, ...style });
+const said = (text: string, style: TextStyle = {}) => lay(text, style).lines.map((line) => line.text);
+
+describe("markup in the lines", () => {
+  test("tags aren't lettered; what isn't a tag is", () => {
+    expect(said("[b]Hello[/b] [i]there[/i]")).toEqual(["HELLO THERE"]);
+    expect(said("[b]Open [size=10]size")).toEqual(["[B]OPEN [SIZE=10]SIZE"]);
+  });
+
+  test("a line's spans say which run each part is in, the space between in the block's own", () => {
+    const [line] = lay("[b]Hello[/b] there").lines;
+    expect(line.spans).toEqual([{ end: 5, run: 1 }, { end: 11, run: 0 }]);
+    expect(lay("Hello there").lines[0].spans).toEqual([{ end: 11, run: 0 }]);
+  });
+
+  test("a word in two runs stays one word", () => {
+    expect(said("[b]WH[/b]AT now")).toEqual(["WHAT NOW"]);
+    const [line] = lay("[b]WH[/b]AT now").lines;
+    expect(line.spans).toEqual([{ end: 2, run: 1 }, { end: 8, run: 0 }]);
+  });
+});
+
+describe("each run in its own face", () => {
+  test("a bold run in a regular block is the bold face, wider than the regular", () => {
+    const plain = lay("Sometimes", { font: "regular" }).lines[0].width;
+    const bold = lay("[b]Sometimes[/b]", { font: "regular" }).lines[0].width;
+    const boldFace = lay("Sometimes", { font: "bold" }).lines[0].width;
+    expect(bold).toBeGreaterThan(plain);
+    expect(bold).toBeCloseTo(boldFace, 6);
+  });
+
+  test("an italic run in a regular block is drawn exactly as the italic face draws it", () => {
+    const area = wide();
+    const marked = lay("[i]Sometimes[/i]", { font: "regular" }, area);
+    const italic = lay("Sometimes", { font: "italic" }, area);
+    expect(typesetter.paths(marked, area, { font: "regular" })?.d).toBe(typesetter.paths(italic, area, { font: "italic" })?.d);
+  });
+
+  test("italic in a bold block slants the bold face, keeping its width", () => {
+    const area = wide();
+    const plain = lay("Sometimes", {}, area);
+    const slanted = lay("[i]Sometimes[/i]", {}, area);
+    expect(slanted.lines[0].width).toBeCloseTo(plain.lines[0].width, 6);
+    const [a, b] = [typesetter.paths(plain, area), typesetter.paths(slanted, area)];
+    expect(b?.d).not.toBe(a?.d);
+    // Leaning right: the tops of the letters move right, so the glyphs reach further right than upright ones
+    expect(b!.bounds.x2).toBeGreaterThan(a!.bounds.x2);
+    expect(b!.bold).toBeUndefined();
+  });
+
+  test("bold in a bold block is drawn bolder, in the burn and in what the Studio draws alike", () => {
+    const area = wide();
+    const plain = lay("Sometimes", {}, area);
+    const bolder = lay("[b]Sometimes[/b]", {}, area);
+    // Each letter takes its thickening's width more room
+    expect(bolder.lines[0].width).toBeGreaterThan(plain.lines[0].width);
+    const paths = typesetter.paths(bolder, area);
+    expect(paths?.bold).toHaveLength(1);
+    expect(paths!.bold![0].width).toBeCloseTo(1.5, 6);
+    expect(typesetter.paths(plain, area)?.bold).toBeUndefined();
+    const svg = typesetter.renderPatch(bolder, area)!.svg;
+    // Outlined wider beneath the fill, and thickened in the fill colour over it
+    expect(svg).toContain(`stroke="#ffffff" stroke-width="${paths!.strokeWidth + 1.5}"`);
+    expect(svg).toContain(`stroke="#000000" stroke-width="1.5"`);
+    expect(typesetter.renderPatch(plain, area)!.svg).not.toContain("stroke=\"#000000\"");
+  });
+});
+
+describe("runs of another size", () => {
+  test("are measured at it", () => {
+    const plain = lay("Sometimes").lines[0].width;
+    expect(lay("[size=200%]Sometimes[/size]").lines[0].width).toBeCloseTo(plain * 2, 6);
+    expect(lay("[size=50%]Sometimes[/size]").lines[0].width).toBeCloseTo(plain / 2, 6);
+  });
+
+  test("make their line taller, and only theirs", () => {
+    const plain = lay("First\nsecond\nthird").lines.map((line) => line.baseline);
+    const big = lay("[size=200%]First[/size]\nsecond\nthird").lines.map((line) => line.baseline);
+    const plainGap = plain[2] - plain[1];
+    // The gap after the big line is wider; the one between the plain lines is as it was
+    expect(big[1] - big[0]).toBeGreaterThan(plainGap + 5);
+    expect(big[2] - big[1]).toBeCloseTo(plainGap, 0);
+    // Set all as large, every gap would be
+    const allBig = lay("[size=200%]First\nsecond\nthird[/size]").lines.map((line) => line.baseline);
+    expect(allBig[2] - allBig[1]).toBeCloseTo(plainGap * 2, 0);
+  });
+
+  test("share the baseline of the line they are on", () => {
+    const area = wide();
+    const layout = lay("[size=50%]HI[/size] HI [size=200%]HI[/size]", {}, area);
+    expect(layout.lines).toHaveLength(1);
+    const paths = typesetter.paths(layout, area)!;
+    // The large run reaches as far below the line's baseline as the same letters at that size do on their own line
+    const alone = lay("HI", { font_size: 60 }, area);
+    const below = typesetter.paths(alone, area)!.bounds.y2 - alone.lines[0].baseline;
+    expect(paths.bounds.y2 - layout.lines[0].baseline).toBeCloseTo(below, 3);
+    expect(layout.lines[0].baseline - paths.bounds.y1).toBeGreaterThan(30 * 2 * 0.6);
+  });
+
+  test("are against the size the fit chooses: text twice as large all through fits at about half the size", () => {
+    const area = rectArea({ x: 0, y: 0, w: 300, h: 200 }, false);
+    const plain = typesetter.layout("Are you sure about this?", area, 80);
+    const doubled = typesetter.layout("[size=200%]Are you sure about this?[/size]", area, 80);
+    expect(plain.fits && doubled.fits).toBe(true);
+    expect(plain.fontSize).toBeLessThan(80);
+    expect(Math.abs(doubled.fontSize * 2 - plain.fontSize)).toBeLessThanOrEqual(2);
+  });
+
+  test("still fit, the block as large as the largest run lets it be", () => {
+    const area = rectArea({ x: 0, y: 0, w: 320, h: 260 }, false);
+    const result = typesetBlock(typesetter, { id: 1, text: "[b][size=150%]WHAT![/size][/b]\n...\n[i]You[/i] think I know you?", area, style: {} }, { width: 2000, height: 3000 }, 60);
+    expect(result?.layout.fits).toBe(true);
+    const paths = result!.paths!;
+    expect(paths.bounds.y1).toBeGreaterThanOrEqual(0);
+    expect(paths.bounds.y2).toBeLessThanOrEqual(area.bound.h);
+    expect(paths.bounds.x1).toBeGreaterThanOrEqual(0);
+    expect(paths.bounds.x2).toBeLessThanOrEqual(area.bound.w);
+  });
+});
+
+describe("what a page checks", () => {
+  test("a missing glyph is looked for in the words, not the tags", () => {
+    expect(typesetter.undrawable("[b]Hello[/b] [size=150%]there[/size]")).toEqual([]);
+  });
+});

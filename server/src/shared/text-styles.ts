@@ -7,14 +7,14 @@
 import type { TextStyle } from "./typeset";
 
 /** The fields a named style may set: how lettering looks, never where it goes. */
-export const LOOK_FIELDS = ["font", "font_size", "scale", "fill", "stroke", "stroke_width", "align", "line_height", "uppercase"] as const;
+export const LOOK_FIELDS = ["font", "font_size", "scale", "fill", "stroke", "stroke_width", "align", "line_height", "uppercase", "orientation"] as const;
 export type LookField = (typeof LOOK_FIELDS)[number];
 
 /** A named style's look. */
 export type StyleLook = Pick<TextStyle, LookField>;
 
 /** What a look field is when nothing sets it: the automatic lettering. */
-export const AUTOMATIC_LOOK: StyleLook = { font: "bold", align: "center", uppercase: true, line_height: 1.1 };
+export const AUTOMATIC_LOOK: StyleLook = { font: "bold", align: "center", uppercase: true, line_height: 1.1, orientation: "auto" };
 
 /**
  * A change of a block's own look fields, over `base` (its named style's look, or none): a value it would have anyway

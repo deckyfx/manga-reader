@@ -5,10 +5,12 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { AlignCenter, AlignLeft, AlignRight, Loader2, Trash2, X } from "lucide-react";
+import { MarkupTools } from "./MarkupTools";
 import {
   type FontChoice,
   type InstalledFont,
   type LookField,
+  type Orientation,
   type StyleLook,
   type TextAlign,
   type TextStyle,
@@ -17,7 +19,7 @@ import {
 } from "../../api";
 import { Toggle } from "../../components/Toggle";
 import { LOOK_FIELDS, lookOverride, overriddenFields, resolveStyle } from "../../../src/shared/text-styles";
-import { isInstalledFont } from "../../../src/shared/typeset";
+import { isInstalledFont, ORIENTATIONS } from "../../../src/shared/typeset";
 import { useLettering } from "./lettering-context";
 import { nextVisit, STYLE_STEP_MS, useSaveBlock } from "./block-save";
 import { SaveQueue } from "./save-queue";
@@ -75,6 +77,15 @@ const FIELD_LABELS: Record<LookField, string> = {
   align: "alignment",
   line_height: "line height",
   uppercase: "capitals",
+  orientation: "orientation",
+};
+
+/** How each orientation is offered (see ORIENTATIONS in src/shared/typeset.ts). */
+const ORIENTATION_LABELS: Record<Orientation, string> = {
+  auto: "Auto",
+  horizontal: "Horizontal",
+  sideways: "Sideways",
+  stacked: "Stacked",
 };
 
 /** An installed font's name as shown: its file name without the extension. */
@@ -149,6 +160,20 @@ export function LookFields({ shown, base, onChange, disabled, installedFonts }: 
           ))}
         </span>
       </div>
+      <label
+        className="flex items-center justify-between gap-2"
+        title="Auto letters across unless the box is too narrow for its words; Sideways turns the text to read downwards; Stacked puts one letter under another, for a short title or sign"
+      >
+        Orientation
+        <select
+          value={shown.orientation ?? "auto"}
+          disabled={disabled}
+          onChange={(e) => pick("orientation", e.target.value as Orientation)}
+          className="min-w-0 max-w-28 bg-gray-900 border border-gray-700 rounded px-1 py-0.5 text-gray-200"
+        >
+          {ORIENTATIONS.map((value) => <option key={value} value={value}>{ORIENTATION_LABELS[value]}</option>)}
+        </select>
+      </label>
       <Toggle
         size="sm"
         checked={shown.uppercase ?? true}
@@ -353,6 +378,15 @@ export function LetteringPanel({ pageId, block, disabled, onChanged, trackSave, 
     (next) => String(next.visit),
   );
 
+  const field = useRef<HTMLTextAreaElement>(null);
+  const typed = (next: string) => {
+    setText(next);
+    setBlockText(block.id, next);
+    // Typed without the field having been entered (focus can be put there by script): a visit of its own
+    if (visit.current === 0) visit.current = nextVisit();
+    scheduleText({ text: next, visit: visit.current });
+  };
+
   const isSfx = block.kind === "sfx";
   return (
     <div className="p-2.5 space-y-2 text-xs">
@@ -372,6 +406,7 @@ export function LetteringPanel({ pageId, block, disabled, onChanged, trackSave, 
         </button>
       </div>
       <textarea
+        ref={field}
         data-lettering-text
         value={text}
         disabled={disabled}
@@ -384,18 +419,12 @@ export function LetteringPanel({ pageId, block, disabled, onChanged, trackSave, 
           editing.current = false;
           flushText();
         }}
-        onChange={(e) => {
-          const next = e.target.value;
-          setText(next);
-          setBlockText(block.id, next);
-          // Typed without the field having been entered (focus can be put there by script): a visit of its own
-          if (visit.current === 0) visit.current = nextVisit();
-          scheduleText({ text: next, visit: visit.current });
-        }}
+        onChange={(e) => typed(e.target.value)}
         placeholder={isSfx ? "New lettering for this sound effect" : "Translation"}
         title="Enter starts a new line in the lettering; otherwise the text wraps to the bubble"
         className="w-full resize-y bg-gray-950 border border-gray-700 rounded-md px-2 py-1.5 text-sm focus:outline-none focus:border-violet-500"
       />
+      <MarkupTools field={field} disabled={disabled} onChange={typed} />
       {error && <p className="text-red-400">{error}</p>}
       {text.trim() === "" && <p className="text-gray-500">Type to letter this {isSfx ? "sound effect" : "block"}.</p>}
       <StyleEditor pageId={pageId} block={block} disabled={disabled} onChanged={onChanged} trackSave={trackSave} setBlockStyle={setBlockStyle} open />
