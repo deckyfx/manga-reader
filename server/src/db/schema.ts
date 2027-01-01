@@ -433,6 +433,12 @@ export const pages = sqliteTable("pages", {
    */
   rawDeleted: integer("raw_deleted", { mode: "boolean" }).notNull().default(false),
   /**
+   * Left as it is: its original is its finished image (copied to result.png, so publishing, filing and reading need
+   * nothing else), runs pass it by, and it can't be edited until it is unskipped — a credit page, a cover. Unskipping
+   * removes that copy, so the page is translated (or re-rendered, if it had been) by the next run.
+   */
+  skipped: integer("skipped", { mode: "boolean" }).notNull().default(false),
+  /**
    * What a finalized page said, kept when its blocks go: a JSON array of `{ place, ja, en }`, one per block it was
    * taken to say something with, in reading order (services/translation-context.ts, `TranscriptLine`). The pages after
    * it read it as they would its blocks, for the translator's context. Null for a working page, and for one finalized

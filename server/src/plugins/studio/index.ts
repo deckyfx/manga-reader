@@ -57,6 +57,7 @@ import { publishPage } from "@/services/page-publish";
 import { decodeBase64Image, MAX_IMAGE_BYTES, runStoredPage, submitPageJob } from "@/services/page-jobs";
 import { MASK_LAYER_FILES, PagePipeline, sfxChosen, type BlockShape, type PageBlock } from "@/services/page-pipeline";
 import { runPageStage, sfxLevelFor, type RunnableStage } from "@/services/page-stages";
+import { skipPage, unskipPage } from "@/services/page-skip";
 import { FONT_FILES, installedFontFile, listInstalledFonts } from "@/services/typeset-service";
 import { applyTuning, staleStagesFor, tuningError, type TuningKey } from "@/shared/page-tuning";
 import { bakeStyle, type StyleLook } from "@/shared/text-styles";
@@ -912,6 +913,8 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
           const pipeline = new PagePipeline(pageDir(params.id), () => {}, PageStore.repository(params.id));
           return runPageStage(params.id, pipeline, stage, pageEngines, { blockIds: body.block_ids, sfxLevel });
         }, `page ${params.id} ${stage}`);
+        // Running a stage by hand is working on the page: a skipped one is no longer left as it is
+        if (check.page.skipped) await PageStore.update(params.id, { skipped: false });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         log.error({ err, pageId: params.id, stage }, "Studio run failed");
@@ -1196,6 +1199,23 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
   )
 
   .post(
+    "/pages/:id/skip",
+    ({ params, body, status }) => withPageLock(params.id, async () => {
+      const outcome = body.skipped ? await skipPage(params.id) : await unskipPage(params.id);
+      if ("code" in outcome) return status(outcome.code, { error: outcome.error });
+      return (await pageDetail(params.id)) ?? status(404, { error: "page not found" });
+    }),
+    {
+      params: IdParams,
+      body: t.Object({
+        /** True leaves the page as it is (its original is its result, runs pass it by); false makes it one to translate. */
+        skipped: t.Boolean(),
+      }),
+      response: { 200: PageDetail, 404: ErrBody, 409: ErrBody },
+    },
+  )
+
+  .post(
     "/pages/:id/rerun",
     async ({ params, body, status }) => {
       // Admission under the page's lock: it marks the page queued, and a publish holding the lock must finish
@@ -1209,8 +1229,9 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
           sfxLevel: requestedSfxLevel(body),
           force: true,
         });
-        // Only once the run is really under way: a refused start leaves the page finalized as it was
+        // Only once the run is really under way: a refused start leaves the page finalized (or skipped) as it was
         if (result.ok && editable.page.finalizedAt !== null) await PageStore.clearFinalized(params.id);
+        if (result.ok && editable.page.skipped) await PageStore.update(params.id, { skipped: false });
         return { ...editable, result };
       });
       if ("code" in check) return status(check.code, { error: check.error });
@@ -1235,7 +1256,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       // A draft of a chapter page publishes over that page instead of itself
       // Open checks never hold a publish back: the Studio warns before, and this says what went out with it
       const outcome = await publishDraft(check.page, { countChecks: true });
-      if (!outcome.ok) return status(outcome.code, { error: outcome.error });
+      if ("code" in outcome) return status(outcome.code, { error: outcome.error });
       return { revision: outcome.revision, notified: outcome.notified, open_checks: outcome.openChecks ?? null };
     }),
     {

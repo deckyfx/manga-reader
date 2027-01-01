@@ -1,0 +1,96 @@
+/**
+ * Skipping a page: it is made what a run that found nothing leaves, so runs pass it by, filing publishes it as it is,
+ * and the editor opens it as a finished page; working on it by hand, or unskipping it, makes it one to translate again.
+ */
+import { beforeAll, describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { needsRun } from "@/services/page-batch";
+import { pageDir, PageStore } from "@/stores/page-store";
+import { call, png, signedIn } from "./harness";
+
+let cookie = "";
+
+beforeAll(async () => {
+  ({ cookie } = await signedIn("contributor"));
+});
+
+/** A workspace of `count` imported pages, untranslated; their ids in order. */
+async function workspaceOf(count: number): Promise<{ id: number; pages: string[] }> {
+  const workspace = await call<{ id: number }>("POST", "/studio/api/workspaces", { name: `Skip ${crypto.randomUUID()}` }, { cookie });
+  const form = new FormData();
+  for (let i = 0; i < count; i++) form.append("files", new File([await png(`#${(i * 50 + 30).toString(16).padStart(2, "0")}4488`, 40, 60)], `${i + 1}.png`));
+  form.append("start_index", "0");
+  const upload = await call<{ pages: { id: string }[] }>("POST", `/studio/api/workspaces/${workspace.body.id}/pages`, form, { cookie });
+  return { id: workspace.body.id, pages: upload.body.pages.map((page) => page.id) };
+}
+
+const skip = (pageId: string, skipped: boolean) =>
+  call<{ page: { skipped: boolean; status: string }; blocks: unknown[]; stages: { stage: string; status: string }[] }>(
+    "POST", `/studio/api/pages/${pageId}/skip`, { skipped }, { cookie },
+  );
+
+const bytesOf = async (pageId: string, file: string) => new Uint8Array(await Bun.file(join(pageDir(pageId), file)).arrayBuffer());
+
+describe("skipping a page", () => {
+  test("leaves it as a run that found nothing would: its original is every image, no blocks, every stage fresh", async () => {
+    const { pages: [pageId] } = await workspaceOf(1);
+    const res = await skip(pageId!, true);
+    expect(res.status).toBe(200);
+    expect(res.body.page).toMatchObject({ skipped: true, status: "done" });
+    expect(res.body.blocks).toEqual([]);
+    expect(Object.fromEntries(res.body.stages.map((stage) => [stage.stage, stage.status]))).toEqual({
+      detect: "fresh", ocr: "fresh", translate: "fresh", clean_text: "fresh", render: "fresh",
+    });
+    const original = await bytesOf(pageId!, "original.png");
+    for (const file of ["overlay.png", "clean-text.png", "result.png"]) expect(await bytesOf(pageId!, file)).toEqual(original);
+    expect(existsSync(join(pageDir(pageId!), "mask.png"))).toBe(true);
+  });
+
+  test("is passed by every run, even one naming a sound-effect level, and left out of what a workspace has to run", async () => {
+    const { id, pages } = await workspaceOf(3);
+    await skip(pages[0]!, true);
+    const page = await PageStore.findById(pages[0]!);
+    expect(await needsRun(page!, "aggressive")).toBe(false);
+    const pending = await call<{ pending: number }>("GET", `/studio/api/workspaces/${id}/run`, undefined, { cookie });
+    expect(pending.body.pending).toBe(2);
+  });
+
+  test("is published as it is when its workspace is filed into a chapter", async () => {
+    const { id, pages } = await workspaceOf(2);
+    await skip(pages[0]!, true);
+    const series = await call<{ series: { id: number } }>("POST", "/manage/api/series", { title: `Skipped ${crypto.randomUUID()}` }, { cookie });
+    const chapter = await call<{ chapter_id: number }>("POST", "/manage/api/chapters", { series_id: series.body.series.id, title: "One" }, { cookie });
+    const filed = await call<{ filed: number; published: number }>("POST", `/studio/api/workspaces/${id}/file`, { chapter_id: chapter.body.chapter_id }, { cookie });
+    expect(filed.status).toBe(200);
+    // The skipped page has its result; the other, never run, has nothing to publish yet
+    expect(filed.body).toMatchObject({ filed: 2, published: 1 });
+    expect((await PageStore.findById(pages[0]!))?.revision).toBe(1);
+  });
+
+  test("is taken back by working on the page by hand", async () => {
+    const { pages: [pageId] } = await workspaceOf(1);
+    await skip(pageId!, true);
+    const added = await call("POST", `/studio/api/pages/${pageId}/blocks`, { kind: "text", x: 4, y: 4, w: 20, h: 20, source_text: "あ" }, { cookie });
+    expect(added.status).toBeLessThan(300);
+    expect((await PageStore.findById(pageId!))?.skipped).toBe(false);
+  });
+
+  test("taken back, the page is one to translate from the start again", async () => {
+    const { pages: [pageId] } = await workspaceOf(1);
+    await skip(pageId!, true);
+    const res = await skip(pageId!, false);
+    expect(res.status).toBe(200);
+    expect(res.body.page.skipped).toBe(false);
+    expect(res.body.stages).toEqual([]);
+    expect(existsSync(join(pageDir(pageId!), "result.png"))).toBe(false);
+    expect(await needsRun((await PageStore.findById(pageId!))!)).toBe(true);
+  });
+
+  test("is refused for a page that can't be worked on now, and for one that isn't there", async () => {
+    const { pages: [pageId] } = await workspaceOf(1);
+    await PageStore.update(pageId!, { status: "running" });
+    expect((await skip(pageId!, true)).status).toBe(409);
+    expect((await skip(crypto.randomUUID(), true)).status).toBe(404);
+  });
+});

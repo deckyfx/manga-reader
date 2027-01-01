@@ -1,0 +1,77 @@
+/**
+ * Skipping a page: leaving it as it is — a credit page, a cover — without a run deciding so.
+ *
+ * A skipped page is made exactly what a run that found nothing on it leaves: no blocks, an empty text mask, the
+ * detection overlay, cleaned page and result each the original, and every stage such a run records fresh. So nothing
+ * else needs to know about skipping: publishing, filing and reading use its result as any page's, and the Studio's
+ * editor opens it as a finished page with nothing found, where it can be worked on like one. The flag only says a
+ * person chose it: runs pass it by (even one naming a sound-effect level the page wasn't cleaned at), the Studio shows
+ * it, and working on the page by hand takes it back.
+ *
+ * Call these under the page's lock.
+ */
+import { copyFile, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { maskToPng } from "@/lib/mask";
+import sharp from "@/lib/sharp";
+import { editBlocker, type EditRefusal } from "@/services/page-editable";
+import { DERIVED_OUTPUTS } from "@/services/page-pipeline";
+import { pageDir, PageStore, type StageName } from "@/stores/page-store";
+
+/** What a run that finds nothing records: every stage but the optional sound-effect pass. */
+const FOUND_NOTHING: readonly StageName[] = ["detect", "ocr", "translate", "clean_text", "render"];
+
+/** Files a detection makes, beside what comes after it (`DERIVED_OUTPUTS`). */
+const DETECT_OUTPUTS = ["mask.png", "overlay.png"];
+
+/** Removes everything made from the original, so what is written next is all that is there. */
+async function clearOutputs(dir: string): Promise<void> {
+  await Promise.all([...DERIVED_OUTPUTS, ...DETECT_OUTPUTS].map((file) => rm(join(dir, file), { recursive: true, force: true })));
+}
+
+/**
+ * Makes the page skipped: finished as it is. What was done to it before (blocks, cleaning, lettering) is replaced, as a
+ * run from scratch would replace it. Refused for a page that can't be worked on now (see {@link editBlocker}).
+ */
+export async function skipPage(id: string): Promise<{ ok: true } | EditRefusal> {
+  const page = await PageStore.findById(id);
+  if (!page) return { code: 404, error: "page not found" };
+  const blocked = editBlocker(page);
+  if (blocked) return blocked;
+  const dir = pageDir(id);
+  const original = join(dir, "original.png");
+  if (!existsSync(original)) return { code: 409, error: "this page has no original to keep" };
+
+  // The flag first: stopped part-way, the page is skipped with what a run would redo, rather than a page that looks
+  // finished to every run with nothing saying it was only left alone
+  await PageStore.update(id, { skipped: true, status: "done", errorMessage: null });
+  // The size from the image itself: a page that failed before it was detected may never have had one stored
+  const { width = 0, height = 0 } = await sharp(original).metadata();
+  await clearOutputs(dir);
+  await Bun.write(join(dir, "mask.png"), await maskToPng(new Uint8Array(width * height), width, height));
+  PageStore.writeJob(id, { source: page.source, width, height, blocks: [] });
+  // With no text found, the overlay tints nothing, cleaning copies its input, and the burn letters nothing onto it
+  for (const file of ["overlay.png", "clean-text.png", "result.png"]) await copyFile(original, join(dir, file));
+  await PageStore.clearStages(id);
+  for (const stage of FOUND_NOTHING) await PageStore.setStage(id, stage, "fresh");
+  return { ok: true };
+}
+
+/**
+ * Takes the skip back: the page becomes one a run translates from the start — its stages and everything made from its
+ * original are gone, as after an import.
+ */
+export async function unskipPage(id: string): Promise<{ ok: true } | EditRefusal> {
+  const page = await PageStore.findById(id);
+  if (!page) return { code: 404, error: "page not found" };
+  if (!page.skipped) return { ok: true };
+  const blocked = editBlocker(page);
+  if (blocked) return blocked;
+  // Outputs first: stopped part-way, the page is still skipped, and skipping or unskipping again finishes the job
+  await clearOutputs(pageDir(id));
+  await PageStore.clearStages(id);
+  PageStore.writeJob(id, { source: page.source, width: page.width, height: page.height, blocks: [] });
+  await PageStore.update(id, { skipped: false });
+  return { ok: true };
+}

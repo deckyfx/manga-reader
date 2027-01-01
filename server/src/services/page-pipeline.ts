@@ -199,7 +199,7 @@ export const MASK_LAYER_FILES: Record<MaskLayer, string> = {
  * Files produced after `detect`, removed when a page is detected again. The retouch layer goes with them: it was
  * painted over leftovers of this detection's cleaning, which the next one may not leave where it did.
  */
-const DERIVED_OUTPUTS = ["crops", "clean-text.png", "clean-sfx.png", "patches", "render-overlay.png", "result.png", ...Object.values(MASK_LAYER_FILES), RETOUCH_FILE];
+export const DERIVED_OUTPUTS = ["crops", "clean-text.png", "clean-sfx.png", "patches", "render-overlay.png", "result.png", ...Object.values(MASK_LAYER_FILES), RETOUCH_FILE];
 
 /** Model files the pipeline cannot run without (the bubble detector is optional). */
 export function missingPipelineModels(): string[] {

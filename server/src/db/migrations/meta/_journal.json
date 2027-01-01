@@ -274,6 +274,13 @@
       "when": 1797050144674,
       "tag": "0038_bitter_marvel_zombies",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "6",
+      "when": 1798765277312,
+      "tag": "0039_salty_paper_doll",
+      "breakpoints": true
     }
   ]
 }

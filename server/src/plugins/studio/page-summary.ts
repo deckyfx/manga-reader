@@ -48,6 +48,8 @@ export const PageSummary = t.Object({
   finalized: t.Boolean(),
   /** Its original is still there, so a finalized page can be redone. */
   raw_kept: t.Boolean(),
+  /** Left as it is: its original is its finished image, and runs pass it by. */
+  skipped: t.Boolean(),
   /** Series, chapter and reading position, for pages filed into a chapter. */
   location: t.Optional(t.Nullable(PageLocationSchema)),
 });
@@ -77,5 +79,7 @@ export function toSummary(page: Page) {
     origin_page_id: page.originPageId,
     finalized: page.finalizedAt !== null,
     raw_kept: !page.rawDeleted,
+    /** Left as it is: its original is its finished image, and runs pass it by. */
+    skipped: page.skipped,
   };
 }
