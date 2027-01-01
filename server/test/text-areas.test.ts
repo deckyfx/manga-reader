@@ -5,7 +5,7 @@
  */
 import { beforeAll, describe, expect, test } from "bun:test";
 import { rectArea, storedArea } from "@/shared/typeset";
-import { withoutDuplicates } from "@/services/page-pipeline";
+import { withoutRepeats } from "@/services/page-pipeline";
 import { separateAreas } from "@/services/typeset-service";
 import { PageStore } from "@/stores/page-store";
 import { call, png, signedIn } from "./harness";
@@ -22,6 +22,16 @@ describe("separating areas", () => {
     expect(filled(second.area.mask)).toBe(0);
   });
 
+  test("a block inside another: the larger keeps the room both boxes cover", () => {
+    const outer = { block: { x: 0, y: 0, w: 200, h: 50 }, area: rectArea({ x: 0, y: 0, w: 200, h: 50 }, false) };
+    const inner = { block: { x: 0, y: 0, w: 120, h: 50 }, area: rectArea({ x: 0, y: 0, w: 200, h: 50 }, false) };
+    separateAreas([outer, inner]);
+    // All of where both boxes are (the inner box) stays the outer block's; only the usual gap along the inner box's
+    // edge, outside it, is nobody's
+    for (let y = 0; y < 50; y++) for (let x = 0; x < 120; x++) expect(outer.area.mask[y * 200 + x]).toBe(1);
+    expect(filled(inner.area.mask)).toBe(0);
+  });
+
   test("neighbours still split what they share, nearer to each, with a gap between", () => {
     const left = { block: { x: 0, y: 0, w: 40, h: 40 }, area: rectArea({ x: 0, y: 0, w: 80, h: 40 }, false) };
     const right = { block: { x: 40, y: 0, w: 40, h: 40 }, area: rectArea({ x: 0, y: 0, w: 80, h: 40 }, false) };
@@ -35,12 +45,18 @@ describe("separating areas", () => {
 describe("detected blocks", () => {
   test("a second block of the same kind in the very same box is dropped; one of another kind is kept", () => {
     const blocks = [
-      { kind: "text", x: 1, y: 2, w: 3, h: 4 },
-      { kind: "text", x: 1, y: 2, w: 3, h: 4 },
-      { kind: "sfx", x: 1, y: 2, w: 3, h: 4 },
-      { kind: "text", x: 1, y: 2, w: 3, h: 5 },
+      { kind: "text", x: 10, y: 20, w: 30, h: 40 },
+      { kind: "text", x: 10, y: 20, w: 30, h: 40 },
+      { kind: "sfx", x: 10, y: 20, w: 30, h: 40 },
     ];
-    expect(withoutDuplicates(blocks)).toEqual([blocks[0], blocks[2], blocks[3]]);
+    expect(withoutRepeats(blocks)).toEqual([blocks[0], blocks[2]]);
+  });
+
+  test("a piece of a larger block (the same line grouped again, in part) is dropped; a block beside it is kept", () => {
+    const whole = { kind: "text", x: 64, y: 5, w: 770, h: 89 };
+    const piece = { kind: "text", x: 66, y: 6, w: 508, h: 86 };
+    const beside = { kind: "text", x: 700, y: 50, w: 200, h: 100 };
+    expect(withoutRepeats([whole, piece, beside])).toEqual([whole, beside]);
   });
 });
 
