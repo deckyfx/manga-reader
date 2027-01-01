@@ -7,6 +7,14 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { needsRun } from "@/services/page-batch";
+import { submitPageJob } from "@/services/page-jobs";
+import { bootState } from "@/boot-state";
+import sharp from "@/lib/sharp";
+import { normalisePage } from "@/services/page-pipeline";
+import { mkdir, rm } from "node:fs/promises";
+import { dirname } from "node:path";
+import { inpaintModelPath } from "@/services/inpaint-service";
+import { textSegModelPath } from "@/services/text-seg-service";
 import { pageDir, PageStore } from "@/stores/page-store";
 import { call, png, signedIn } from "./harness";
 
@@ -209,5 +217,45 @@ describe("locking, with what the page already has", () => {
     expect(await render()).toBe("fresh");
     await lock(pageId!, false);
     expect(await render()).toBe("stale");
+  });
+});
+
+describe("a locked page's image sent again", () => {
+  test("gives back its result as it is, even when forced, and starts no run", async () => {
+    // An Inbox page, as a first submission of the image makes it: known by the hash of the image as it is stored
+    const image = await png(`#${Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, "0")}`, 40, 60);
+    const stored = await normalisePage(sharp(Buffer.from(image))).png().toBuffer();
+    const { page } = await PageStore.findOrCreate(new Bun.CryptoHasher("sha256").update(stored).digest("hex"), "upload");
+    const pageId = page.id;
+    await mkdir(pageDir(pageId), { recursive: true });
+    await Bun.write(join(pageDir(pageId), "original.png"), stored);
+    await PageStore.update(pageId, { width: 40, height: 60, status: "done" });
+    await lock(pageId, true);
+    const stagesBefore = await PageStore.listStages(pageId);
+
+    // What both image routes do once the engines are ready (the test server has none loaded): said ready for this call
+    const ready = { ocr: bootState.ocrReady, translate: bootState.translateReady };
+    bootState.ocrReady = bootState.translateReady = true;
+    // A submission asks whether the models are there before anything; nothing here loads them
+    const madeModels: string[] = [];
+    for (const path of [textSegModelPath(), inpaintModelPath()]) {
+      if (existsSync(path)) continue;
+      await mkdir(dirname(path), { recursive: true });
+      await Bun.write(path, "not a model");
+      madeModels.push(path);
+    }
+    let sent;
+    try {
+      sent = await submitPageJob(async () => Buffer.from(image), { source: "upload", force: true });
+    } finally {
+      bootState.ocrReady = ready.ocr;
+      bootState.translateReady = ready.translate;
+      for (const path of madeModels) await rm(path, { force: true });
+    }
+    expect(sent).toEqual({ ok: true, job_id: pageId, cached: true });
+    const after = await PageStore.findById(pageId);
+    expect(after?.locked).toBe(true);
+    expect(after?.status).toBe("done");
+    expect(await PageStore.listStages(pageId)).toEqual(stagesBefore);
   });
 });
