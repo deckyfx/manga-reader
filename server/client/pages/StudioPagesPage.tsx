@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookOpen, CheckSquare, Flag, FolderInput, FolderPlus, ImageUp, Layers, Loader2, Plus, Search, Trash2, X } from "lucide-react";
+import { Ban, BookOpen, CheckSquare, Flag, FolderInput, FolderPlus, ImageUp, Layers, Loader2, Plus, Search, Trash2, X } from "lucide-react";
 import { createWorkspace, listPages, listReports, listWorkspaces, pageFileUrl, type PageScope, type StudioPageSummary } from "../api";
 import { ChapterPicker } from "../components/ChapterPicker";
 import { useReadingStore } from "../stores/reading";
@@ -155,8 +155,14 @@ export function StudioPagesPage() {
                   className="flex gap-4 overflow-hidden rounded-xl border border-gray-800 bg-gray-900 p-3 transition-colors hover:border-indigo-500"
                 >
                   <div className="h-36 w-24 shrink-0 overflow-hidden rounded-lg bg-gray-950">
-                    {workspace.first_page_id && (
+                    {workspace.first_page_id ? (
                       <img src={pageFileUrl(workspace.first_page_id, "original.png", workspace.updated_at)} alt="" loading="lazy" className="h-full w-full object-cover" />
+                    ) : (
+                      // Nothing to show as its cover yet: said so, rather than a blank that reads as a page still loading
+                      <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 rounded-lg border-2 border-dashed border-gray-800 text-red-400">
+                        <Ban size={28} strokeWidth={1.75} aria-hidden />
+                        <span className="text-[11px] font-medium text-gray-500">No pages</span>
+                      </div>
                     )}
                   </div>
                   <div className="flex min-w-0 flex-1 flex-col gap-1">
