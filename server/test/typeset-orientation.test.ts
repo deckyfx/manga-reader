@@ -133,3 +133,17 @@ describe("auto", () => {
     expect(typesetter.layout(SENTENCE, narrow(), 60).orientation).toBe("horizontal");
   });
 });
+
+describe("auto, on a page", () => {
+  test("turns a block by the block alone: the page's shared size (another block's doing) never changes its orientation", () => {
+    // A title in a tall narrow box, as 社畜ちゃん's on a page whose other blocks set the shared size
+    const areas = [rectArea({ x: 900, y: 100, w: 70, h: 330 }, false), rectArea({ x: 40, y: 60, w: 110, h: 520 }, false), rectArea({ x: 10, y: 10, w: 90, h: 420 }, false)];
+    for (const area of areas) {
+      const seen = new Set<string>();
+      for (let pageSize = 8; pageSize <= 40; pageSize++) {
+        seen.add(typesetBlock(typesetter, { id: 1, text: "Shachiku-chan", area, style: {} }, PAGE, pageSize)!.layout.orientation);
+      }
+      expect(seen.size).toBe(1);
+    }
+  });
+});

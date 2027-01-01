@@ -1492,19 +1492,23 @@ export function typesetBlock(
   const fixed = entry.style.font_size !== undefined;
   const emphasis = fixed ? undefined : options.emphasis;
   const ceiling = ceilingFor(maxFontSize, emphasis);
-  const best = options.bestFontSize ?? entry.style.font_size ?? typesetter.layout(entry.text, entry.area, ceiling, entry.style).largestFit;
+  // `auto` decides once, on the block alone, at its own ceiling: asked again at the page's shared size — which any other
+  // block's change may move — it could turn this block too, a block nobody touched
+  const own = entry.style.orientation === "auto" ? typesetter.layout(entry.text, entry.area, fixed ? maxFontSize : ceiling, entry.style) : null;
+  const style = own ? { ...entry.style, orientation: own.orientation } : entry.style;
+  const best = options.bestFontSize ?? entry.style.font_size ?? own?.largestFit ?? typesetter.layout(entry.text, entry.area, ceiling, style).largestFit;
   if (best <= 0) return null;
   const target = emphasis === undefined ? pageFontSize : Math.min(ceiling, Math.round(pageFontSize * emphasis));
   // Not limited by `best` as well: how many hyphens a block takes depends on the size asked for, and asked for its own
   // best it would settle for less than that
-  const layout = typesetter.layout(entry.text, entry.area, fixed ? maxFontSize : target, entry.style);
+  const layout = typesetter.layout(entry.text, entry.area, fixed ? maxFontSize : target, style);
   return {
     id: entry.id,
     layout,
     bestFontSize: best,
     emphasis: emphasis ?? null,
-    paths: typesetter.paths(layout, entry.area, entry.style),
-    patch: typesetter.renderPatch(layout, entry.area, entry.style, page),
+    paths: typesetter.paths(layout, entry.area, style),
+    patch: typesetter.renderPatch(layout, entry.area, style, page),
   };
 }
 
