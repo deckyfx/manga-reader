@@ -25,7 +25,19 @@ export interface MenuAction {
  * A compact "Actions" dropdown for a toolbar: keeps the bar short while each action still shows whether it's out of
  * date, running or unavailable (and why). Keyboard: Enter / Space / ↓ open it, ↑ ↓ Home End move, Escape closes.
  */
-export function ActionsMenu({ actions, label = "Actions" }: { actions: MenuAction[]; label?: string }) {
+export function ActionsMenu({
+  actions,
+  label = "Actions",
+  icon,
+  primary = false,
+}: {
+  actions: MenuAction[];
+  label?: string;
+  /** Drawn before the label on the button. */
+  icon?: ReactNode;
+  /** The toolbar's main button (indigo), rather than a plain one. */
+  primary?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -94,9 +106,11 @@ export function ActionsMenu({ actions, label = "Actions" }: { actions: MenuActio
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         title={attention ? "Some stages are out of date" : undefined}
-        className="relative flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium bg-gray-800 hover:bg-gray-700 transition-colors"
+        className={`relative flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
+          primary ? "bg-indigo-600 text-white hover:bg-indigo-500" : "bg-gray-800 hover:bg-gray-700"
+        }`}
       >
-        {pending && <Loader2 size={14} className="animate-spin" />}
+        {pending ? <Loader2 size={14} className="animate-spin" /> : icon}
         {label}
         <ChevronDown size={14} className={`transition-transform ${open ? "rotate-180" : ""}`} />
         {attention && <span className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-amber-500 ring-2 ring-gray-950" aria-hidden />}

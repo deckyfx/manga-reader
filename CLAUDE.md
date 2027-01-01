@@ -120,6 +120,11 @@ model changes. Sizes shown for downloads are decimal (`shared/download-size.ts`)
   again under an old number never repeats one). A PATCH naming `rev` is refused with 409 when the block has moved on;
   the script always names it, and a confirmation must (it approves both texts at that revision); the canvas doesn't.
   The script's unsaved edits live in a session store (`client/studio/script/edit-store.ts`), reset on account change.
+  Pages are added through one dialog (`client/components/AddPagesDialog.tsx`): from the Studio's "+ New → Pages", one
+  image or address is a page translated at once and more become a new workspace, named there; from a workspace they
+  are added to it. A folder (read by the browser) and a zip or tar archive (`POST …/workspaces/:id/pages/archive`,
+  unpacked by `Bun.Archive`) give only the images at their top, or directly inside their one folder
+  (`shared/page-files.ts`); nothing deeper is read.
 - `src/plugins/read/`: the `/read/api/*` reader skeleton.
 - `src/plugins/route-spa.ts`: the React SPA (`client/`) is served through Bun's `serve.routes` (`/home`, `/studio/*`, `/read/*`, `/settings`); `/` redirects to `/home`.
 

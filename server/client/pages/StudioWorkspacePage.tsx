@@ -1,19 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BookOpen, Check, CheckSquare, FolderInput, ImageUp, Link2, Loader2, Pencil, Play, ScrollText, Send, Trash2 } from "lucide-react";
+import { ArrowLeft, BookOpen, Check, CheckSquare, FolderInput, ImageUp, Loader2, Pencil, Play, ScrollText, Send, Trash2 } from "lucide-react";
 import {
   deleteWorkspace,
   getWorkspace,
   getWorkspaceChecks,
   getWorkspaceRun,
-  importWorkspacePageUrls,
   publishWorkspace,
   renameWorkspace,
   startWorkspaceRun,
-  uploadWorkspacePages,
 } from "../api";
-import { AddPageUrlsDialog } from "../components/AddPageUrlsDialog";
+import { AddPagesDialog, type Placer } from "../components/AddPagesDialog";
 import { ChapterPicker } from "../components/ChapterPicker";
 import { FinalizeDialog } from "../components/FinalizeDialog";
 import { SelectionBar } from "../components/SelectionBar";
@@ -37,15 +35,13 @@ export function StudioWorkspacePage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const toast = useToast();
-  const fileRef = useRef<HTMLInputElement>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [filing, setFiling] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [importingUrls, setImportingUrls] = useState(false);
+  const [adding, setAdding] = useState(false);
   const selection = usePageSelection(`workspace:${id}`);
   const [finalizingIds, setFinalizingIds] = useState<string[] | null>(null);
-  // Where the address list's first send started, so sending the same list again fills the same positions
-  const urlStart = useRef<{ workspaceId: number; index: number } | null>(null);
+  // Where the last pick's first send started, so sending the same pick again fills the same positions
+  const pickStart = useRef<{ workspaceId: number; index: number } | null>(null);
   // Where the next batch goes (files or addresses), from the last import's own answer: the cached workspace may not
   // have refetched yet, and a batch started at a filled position is skipped as a retry
   // One per workspace: this page stays mounted when the route moves to another, and a batch still going in the one
@@ -66,6 +62,20 @@ export function StudioWorkspacePage() {
     importQueues.current.set(id, run.catch(() => undefined));
     return run;
   };
+  /**
+   * Where the add dialog's pages go: after the pages here, in their turn. The same pick sent again goes back to where
+   * it went the first time, so what landed then is skipped rather than added twice.
+   */
+  const place: Placer = (resend, send) =>
+    inTurn(async () => {
+      // Only this workspace's first send: the dialog can outlive a route change (browser back with it open)
+      const first = pickStart.current?.workspaceId === id ? pickStart.current.index : null;
+      const start = resend && first !== null ? first : startIndex();
+      pickStart.current = { workspaceId: id, index: start };
+      const answer = await send(id, start);
+      noteNextIndex(answer.next);
+      return answer;
+    });
   // The close dialog, holding whether the loose pages stay; null while it's shut
   const [closing, setClosing] = useState<{ keepPages: boolean } | null>(null);
   const confirm = useConfirm();
@@ -160,30 +170,6 @@ export function StudioWorkspacePage() {
     publishM.mutate({ workspaceId: target, pageIds: [...going] });
   };
 
-  /** Sends the chosen images as one batch, appended after the pages already here. */
-  const addPages = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    setUploading(true);
-    try {
-      // Past every position in use, not the page count: a deleted page leaves a gap, and a batch landing on a
-      // position that already has a page is skipped as a retry
-      const report = await inTurn(async () => {
-        const answer = await uploadWorkspacePages(id, Array.from(files), startIndex());
-        noteNextIndex(answer.workspace.next_index);
-        return answer;
-      });
-      refresh();
-      const skipped = report.skipped.length;
-      toast.info(`Added ${report.imported} page${report.imported === 1 ? "" : "s"}${skipped > 0 ? `, skipped ${skipped}` : ""}`);
-      if (skipped > 0) for (const entry of report.skipped) toast.error(`${entry.name}: ${entry.reason}`);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
-    } finally {
-      setUploading(false);
-      if (fileRef.current) fileRef.current.value = "";
-    }
-  };
-
   /**
    * Closes the workspace and goes back to the Studio at once, with the workspace already off the list: deleting its
    * pages can take a while, and there's nothing to wait for. A refusal (a page still running) puts it back.
@@ -273,23 +259,12 @@ export function StudioWorkspacePage() {
           >
             <CheckSquare size={14} /> Select
           </button>
-          <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => void addPages(e.target.files)} />
           <button
-            onClick={() => fileRef.current?.click()}
-            disabled={uploading}
-            className="flex items-center gap-2 rounded-lg border border-gray-700 px-3 py-1.5 text-sm text-gray-300 transition-colors hover:bg-gray-800 disabled:opacity-40"
-          >
-            {uploading ? <Loader2 size={14} className="animate-spin" /> : <ImageUp size={14} />} Add pages
-          </button>
-          <button
-            onClick={() => {
-              urlStart.current = null;
-              setImportingUrls(true);
-            }}
-            title="Download pages from their addresses"
+            onClick={() => setAdding(true)}
+            title="Images, an archive, a folder or image addresses, added after the pages here"
             className="flex items-center gap-2 rounded-lg border border-gray-700 px-3 py-1.5 text-sm text-gray-300 transition-colors hover:bg-gray-800"
           >
-            <Link2 size={14} /> From addresses
+            <ImageUp size={14} /> Add pages
           </button>
           {workspace.chapter_id === null ? (
             <button
@@ -417,30 +392,16 @@ export function StudioWorkspacePage() {
         />
       )}
 
-      {importingUrls && (
-        <AddPageUrlsDialog
-          title={`Download pages into “${workspace.name}”`}
-          resendable
+      {adding && (
+        <AddPagesDialog
+          target={{ kind: "workspace", name: workspace.name, place }}
           onClose={() => {
-            setImportingUrls(false);
+            setAdding(false);
             refresh();
           }}
-          onImport={async (urls, { resend }) => {
-            // A resend reuses the first send's positions, so pages that already landed are skipped, not doubled
-            const report = await inTurn(async () => {
-              // Only this workspace's first send: the dialog can outlive a route change (browser back with it open)
-              const first = urlStart.current?.workspaceId === id ? urlStart.current.index : null;
-              const start = resend && first !== null ? first : startIndex();
-              urlStart.current = { workspaceId: id, index: start };
-              const answer = await importWorkspacePageUrls(id, urls, start);
-              noteNextIndex(answer.workspace.next_index);
-              return answer;
-            });
+          onAdded={(report) => {
             refresh();
-            return {
-              imported: report.imported,
-              skipped: report.skipped.map((entry) => ({ url: entry.url, name: entry.name, reason: entry.reason })),
-            };
+            if (report.skipped.length === 0) toast.info(`Added ${report.imported} page${report.imported === 1 ? "" : "s"}`);
           }}
         />
       )}

@@ -1,0 +1,109 @@
+/**
+ * What was chosen to become pages: images, one archive, or a folder. A folder is read here, one level at a time, by the
+ * same rule the server applies to an archive (`shared/page-files.ts`): the images at its top, or directly inside its one
+ * folder. An archive is sent whole; the server unpacks it.
+ */
+import { NO_PAGE_FILES, PAGE_ARCHIVE, PAGE_IMAGE, naturalCompare, pageLevel, pickPageFiles } from "../../src/shared/page-files";
+
+export type PagePick =
+  /** Images chosen or dropped one by one, in name order. */
+  | { kind: "images"; files: File[]; name: string }
+  /** One zip or tar archive, unpacked by the server. */
+  | { kind: "archive"; file: File; name: string }
+  /** The pages of a folder, in name order, with how many of its files were left out. */
+  | { kind: "folder"; files: File[]; name: string; left: number };
+
+export type PickResult = PagePick | { problem: string };
+
+/** A file's name without its extension (an archive's double one included), for a workspace's name. */
+function stem(name: string): string {
+  return name.replace(/\.tar\.gz$/i, "").replace(/\.[^.]+$/, "") || name;
+}
+
+/** A name for loose images: there is no folder to go by, so the day. */
+function importedToday(): string {
+  return `Imported ${new Date().toLocaleDateString()}`;
+}
+
+/** Files chosen in the file picker or dropped one by one: images, or exactly one archive. */
+export function pickFromFiles(files: readonly File[]): PickResult {
+  if (files.length === 0) return { problem: "nothing was chosen" };
+  const archives = files.filter((file) => PAGE_ARCHIVE.test(file.name));
+  if (archives.length > 0) {
+    const [archive] = archives;
+    if (archives.length > 1 || files.length > 1 || !archive) return { problem: "choose one archive by itself, or images without one" };
+    return { kind: "archive", file: archive, name: stem(archive.name) };
+  }
+  const images = files.filter((file) => PAGE_IMAGE.test(file.name) || file.type.startsWith("image/"));
+  if (images.length === 0) return { problem: "none of those are images or an archive" };
+  return { kind: "images", files: [...images].sort((a, b) => naturalCompare(a.name, b.name)), name: importedToday() };
+}
+
+/**
+ * A folder from the folder picker: every file beneath it, each with its path from the folder's parent
+ * (`webkitRelativePath`, "Chapter 3/001.png"), of which only the rule's level is kept.
+ */
+export function pickFromFolderInput(files: readonly File[]): PickResult {
+  const byPath = new Map<string, File>();
+  let top = "";
+  for (const file of files) {
+    const [first = "", ...rest] = file.webkitRelativePath.split("/");
+    top ||= first;
+    if (rest.length > 0) byPath.set(rest.join("/"), file);
+  }
+  const picked = pickPageFiles([...byPath.keys()]);
+  if (picked.pages.length === 0) return { problem: `that folder has ${NO_PAGE_FILES}` };
+  const pages = picked.pages.map((path) => byPath.get(path)).filter((file): file is File => file !== undefined);
+  return { kind: "folder", files: pages, name: picked.folder ?? (top || importedToday()), left: picked.left };
+}
+
+/** Everything directly in a dropped folder; a reader hands entries over in pieces until it hands over none. */
+async function listFolder(folder: FileSystemDirectoryEntry): Promise<FileSystemEntry[]> {
+  const reader = folder.createReader();
+  const all: FileSystemEntry[] = [];
+  for (;;) {
+    const part = await new Promise<FileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject));
+    if (part.length === 0) return all;
+    all.push(...part);
+  }
+}
+
+const asFile = (entry: FileSystemFileEntry): Promise<File> => new Promise((resolve, reject) => entry.file(resolve, reject));
+
+/**
+ * What was dropped: loose files are {@link pickFromFiles}'s; one folder is read a level at a time (its top, and its one
+ * folder when the top holds no image), never deeper, so a dropped folder of chapters isn't read through.
+ */
+export async function pickFromDrop(data: DataTransfer): Promise<PickResult> {
+  const entries = Array.from(data.items)
+    .map((item) => item.webkitGetAsEntry())
+    .filter((entry): entry is FileSystemEntry => entry !== null);
+  const folders = entries.filter((entry): entry is FileSystemDirectoryEntry => entry.isDirectory);
+  if (folders.length === 0) return pickFromFiles(Array.from(data.files));
+  const [folder] = folders;
+  if (folders.length > 1 || entries.length > 1 || !folder) return { problem: "drop one folder by itself" };
+
+  const inside = await listFolder(folder);
+  const fileEntries = (list: FileSystemEntry[]) => list.filter((entry): entry is FileSystemFileEntry => entry.isFile);
+  const level = pageLevel(fileEntries(inside).map((entry) => entry.name), inside.filter((entry) => entry.isDirectory).map((entry) => entry.name));
+  let chosen: FileSystemFileEntry[] = [];
+  let source = inside;
+  let name = folder.name;
+  if (level.take === "top") chosen = fileEntries(inside);
+  else if (level.take === "folder") {
+    const sub = inside.find((entry): entry is FileSystemDirectoryEntry => entry.isDirectory && entry.name === level.folder);
+    source = sub ? await listFolder(sub) : [];
+    chosen = fileEntries(source);
+    name = level.folder;
+  }
+  // The same filter the rule applies (hidden files, resource forks, what isn't an image), through the rule itself
+  const kept = new Set(pickPageFiles(chosen.map((entry) => entry.name)).pages);
+  const pages = chosen.filter((entry) => kept.has(entry.name)).sort((a, b) => naturalCompare(a.name, b.name));
+  if (pages.length === 0) return { problem: `that folder has ${NO_PAGE_FILES}` };
+  return { kind: "folder", files: await Promise.all(pages.map(asFile)), name, left: source.length - pages.length };
+}
+
+/** How many pages a pick holds, when that is known here (an archive's is only known once the server has read it). */
+export function pickCount(pick: PagePick): number | null {
+  return pick.kind === "archive" ? null : pick.files.length;
+}

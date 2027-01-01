@@ -406,6 +406,10 @@ export const importWorkspacePageUrls = (id: number, urls: string[], startIndex: 
 export const uploadWorkspacePages = (id: number, files: File[], startIndex: number, sources?: string[]) =>
   unwrap(api.studio.api.workspaces({ id }).pages.post({ files, start_index: startIndex, ...(sources ? { sources } : {}) }));
 
+/** Appends the pages of one zip or tar archive at `startIndex`: the server unpacks it and keeps its top, or its one folder. */
+export const uploadWorkspaceArchive = (id: number, file: File, startIndex: number) =>
+  unwrap(api.studio.api.workspaces({ id }).pages.archive.post({ file, start_index: startIndex }));
+
 /** Translates the pages that need it, each carrying on from where it is (`force` starts them over); 409 when a run is already going. */
 export const startWorkspaceRun = (id: number, body: { force?: boolean; sfx_level?: SfxLevel } = {}) =>
   unwrap(api.studio.api.workspaces({ id }).run.post(body));
