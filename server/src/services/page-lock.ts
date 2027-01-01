@@ -51,18 +51,26 @@ export async function lockPage(id: string): Promise<{ ok: true } | EditRefusal> 
   const original = join(dir, "original.png");
   if (!existsSync(original)) return { code: 409, error: "this page has no original to keep" };
 
-  // The lock first: stopped part-way, the page is locked with what a run would redo, rather than a page that looks
-  // finished to every run with nothing saying it was only kept as it came
+  try {
+    // The size from the image itself: a page that failed before it was detected may never have had one stored
+    const { width = 0, height = 0 } = await sharp(original).metadata();
+    await clearOutputs(dir);
+    await Bun.write(join(dir, "mask.png"), await maskToPng(new Uint8Array(width * height), width, height));
+    PageStore.writeJob(id, { source: page.source, width, height, blocks: [] });
+    // With no text found, the overlay tints nothing and cleaning copies its input; the result, last, letters nothing
+    for (const file of ["overlay.png", "clean-text.png"]) await copyFile(original, join(dir, file));
+    await PageStore.clearStages(id);
+    for (const stage of FOUND_NOTHING) await PageStore.setStage(id, stage, "fresh");
+    await copyFile(original, join(dir, "result.png"));
+  } catch (err) {
+    // Back to what it was — nobody had worked on it — so a half-made page neither passes for a finished one nor keeps
+    // a lock that a second try would take for done. A failure of this cleanup leaves the first error to be told
+    await clearOutputs(dir).catch(() => {});
+    await PageStore.clearStages(id).catch(() => {});
+    throw err;
+  }
+  // The lock last, once the page is whole
   await PageStore.update(id, { locked: true, status: "done", errorMessage: null });
-  // The size from the image itself: a page that failed before it was detected may never have had one stored
-  const { width = 0, height = 0 } = await sharp(original).metadata();
-  await clearOutputs(dir);
-  await Bun.write(join(dir, "mask.png"), await maskToPng(new Uint8Array(width * height), width, height));
-  PageStore.writeJob(id, { source: page.source, width, height, blocks: [] });
-  // With no text found, the overlay tints nothing, cleaning copies its input, and the burn letters nothing onto it
-  for (const file of ["overlay.png", "clean-text.png", "result.png"]) await copyFile(original, join(dir, file));
-  await PageStore.clearStages(id);
-  for (const stage of FOUND_NOTHING) await PageStore.setStage(id, stage, "fresh");
   return { ok: true };
 }
 
@@ -75,7 +83,8 @@ export async function unlockPage(id: string): Promise<{ ok: true } | EditRefusal
   const page = await PageStore.findById(id);
   if (!page) return { code: 404, error: "page not found" };
   if (!page.locked) return { ok: true };
-  const blocked = editBlocker(page, { allowLocked: true });
+  // A finalized page too, when its original was kept: unlocked, "Redo" is its way back to work
+  const blocked = editBlocker(page, { allowLocked: true, redo: true });
   if (blocked) return blocked;
   await PageStore.update(id, { locked: false });
   return { ok: true };

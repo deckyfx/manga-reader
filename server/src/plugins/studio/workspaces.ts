@@ -333,7 +333,7 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
             skipped: t.Array(Skipped),
             /** The folder inside the archive its pages came from, when its top held only that folder. */
             folder: t.Nullable(t.String()),
-            /** Files in the archive left out: not images, or deeper than is read. */
+            /** Images in the archive left out: in a folder that wasn't read, beside the pages. */
             left: t.Integer(),
           }),
         ]),

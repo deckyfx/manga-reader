@@ -20,6 +20,12 @@ describe("pickPageFiles", () => {
     expect(pickPageFiles(["a/1.png", "b/1.png"]).pages).toEqual([]);
   });
 
+  test("a folder with no images of its own is no chapter: the one folder of images is read", () => {
+    const picked = pickPageFiles(["a/1.png", "b/deep/2.png", "c/notes.txt"]);
+    expect(picked.folder).toBe("a");
+    expect(picked.pages).toEqual(["a/1.png"]);
+  });
+
   test("a single folder holding only folders gives nothing: nothing deeper is read", () => {
     expect(pickPageFiles(["outer/inner/1.png", "outer/inner/2.png"]).pages).toEqual([]);
   });

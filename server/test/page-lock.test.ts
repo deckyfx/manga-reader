@@ -113,6 +113,27 @@ describe("locking a page", () => {
     expect(block.status).toBeLessThan(300);
   });
 
+  test("a lock that fails part-way leaves the page as it was, unlocked", async () => {
+    const { pages: [pageId] } = await workspaceOf(1);
+    // An original nothing can read: the size can't be taken from it
+    await Bun.write(join(pageDir(pageId!), "original.png"), "not an image");
+    const res = await lock(pageId!, true);
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    const after = await PageStore.findById(pageId!);
+    expect(after?.locked).toBe(false);
+    expect(await PageStore.listStages(pageId!)).toEqual([]);
+    expect(existsSync(join(pageDir(pageId!), "result.png"))).toBe(false);
+  });
+
+  test("a finalized page that kept its original can be unlocked, to be redone", async () => {
+    const { pages: [pageId] } = await workspaceOf(1);
+    await lock(pageId!, true);
+    await PageStore.update(pageId!, { finalizedAt: new Date().toISOString() });
+    const res = await lock(pageId!, false);
+    expect(res.status).toBe(200);
+    expect(res.body.page.locked).toBe(false);
+  });
+
   test("is refused for a page that can't be worked on now, and for one that isn't there", async () => {
     const { pages: [pageId] } = await workspaceOf(1);
     await PageStore.update(pageId!, { status: "running" });

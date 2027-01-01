@@ -407,8 +407,9 @@ describe("an archive's pages", () => {
     expect(res.body.imported).toBe(2);
     expect(res.body.folder).toBe("Chapter 3");
     expect(res.body.pages.map((page) => page.name)).toEqual(["2", "10"]);
-    // The text file beside the pages is left; the folder deeper and the resource fork aren't even read out
-    expect(res.body.left).toBe(1);
+    // Only images are read out of an archive, and only at the levels the rule reads: the text file, the folder deeper
+    // and the resource fork never leave it
+    expect(res.body.left).toBe(0);
 
     // The same archive again at the same start is a retry: both positions are held already
     const again = await call<{ imported: number; existing: number[] }>("POST", `/studio/api/workspaces/${id}/pages/archive`, await archiveForm({
@@ -426,6 +427,23 @@ describe("an archive's pages", () => {
     expect(res.status).toBe(200);
     expect(res.body.pages.map((page) => page.name)).toEqual(["a", "b"]);
     expect(res.body.folder).toBeNull();
+  });
+
+  test("are found when a tar tool wrote ./ before every name", async () => {
+    const id = await create({ name: "Dotted" });
+    const res = await call<{ imported: number; folder: string | null; pages: { name: string }[] }>("POST", `/studio/api/workspaces/${id}/pages/archive`,
+      await archiveForm({ "./2.png": await png("#224466"), "./1.png": await png("#446622") }, 0, {}, "dotted.tar"), { cookie });
+    expect(res.status).toBe(200);
+    expect(res.body.pages.map((page) => page.name)).toEqual(["1", "2"]);
+  });
+
+  test("come from the one folder of images, beside one holding only deeper folders", async () => {
+    const id = await create({ name: "One of images" });
+    const res = await call<{ folder: string | null; pages: { name: string }[] }>("POST", `/studio/api/workspaces/${id}/pages/archive`,
+      await archiveForm({ "a/1.png": await png("#662244"), "b/deep/2.png": await png("#226644") }, 0), { cookie });
+    expect(res.status).toBe(200);
+    expect(res.body.folder).toBe("a");
+    expect(res.body.pages.map((page) => page.name)).toEqual(["1"]);
   });
 
   test("are refused, with why, when there are none at the levels read or it isn't an archive", async () => {
