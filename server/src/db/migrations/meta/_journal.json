@@ -278,8 +278,15 @@
     {
       "idx": 39,
       "version": "6",
-      "when": 1798765930419,
-      "tag": "0039_plain_nebula",
+      "when": 1798765277312,
+      "tag": "0039_salty_paper_doll",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "6",
+      "when": 1798766265009,
+      "tag": "0040_pages_locked",
       "breakpoints": true
     }
   ]

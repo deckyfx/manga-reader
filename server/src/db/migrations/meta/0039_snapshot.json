@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "d5dfe929-fb21-45b9-8e10-c7115de1dd48",
+  "id": "560a283c-e1ee-4689-a216-60c298656839",
   "prevId": "28e95aa2-4ad2-4a2b-b1a3-d0308aa96300",
   "tables": {
     "api_keys": {
@@ -1700,8 +1700,8 @@
           "autoincrement": false,
           "default": false
         },
-        "locked": {
-          "name": "locked",
+        "skipped": {
+          "name": "skipped",
           "type": "integer",
           "primaryKey": false,
           "notNull": true,

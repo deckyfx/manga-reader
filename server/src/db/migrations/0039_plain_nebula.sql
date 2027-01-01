@@ -1,1 +1,0 @@
-ALTER TABLE `pages` ADD `locked` integer DEFAULT false NOT NULL;
