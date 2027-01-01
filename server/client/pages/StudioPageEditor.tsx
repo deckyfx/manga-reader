@@ -952,8 +952,9 @@ export function StudioPageEditor() {
               {published.open_checks ? ` · ${published.open_checks} check${published.open_checks === 1 ? "" : "s"} still open` : ""}
             </span>
           )}
-          {!page.finalized && (
-            // A state of the page rather than a step of its work, so beside the Actions menu rather than in it
+          {(!page.finalized || page.locked) && (
+            // A state of the page rather than a step of its work, so beside the Actions menu rather than in it. A finalized
+            // page shows it only while locked, to be unlocked (and then redone)
             <button
               type="button"
               // After the saves: an edit still waiting would be refused once the page is locked

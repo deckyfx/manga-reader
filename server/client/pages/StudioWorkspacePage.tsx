@@ -81,6 +81,9 @@ export function StudioWorkspacePage() {
   const [closing, setClosing] = useState<{ keepPages: boolean } | null>(null);
   const confirm = useConfirm();
   const lock = useLockToggle();
+  // The add dialog belongs to one workspace: moving to another (the page stays mounted) closes it, so a pick half sent
+  // here can't be sent again into there
+  useEffect(() => setAdding(false), [id]);
   /** Asking how many checks are open, before a publish. */
   const [askingChecks, setAskingChecks] = useState(false);
 

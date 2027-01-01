@@ -15,9 +15,9 @@ export type PagePick =
 
 export type PickResult = PagePick | { problem: string };
 
-/** A file's name without its extension (an archive's double one included), for a workspace's name. */
+/** An archive's name without its archive extension (`.tar.gz` as one), for a workspace's name: "Chapter.12.tar.gz" is "Chapter.12". */
 function stem(name: string): string {
-  return name.replace(/\.tar\.gz$/i, "").replace(/\.[^.]+$/, "") || name;
+  return name.replace(PAGE_ARCHIVE, "") || name;
 }
 
 /** A name for loose images: there is no folder to go by, so the day. */

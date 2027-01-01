@@ -120,8 +120,14 @@ export function AddPagesDialog({
   const confirm = useConfirm();
   /** What was sent last (the pick, or the address text), so the same again is known for a resend. */
   const lastSent = useRef<PagePick | string | null>(null);
-  /** The workspace the Studio made for the last send, and where that send started in it (always 0: it was new). */
-  const made = useRef<number | null>(null);
+  /**
+   * The workspace the Studio made, with the pick it was made for: only that pick, sent again, goes back into it (at 0,
+   * where it started). Set once the workspace exists, so a pick whose workspace failed to be made never borrows another's.
+   */
+  const made = useRef<{ sent: PagePick | string; id: number } | null>(null);
+  /** Which choice of files is the latest: a folder still being read when another is chosen is dropped when it's done. */
+  const pickSeq = useRef(0);
+  const [reading, setReading] = useState(false);
   /** Set when the dialog closes, so a long upload stops after the request it is in. */
   const closed = useRef(false);
 
@@ -140,14 +146,13 @@ export function AddPagesDialog({
   });
   const translating = jobId !== null && (job.status === "idle" || job.status === "running");
 
-  /** The Studio's placer: a new workspace for each new pick, the same one for the same pick sent again. */
-  const studioPlace: Placer = async (resend, send) => {
-    const reuse = resend ? made.current : null;
+  /** The Studio's placer for `sent`: a new workspace for a new pick, the one it made before for the same pick again. */
+  const studioPlace = (sent: PagePick | string): Placer => async (resend, send) => {
+    const reuse = resend && made.current?.sent === sent ? made.current.id : null;
     const workspaceId = reuse ?? (await createWorkspace({ name })).id;
-    made.current = workspaceId;
+    made.current = { sent, id: workspaceId };
     return send(workspaceId, 0);
   };
-  const place: Placer = target.kind === "workspace" ? target.place : studioPlace;
 
   const addM = useMutation({
     mutationFn: async (): Promise<AddReport> => {
@@ -156,6 +161,7 @@ export function AddPagesDialog({
       // Recorded as it goes, not when it answers: a send that fails part-way has stored what it got through, so only
       // the same pick again may go back to the same positions
       lastSent.current = sending;
+      const place: Placer = target.kind === "workspace" ? target.place : studioPlace(sending ?? "");
       if (source === "addresses") {
         return place(resend, async (workspaceId, start) => {
           const answer = await importWorkspacePageUrls(workspaceId, urls, start);
@@ -171,7 +177,7 @@ export function AddPagesDialog({
       if (pick.kind === "archive") {
         return place(resend, async (workspaceId, start) => {
           const answer = await uploadWorkspaceArchive(workspaceId, pick.file, start);
-          const parts = [answer.folder ? `read from its folder “${answer.folder}”` : null, answer.left > 0 ? `${answer.left} file${answer.left === 1 ? "" : "s"} left out (not images, or deeper)` : null];
+          const parts = [answer.folder ? `read from its folder “${answer.folder}”` : null, answer.left > 0 ? `${answer.left} image${answer.left === 1 ? "" : "s"} left out (beside its pages, in a folder not read)` : null];
           return { next: answer.workspace.next_index, imported: answer.imported, skipped: answer.skipped, note: parts.filter(Boolean).join("; ") || null };
         });
       }
@@ -195,9 +201,11 @@ export function AddPagesDialog({
     },
     onSettled: () => setProgress(null),
     onSuccess: (report) => {
+      // Closed while it went: what landed stays, but this is no finished import to report or open
+      if (closed.current) return;
       onAdded?.(report);
       if (report.skipped.length > 0) return;
-      if (studio && made.current !== null) onWorkspace?.(made.current);
+      if (studio && made.current !== null) onWorkspace?.(made.current.id);
       else close();
     },
   });
@@ -228,14 +236,17 @@ export function AddPagesDialog({
   const busy = addM.isPending || translateM.isPending || translating;
   const report = addM.data;
   const error = addM.error ?? translateM.error;
-  const canSubmit = !busy && count !== 0 && !tooManyUrls && (!needsName || name !== "") && !(source === "files" && pick === null);
+  const canSubmit = !busy && !reading && count !== 0 && !tooManyUrls && (!needsName || name !== "") && !(source === "files" && pick === null);
 
   const close = () => {
     closed.current = true;
-    onClose(made.current);
+    onClose(made.current?.id ?? null);
   };
 
   const choose = (result: ReturnType<typeof pickFromFiles>) => {
+    // Any choice made now is the latest, and outdates a folder still being read
+    pickSeq.current++;
+    setReading(false);
     if ("problem" in result) {
       setPick(null);
       setPickProblem(result.problem);
@@ -279,7 +290,7 @@ export function AddPagesDialog({
             {report || translating ? "Close" : "Cancel"}
           </button>
           {studio && made.current !== null && (report !== undefined || addM.isError) && (
-            <button type="button" onClick={() => made.current !== null && onWorkspace?.(made.current)} disabled={busy} className="rounded-lg border border-gray-700 px-3 py-1.5 text-sm text-gray-200 hover:bg-gray-800 disabled:opacity-50">
+            <button type="button" onClick={() => made.current !== null && onWorkspace?.(made.current.id)} disabled={busy} className="rounded-lg border border-gray-700 px-3 py-1.5 text-sm text-gray-200 hover:bg-gray-800 disabled:opacity-50">
               Open the workspace
             </button>
           )}
@@ -313,14 +324,23 @@ export function AddPagesDialog({
               onDrop={(e) => {
                 e.preventDefault();
                 setDragOver(false);
-                if (!busy) void pickFromDrop(e.dataTransfer).then(choose, (err: unknown) => choose({ problem: err instanceof Error ? err.message : String(err) }));
+                if (busy) return;
+                // Read after the drop: a choice made meanwhile is the latest, and this one is dropped when it's done
+                const seq = ++pickSeq.current;
+                setReading(true);
+                const settle = (result: ReturnType<typeof pickFromFiles>) => {
+                  if (seq === pickSeq.current) choose(result);
+                };
+                void pickFromDrop(e.dataTransfer).then(settle, (err: unknown) => settle({ problem: err instanceof Error ? err.message : String(err) }));
               }}
               className={`flex h-32 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed px-4 text-center text-sm transition-colors ${
                 dragOver ? "border-indigo-500 bg-indigo-500/10" : "border-gray-700 hover:border-gray-500"
               }`}
             >
               <ImageUp size={20} className="text-gray-500" />
-              {pick ? <PickSummary pick={pick} /> : <span className="text-gray-400">Drop images, an archive or a folder, or click to choose files</span>}
+              {reading
+                ? <span className="flex items-center gap-1.5 text-gray-400"><Loader2 size={14} className="animate-spin" /> Reading the folder…</span>
+                : pick ? <PickSummary pick={pick} /> : <span className="text-gray-400">Drop images, an archive or a folder, or click to choose files</span>}
               <input
                 ref={fileRef}
                 type="file"
