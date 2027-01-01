@@ -33,7 +33,7 @@ export interface AddReport {
  * with the workspace's next free position. `resend` says this is the pick sent last time, which goes back to the
  * positions it went to then, so what landed is skipped rather than added twice.
  */
-export type Placer = <T extends { next: number }>(resend: boolean, send: (workspaceId: number, start: number) => Promise<T>) => Promise<T>;
+export type Placer = <T extends { next: number }>(resend: boolean, send: (workspaceId: number, start: number, note: (next: number) => void) => Promise<T>) => Promise<T>;
 
 /**
  * Where the pages go. From the Studio, one image or address is a page of its own, translated at once, and more become
@@ -151,7 +151,7 @@ export function AddPagesDialog({
     const reuse = resend && made.current?.sent === sent ? made.current.id : null;
     const workspaceId = reuse ?? (await createWorkspace({ name })).id;
     made.current = { sent, id: workspaceId };
-    return send(workspaceId, 0);
+    return send(workspaceId, 0, () => {});
   };
 
   const addM = useMutation({
@@ -182,7 +182,7 @@ export function AddPagesDialog({
         });
       }
       const files = pick.files;
-      return place(resend, async (workspaceId, start) => {
+      return place(resend, async (workspaceId, start, note) => {
         const report = { next: start, imported: 0, skipped: [] as AddReport["skipped"], note: pick.kind === "folder" && pick.left > 0 ? `${pick.left} file${pick.left === 1 ? "" : "s"} in the folder left out (not images, or deeper)` : null };
         let offset = 0;
         setProgress({ done: 0, total: files.length });
@@ -192,6 +192,8 @@ export function AddPagesDialog({
           const answer = await uploadWorkspacePages(workspaceId, batch, start + offset);
           offset += batch.length;
           report.next = answer.workspace.next_index;
+          // Recorded at once: a later request that fails must not leave the next pick starting on these pages
+          note(answer.workspace.next_index);
           report.imported += answer.imported;
           report.skipped.push(...answer.skipped);
           setProgress({ done: offset, total: files.length });
@@ -223,6 +225,8 @@ export function AddPagesDialog({
         });
         if (!confirmed) return;
       }
+      // A failed page sent again is the same job: let go of the old one's events first, so the new run is followed
+      setJobId(null);
       const options = { force, ...(sfxLevel ? { sfx_level: sfxLevel } : {}) };
       const image = pick?.kind === "images" ? pick.files[0] : undefined;
       const body = source === "files" && image ? { image: await fileToDataUrl(image), ...options } : { url: urls[0] ?? "", ...options };

@@ -551,7 +551,9 @@ export function StudioPageEditor() {
     if (!current.page.has_result && !current.stages.some((stage) => stage.stage === "clean_text")) return;
     const missing = current.blocks.filter((b) => (b.kind === "text" || b.kind === "sfx") && !b.area);
     if (missing.length === 0) return;
-    const signature = JSON.stringify([id, missing.map((b) => [b.id, b.x, b.y, b.w, b.h])]);
+    // Every block on the page counts, not only those missing: deleting a block takes its neighbours' areas away, and the
+    // same neighbour missing its area again after another deletion must be placed again too
+    const signature = JSON.stringify([id, missing.map((b) => [b.id, b.x, b.y, b.w, b.h]), current.blocks.map((b) => b.id)]);
     if (placeTried.current === signature) return;
     const timer = setTimeout(() => {
       // Marked before the request so an in-flight placement isn't started twice; cleared on failure so it's retried
@@ -786,7 +788,8 @@ export function StudioPageEditor() {
     ? pageActions.filter((action) => ["publish", "file", "delete"].includes(action.key))
     : page.finalized
     ? [
-        ...pageActions.filter((action) => action.key === "rerun" && page.raw_kept),
+        // Not while locked: redoing it is a change, refused until it is unlocked
+        ...pageActions.filter((action) => action.key === "rerun" && page.raw_kept && !page.locked),
         ...(page.raw_kept
           ? [{
               key: "delete-raw",
