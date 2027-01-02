@@ -31,11 +31,11 @@ interface Reference {
   sha256: string;
   samples: Record<string, number>;
   text: { fast: string; fp32: string };
-  raw?: { boxes: number[][]; ids: number[]; order: number[] };
+  raw?: { ids: number[]; order: number[] };
 }
 
 const reference = (await Bun.file(join(FIXTURES, "reference.json")).json()) as {
-  vocabulary: { classes: number; rej_id: number; mark_ids: number[]; used: Record<string, string> };
+  vocabulary: { classes: number; rej_id: number; used: Record<string, string> };
   crops: Record<string, Reference>;
 };
 const crops = Object.entries(reference.crops);
@@ -76,12 +76,8 @@ describe("what the graph is shown", () => {
   });
 });
 
-/** The vocabulary the real config.json makes, when it is here; a small one shaped like it otherwise. */
-const VOCABULARY: CharspotVocabulary = {
-  characters: charspotCharacters(["あ", "゛", "ん", "!", "?", "゜"], 8),
-  rejectId: 20,
-  markIds: [1, 5],
-};
+/** A small vocabulary shaped like the real one: characters, a blank class, the runs of ! and ?, then the rejected class. */
+const VOCABULARY: CharspotVocabulary = { characters: charspotCharacters(["あ", "゛", "ん", "!", "?", "゜"], 8), rejectId: 20 };
 
 describe("joining the characters", () => {
   test("the vocabulary is its characters, nothing up to the class count, then the runs of ! and ?", () => {
@@ -89,42 +85,36 @@ describe("joining the characters", () => {
   });
 
   test("in the graph's order, not the order it found them in", () => {
-    const boxes = new Float32Array(12);
-    expect(charspotText({ boxes, ids: [0, 2, 9], order: [2, 0, 1] }, VOCABULARY)).toBe("!?あん");
+    expect(charspotText({ ids: [0, 2, 9], order: [2, 0, 1] }, VOCABULARY)).toBe("!?あん");
   });
 
-  test("a mark with its character's very box is that character's; with a box of its own it stands alone", () => {
-    // As test_result_merges_added_marks_only in the author's tests
-    const [a, b] = [[0, 0, 10, 10], [0, 12, 10, 22]];
-    expect(charspotText({ boxes: Float32Array.from([...a, ...a, ...b]), ids: [0, 1, 2], order: [0, 1, 2] }, VOCABULARY)).toBe("あ゛ん");
-    expect(charspotText({ boxes: Float32Array.from([...a, ...b]), ids: [0, 1], order: [0, 1] }, VOCABULARY)).toBe("あ゛");
-    // A mark that comes first has no character to join, and a rejected box between them is passed over
-    expect(charspotText({ boxes: Float32Array.from([...a, ...a, ...a]), ids: [5, 20, 0], order: [0, 1, 2] }, VOCABULARY)).toBe("゜あ");
+  test("a mark the graph added follows its character, and a rejected box is passed over", () => {
+    expect(charspotText({ ids: [0, 20, 1, 2, 5], order: [0, 1, 2, 3, 4] }, VOCABULARY)).toBe("あ゛ん゜");
   });
 
   test("a class the vocabulary doesn't have is an error, not a blank", () => {
-    expect(() => charspotText({ boxes: new Float32Array(4), ids: [21], order: [0] }, VOCABULARY)).toThrow(/class 21/);
+    expect(() => charspotText({ ids: [21], order: [0] }, VOCABULARY)).toThrow(/class 21/);
   });
 
   test("config.json and vocab.json are read as the author's code reads them, and refused when they are something else", () => {
-    const settings = charspotSettings({ n_cls: 8, rej_id: 20, mark_ids: [1, 5], input: { budget_cells: 256 } }, { characters: ["あ", "゛", "ん", "!", "?", "゜"] });
+    const settings = charspotSettings({ n_cls: 8, rej_id: 20, input: { budget_cells: 256 } }, { characters: ["あ", "゛", "ん", "!", "?", "゜"] });
     expect(settings).toEqual({ budget: 256, vocabulary: VOCABULARY });
-    expect(() => charspotSettings({ n_cls: 8, rej_id: 20, input: { budget_cells: 256 } }, { characters: [] })).toThrow(/config.json/);
-    expect(() => charspotSettings({ n_cls: 8, rej_id: 20, mark_ids: [], input: {} }, { characters: [] })).toThrow(/config.json/);
-    expect(() => charspotSettings({ n_cls: 8, rej_id: 20, mark_ids: [], input: { budget_cells: 256 } }, ["あ"])).toThrow(/vocab.json/);
+    expect(() => charspotSettings({ n_cls: 8, input: { budget_cells: 256 } }, { characters: [] })).toThrow(/config.json/);
+    expect(() => charspotSettings({ n_cls: 8, rej_id: 20, input: {} }, { characters: [] })).toThrow(/config.json/);
+    expect(() => charspotSettings({ n_cls: 8, rej_id: 20, input: { budget_cells: 256 } }, ["あ"])).toThrow(/vocab.json/);
   });
 });
 
 describe("the reader, with a graph made up here", () => {
   /** A graph that answers `answer` and keeps what it was given. */
-  function reader(answer: { boxes: number[]; ids: number[]; order: number[] }) {
+  function reader(answer: { ids: number[]; order: number[] }) {
     const given: Record<string, ort.Tensor>[] = [];
     const n = answer.ids.length;
     const graph = {
       run: async (feeds: Record<string, ort.Tensor>) => {
         given.push(feeds);
         return {
-          boxes: new ort.Tensor("float32", Float32Array.from(answer.boxes), [n, 4]),
+          boxes: new ort.Tensor("float32", new Float32Array(n * 4), [n, 4]),
           scores: new ort.Tensor("float32", new Float32Array(n).fill(0.9), [n]),
           ids: new ort.Tensor("int64", BigInt64Array.from(answer.ids.map(BigInt)), [n]),
           order: new ort.Tensor("int64", BigInt64Array.from(answer.order.map(BigInt)), [n]),
@@ -135,7 +125,7 @@ describe("the reader, with a graph made up here", () => {
   }
 
   test("the crop goes in as raw 0–255 planes, and the characters come out in order", async () => {
-    const { ocr, given } = reader({ boxes: [0, 0, 8, 8, 0, 0, 8, 8, 0, 9, 8, 17], ids: [2, 0, 1], order: [1, 2, 0] });
+    const { ocr, given } = reader({ ids: [2, 0, 1], order: [1, 2, 0] });
     expect(await ocr.recognize(await png("tiny"))).toBe("あ゛ん");
     const { img } = given[0]!;
     const expected = reference.crops.tiny!;
@@ -146,11 +136,11 @@ describe("the reader, with a graph made up here", () => {
   });
 
   test("nothing found is no text", async () => {
-    expect(await reader({ boxes: [], ids: [], order: [] }).ocr.recognize(await png("noise"))).toBe("");
+    expect(await reader({ ids: [], order: [] }).ocr.recognize(await png("noise"))).toBe("");
   });
 
   test("a reading nobody waits for any more isn't run", async () => {
-    const { ocr, given } = reader({ boxes: [], ids: [], order: [] });
+    const { ocr, given } = reader({ ids: [], order: [] });
     await expect(ocr.recognize(await png("tiny"), AbortSignal.abort())).rejects.toThrow(/aborted/);
     expect(given).toHaveLength(0);
   });
@@ -163,11 +153,10 @@ describe("the graph's own answers", () => {
   // The vocabulary entries they use, as core.load_vocab numbers them, so that joining them needs no model file
   const { vocabulary } = reference;
   const characters = Array.from({ length: vocabulary.classes }, (_, id) => vocabulary.used[id] ?? "");
-  const real: CharspotVocabulary = { characters, rejectId: vocabulary.rej_id, markIds: vocabulary.mark_ids };
+  const real: CharspotVocabulary = { characters, rejectId: vocabulary.rej_id };
 
   test.each(crops.filter(([, expected]) => expected.raw))("%s: joined into the text the Python joined", (_name, expected) => {
-    const { boxes, ids, order } = expected.raw!;
-    expect(charspotText({ boxes: Float32Array.from(boxes.flat()), ids, order }, real)).toBe(expected.text.fast);
+    expect(charspotText(expected.raw!, real)).toBe(expected.text.fast);
   });
 });
 

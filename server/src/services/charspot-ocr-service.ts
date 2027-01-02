@@ -17,8 +17,9 @@ const VOCAB_FILE = "vocab.json";
 
 // Everything below mirrors the author's own code for the model: manga_ocr_charspot/core.py and backends/onnx.py of
 // github.com/muscgab/manga-ocr-charspot at e2b0f7fa6d76e6b02e5d48156fe5992fba986410 (package 2.2.2, Apache-2.0).
-// Detection, the suppression of overlapping boxes, classification, the voicing-mark head, dropping rejected boxes and
-// the reading order (greedy, or a beam search when greedy isn't provably best) all happen inside the ONNX graph; what
+// Detection, the suppression of overlapping boxes, classification, the voicing-mark head (with its 0.99 threshold),
+// dropping rejected boxes and the reading order (greedy, or a beam search of 64 when greedy isn't provably best) all
+// happen inside the ONNX graph, so config.json's `decode` numbers are the graph's own and nothing here reads them. What
 // is left to the caller is the resize and padding before it (`preprocess`) and joining the characters after it
 // (`result`), which are what is ported here.
 const CELL = 16;
@@ -141,22 +142,21 @@ export function charspotInput(rgb: RawPixels, budget: number): CharspotInput {
 
 // ── What the model found, as text ────────────────────────────────────────────
 
-/** The graph's answer: a box, a score and a class for each character found, and the order they are read in. */
+/**
+ * What of the graph's answer makes the text: a class for each character found, and the order they are read in. It
+ * also gives each a box and a score (`boxes`, `scores`), which a per-character confidence could be made of.
+ */
 export interface CharspotOutput {
-  /** Four corners' worth per character: x0, y0, x1, y1. */
-  boxes: Float32Array;
   ids: ArrayLike<number>;
   order: ArrayLike<number>;
 }
 
-/** The numbers from config.json that the text is joined with. */
+/** What config.json and vocab.json say the text is joined with. */
 export interface CharspotVocabulary {
   /** What each class id writes. */
   characters: readonly string[];
   /** The class of a box that isn't a character; the graph drops these already. */
   rejectId: number;
-  /** The classes of a separate ゛ and ゜. */
-  markIds: readonly number[];
 }
 
 /** The class ids the vocabulary writes (`core.load_vocab`): its characters, nothing up to `classes`, then the runs of ! and ?. */
@@ -165,29 +165,21 @@ export function charspotCharacters(characters: readonly string[], classes: numbe
 }
 
 /**
- * The characters in reading order, joined (`core.result`). A ゛ or ゜ that follows a character with the very same box
- * was added to that character by the graph's mark head; it is written after it either way, and this is where the
- * author makes the two one entry, with one box and one score.
+ * The characters in reading order, joined (`core.result`). A separate ゛ or ゜ the graph's mark head added comes right
+ * after its character; the author's code makes the two one entry when they share a box, which changes the list of
+ * characters and their boxes but not the text, so that step has nothing to do here.
  */
 export function charspotText(output: CharspotOutput, vocabulary: CharspotVocabulary): string {
-  const { boxes, ids, order } = output;
-  const sameBox = (a: number, b: number): boolean => [0, 1, 2, 3].every((i) => boxes[a * 4 + i] === boxes[b * 4 + i]);
-  const written: string[] = [];
-  let previous = -1;
+  const { ids, order } = output;
+  let text = "";
   for (let i = 0; i < order.length; i++) {
-    const k = Number(order[i]);
-    const id = Number(ids[k]);
+    const id = Number(ids[Number(order[i])]);
     if (id === vocabulary.rejectId) continue;
     const character = vocabulary.characters[id];
     if (character === undefined) throw new Error(`CharSpot gave class ${id}, which its vocabulary doesn't have`);
-    if (vocabulary.markIds.includes(id) && previous >= 0 && sameBox(k, previous)) {
-      written[written.length - 1] += character;
-      continue;
-    }
-    previous = k;
-    written.push(character);
+    text += character;
   }
-  return written.join("");
+  return text;
 }
 
 // ── The model ────────────────────────────────────────────────────────────────
@@ -199,21 +191,24 @@ type Graph = Pick<ort.InferenceSession, "run"> & Partial<Pick<ort.InferenceSessi
 interface CharspotConfig {
   n_cls: number;
   rej_id: number;
-  mark_ids: number[];
   input: { budget_cells: number };
+}
+
+/** Whether config.json has the numbers this reader reads, as whole numbers. */
+function isConfig(config: unknown): config is CharspotConfig {
+  const c = config as Partial<CharspotConfig> | null;
+  return [c?.n_cls, c?.rej_id, c?.input?.budget_cells].every(Number.isInteger);
 }
 
 /** Reads config.json's numbers and vocab.json's characters into what the reader needs. */
 export function charspotSettings(config: unknown, vocab: unknown): { budget: number; vocabulary: CharspotVocabulary } {
-  const c = config as Partial<CharspotConfig> | null;
   const characters = (vocab as { characters?: unknown } | null)?.characters;
-  const numbers = [c?.n_cls, c?.rej_id, c?.input?.budget_cells];
-  if (!numbers.every(Number.isInteger) || !Array.isArray(c?.mark_ids) || !Array.isArray(characters)) {
+  if (!isConfig(config) || !Array.isArray(characters) || !characters.every((each) => typeof each === "string")) {
     throw new Error("CharSpot's config.json or vocab.json isn't what this reader was written for");
   }
   return {
-    budget: c.input!.budget_cells,
-    vocabulary: { characters: charspotCharacters(characters as string[], c.n_cls!), rejectId: c.rej_id!, markIds: c.mark_ids },
+    budget: config.input.budget_cells,
+    vocabulary: { characters: charspotCharacters(characters, config.n_cls), rejectId: config.rej_id },
   };
 }
 
@@ -272,8 +267,8 @@ export class CharspotOcr {
     const { planes, width, height } = await this.preprocess(image, debugTag);
     if (signal?.aborted) throw new Error("Inference aborted (timeout)");
     const out = await this.graph.run({ img: new ort.Tensor("float32", Float32Array.from(planes), [1, 3, height, width]) });
-    const { boxes, ids, order } = out as Record<string, ort.Tensor>;
+    const { ids, order } = out as Record<string, ort.Tensor>;
     const numbers = (tensor: ort.Tensor): number[] => Array.from(tensor.data as BigInt64Array, Number);
-    return charspotText({ boxes: boxes!.data as Float32Array, ids: numbers(ids!), order: numbers(order!) }, this.vocabulary);
+    return charspotText({ ids: numbers(ids!), order: numbers(order!) }, this.vocabulary);
   }
 }
