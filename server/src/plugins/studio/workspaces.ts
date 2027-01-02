@@ -93,6 +93,18 @@ const SkippedUrl = t.Object({ url: t.Nullable(t.String()), name: t.String(), ind
 const runKey = (id: number): string => `workspace:${id}`;
 
 /** The workspace's pages a run would translate now. */
+/**
+ * An ordinary run of the workspace (the pages that need it, following new ones), started when a run of picked pages
+ * ends with a start request it refused. Under the workspace's lock, as a start from the route is; a workspace gone
+ * meanwhile, or a run going again, is left as it is.
+ */
+async function startFollowingRun(id: number): Promise<void> {
+  await withWorkspaceLock(id, async () => {
+    if (!(await WorkspaceStore.findById(id))) return;
+    await startBatchRun(runKey(id), () => pagesToRun(id, false), { publish: false, force: false, follow: true });
+  }).catch((err: unknown) => log.warn({ err, workspaceId: id }, "The run an import asked for during a Re-run couldn't start"));
+}
+
 /** The workspace's pages a run would process; with `only`, of those pages alone (the ones picked for it). */
 const pagesToRun = async (id: number, force: boolean, sfxLevel?: SfxLevel, only?: ReadonlySet<string>) =>
   pagesNeedingRun((await WorkspaceStore.pages(id)).filter((page) => !only || only.has(page.id)), force, sfxLevel);
@@ -455,6 +467,8 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
           force: body?.force ?? false,
           // An import uploads a page at a time while this run is translating: keep picking up new ones as they land
           follow: only === undefined,
+          // A run of picked pages doesn't follow: an import that asked for a run meanwhile gets an ordinary one after it
+          afterRefused: only === undefined ? undefined : () => void startFollowingRun(params.id),
         });
       });
       if (started === "missing") return status(404, { error: "workspace not found" });

@@ -7,6 +7,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { withPageLock } from "@/queue/page-queue";
 import * as pageChecks from "@/services/page-checks";
+import * as pageJobs from "@/services/page-jobs";
 import { pageDir, PageStore } from "@/stores/page-store";
 import { call, png, signedIn } from "./harness";
 
@@ -546,5 +547,51 @@ describe("running picked pages again", () => {
     expect((await call("POST", `/studio/api/pages/${second}/lock`, { locked: true }, { cookie })).status).toBe(200);
     const started = await call("POST", `/studio/api/workspaces/${id}/run`, { force: true, page_ids: [first, second] }, { cookie });
     expect(started.body).toMatchObject({ total: 1 });
+  });
+});
+
+describe("an import during a Re-run", () => {
+  test("a page imported while picked pages run again is run after them, by an ordinary run", async () => {
+    const id = await create({ name: `Import during rerun ${crypto.randomUUID()}` });
+    const uploaded = await call("POST", `/studio/api/workspaces/${id}/pages`, await batch(0, ["picked.png"]), { cookie });
+    const picked: string = uploaded.body.pages[0].id;
+
+    // The picked page's run is held until the import has asked for its own run
+    const original = pageJobs.runStoredPage;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const ran: string[] = [];
+    /** Each run asked for, in order, and whether it was to start the page over from its original. */
+    const runs: { pageId: string; force: boolean }[] = [];
+    const spy = spyOn(pageJobs, "runStoredPage").mockImplementation(async (pageId, options) => {
+      ran.push(pageId);
+      runs.push({ pageId, force: options?.force ?? false });
+      if (pageId === picked) await held;
+      return original(pageId, options);
+    });
+    try {
+      expect((await call("POST", `/studio/api/workspaces/${id}/run`, { force: true, page_ids: [picked] }, { cookie })).status).toBe(202);
+      // An import lands a page and asks for a run, as the extension does: refused while the Re-run goes
+      const form = new FormData();
+      form.append("files", new File([await png("#aa3311")], "imported.png"));
+      form.append("start_index", "1");
+      const imported = await call("POST", `/studio/api/workspaces/${id}/pages`, form, { cookie });
+      // The answer lists the workspace's pages: the imported one is the one that isn't the picked page
+      const importedId: string = (imported.body.pages as { id: string }[]).find((p) => p.id !== picked)!.id;
+      expect(ran).not.toContain(importedId);
+      expect((await call("POST", `/studio/api/workspaces/${id}/run`, {}, { cookie })).status).toBe(409);
+      release();
+      // The Re-run ends, and an ordinary run takes the imported page
+      for (let i = 0; i < 100 && !ran.includes(importedId); i++) await Bun.sleep(20);
+      expect(ran).toContain(importedId);
+      // The picked page was started over, as asked; the imported one is run by an ordinary run, not started over (the
+      // ordinary run may take the picked page again too, since it failed here: that one isn't forced either)
+      expect(runs[0]).toEqual({ pageId: picked, force: true });
+      expect(runs.filter((r) => r.pageId === importedId)).toEqual([{ pageId: importedId, force: false }]);
+      expect(runs.slice(1).every((r) => !r.force)).toBe(true);
+    } finally {
+      release();
+      spy.mockRestore();
+    }
   });
 });
