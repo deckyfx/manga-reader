@@ -151,9 +151,10 @@ export type ProgressReporter = (update: ProgressUpdate) => void;
 const log = childLogger("pipeline");
 
 export interface PipelineEngines {
-  ocr(image: Buffer): Promise<string>;
+  /** Reads a crop. `stop` given and aborted, it gives up (a page run somebody stopped). */
+  ocr(image: Buffer, stop?: AbortSignal): Promise<string>;
   /** Translates several texts at once, answering in the same order; `context` is for engines that can use it. */
-  translate(texts: string[], context: TranslationContext): Promise<{ texts: string[]; engine: string; notes?: number; told?: SentNotes }>;
+  translate(texts: string[], context: TranslationContext, stop?: AbortSignal): Promise<{ texts: string[]; engine: string; notes?: number; told?: SentNotes }>;
   /** How many texts the engine takes in one request: a page is sent in pieces of this size. */
   batchSize(): number;
 }

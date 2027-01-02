@@ -10,7 +10,7 @@ import { childLogger } from "@/lib/logger";
 import { describeUsage, startProbe, totalUsage, usageFields, type Usage } from "@/lib/resource-probe";
 import { runExclusiveResult, withPageLock } from "@/queue/page-queue";
 import { holdsHandEdits } from "@/services/hand-edits";
-import { enginesNotReady, pageEngines as engines } from "@/services/page-engines";
+import { enginesFor, enginesNotReady } from "@/services/page-engines";
 import { missingPipelineModels, normalisePage, PagePipeline, type PageStage, type ProgressUpdate } from "@/services/page-pipeline";
 import { canResume, recordedSfxLevel, runDueStages, sfxLevelFor } from "@/services/page-stages";
 import { pageDir, PageStore, type StageName } from "@/stores/page-store";
@@ -75,6 +75,45 @@ export type SubmitPageResult =
 export const STARTS_OVER_EDITED =
   "This page has to be detected from scratch, which would remove the edits made to it by hand — open it in the Studio and choose “Run again” to do that";
 
+/** What a page's run stopped by somebody ends with, as its error: the page is as usable as after any failure. */
+export const STOPPED = "Stopped";
+
+/** A page's run from the moment it is queued: how to stop it, and whether its turn has come. */
+interface RunHandle {
+  stop: AbortController;
+  /** Its turn came and the pipeline is under way; before that, stopping it ends it at once. */
+  started: boolean;
+}
+
+/** The runs queued or going, by page. */
+const liveRuns = new Map<string, RunHandle>();
+
+/**
+ * Stops a page's run. One still waiting its turn ends now, as stopped, and never runs. One under way is told through its
+ * signal: a request to a remote engine (the language model, DeepL, Sugoi) is dropped at once — Ollama stops writing when
+ * its client goes — while a model on this machine (detection, reading, LaMa) finishes the call it is in, and the run
+ * stops before its next stage. Either way the page ends `error` with {@link STOPPED}, keeping what the stages before
+ * finished. False when the page has no run queued or going.
+ */
+export function stopPageRun(id: string): boolean {
+  const run = liveRuns.get(id);
+  if (!run || run.stop.signal.aborted) return false;
+  log.info({ jobId: id, started: run.started }, "Page run stopped");
+  run.stop.abort(new Error(STOPPED));
+  // Said at once for a run still waiting: its turn may be minutes away, and when it comes it only lets go
+  if (!run.started) void endStopped(id);
+  return true;
+}
+
+/** Whether the page has a run queued or going. */
+export const pageRunLive = (id: string): boolean => liveRuns.has(id);
+
+/** Ends a run as stopped: the page's status says so, and so do its events. */
+async function endStopped(id: string): Promise<void> {
+  await PageStore.update(id, { status: "error", errorMessage: STOPPED }).catch(() => {});
+  translationJobs.emit(id, { type: "error", stage: "error", message: STOPPED, error: STOPPED });
+}
+
 /** Ends a job that failed before the pipeline started: records the error and tells progress subscribers. */
 async function failJob(id: string, err: unknown): Promise<void> {
   const message = err instanceof Error ? err.message : String(err);
@@ -96,9 +135,9 @@ async function clearPipelineFiles(id: string, keepOriginal = false): Promise<voi
 /**
  * Runs one page through the pipeline, recording stage state and streaming progress; failures end the job with an error
  * event. With `resume` the page keeps its blocks and only the stages that are out of date run; otherwise it is detected
- * anew, which replaces them.
+ * anew, which replaces them. `stop` stopped, it ends {@link STOPPED} (see {@link stopPageRun}).
  */
-async function runJob(id: string, page: Buffer, options: RunOptions, resume: boolean): Promise<void> {
+async function runJob(id: string, page: Buffer, options: RunOptions, resume: boolean, stop: AbortSignal): Promise<void> {
   const started = Date.now();
   const emit = (event: PageJobEvent): void => translationJobs.emit(id, event);
   const onProgress = ({ stage, message, fraction, detail }: ProgressUpdate): void => {
@@ -106,6 +145,7 @@ async function runJob(id: string, page: Buffer, options: RunOptions, resume: boo
     emit({ type: detail ? "progress" : "log", stage, message, progress: Math.round((from + (to - from) * fraction) * 1000) / 1000 });
   };
   const pipeline = new PagePipeline(pageDir(id), onProgress, PageStore.repository(id));
+  const engines = enginesFor(stop);
   let current: StageName = "detect";
   // What each stage cost, kept so the run can report its own total at the end
   const costs: Usage[] = [];
@@ -131,6 +171,8 @@ async function runJob(id: string, page: Buffer, options: RunOptions, resume: boo
       await PageStore.setStage(id, "detect", "fresh");
     }
     await runDueStages(id, pipeline, engines, options.sfxLevel, (stage, work) => {
+      // Stopped during a stage this machine can't interrupt: the next one doesn't start
+      stop.throwIfAborted();
       current = stage;
       return measure(stage, work);
     });
@@ -141,6 +183,13 @@ async function runJob(id: string, page: Buffer, options: RunOptions, resume: boo
     const total = totalUsage(costs);
     log.info({ jobId: id, stage: "total", ...usageFields(total) }, `Page translated · ${describeUsage(total)}`);
   } catch (err) {
+    if (stop.aborted) {
+      // Not the stage's failure: it stays as it was (a stage stopped halfway never recorded itself fresh), so it is due
+      // again, and the stages before it keep what they finished
+      log.info({ jobId: id, stage: current }, "Page translation stopped");
+      await endStopped(id);
+      return;
+    }
     const message = err instanceof Error ? err.message : String(err);
     log.error({ err, jobId: id, stage: current }, "Page translation failed");
     await PageStore.setStage(id, current, "error", message).catch(() => {});
@@ -163,14 +212,26 @@ async function startRun(
   options: RunOptions,
   { keepOriginal = false } = {},
 ): Promise<{ done: Promise<void> }> {
+  // Stoppable from here on, before its first await: a stop can come while it waits for anything
+  const run: RunHandle = { stop: new AbortController(), started: false };
+  const stop = run.stop.signal;
+  liveRuns.set(id, run);
   translationJobs.emit(id, { type: "log", stage: "queued", message: "Queued for translation", progress: 0 });
   // What it was, for a run refused below: a failure it had stays said
   const before = await PageStore.findById(id);
+  // Stopped already, it was said so; marking it queued now would take that back
+  if (stop.aborted) {
+    liveRuns.delete(id);
+    pendingPages--;
+    return { done: Promise.resolve() };
+  }
   // Mark the page queued first, so Studio mutations that start from now on are refused
   await PageStore.update(id, { status: "queued", errorMessage: null });
   // Page lock before the global queue (the same order as Studio runs): a Studio edit, run or publish already
   // holding the lock finishes before this run clears the page's files, stages and blocks
   const done = withPageLock(id, async () => {
+    // Stopped while it waited for the page: it was said so then, and nothing is left to do
+    if (stop.aborted) return;
     let resume = false;
     // Locked since it was looked at: left as it is, rather than cleared for a run it refuses
     const current = await PageStore.findById(id);
@@ -190,17 +251,31 @@ async function startRun(
         const row = resume ? undefined : await PageStore.findById(id);
         if (row && (await holdsHandEdits(row))) throw new Error(STARTS_OVER_EDITED);
       }
-      if (!resume) await clearPipelineFiles(id, keepOriginal);
     } catch (err) {
-      await failJob(id, err);
+      if (!stop.aborted) await failJob(id, err);
       return;
     }
-    await runExclusiveResult(() => runJob(id, page, options, resume));
+    await runExclusiveResult(async () => {
+      // Stopped while it waited its turn: said so then, and the page is left exactly as it was. Checked and marked
+      // with nothing in between, so a stop is either before (said by stopPageRun) or after (said by runJob)
+      if (stop.aborted) return;
+      run.started = true;
+      // Cleared only now, in its turn, so a run stopped before it leaves every file in place
+      try {
+        if (!resume) await clearPipelineFiles(id, keepOriginal);
+      } catch (err) {
+        await failJob(id, err);
+        return;
+      }
+      await runJob(id, page, options, resume, stop);
+    });
   })
     // runJob reports pipeline errors itself; anything that escapes still has to end the job for its subscribers
     .catch((err: unknown) => failJob(id, err))
     .finally(() => {
       pendingPages--;
+      // A run of the page started after this one was stopped has a handle of its own
+      if (liveRuns.get(id) === run) liveRuns.delete(id);
     });
   return { done };
 }
