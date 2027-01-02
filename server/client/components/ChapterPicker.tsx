@@ -1,10 +1,35 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, BookOpen, Loader2, Plus, Search } from "lucide-react";
-import { copyPageIntoChapter, createChapter, createOneshot, createSeries, fileWorkspace, getSeries, listSeries, seriesCoverUrl } from "../api";
+import {
+  copyPageIntoChapter,
+  createChapter,
+  createOneshot,
+  createSeries,
+  createVolume,
+  fileWorkspace,
+  getSeries,
+  listSeries,
+  seriesCoverUrl,
+  type ChapterSummary,
+  type SeriesDetail,
+} from "../api";
 import { MAX_SERIES_TAGS, ONESHOT_TAG, splitTags, tagProblem } from "../../src/shared/tags";
+import {
+  NO_VOLUME,
+  chapterNumbered,
+  latestChapter,
+  nextNumber,
+  openingGroup,
+  searchChapters,
+  volumeGroups,
+  type VolumeGroup,
+  type VolumeKey,
+} from "../lib/chapter-filing";
+import { seriesOptions } from "../lib/series-choice";
 import { Modal } from "./Modal";
 import { SplitButton } from "./SplitButton";
+import { Tabs } from "./Tabs";
 import { useToast } from "./Toast";
 import { Toggle } from "./Toggle";
 
@@ -28,11 +53,26 @@ interface ChapterPickerProps {
   onFiled: (chapterId: number, skipped?: { pageId: string; reason: string }[]) => void;
 }
 
+type StepTab = "existing" | "new";
+/** The volume a new chapter goes into: one of the series', none, or one made with it. */
+type VolumeChoice = VolumeKey | "new";
+/** What "Create and file here" sends. */
+interface NewChapterForm {
+  volume: VolumeChoice;
+  volumeNumber: string;
+  volumeTitle: string;
+  number: string;
+  title: string;
+}
+
 const INPUT = "w-full rounded-lg border border-gray-700 bg-gray-950 px-2 py-1.5 text-sm focus:border-indigo-500 focus:outline-none";
+/** A row off screen is laid out as this tall and not drawn, so a volume of hundreds of chapters costs what is in sight. */
+const ROW_STYLE = { contentVisibility: "auto", containIntrinsicSize: "auto 2.25rem" } as const;
 
 /**
- * Files a Studio draft into a chapter: pick the series, then the chapter — or make either on the spot. The draft is
- * copied by default, so the Studio keeps the original to work from; unticking "keep the draft" moves the page itself.
+ * Files a Studio draft into a chapter: pick the series, then a chapter already there or a new one (in a volume, or a
+ * volume made with it). The draft is copied by default, so the Studio keeps the original to work from; unticking "keep
+ * the draft" moves the page itself.
  */
 export function ChapterPicker({
   pageId,
@@ -52,9 +92,31 @@ export function ChapterPicker({
   const [madeOneshot, setMadeOneshot] = useState<string | null>(null);
   const [seriesId, setSeriesId] = useState<number | null>(initialSeriesId);
   const [keepDraft, setKeepDraft] = useState(true);
-  // The new-series and new-chapter forms, null while closed
+  // The new-series form, null while closed
   const [newSeries, setNewSeries] = useState<{ title: string; tags: string; adult: boolean } | null>(null);
-  const [newChapter, setNewChapter] = useState<{ number: string; title: string } | null>(null);
+  // Step 2's choices. Null is "what the series suggests" (the tab, the volume, the numbers), worked out from the series
+  // once it has loaded rather than copied into state, so nothing has to wait for the load to set it
+  const [tabChoice, setTabChoice] = useState<StepTab | null>(null);
+  const [volumePick, setVolumePick] = useState<VolumeKey | null>(null);
+  const [chapterSearch, setChapterSearch] = useState("");
+  const [volumeChoice, setVolumeChoice] = useState<VolumeChoice | null>(null);
+  const [volumeNumber, setVolumeNumber] = useState<string | null>(null);
+  const [volumeTitle, setVolumeTitle] = useState("");
+  const [chapterNumber, setChapterNumber] = useState<string | null>(null);
+  const [chapterTitle, setChapterTitle] = useState(pageLabel ?? "");
+
+  /** Opens step 2 on `id` (or goes back to step 1 with null), forgetting what was chosen in another series. */
+  const openSeries = (id: number | null) => {
+    setSeriesId(id);
+    setTabChoice(null);
+    setVolumePick(null);
+    setChapterSearch("");
+    setVolumeChoice(null);
+    setVolumeNumber(null);
+    setVolumeTitle("");
+    setChapterNumber(null);
+    setChapterTitle(pageLabel ?? "");
+  };
 
   // Asked as the library, not as a reader: an adult series has to be fileable even by someone who doesn't read them,
   // and one made adult here mustn't vanish on the next step
@@ -63,6 +125,9 @@ export function ChapterPicker({
     queryFn: () => listSeries({ q: search.trim() || undefined, library: true }),
   });
   const detailQ = useQuery({ queryKey: ["series", seriesId, "library"], queryFn: () => getSeries(seriesId ?? 0, true), enabled: seriesId !== null });
+  /** Puts a series as a manage route answered it into the cache, dropping what the route added beside it. */
+  const keepDetail = (detail: SeriesDetail) =>
+    qc.setQueryData<SeriesDetail>(["series", detail.series.id, "library"], { series: detail.series, volumes: detail.volumes, unsorted: detail.unsorted });
 
   const fileM = useMutation({
     // Filing a workspace can leave pages behind, and the caller reports those; a single page has nothing to report
@@ -91,12 +156,12 @@ export function ChapterPicker({
     mutationFn: (form: { title: string; tags: string; adult: boolean }) =>
       createSeries({ title: form.title.trim(), adult: form.adult, tags: splitTags(form.tags) }),
     onSuccess: (series) => {
-      qc.setQueryData(["series", series.series.id, "library"], series);
+      keepDetail(series);
       void qc.invalidateQueries({ queryKey: ["series"], refetchType: "none" });
       setNewSeries(null);
-      setSeriesId(series.series.id);
+      openSeries(series.series.id);
       // A brand-new series has no chapters: go straight to making the first
-      setNewChapter({ number: "1", title: pageLabel ?? "" });
+      setTabChoice("new");
     },
   });
 
@@ -106,10 +171,10 @@ export function ChapterPicker({
     mutationFn: (form: { title: string; tags: string; adult: boolean }) =>
       createOneshot({ title: form.title.trim(), adult: form.adult, tags: splitTags(form.tags) }),
     onSuccess: ({ chapter_id: chapterId, oneshot_tag: tagged, ...detail }) => {
-      qc.setQueryData(["series", detail.series.id, "library"], detail);
+      keepDetail(detail);
       void qc.invalidateQueries({ queryKey: ["series"], refetchType: "none" });
       setNewSeries(null);
-      setSeriesId(detail.series.id);
+      openSeries(detail.series.id);
       setMadeOneshot(detail.series.title);
       if (tagged === "full") toast.info(`“${ONESHOT_TAG}” wasn't added: the series has the most tags it may carry (${MAX_SERIES_TAGS}), and yours were kept`);
       fileM.mutate(chapterId);
@@ -117,32 +182,68 @@ export function ChapterPicker({
   });
 
   const chapterM = useMutation({
-    mutationFn: async (form: { number: string; title: string }) => {
+    mutationFn: async (form: NewChapterForm) => {
+      const id = seriesId ?? 0;
+      let volumeId = typeof form.volume === "number" ? form.volume : null;
+      if (form.volume === "new") {
+        const { volume_id: madeId, ...detail } = await createVolume({ series_id: id, title: form.volumeTitle.trim(), number: form.volumeNumber.trim() || null });
+        keepDetail(detail);
+        volumeId = madeId;
+        // Chosen from here on: should the chapter be refused, trying again puts it in this volume rather than making
+        // a second one
+        setVolumeChoice(madeId);
+        setVolumeNumber(null);
+        setVolumeTitle("");
+      }
       const { chapter_id: chapterId, ...detail } = await createChapter({
-        series_id: seriesId ?? 0,
+        series_id: id,
+        volume_id: volumeId,
         title: form.title.trim(),
         number: form.number.trim() || null,
       });
-      qc.setQueryData(["series", detail.series.id, "library"], detail);
-      return chapterId;
+      keepDetail(detail);
+      return { chapterId, volumeId };
     },
-    onSuccess: (chapterId) => {
-      setNewChapter(null);
+    onSuccess: ({ chapterId, volumeId }) => {
+      // The chapter is made: should filing fail, it is there to choose on the other tab, and the form is ready for the
+      // next rather than offering to make this one again
+      setTabChoice("existing");
+      setChapterSearch("");
+      setVolumePick(volumeId ?? NO_VOLUME);
+      setChapterNumber(null);
+      setChapterTitle(pageLabel ?? "");
       fileM.mutate(chapterId);
     },
   });
 
-  const chapters = detailQ.data ? [...detailQ.data.volumes.flatMap((volume) => volume.chapters), ...detailQ.data.unsorted] : [];
+  const detail = detailQ.data;
+  const groups = useMemo(() => (detail ? volumeGroups(detail.volumes, detail.unsorted) : []), [detail]);
+  const latest = useMemo(() => latestChapter(groups), [groups]);
+  const chapterCount = groups.reduce((sum, group) => sum + group.chapters.length, 0);
+  const latestVolume: VolumeKey = latest ? (groups.find((group) => group.chapters.includes(latest))?.key ?? NO_VOLUME) : NO_VOLUME;
+  // What the new-chapter form shows until it is changed: the volume the series left off in, and the numbers after it
+  const formVolume = volumeChoice ?? latestVolume;
+  const formVolumeNumber = volumeNumber ?? nextNumber(detail?.volumes.map((volume) => volume.number) ?? []);
+  const formNumber = chapterNumber ?? nextNumber(groups.flatMap((group) => group.chapters.map((chapter) => chapter.number)));
+  const tab: StepTab = tabChoice ?? (chapterCount > 0 ? "existing" : "new");
+
   const busy = fileM.isPending || seriesM.isPending || chapterM.isPending || oneshotM.isPending;
   // The server's own tag limits, checked as the field is typed in so the form says what's wrong before sending
   const seriesTagProblem = newSeries ? tagProblem(splitTags(newSeries.tags)) : null;
   const error = fileM.error ?? seriesM.error ?? chapterM.error ?? oneshotM.error;
+  // "Create “…”" for what was typed, unless a series is called exactly that (the combobox's rule)
+  const createOption = search.trim() ? seriesOptions(seriesQ.data ?? [], search).find((option) => option.kind === "create") : undefined;
+
+  const openNewSeries = (title: string) =>
+    setNewSeries({ title, tags: (suggestedTags ?? []).slice(0, MAX_SERIES_TAGS).join(", "), adult });
 
   return (
     <Modal
       title={pageLabel ? `File “${pageLabel}” into a chapter` : "File into a chapter"}
       onClose={onClose}
-      width="max-w-4xl"
+      width="max-w-5xl"
+      height="h-[85vh]"
+      scrollBody={false}
       footer={
         <>
           {error && <span className="mr-auto self-center text-xs text-red-400">{error.message}</span>}
@@ -168,25 +269,46 @@ export function ChapterPicker({
       }
     >
       {seriesId === null ? (
-        <div className="space-y-3">
+        <div className="flex min-h-0 flex-1 flex-col gap-3">
           <div className="flex items-center gap-2">
             <label className="flex flex-1 items-center gap-2 rounded-lg border border-gray-700 bg-gray-950 px-2 py-1.5">
               <Search size={14} className="text-gray-500" />
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search series"
+                onKeyDown={(e) => {
+                  // Enter takes the best match, or makes the series when nothing matches. Not while an input method is
+                  // composing (a Japanese title): that Enter confirms the word
+                  if (e.key !== "Enter" || e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  e.preventDefault();
+                  // Still asking the library: what matches isn't known yet, so neither is whether to make one
+                  if (seriesQ.isPending) return;
+                  const first = seriesQ.data?.[0];
+                  if (first) openSeries(first.id);
+                  else if (createOption?.kind === "create" && newSeries === null) openNewSeries(createOption.title);
+                }}
+                placeholder="Search series, or type a new one's title"
+                aria-label="Search series"
                 className="flex-1 bg-transparent text-sm focus:outline-none"
               />
             </label>
             <button
-              onClick={() => setNewSeries({ title: search.trim() || pageLabel || "", tags: (suggestedTags ?? []).slice(0, MAX_SERIES_TAGS).join(", "), adult })}
+              onClick={() => openNewSeries(search.trim() || pageLabel || "")}
               disabled={newSeries !== null}
               className="flex items-center gap-1.5 rounded-lg border border-gray-700 px-3 py-1.5 text-sm text-gray-300 hover:bg-gray-800 disabled:opacity-40"
             >
               <Plus size={14} /> New series
             </button>
           </div>
+
+          {createOption?.kind === "create" && newSeries === null && !seriesQ.isLoading && (
+            <button
+              onClick={() => openNewSeries(createOption.title)}
+              className="flex items-center gap-2 self-start rounded-lg border border-dashed border-indigo-800 px-3 py-1.5 text-left text-sm text-indigo-200 hover:border-indigo-500 hover:bg-indigo-950/40"
+            >
+              <Plus size={14} className="shrink-0" /> Create “{createOption.title}” as a new series
+            </button>
+          )}
 
           {newSeries && (
             <form
@@ -250,11 +372,11 @@ export function ChapterPicker({
           ) : (seriesQ.data?.length ?? 0) === 0 ? (
             <p className="text-sm text-gray-500">{search.trim() ? "No series matches." : "No series yet — make one with “New series”."}</p>
           ) : (
-            <ul className="grid max-h-[60vh] grid-cols-[repeat(auto-fill,minmax(130px,1fr))] gap-3 overflow-y-auto pr-1">
+            <ul className="grid min-h-0 flex-1 grid-cols-[repeat(auto-fill,minmax(130px,1fr))] content-start gap-3 overflow-y-auto pr-1">
               {seriesQ.data?.map((entry) => (
                 <li key={entry.id}>
                   <button
-                    onClick={() => setSeriesId(entry.id)}
+                    onClick={() => openSeries(entry.id)}
                     title={entry.title}
                     className="group flex w-full flex-col overflow-hidden rounded-lg border border-gray-800 bg-gray-950 text-left transition-colors hover:border-indigo-500"
                   >
@@ -278,7 +400,7 @@ export function ChapterPicker({
           )}
         </div>
       ) : (
-        <div className="space-y-3">
+        <div className="flex min-h-0 flex-1 flex-col gap-3">
           {madeOneshot && fileM.isError && (
             <p className="rounded-lg border border-amber-800/60 bg-amber-950/40 px-3 py-2 text-xs text-amber-200">
               The series “{madeOneshot}” and its chapter “Oneshot” were made, but{" "}
@@ -290,111 +412,284 @@ export function ChapterPicker({
               Or delete the series from Manage.
             </p>
           )}
-          <button
-            onClick={() => {
-              setSeriesId(null);
-              setNewChapter(null);
-              setMadeOneshot(null);
-            }}
-            className="flex items-center gap-1 text-xs text-indigo-300 hover:text-indigo-200"
-          >
-            <ArrowLeft size={12} /> Another series
-          </button>
+          <div className="flex items-center gap-3">
+            <div className="flex h-14 w-10 shrink-0 items-center justify-center overflow-hidden rounded bg-gray-950">
+              {detail?.series.has_cover ? (
+                <img src={seriesCoverUrl(detail.series.id, detail.series.updated_at, true)} alt="" className="h-full w-full object-cover" />
+              ) : (
+                <BookOpen size={16} className="text-gray-700" />
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <h3 className="truncate font-semibold" title={detail?.series.title}>{detail?.series.title ?? "…"}</h3>
+              {detail && (
+                <p className="text-xs text-gray-500">
+                  {chapterCount} chapter{chapterCount === 1 ? "" : "s"}
+                  {detail.volumes.length > 0 && ` in ${detail.volumes.length} volume${detail.volumes.length === 1 ? "" : "s"}`}
+                </p>
+              )}
+            </div>
+            <button
+              onClick={() => {
+                openSeries(null);
+                setMadeOneshot(null);
+              }}
+              className="flex shrink-0 items-center gap-1 text-xs text-indigo-300 hover:text-indigo-200"
+            >
+              <ArrowLeft size={12} /> Another series
+            </button>
+          </div>
+
           {detailQ.isLoading ? (
             <Loader2 size={16} className="animate-spin text-gray-500" />
           ) : detailQ.isError ? (
             <p className="text-sm text-red-400">This series couldn't be read: {detailQ.error.message}</p>
-          ) : detailQ.data ? (
-            <div className="flex gap-4">
-              <div className="hidden w-32 shrink-0 sm:block">
-                <div className="flex aspect-[2/3] items-center justify-center overflow-hidden rounded-lg bg-gray-900">
-                  {detailQ.data.series.has_cover ? (
-                    <img src={seriesCoverUrl(detailQ.data.series.id, detailQ.data.series.updated_at, true)} alt="" className="h-full w-full object-cover" />
-                  ) : (
-                    <BookOpen size={24} className="text-gray-700" />
-                  )}
-                </div>
-              </div>
-              <div className="min-w-0 flex-1 space-y-3">
-                <div>
-                  <h3 className="line-clamp-2 font-semibold" title={detailQ.data.series.title}>{detailQ.data.series.title}</h3>
-                  {detailQ.data.series.synopsis && <p className="mt-1 line-clamp-3 text-xs text-gray-400">{detailQ.data.series.synopsis}</p>}
-                </div>
-
-                {newChapter ? (
-                  <form
-                    className="flex flex-wrap items-center gap-2 rounded-lg border border-indigo-900/60 bg-gray-950 p-3"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (newChapter.title.trim()) chapterM.mutate(newChapter);
-                    }}
-                  >
-                    <input
-                      value={newChapter.number}
-                      onChange={(e) => setNewChapter({ ...newChapter, number: e.target.value })}
-                      placeholder="No."
-                      maxLength={20}
-                      aria-label="Chapter number"
-                      className={`${INPUT} w-20`}
-                    />
-                    <input
-                      value={newChapter.title}
-                      onChange={(e) => setNewChapter({ ...newChapter, title: e.target.value })}
-                      placeholder="Chapter title"
-                      maxLength={200}
-                      autoFocus
-                      aria-label="Chapter title"
-                      className={`${INPUT} min-w-48 flex-1`}
-                    />
-                    <button type="button" onClick={() => setNewChapter(null)} className="rounded-lg px-3 py-1 text-sm text-gray-400 hover:bg-gray-800">
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={!newChapter.title.trim() || busy}
-                      className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
-                    >
-                      {(chapterM.isPending || fileM.isPending) && <Loader2 size={13} className="animate-spin" />} Create and file here
-                    </button>
-                  </form>
-                ) : (
-                  <button
-                    onClick={() => setNewChapter({ number: String(chapters.length + 1), title: pageLabel ?? "" })}
-                    disabled={busy}
-                    className="flex items-center gap-1.5 rounded-lg border border-gray-700 px-3 py-1.5 text-sm text-gray-300 hover:bg-gray-800 disabled:opacity-40"
-                  >
-                    <Plus size={14} /> New chapter
-                  </button>
-                )}
-
-                {chapters.length === 0 ? (
-                  <p className="text-sm text-gray-500">This series has no chapters yet — make the first above.</p>
-                ) : (
-                  <ul className="max-h-[50vh] divide-y divide-gray-800 overflow-y-auto rounded-lg border border-gray-800">
-                    {chapters.map((chapter) => (
-                      <li key={chapter.id}>
+          ) : detail ? (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <Tabs
+                label="Where to file"
+                selected={tab}
+                onSelect={setTabChoice}
+                listClassName="px-0"
+                panelClassName="flex min-h-0 flex-1 flex-col pt-3"
+                tabs={[
+                  {
+                    id: "existing",
+                    label: "Existing chapter",
+                    panel: (
+                      <ExistingChapters
+                        groups={groups}
+                        latestId={latest?.id ?? null}
+                        picked={volumePick ?? openingGroup(groups)}
+                        onPickVolume={setVolumePick}
+                        query={chapterSearch}
+                        onQuery={setChapterSearch}
+                        shown={tab === "existing"}
+                        busy={busy}
+                        filing={fileM.isPending ? fileM.variables : null}
+                        onFile={(chapterId) => fileM.mutate(chapterId)}
+                        onMakeOne={() => setTabChoice("new")}
+                      />
+                    ),
+                  },
+                  {
+                    id: "new",
+                    label: "New chapter / volume",
+                    panel: (
+                      <form
+                        className="max-w-2xl space-y-4"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          if (!chapterTitle.trim() || (formVolume === "new" && !volumeTitle.trim())) return;
+                          chapterM.mutate({ volume: formVolume, volumeNumber: formVolumeNumber, volumeTitle, number: formNumber, title: chapterTitle });
+                        }}
+                      >
+                        <div className="space-y-2">
+                          <label className="block space-y-1">
+                            <span className="text-xs text-gray-400">Volume</span>
+                            <select
+                              value={String(formVolume)}
+                              onChange={(e) => {
+                                const value = e.target.value;
+                                setVolumeChoice(value === NO_VOLUME || value === "new" ? value : Number(value));
+                              }}
+                              className={INPUT}
+                            >
+                              {detail.volumes.map((volume) => (
+                                <option key={volume.id} value={volume.id}>{groups.find((group) => group.key === volume.id)?.label ?? volume.title}</option>
+                              ))}
+                              <option value={NO_VOLUME}>No volume</option>
+                              <option value="new">New volume…</option>
+                            </select>
+                          </label>
+                          {formVolume === "new" && (
+                            <div className="flex gap-2 rounded-lg border border-indigo-900/60 bg-gray-950 p-3">
+                              <input
+                                value={formVolumeNumber}
+                                onChange={(e) => setVolumeNumber(e.target.value)}
+                                placeholder="No."
+                                maxLength={20}
+                                aria-label="Volume number"
+                                className={`${INPUT} w-20`}
+                              />
+                              <input
+                                value={volumeTitle}
+                                onChange={(e) => setVolumeTitle(e.target.value)}
+                                placeholder="Volume title"
+                                maxLength={200}
+                                autoFocus
+                                aria-label="Volume title"
+                                className={`${INPUT} min-w-0 flex-1`}
+                              />
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex gap-2">
+                          <label className="w-24 shrink-0 space-y-1">
+                            <span className="text-xs text-gray-400">Chapter no.</span>
+                            <input value={formNumber} onChange={(e) => setChapterNumber(e.target.value)} maxLength={20} className={INPUT} />
+                          </label>
+                          <label className="min-w-0 flex-1 space-y-1">
+                            <span className="text-xs text-gray-400">Chapter title</span>
+                            <input value={chapterTitle} onChange={(e) => setChapterTitle(e.target.value)} maxLength={200} className={INPUT} />
+                          </label>
+                        </div>
+                        <DuplicateNumber
+                          groups={groups}
+                          number={formNumber}
+                          onShow={(number) => {
+                            // Found by its number, so it is the first row whatever volume it is in
+                            setTabChoice("existing");
+                            setChapterSearch(number);
+                          }}
+                        />
                         <button
-                          onClick={() => fileM.mutate(chapter.id)}
-                          disabled={busy}
-                          title={chapter.title}
-                          className="flex w-full items-center gap-2 bg-gray-950 px-3 py-2 text-left hover:bg-gray-900 disabled:opacity-50"
+                          type="submit"
+                          disabled={!chapterTitle.trim() || (formVolume === "new" && !volumeTitle.trim()) || busy}
+                          className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
                         >
-                          <span className="truncate text-sm">
-                            {chapter.number ? `${chapter.number}. ` : ""}
-                            {chapter.title}
-                          </span>
-                          <span className="ml-auto shrink-0 text-xs text-gray-500">{chapter.pages} pg</span>
-                          {fileM.isPending && fileM.variables === chapter.id && <Loader2 size={13} className="animate-spin text-gray-400" />}
+                          {(chapterM.isPending || fileM.isPending) && <Loader2 size={13} className="animate-spin" />}
+                          {formVolume === "new" ? "Create the volume and chapter, and file here" : "Create the chapter and file here"}
                         </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
+                      </form>
+                    ),
+                  },
+                ]}
+              />
             </div>
           ) : null}
         </div>
       )}
     </Modal>
+  );
+}
+
+/**
+ * The series' chapters to file into: volumes down the left, the picked one's chapters on the right, and a search over
+ * both that finds a chapter in any volume by number or title (its results stand in for the two lists while it has text).
+ */
+function ExistingChapters({ groups, latestId, picked, onPickVolume, query, onQuery, shown, busy, filing, onFile, onMakeOne }: {
+  groups: readonly VolumeGroup<ChapterSummary>[];
+  latestId: number | null;
+  picked: VolumeKey | null;
+  onPickVolume: (key: VolumeKey) => void;
+  query: string;
+  onQuery: (query: string) => void;
+  /** The tab is the one in sight: only then can the list be scrolled to the latest chapter. */
+  shown: boolean;
+  busy: boolean;
+  /** The chapter being filed into, for its spinner. */
+  filing: number | null | undefined;
+  onFile: (chapterId: number) => void;
+  onMakeOne: () => void;
+}) {
+  const listRef = useRef<HTMLUListElement>(null);
+  const group = groups.find((entry) => entry.key === picked) ?? groups[0];
+  const hits = useMemo(() => searchChapters(groups, query), [groups, query]);
+  const searching = query.trim() !== "";
+  const total = groups.reduce((sum, entry) => sum + entry.chapters.length, 0);
+
+  // A long volume opens with its latest chapter in sight, where new pages most likely go. The list's own scroll, not
+  // scrollIntoView, which would scroll the dialog around it too
+  useEffect(() => {
+    const list = listRef.current;
+    if (!shown || searching || !list) return;
+    const row = list.querySelector<HTMLElement>("[data-latest]");
+    list.scrollTop = row ? Math.max(0, row.offsetTop - list.clientHeight / 2) : 0;
+  }, [group?.key, shown, searching]);
+
+  if (total === 0) {
+    return (
+      <div className="space-y-2 text-sm text-gray-500">
+        <p>This series has no chapters yet.</p>
+        <button type="button" onClick={onMakeOne} className="flex items-center gap-1.5 rounded-lg border border-gray-700 px-3 py-1.5 text-gray-300 hover:bg-gray-800">
+          <Plus size={14} /> Make the first
+        </button>
+      </div>
+    );
+  }
+
+  const row = (chapter: ChapterSummary, volume?: string) => (
+    <li key={chapter.id} style={ROW_STYLE} data-latest={chapter.id === latestId ? "" : undefined}>
+      <button
+        type="button"
+        onClick={() => onFile(chapter.id)}
+        disabled={busy}
+        title={chapter.title}
+        className="flex h-9 w-full items-center gap-3 bg-gray-950 px-3 text-left hover:bg-gray-900 disabled:opacity-50"
+      >
+        <span className="w-12 shrink-0 truncate text-right text-sm tabular-nums text-gray-400">{chapter.number ?? "—"}</span>
+        <span className="min-w-0 flex-1 truncate text-sm">{chapter.title}</span>
+        {volume !== undefined && <span className="max-w-48 shrink-0 truncate text-xs text-gray-500">{volume}</span>}
+        {chapter.id === latestId && <span className="shrink-0 rounded bg-indigo-950 px-1.5 text-[10px] uppercase tracking-wide text-indigo-300">latest</span>}
+        <span className="w-12 shrink-0 text-right text-xs tabular-nums text-gray-500">{chapter.pages} pg</span>
+        {filing === chapter.id ? <Loader2 size={13} className="shrink-0 animate-spin text-gray-400" /> : <span className="w-[13px] shrink-0" />}
+      </button>
+    </li>
+  );
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+      <label className="flex items-center gap-2 rounded-lg border border-gray-700 bg-gray-950 px-2 py-1.5">
+        <Search size={14} className="text-gray-500" />
+        <input
+          value={query}
+          onChange={(e) => onQuery(e.target.value)}
+          placeholder="Find a chapter by number or title, in any volume"
+          aria-label="Find a chapter"
+          className="flex-1 bg-transparent text-sm focus:outline-none"
+        />
+      </label>
+      {searching ? (
+        hits.length === 0 ? (
+          <p className="text-sm text-gray-500">No chapter matches.</p>
+        ) : (
+          <ul aria-label="Chapters found" className="min-h-0 flex-1 divide-y divide-gray-800 overflow-y-auto rounded-lg border border-gray-800">
+            {hits.map((hit) => row(hit.chapter, hit.group.label))}
+          </ul>
+        )
+      ) : (
+        <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,15rem)_minmax(0,1fr)] gap-3">
+          <ul aria-label="Volumes" className="min-h-0 space-y-0.5 overflow-y-auto rounded-lg border border-gray-800 bg-gray-950 p-1">
+            {groups.map((entry) => (
+              <li key={entry.key}>
+                <button
+                  type="button"
+                  onClick={() => onPickVolume(entry.key)}
+                  aria-pressed={entry.key === group?.key}
+                  title={entry.label}
+                  className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm ${
+                    entry.key === group?.key ? "bg-indigo-600/25 font-medium text-gray-50" : "text-gray-300 hover:bg-gray-900"
+                  }`}
+                >
+                  <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+                  <span className="shrink-0 text-xs tabular-nums text-gray-500">{entry.chapters.length}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          {group && group.chapters.length > 0 ? (
+            <ul ref={listRef} aria-label={`Chapters in ${group.label}`} className="relative min-h-0 divide-y divide-gray-800 overflow-y-auto rounded-lg border border-gray-800">
+              {group.chapters.map((chapter) => row(chapter))}
+            </ul>
+          ) : (
+            <p className="text-sm text-gray-500">No chapters in this volume yet.</p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Warns that a chapter by this number is there already, with a way to go and file into it instead. */
+function DuplicateNumber({ groups, number, onShow }: { groups: readonly VolumeGroup<ChapterSummary>[]; number: string; onShow: (number: string) => void }) {
+  const twin = chapterNumbered(groups, number);
+  if (!twin?.number) return null;
+  const twinNumber = twin.number;
+  return (
+    <p className="text-xs text-amber-300">
+      Chapter {twin.number} is there already (“{twin.title}”).{" "}
+      <button type="button" onClick={() => onShow(twinNumber)} className="text-indigo-300 underline hover:text-indigo-200">File into it instead</button>
+    </p>
   );
 }

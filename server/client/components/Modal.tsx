@@ -11,13 +11,20 @@ interface ModalProps {
   footer?: ReactNode;
   /** Tailwind max-width class for wider forms (default `max-w-lg`). */
   width?: string;
+  /** Tailwind height class for a dialog that keeps one size whatever it shows (default: as tall as its content). */
+  height?: string;
+  /**
+   * False when the content scrolls its own parts (a list beside a list): the body then lays it out as a column filling
+   * the dialog and never scrolls as a whole. Default true.
+   */
+  scrollBody?: boolean;
 }
 
 /**
  * The app's dialog shell: a styled modal instead of the browser's native dialogs. Escape and a click on the backdrop
  * close it, Tab stays inside, and focus returns to whatever opened it.
  */
-export function Modal({ title, onClose, children, footer, width = "max-w-lg" }: ModalProps) {
+export function Modal({ title, onClose, children, footer, width = "max-w-lg", height = "", scrollBody = true }: ModalProps) {
   const titleId = useId();
   const frameRef = useRef<HTMLDivElement>(null);
   const held = useDialogHold((state) => state.reason);
@@ -78,7 +85,7 @@ export function Modal({ title, onClose, children, footer, width = "max-w-lg" }: 
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className={`w-full ${width} max-h-[90vh] flex flex-col rounded-xl border border-gray-800 bg-gray-900 shadow-xl`}
+        className={`w-full ${width} ${height} max-h-[90vh] flex flex-col rounded-xl border border-gray-800 bg-gray-900 shadow-xl`}
       >
         <div className="flex items-center gap-3 border-b border-gray-800 px-5 py-3">
           <h2 id={titleId} className="text-sm font-semibold text-gray-100">{title}</h2>
@@ -86,7 +93,7 @@ export function Modal({ title, onClose, children, footer, width = "max-w-lg" }: 
             <X size={16} />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        <div className={`min-h-0 flex-1 px-5 py-4 ${scrollBody ? "overflow-y-auto" : "flex flex-col overflow-hidden"}`}>
           {/* Held, what was typed stays in sight but nothing can be changed or sent, and the footer's actions give way to
               Close */}
           <fieldset disabled={held !== null} className="contents">{children}</fieldset>
