@@ -102,6 +102,8 @@ const POLICY: { prefix: string; needs: UserRole | "public"; sessionOnly?: boolea
   { prefix: "/api/settings/runtime", needs: "admin", sessionOnly: true },
   // Gigabytes onto the server's disk, and what a language-model server of its own has pulled
   { prefix: "/api/settings/llm", needs: "admin", sessionOnly: true },
+  // Removing a model's files from the server's disk
+  { prefix: "/api/settings/models", needs: "admin", sessionOnly: true },
   { prefix: "/api/settings/sfx-level", needs: "admin", sessionOnly: true },
   { prefix: "/api/settings/dictionary-notes", needs: "admin", sessionOnly: true },
   // Which dictionary build this server has, and replacing it with a newer one from GitHub

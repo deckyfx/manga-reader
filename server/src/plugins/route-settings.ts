@@ -27,7 +27,7 @@ import { ocrEngineServing } from "@/services/ocr-engine";
 import { llmModelFileHere } from "@/services/llm-files";
 import { savedBackendValues, testBackend, type Backend } from "@/services/backend-test";
 import { ollamaModels, ollamaVersion } from "@/services/ollama";
-import { modelState, readRecord } from "@/services/model-record";
+import { isOcrEngine, ocrBytesOnDisk, ocrDownloaded, ocrRemovalBlocker, removeOcrFiles } from "@/services/ocr-files";
 import { llmProcessInfo } from "@/services/llama-server";
 import type { ModelPart } from "@/boot-state";
 import { authContext } from "@/plugins/auth/index";
@@ -105,8 +105,13 @@ const OcrEngineSchema = t.Object({
   name: t.String(),
   hint: t.String(),
   repo: t.String(),
+  /** About what there is to download. */
   bytes: t.Number(),
   downloaded: t.Boolean(),
+  /** What its folder takes on disk now, in bytes: 0 when there is none. */
+  bytes_on_disk: t.Number(),
+  /** Why its files can't be removed now (it is chosen, it still reads, a reader is arriving); null when they can. */
+  removal_blocked: t.Nullable(t.String()),
 });
 
 const PartSchema = t.Object({
@@ -206,18 +211,16 @@ function values(admin: boolean) {
 /** Whether whoever asks is an admin signed in with a browser: the one who may see a key's last four. */
 const adminInBrowser = (principal: Principal | null): boolean => principal?.via === "session" && hasRole(principal.user, "admin");
 
-/** Whether a reader's files are here, as the record beside them says, or by their names for files put there by hand. */
-function ocrDownloaded(engine: OcrEngineName): boolean {
-  // The chosen one's folder may be an expert's own (OCR_MODELS_DIR); the others are where they would go
-  const dir = engine === runtime.OCR_ENGINE ? env.OCR_MODELS_DIR : `${env.DATA_DIR}/models/${OCR_ENGINES[engine].folder}`;
-  const source = { label: "OCR", origin: OCR_ENGINES[engine].repo, revision: "", direct: false, dir, files: [...OCR_ENGINES[engine].files] };
-  if (modelState(source, readRecord(dir)[source.origin]) !== "missing") return true;
-  return OCR_ENGINES[engine].files.every((file) => Bun.file(`${dir}/${file.split("/").pop()}`).size > 0);
-}
-
 function ocrEngines() {
   return (Object.keys(OCR_ENGINES) as OcrEngineName[]).map((id) => ({
-    id, name: OCR_ENGINES[id].name, hint: OCR_ENGINES[id].hint, repo: OCR_ENGINES[id].repo, bytes: OCR_ENGINES[id].bytes, downloaded: ocrDownloaded(id),
+    id,
+    name: OCR_ENGINES[id].name,
+    hint: OCR_ENGINES[id].hint,
+    repo: OCR_ENGINES[id].repo,
+    bytes: OCR_ENGINES[id].bytes,
+    downloaded: ocrDownloaded(id),
+    bytes_on_disk: ocrBytesOnDisk(id),
+    removal_blocked: ocrRemovalBlocker(id),
   }));
 }
 
@@ -453,6 +456,18 @@ export const routeSettings = new Elysia({ prefix: "/api/settings" })
       };
     },
     { response: { 200: OllamaModelsSchema } },
+  )
+  // Removes a reader's downloaded files, one that isn't chosen and isn't busy: only its own folder under the models
+  .delete(
+    "/models/ocr/:engine",
+    async ({ params, status: error }) => {
+      if (!isOcrEngine(params.engine)) return error(404, { error: `There is no reader "${params.engine}": one of ${Object.keys(OCR_ENGINES).join(", ")}` });
+      const refused = await removeOcrFiles(params.engine);
+      if (refused) return error(409, { error: refused });
+      // Only an admin in a browser gets this far (plugins/auth/guard.ts)
+      return currentSettings(true);
+    },
+    { response: { 200: SettingsSchema, 404: ErrBody, 409: ErrBody } },
   )
   // Starts the download and answers at once: it takes minutes, and GET /api/settings says how it goes
   .post(

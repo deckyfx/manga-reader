@@ -155,6 +155,10 @@ loops and drops lines on long passages and reads パ as バ; CharSpot drops Lati
 the default) reads with CharSpot after the upgrade, and downloads it (about 193 MB) at its next start; Hayai goes on
 reading while it arrives. To keep Hayai, choose it in Settings → Models. A server whose Settings name a reader keeps it.
 
+Each reader's files can be removed from the same list once it isn't the one chosen ("Remove files", admins only):
+its folder under `data/models/` is deleted, and choosing it again downloads it again. Nothing is removed while a reader
+is being downloaded or made ready, and neither the reader chosen nor the one still reading until the chosen one is in.
+
 `bun run ocr:compare <folder of crops>` reads the same pictures with each engine you have and times them;
 `ENGINES=hayai,charspot bun run ocr:compare <folder>` compares only those.
 

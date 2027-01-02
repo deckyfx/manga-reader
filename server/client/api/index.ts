@@ -68,6 +68,11 @@ export const testBackend = (backend: "deepl" | "sugoi" | "llm", values?: Record<
   unwrap(api.api.settings.runtime.test.post({ backend, ...(values ? { values } : {}) }));
 /** What an Ollama at the saved language-model address has pulled; `ollama` is null for any other server. Admin only. */
 export const getLlmModels = () => unwrap(api.api.settings.llm.models.get());
+/**
+ * Removes an OCR reader's downloaded files, one that isn't chosen or busy; choosing it again downloads them again.
+ * Answers the settings as they are after it. Admin only.
+ */
+export const removeOcrFiles = (engine: string) => unwrap(api.api.settings.models.ocr({ engine }).delete());
 /** Has the server fetch its language model; how that goes is in {@link getSettings}. */
 export const downloadLlm = () => unwrap(api.api.settings.llm.download.post());
 
