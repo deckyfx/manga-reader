@@ -513,24 +513,17 @@ export function ChapterPicker({
                             </select>
                           </label>
                           {formVolume === "new" && (
+                            // Laid out as the chapter's row below: INPUT is full width, so each input sits in a label that
+                            // sets its width (a width on the input itself fought INPUT's and left the title one letter wide)
                             <div className="flex gap-2 rounded-lg border border-indigo-900/60 bg-gray-950 p-3">
-                              <input
-                                value={formVolumeNumber}
-                                onChange={(e) => setVolumeNumber(e.target.value)}
-                                placeholder="No."
-                                maxLength={20}
-                                aria-label="Volume number"
-                                className={`${INPUT} w-20`}
-                              />
-                              <input
-                                value={volumeTitle}
-                                onChange={(e) => setVolumeTitle(e.target.value)}
-                                placeholder="Volume title"
-                                maxLength={200}
-                                autoFocus
-                                aria-label="Volume title"
-                                className={`${INPUT} min-w-0 flex-1`}
-                              />
+                              <label className="w-24 shrink-0 space-y-1">
+                                <span className="text-xs text-gray-400">Volume no.</span>
+                                <input value={formVolumeNumber} onChange={(e) => setVolumeNumber(e.target.value)} maxLength={20} className={INPUT} />
+                              </label>
+                              <label className="min-w-0 flex-1 space-y-1">
+                                <span className="text-xs text-gray-400">Volume title</span>
+                                <input value={volumeTitle} onChange={(e) => setVolumeTitle(e.target.value)} maxLength={200} autoFocus className={INPUT} />
+                              </label>
                             </div>
                           )}
                         </div>
