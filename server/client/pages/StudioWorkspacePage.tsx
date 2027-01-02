@@ -261,7 +261,7 @@ export function StudioWorkspacePage() {
     const ok = await confirm({
       title: going.length === 1 ? "Run this page again?" : `Run ${going.length} pages again?`,
       message: `Every stage runs again from the original image. Regions you drew, text you edited and lettering styles are replaced by what the run finds. What readers see doesn't change until you publish.${
-        skipped > 0 ? ` ${skipped} picked page${skipped === 1 ? " is" : "s are"} locked or finalized, and left as ${skipped === 1 ? "it is" : "they are"} (a finalized page is redone from its own editor, with Redo job).` : ""
+        skipped > 0 ? ` ${skipped} picked page${skipped === 1 ? " is" : "s are"} locked or finalized, and left as ${skipped === 1 ? "it is" : "they are"} (a finalized page that kept its original is redone from its own editor, with Redo job).` : ""
       }`,
       confirmLabel: "Run again",
       danger: true,
@@ -474,7 +474,7 @@ export function StudioWorkspacePage() {
             onSelect: () => void rerunPicked(),
             pending: rerunM.isPending,
             unavailable: run?.running ? "A run is going"
-              : picked.length > 0 && pickedToRerun.length === 0 ? "The picked pages are locked or finalized (a finalized page is redone from its own editor, with Redo job)"
+              : picked.length > 0 && pickedToRerun.length === 0 ? "The picked pages are locked or finalized (a finalized page that kept its original is redone from its own editor, with Redo job)"
               : pickedToRerun.length > MAX_RERUN_PAGES ? `At most ${MAX_RERUN_PAGES} pages at a time` : null,
           }}
         />

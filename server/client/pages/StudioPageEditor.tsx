@@ -913,7 +913,9 @@ export function StudioPageEditor() {
     // only until the one before is queued on the canvas, which keeps them in order without holding each back for the
     // server; with no canvas (Compare), nothing queues them, so each waits for the one before to finish
     const earlier = [...pendingSaves.current].filter((tracked) => !shortcutSaves.current.has(tracked));
-    const ready = shortcutTurn.current.then(() => Promise.allSettled(earlier)).then(() => styleChoices.current);
+    // The choices made before this press, taken now: one made while it waits waits for it, and must not be waited for
+    const choicesBefore = styleChoices.current;
+    const ready = shortcutTurn.current.then(() => Promise.allSettled(earlier)).then(() => choicesBefore);
     const save = ready.then(() => saveBlock(
       blockId,
       (stored) => ({ style: change(stored.style as TextStyle | null, baseOf(stored.style_id)).style as BlockPatch["style"] }),
