@@ -133,7 +133,7 @@ its series (`workspaces.series_id`, or its chapter's, `WorkspaceStore.seriesFor`
 - **The Lettering panel keeps where it was put**: its pinned position saved in this browser and used on every page,
   rather than reset on each.
 
-## 8. "File into chapter": a bigger dialog, in tabs, that copes with hundreds of chapters — medium
+## 8. "File into chapter": a bigger dialog, in tabs, that copes with hundreds of chapters — medium (done in PR B)
 
 **Today.** `client/components/ChapterPicker.tsx` works in two steps: pick a series (or make one, :191-243), then pick a
 chapter or make one. Volumes are ignored: chapters are flattened into one list (:135), and a new chapter is made with no
@@ -420,8 +420,7 @@ CodeRabbit reviews one PR an hour, so these are cut to go one after another:
 | PR | Items | Notes |
 |---|---|---|
 | A | 1, 2, 3, 4 | Quick fixes to the lists and the orientation shortcut. |
-| B | 5, 6, 7, 7b, 10 | Combobox, shared tabs, the reader's chapters, workspaces by series; Japanese lettering, page and bubble keys, the panel's place; Ollama; SFX → text; page runs stop blocking other pages (PR D folded in). |
-| C | 8 | The filing dialog. |
+| B | 5, 6, 7, 7b, 8, 10 | Combobox, shared tabs, the reader's chapters, workspaces by series; Japanese lettering, page and bubble keys, the panel's place; Ollama; SFX → text; page runs stop blocking other pages; the filing dialog (PRs C and D folded in). |
 | E | 12, 14 | The block panel and block window; fixes the redraw bug; DeepL glossary clean-up and notices. |
 | F | 11, 13 | Lettering fit: narrow boxes, then measured ink. Regression burns before and after. |
 | G | 15 | Blinking, with recordings before and after. |
