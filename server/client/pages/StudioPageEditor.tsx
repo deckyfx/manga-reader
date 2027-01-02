@@ -219,10 +219,10 @@ export function StudioPageEditor() {
   // What the editor is showing: shared with the canvas, the block list and the lettering panel. Page-specific
   // state comes through useEditorPage, which holds the defaults until the store is this page's; the panel is a
   // habit of the person's, not a property of the page
-  const { view, canvasImage, selectedBlock, picked, imagesNonce, blockWindow } = useEditorPage(id);
+  const { view, canvasImage, selectedBlock, picked, blockWindow } = useEditorPage(id);
   const panelCollapsed = useEditorStore((state) => state.panelCollapsed);
   const windowFocus = useEditorStore((state) => state.windowFocus);
-  const { setView, setCanvasImage, selectBlock: setSelectedBlock, setPanelCollapsed, imagesChanged } = useEditorStore.getState();
+  const { setView, setCanvasImage, selectBlock: setSelectedBlock, setPanelCollapsed } = useEditorStore.getState();
   /**
    * Saves what is typed in the block window, for this opening of the editor: a save carries its text and page, so it
    * saves after the editor has moved on, and page actions wait on it (see afterSaves). Its callbacks run only after
@@ -351,18 +351,16 @@ export function StudioPageEditor() {
   const failed = (error: Error) => toast.error(error.message);
   const renderM = useMutation({ mutationFn: () => runStage(id, "render"), onSuccess: setDetail, onError: failed });
   const translateAllM = useMutation({ mutationFn: () => runStage(id, "translate"), onSuccess: setDetail, onError: failed });
-  const afterClean = (detail: StudioPageDetail) => {
-    setDetail(detail);
-    if (showingThisPage()) imagesChanged();
-  };
-  const cleanTextM = useMutation({ mutationFn: () => runStage(id, "clean_text"), onSuccess: afterClean, onError: failed });
-  const cleanSfxM = useMutation({ mutationFn: () => runStage(id, "clean_sfx"), onSuccess: afterClean, onError: failed });
+  const cleanTextM = useMutation({ mutationFn: () => runStage(id, "clean_text"), onSuccess: setDetail, onError: failed });
+  const cleanSfxM = useMutation({ mutationFn: () => runStage(id, "clean_sfx"), onSuccess: setDetail, onError: failed });
   /** "Read, translate, clean" for one block: here rather than in its row, which a block made text replaces as it runs. */
   const quickM = useMutation({
     mutationFn: (blockId: number) => readTranslateClean(id, blockId, setDetail),
     onSuccess: ({ detail, said, complete }) => {
-      if (complete) afterClean(detail);
-      if (complete) toast.success(said);
+      if (complete) {
+        setDetail(detail);
+        toast.success(said);
+      }
       else toast.info(said);
     },
     onError: failed,
@@ -802,14 +800,14 @@ export function StudioPageEditor() {
     );
   }, [id, qc]);
 
-  // Each image's version follows what writes that file (image-versions.ts), so a save reloads nothing. While the page
-  // runs, its files are deleted and written again stage by stage: the editor keeps to the images it had until it's over
+  // Each image's version is its file's (image-versions.ts), so a save reloads nothing and a rewrite, by whoever, reloads
+  // it. While the page runs, its files are deleted and written again stage by stage: the editor keeps to the images it
+  // had until it's over
   const running = isBusy(pageQ.data?.page.status);
   const latestVersions = useImageVersions(pageQ.data ? {
-    stages: pageQ.data.stages,
+    files: pageQ.data.image_versions,
     resultSeq: pageQ.data.page.result_seq,
     revision: pageQ.data.page.revision,
-    imagesNonce,
   } : null);
   // A page opened mid-run has nothing from before it to hold, so it shows what there is
   const versions = useHeldWhile(latestVersions, running) ?? latestVersions;
@@ -1410,7 +1408,6 @@ export function StudioPageEditor() {
             onPickArea={pickBlocks}
             onDetail={setDetail}
             onReload={() => void qc.invalidateQueries({ queryKey: ["studio-page", id] })}
-            onImagesChanged={() => { if (showingThisPage()) imagesChanged(); }}
             onPageRetouched={() => { if (thisEditor()) setRetouches((n) => n + 1); }}
             lettering={letteringPlan.items}
             textPreviewAvailable={canvasImage === "clean-text.png" || canvasImage === "clean-sfx.png"}

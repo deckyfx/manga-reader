@@ -112,7 +112,7 @@ const IMAGE_FAILED = "Could not load the page image";
  * redraws from the returned blocks.
  */
 export function PageCanvas({
-  pageId, imageUrl, originalUrl, page, blocks, styles = [], workspaceId = null, disabled, selectedId, onSelect, picked: pickedIds, onPick, onPickArea, afterSaves, onDetail, onReload, toolbarStart, onImagesChanged,
+  pageId, imageUrl, originalUrl, page, blocks, styles = [], workspaceId = null, disabled, selectedId, onSelect, picked: pickedIds, onPick, onPickArea, afterSaves, onDetail, onReload, toolbarStart,
   lettering, textPreviewAvailable, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, windowOpen = false, renderBlockWindow, onOpenBlock, initialToolset, onToolsetChange, onNamedStyle, ref,
 }: PageCanvasProps) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -195,11 +195,11 @@ export function PageCanvas({
   const showTextLayer = showsTextLayer(useCanvasStore.getState(), textPreviewAvailable);
   const live = useRef({
     pageId, page, blocks, styles, workspaceId, disabled, selectedId, picked, lettering, textPreviewAvailable, afterSaves,
-    onSelect, onPick, onPickArea, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, onToolsetChange, onOpenBlock,
+    onSelect, onPick, onPickArea, onDetail, onReload, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, onToolsetChange, onOpenBlock,
   });
   live.current = {
     pageId, page, blocks, styles, workspaceId, disabled, selectedId, picked, lettering, textPreviewAvailable, afterSaves,
-    onSelect, onPick, onPickArea, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, onToolsetChange, onOpenBlock,
+    onSelect, onPick, onPickArea, onDetail, onReload, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, onToolsetChange, onOpenBlock,
   };
   // Undo and redo ask when their turn in the queue comes: the page may have started a run, or been locked, since
   history.frozen = () => live.current.disabled;
@@ -592,10 +592,12 @@ export function PageCanvas({
   /** What the status line says after a re-clean whose change is too large to send back: it has no undo. */
   const TOO_LARGE_TO_UNDO = "Cleaned, but the change is too large to undo";
 
-  /** The cleaned page changed (a re-clean, its undo or redo, a retouch stroke): the stage images and text areas follow. */
-  const pageChanged = (pageId: string, images: boolean) => {
+  /**
+   * The cleaned page changed (a re-clean, its undo or redo, a retouch stroke): the text areas follow. The images follow
+   * the page detail each change answers with, which carries each file's version.
+   */
+  const pageChanged = (pageId: string) => {
     if (live.current.pageId !== pageId) return;
-    if (images) live.current.onImagesChanged();
     live.current.onPageRetouched?.();
   };
 
@@ -608,7 +610,7 @@ export function PageCanvas({
       const detail = await putCleanedPatch(pageId, { x: patch.x, y: patch.y, image, expect });
       if (live.current.pageId !== pageId) return;
       live.current.onDetail(detail);
-      pageChanged(pageId, true);
+      pageChanged(pageId);
     };
     return { label, undo: put(patch.before, patch.after), redo: put(patch.after, patch.before) };
   }, []);
@@ -630,7 +632,7 @@ export function PageCanvas({
     const detail = await saveRetouchPatch(pageId, record.area.x, record.area.y, patchOf(record[state]));
     if (live.current.pageId !== pageId) return;
     live.current.onDetail(detail);
-    pageChanged(pageId, false);
+    pageChanged(pageId);
   }, []);
 
   /** Saves a clone or restore stroke's box of the retouch layer, as undo and redo leave it. */
@@ -671,7 +673,7 @@ export function PageCanvas({
             const { patch, undo_too_large, ...detail } = await recleanAreas(pageId, [record.area], record.mask);
             if (live.current.pageId !== pageId) return;
             live.current.onDetail(detail);
-            pageChanged(pageId, true);
+            pageChanged(pageId);
             cleaned = patch ? cleanedPatchCommand(pageId, patch, "Remove") : null;
             tooLarge = undo_too_large;
           } catch (err) {
@@ -1544,7 +1546,7 @@ export function PageCanvas({
           const { patch, undo_too_large, ...detail } = await recleanAreas(targetPageId, areas);
           if (live.current.pageId !== targetPageId) return;
           live.current.onDetail(detail);
-          pageChanged(targetPageId, true);
+          pageChanged(targetPageId);
           if (patch) history.push(cleanedPatchCommand(targetPageId, patch, "Re-clean"));
           // No undo for it, and the commands before it would put back pixels it has replaced
           else if (undo_too_large) history.clear();

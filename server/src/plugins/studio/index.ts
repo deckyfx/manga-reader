@@ -75,6 +75,7 @@ import { editablePage } from "@/services/page-editable";
 import { cropRaw, insidePage, latestCleaned, pasteRaw, readRaw, RETOUCH_FILE, undoablePatch, writeRetouch } from "@/services/retouch";
 import sharp from "@/lib/sharp";
 import { PageSummary, toSummary } from "@/plugins/studio/page-summary";
+import { ImageVersionsSchema, pageImageVersions } from "@/plugins/studio/image-versions";
 import { workspacesPlugin } from "@/plugins/studio/workspaces";
 import { reportsPlugin } from "@/plugins/studio/reports";
 import { findReplacePlugin } from "@/plugins/studio/find-replace";
@@ -286,6 +287,11 @@ const PageDetail = t.Object({
    * another workspace keeps that one's). Empty for a loose page with none.
    */
   styles: t.Array(NamedStyleSchema),
+  /**
+   * Each page image's version but the result's (which is `page.result_seq`), from the file itself: it changes when the
+   * file is written and only then, so the editor reloads an image exactly when it changed, whoever changed it.
+   */
+  image_versions: ImageVersionsSchema,
 });
 
 /** What a re-clean changed on the cleaned page: the box, and its pixels before and after (PNG data URLs). */
@@ -369,7 +375,9 @@ function toBlock(block: PageBlock, page: { width: number; height: number }) {
 async function pageDetail(id: string) {
   const page = await PageStore.findById(id);
   if (!page) return null;
-  const [stages, job, location] = await Promise.all([PageStore.listStages(id), PageStore.readJob(id), pageLocation(page)]);
+  const [stages, job, location, imageVersions] = await Promise.all([
+    PageStore.listStages(id), PageStore.readJob(id), pageLocation(page), pageImageVersions(id),
+  ]);
   return {
     page: { ...toSummary(page), location },
     stages: stages.map(toStage),
@@ -377,6 +385,7 @@ async function pageDetail(id: string) {
     tuning: PageStore.tuningOf(page),
     translation_notes: PageStore.sentNotesOf(page),
     styles: await stylesFor(page.workspaceId, job?.blocks ?? []),
+    image_versions: imageVersions,
   };
 }
 

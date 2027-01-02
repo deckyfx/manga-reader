@@ -65,8 +65,6 @@ export interface PageCanvasProps {
   onReload: () => void;
   /** Extra controls at the start of the toolbar (e.g. the background image picker). */
   toolbarStart?: ReactNode;
-  /** A cleaned page image was rewritten (e.g. re-cleaning an area): reload the stage images. */
-  onImagesChanged: () => void;
   /**
    * The page the lettering is placed on changed (a re-clean, a retouch stroke, their undo or redo): the blocks' text
    * areas, found on that page, should be found again.
