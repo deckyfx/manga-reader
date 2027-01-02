@@ -92,6 +92,11 @@ describe("removing a reader's files", () => {
     const before = Bun.env.OCR_MODELS_DIR;
     Bun.env.OCR_MODELS_DIR = join(folder("hayai"), "charspot");
     try {
+      // CharSpot's files there, and CharSpot the reader answering, whatever an earlier test left answering
+      mkdirSync(env.OCR_MODELS_DIR, { recursive: true });
+      for (const file of OCR_ENGINES.charspot.files) writeFileSync(join(env.OCR_MODELS_DIR, basename(file)), "x");
+      await loadOcrEngine();
+      expect(ocrEngineHandling()).toBe("charspot");
       const { cookie } = await signedIn("admin");
       const refused = await remove("hayai", { cookie });
       expect(refused.status).toBe(409);
