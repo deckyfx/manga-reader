@@ -219,18 +219,32 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
    * the server has it when its turn comes, so it can't take back such a change either. Cleared once its save is done.
    */
   const draft = useRef<Partial<TextStyle> | null>(null);
+  /**
+   * Fields sent and not yet answered: shown until they land, but never sent again by a later save, which carries only
+   * what changed after them (so a field a shortcut changed meanwhile isn't put back by it).
+   */
+  const sent = useRef<Partial<TextStyle>>({});
   const qc = useQueryClient();
   const saveBlock = useSaveBlock(pageId);
-  const style = (draft.current ? compactStyle({ ...(block.style ?? {}), ...draft.current }) ?? {} : block.style ?? {}) as TextStyle;
+  const pending = { ...sent.current, ...(draft.current ?? {}) };
+  const style = (Object.keys(pending).length > 0 ? compactStyle({ ...(block.style ?? {}), ...pending }) ?? {} : block.style ?? {}) as TextStyle;
   const { schedule, flush, saving, error } = useDebouncedSave<Partial<TextStyle>>(
     400,
-    (fields) => saveBlock(block.id, (stored) => ({ style: compactStyle({ ...((stored.style ?? {}) as TextStyle), ...fields }) as BlockPatch["style"] }), {
-      label: "Change lettering style",
-      merge: `style:${block.id}`,
-      mergeWithin: STYLE_STEP_MS,
-    }).then(onChanged).finally(() => {
+    (fields) => {
+      // From here these are on their way: a later change starts a draft of its own
+      sent.current = { ...sent.current, ...fields };
       if (draft.current === fields) draft.current = null;
-    }),
+      return saveBlock(block.id, (stored) => ({ style: compactStyle({ ...((stored.style ?? {}) as TextStyle), ...fields }) as BlockPatch["style"] }), {
+        label: "Change lettering style",
+        merge: `style:${block.id}`,
+        mergeWithin: STYLE_STEP_MS,
+      }).then(onChanged).finally(() => {
+        // Answered: what the server has now shows them; one sent again since (another value) stays until it lands
+        const left = { ...sent.current } as Record<string, unknown>;
+        for (const [key, value] of Object.entries(fields)) if (left[key] === value) delete left[key];
+        sent.current = left as Partial<TextStyle>;
+      });
+    },
     trackSave,
     // The preview showed the unsaved style: go back to what the server has
     () => void qc.invalidateQueries({ queryKey: ["studio-page", pageId] }),
@@ -240,10 +254,10 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
   useEffect(() => registerFlush(flush), [registerFlush, flush]);
 
   const change = (patch: Partial<TextStyle>) => {
-    // Every field changed since the last save that landed: a later save carries the earlier ones too
+    // Every field changed since the last save began; those sent already aren't in it, but still show until they land
     const fields = { ...(draft.current ?? {}), ...patch };
     draft.current = fields;
-    setBlockStyle(block.id, compactStyle({ ...(block.style ?? {}), ...fields }));
+    setBlockStyle(block.id, compactStyle({ ...(block.style ?? {}), ...sent.current, ...fields }));
     schedule(fields);
   };
 

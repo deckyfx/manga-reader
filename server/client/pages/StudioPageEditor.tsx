@@ -249,14 +249,28 @@ export function StudioPageEditor() {
    * How the side panel and the lettering panel save a block: through the canvas, onto its undo stack, while it is
    * open; straight to the server in the Compare view, which has nothing to undo with.
    */
-  // Saves straight to the server (no canvas: the Compare view) go one at a time too, as the canvas's queue does, so an
-  // edit worked out from the block reads what the one before it saved. The path is chosen when a save runs
-  const directTurn = useRef<Promise<unknown>>(Promise.resolve());
+  // Saves keep one order across both paths. Straight to the server (no canvas: the Compare view) they go one at a time,
+  // as the canvas's queue does, so an edit worked out from the block reads what the one before it saved; and a save
+  // on the canvas waits for those to land before the canvas reads the block (after switching from Compare to Canvas).
+  // A canvas save lets the next one go as soon as it is queued, since the canvas keeps its own order from there. The
+  // path is chosen when a save's turn comes
+  const saveTurn = useRef<Promise<void>>(Promise.resolve());
   const saveBlock: SaveBlock = useCallback((blockId, after, step) => {
-    if (canvasHandle.current) return canvasHandle.current.saveBlock(blockId, after, step);
-    const run = directTurn.current.then(() => saveBlockNow(id, blockId, after));
-    directTurn.current = run.then(() => {}, () => {});
-    return run;
+    let next!: () => void;
+    const turn = new Promise<void>((resolve) => { next = resolve; });
+    const before = saveTurn.current;
+    saveTurn.current = turn;
+    return before.then(() => {
+      const canvas = canvasHandle.current;
+      if (canvas) {
+        const queued = canvas.saveBlock(blockId, after, step);
+        next();
+        return queued;
+      }
+      const direct = saveBlockNow(id, blockId, after);
+      void direct.then(next, next);
+      return direct;
+    });
   }, [id]);
   const [findOpen, setFindOpen] = useState(false);
 

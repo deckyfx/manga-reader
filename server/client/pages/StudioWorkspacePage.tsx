@@ -154,6 +154,9 @@ export function StudioWorkspacePage() {
   /** The workspace shown now, for answers that arrive after the route has moved on. */
   const shownWorkspace = useRef(id);
   shownWorkspace.current = id;
+  /** The picks as they are now (each change makes a new set), for the same reason. */
+  const selectedNow = useRef(selection.selected);
+  selectedNow.current = selection.selected;
   const runM = useMutation({
     mutationFn: () => startWorkspaceRun(id),
     onSuccess: refresh,
@@ -161,13 +164,18 @@ export function StudioWorkspacePage() {
   });
   /** The picked pages started over from their originals; the workspace goes in with the call, as for publishing. */
   const rerunM = useMutation({
-    mutationFn: ({ workspaceId, pageIds }: { workspaceId: number; pageIds: string[] }) => startWorkspaceRun(workspaceId, { force: true, page_ids: pageIds }),
-    onSuccess: (_state, { workspaceId }) => {
+    mutationFn: ({ workspaceId, pageIds }: { workspaceId: number; pageIds: string[]; picks: ReadonlySet<string> }) =>
+      startWorkspaceRun(workspaceId, { force: true, page_ids: pageIds }),
+    onSuccess: (state, { workspaceId, picks }) => {
       void qc.invalidateQueries({ queryKey: ["workspace", workspaceId] });
       void qc.invalidateQueries({ queryKey: ["workspaces"] });
       void qc.invalidateQueries({ queryKey: ["workspace-run", workspaceId] });
-      // The page stays mounted when the route moves to another workspace: its picks aren't this answer's to clear
-      if (workspaceId === shownWorkspace.current) selection.stop();
+      // Nothing started (the pages were locked or finalized meanwhile, or couldn't be read): said, and the picks kept
+      if (state.error) return void toast.error(`Re-run didn't start: ${state.error}`);
+      if (state.total === 0) return void toast.info("No page was run again: the picked pages are locked or finalized now");
+      // Only the picks it was asked for are this answer's to clear: not another workspace's (the page stays mounted
+      // when the route moves on), nor picks made since it was asked
+      if (workspaceId === shownWorkspace.current && selectedNow.current === picks) selection.stop();
     },
     onError: (error) => toast.error(error.message),
   });
@@ -279,7 +287,7 @@ export function StudioWorkspacePage() {
       confirmLabel: "Run again",
       danger: true,
     });
-    if (ok) rerunM.mutate({ workspaceId: target, pageIds: going });
+    if (ok) rerunM.mutate({ workspaceId: target, pageIds: going, picks: selection.selected });
   };
   /** Nothing left to run: every page is processed (the button is disabled, and its tooltip says how to start pages over). */
   const allProcessed = pending === 0 && pages.length > 0;
