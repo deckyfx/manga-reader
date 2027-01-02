@@ -27,6 +27,7 @@
  * POST  /studio/api/pages/:id/run                re-run ocr / translate (all or some blocks), clean_text / clean_sfx, or render
  * PATCH /studio/api/pages/:id/tuning             set or clear the page's threshold overrides (marks what they outdate stale)
  * POST  /studio/api/pages/:id/rerun              run the whole pipeline again from the page's stored original
+ * POST  /studio/api/pages/:id/stop               stop the page's run, queued or going (it ends "Stopped")
  * POST  /studio/api/pages/:id/publish            snapshot the result and push it to extension tabs showing the page (open checks don't stop it)
  * GET   /studio/api/pages/:id/history            published snapshots, newest first
  * GET   /studio/api/pages/:id/history/:revision  a snapshot image
@@ -54,7 +55,7 @@ import { pageLocation, pageLocations, pageWorkspaces } from "@/services/page-loc
 import { publishBlocker, publishDraft } from "@/services/draft-publish";
 import { discardPage } from "@/services/page-discard";
 import { publishPage } from "@/services/page-publish";
-import { decodeBase64Image, MAX_IMAGE_BYTES, runStoredPage, submitPageJob } from "@/services/page-jobs";
+import { decodeBase64Image, MAX_IMAGE_BYTES, runStoredPage, stopPageRun, submitPageJob } from "@/services/page-jobs";
 import { MASK_LAYER_FILES, PagePipeline, sfxChosen, type BlockShape, type PageBlock } from "@/services/page-pipeline";
 import { runPageStage, sfxLevelFor, type RunnableStage } from "@/services/page-stages";
 import { lockPage, resetPage, unlockPage } from "@/services/page-lock";
@@ -74,6 +75,7 @@ import { editablePage } from "@/services/page-editable";
 import { cropRaw, insidePage, latestCleaned, pasteRaw, readRaw, RETOUCH_FILE, undoablePatch, writeRetouch } from "@/services/retouch";
 import sharp from "@/lib/sharp";
 import { PageSummary, toSummary } from "@/plugins/studio/page-summary";
+import { ImageVersionsSchema, pageImageVersions } from "@/plugins/studio/image-versions";
 import { workspacesPlugin } from "@/plugins/studio/workspaces";
 import { reportsPlugin } from "@/plugins/studio/reports";
 import { findReplacePlugin } from "@/plugins/studio/find-replace";
@@ -285,6 +287,11 @@ const PageDetail = t.Object({
    * another workspace keeps that one's). Empty for a loose page with none.
    */
   styles: t.Array(NamedStyleSchema),
+  /**
+   * Each page image's version but the result's (which is `page.result_seq`), from the file itself: it changes when the
+   * file is written and only then, so the editor reloads an image exactly when it changed, whoever changed it.
+   */
+  image_versions: ImageVersionsSchema,
 });
 
 /** What a re-clean changed on the cleaned page: the box, and its pixels before and after (PNG data URLs). */
@@ -368,7 +375,9 @@ function toBlock(block: PageBlock, page: { width: number; height: number }) {
 async function pageDetail(id: string) {
   const page = await PageStore.findById(id);
   if (!page) return null;
-  const [stages, job, location] = await Promise.all([PageStore.listStages(id), PageStore.readJob(id), pageLocation(page)]);
+  const [stages, job, location, imageVersions] = await Promise.all([
+    PageStore.listStages(id), PageStore.readJob(id), pageLocation(page), pageImageVersions(id),
+  ]);
   return {
     page: { ...toSummary(page), location },
     stages: stages.map(toStage),
@@ -376,6 +385,7 @@ async function pageDetail(id: string) {
     tuning: PageStore.tuningOf(page),
     translation_notes: PageStore.sentNotesOf(page),
     styles: await stylesFor(page.workspaceId, job?.blocks ?? []),
+    image_versions: imageVersions,
   };
 }
 
@@ -606,8 +616,11 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
     {
       response: {
         200: t.Object({
-          /** Fonts in the server's fonts folder, by file name: what a style's `font` names. */
-          installed: t.Array(t.Object({ file: t.String(), bytes: t.Integer() })),
+          /**
+           * Fonts a style can choose besides Anime Ace, by file name (what a style's `font` names): the server's fonts
+           * folder's, and those that come with the server (`bundled`; Comic Neue).
+           */
+          installed: t.Array(t.Object({ file: t.String(), bytes: t.Integer(), bundled: t.Boolean() })),
         }),
       },
     },
@@ -616,10 +629,15 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
   .get(
     "/fonts/installed/:file",
     async ({ params, status }) => {
-      const file = await installedFontFile(params.file);
-      if (!file) return status(404, { error: "no such font" });
-      return new Response(file, {
-        headers: { "content-type": params.file.toLowerCase().endsWith(".otf") ? "font/otf" : "font/ttf", "cache-control": "no-cache" },
+      const found = await installedFontFile(params.file);
+      if (!found) return status(404, { error: "no such font" });
+      return new Response(found.file, {
+        headers: {
+          "content-type": params.file.toLowerCase().endsWith(".otf") ? "font/otf" : "font/ttf",
+          "cache-control": "no-cache",
+          // One that comes with the server is handed on with its licence, as the fallbacks are
+          ...(found.bundled ? { link: `</studio/api/fonts/ascii/OFL.txt>; rel="license"` } : {}),
+        },
       });
     },
     { params: t.Object({ file: t.String({ pattern: INSTALLED_FONT_PATTERN }) }), response: { 404: ErrBody } },
@@ -1280,6 +1298,18 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       body: t.Optional(t.Object(SfxRequest)),
       response: { 202: t.Object({ job_id: t.String() }), 404: ErrBody, 409: ErrBody, 422: ErrBody, 429: ErrBody, 503: ErrBody },
     },
+  )
+
+  .post(
+    "/pages/:id/stop",
+    // Not under the page's lock: its run holds it for as long as it runs, and a stop that waited for it would only
+    // arrive once there was nothing left to stop. Stopping changes nothing a run hadn't finished
+    async ({ params, status }) => {
+      if (!(await PageStore.findById(params.id))) return status(404, { error: "page not found" });
+      if (!stopPageRun(params.id)) return status(409, { error: "this page isn't being translated" });
+      return status(202, { stopped: true });
+    },
+    { params: IdParams, response: { 202: t.Object({ stopped: t.Boolean() }), 404: ErrBody, 409: ErrBody } },
   )
 
   .post(

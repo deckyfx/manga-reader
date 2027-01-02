@@ -20,6 +20,8 @@ import { GlossaryStore } from "@/stores/glossary-store";
 import { TranslationCacheStore } from "@/stores/translation-cache-store";
 import type { DictionaryNote } from "@/services/translation-notes";
 import type { GlossaryEntry } from "@/shared/glossary";
+import { takesReference } from "@/shared/engine-reference";
+import { collapseReaderLoops } from "@/shared/reader-loops";
 import { runtimeSettings } from "@/stores/settings-store";
 
 const log = childLogger("translate");
@@ -27,16 +29,44 @@ const log = childLogger("translate");
 /**
  * Translates several texts, answering in the same order. An answer with more or fewer translations than texts is an
  * error, whichever engine gave it: position is all that ties a translation to its text, so there is no telling which.
+ * `signal` stops it: a request to a remote engine is dropped at once, and work waiting its turn never starts.
  */
-export async function translateTexts(input: TranslateManyInput): Promise<TranslateManyOutput> {
+export async function translateTexts(asked: TranslateManyInput, signal?: AbortSignal): Promise<TranslateManyOutput> {
   // Refused here as well as by the routes, so every caller (the command line's too) is told what the engine needs
-  const notSetUp = engineNotSetUp(resolveTranslationEngine(input.engine));
+  const notSetUp = engineNotSetUp(resolveTranslationEngine(asked.engine));
   if (notSetUp) throw new Error(notSetUp);
+  const input = withoutReaderLoops(asked);
   // The notes are made from the dictionary, which is in memory only while something uses it
-  const out = await withDictionaryForNotes(input, () => translatedBy(withReference(input)));
+  const out = await withDictionaryForNotes(input, () => translatedBy(withReference(input), signal));
   if (out.translations.length !== input.texts.length)
     throw new Error(`The ${out.engine} translator answered with ${out.translations.length} translations for ${input.texts.length} texts`);
   return out;
+}
+
+/**
+ * The input as it is sent: every text, and every line of the page around them, with the reader's loops cut
+ * (shared/reader-loops.ts). What an engine is given it may have to copy — the language model writes each line's
+ * Japanese out as the key of its answer — and a loop copied is a loop it carries on. Only what is sent changes: the
+ * blocks keep what was read, for a person to see and the checks to flag, and every text keeps its place.
+ */
+function withoutReaderLoops(input: TranslateManyInput): TranslateManyInput {
+  const cut = (text: string): string => collapseReaderLoops(text).text;
+  const loops = input.texts.flatMap((text) => collapseReaderLoops(text).loops);
+  if (loops.length > 0) log.info({ loops }, "The reader repeated a character in a text; translating it with the run cut short");
+  const context = input.context;
+  if (!context) return { ...input, texts: input.texts.map(cut) };
+  const story = context.story;
+  const lines = <T extends { ja: string }>(list: readonly T[]): T[] => list.map((line) => ({ ...line, ja: cut(line.ja) }));
+  return {
+    ...input,
+    texts: input.texts.map(cut),
+    context: {
+      ...context,
+      page: context.page.map(cut),
+      previous: context.previous.map(cut),
+      ...(story ? { story: { ...story, settled: lines(story.settled), earlier: async () => (await story.earlier()).map(lines) } } : {}),
+    },
+  };
 }
 
 /**
@@ -51,15 +81,15 @@ export async function translateTexts(input: TranslateManyInput): Promise<Transla
  *
  * Tried on 「でも昨日の筆おろし動画最高やったな〜」 against the real engines: the language model went from "'penis-cutting'
  * video" to "virginity-loss video" with the note, while DeepL, which had managed "first-time video" without one, wrote
- * "'fude-oroshi' video" with it in its context — it took the note as a name to keep, not a meaning. So DeepL gets none;
- * its fixed renderings are for a glossary. Sugoi and the built-in model have nowhere to put a note.
+ * "'fude-oroshi' video" with it in its context — it took the note as a name to keep, not a meaning. So DeepL gets none,
+ * and no glossary either (shared/engine-reference.ts says why). Sugoi and the built-in model have nowhere to put a note.
  *
  * A text without a page (a region scan, a selection) gets them too, beside it rather than in a page's context, since it
  * has none: a scanned 筆おろし is the same word as one on a page. A note is never worth a failed translation: whatever
  * goes wrong making them, the texts go without.
  */
 function withReference(input: TranslateManyInput): ReferencedInput {
-  if (resolveTranslationEngine(input.engine) !== "llm") return input;
+  if (!takesReference(resolveTranslationEngine(input.engine))) return input;
   const reference: Reference = {};
   if (runtimeSettings.dictionaryNotes) {
     try {
@@ -100,10 +130,10 @@ interface Reference {
 /** The input as it reaches the engine: a text without a page may carry its reference beside it. */
 type ReferencedInput = TranslateManyInput & { reference?: Reference };
 
-async function translatedBy(input: ReferencedInput): Promise<TranslateManyOutput> {
-  if (resolveTranslationEngine(input.engine) !== "llm") return inferenceQueue.enqueue<TranslateManyInput, TranslateManyOutput>("translate", input);
+async function translatedBy(input: ReferencedInput, signal?: AbortSignal): Promise<TranslateManyOutput> {
+  if (resolveTranslationEngine(input.engine) !== "llm") return inferenceQueue.enqueue<TranslateManyInput, TranslateManyOutput>("translate", input, signal);
   const start = Date.now();
-  const { translations, told } = await translateWithLlm({ ...input, context: input.context ?? input.reference });
+  const { translations, told } = await translateWithLlm({ ...input, context: input.context ?? input.reference }, signal);
   return { translations, engine: "llm", processingTimeMs: Date.now() - start, notes: told.dictionary.length, told };
 }
 
@@ -136,7 +166,8 @@ export async function translateOne({ text, engine, context, fresh = false }: Tra
   const resolved = resolveTranslationEngine(engine);
   const notSetUp = engineNotSetUp(resolved);
   if (notSetUp) throw new Error(notSetUp);
-  const input: TranslateManyInput = { texts: [text], engine: resolved, ...(context ? { context } : {}) };
+  // The text as it is sent, loops cut, is what the cache key is made from too: it is what makes the translation
+  const input = withoutReaderLoops({ texts: [text], engine: resolved, ...(context ? { context } : {}) });
   return withDictionaryForNotes(input, async () => {
     const referenced = withReference(input);
     let key: string | null = null;
@@ -144,7 +175,7 @@ export async function translateOne({ text, engine, context, fresh = false }: Tra
     // keyed to a model that didn't write it (services/translation-cache.ts)
     const generation = settingsGeneration();
     try {
-      key = await translationCacheKey(text, resolved, referenced);
+      key = await translationCacheKey(input.texts[0] ?? text, resolved, referenced);
       const hit = fresh ? null : TranslationCacheStore.get(key);
       if (hit) return { translation: hit.translation, engine: hit.engine, processingTimeMs: 0, cached: true };
     } catch (err) {

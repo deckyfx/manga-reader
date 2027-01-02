@@ -24,6 +24,17 @@ const ENGINE_NAMES: Record<Engine, string> = {
 /** What an engine that isn't set up needs, in a word or two, for its status. */
 const NEEDS: Partial<Record<Engine, string>> = { deepl: "needs a key", sugoi: "needs an address", llm: "not set up", local: "not ready" };
 
+/**
+ * What an engine is told beside the texts. The glossaries, the series' notes and the dictionary's notes go to the
+ * language model only (shared/engine-reference.ts); DeepL still gets the page's surrounding lines.
+ */
+const REFERENCE: Record<Exclude<Engine, "auto">, string> = {
+  deepl: "Uses no glossary, series notes or dictionary notes: only the language model does. It gets the page's surrounding lines as context",
+  sugoi: "Uses no glossary, series notes or dictionary notes: only the language model does",
+  local: "Uses no glossary, series notes or dictionary notes: only the language model does",
+  llm: "Told the glossary, the series' notes and the dictionary's notes with every page",
+};
+
 /** The engines `auto` picks among, in the order it tries them. Never the language model: only choosing it starts it. */
 const AUTO_ORDER = ["sugoi", "deepl", "local"] as const;
 
@@ -103,8 +114,11 @@ export function TranslationSection() {
           ))}
         </ul>
       ) : (
-        // Keyed by the engine, so a draft typed in one engine's field never carries into another's in the same place
-        <EngineSetup key={chosen} engine={chosen} settings={settings} mayChange={mayChange} />
+        <>
+          {/* Keyed by the engine, so a draft typed in one engine's field never carries into another's in the same place */}
+          <EngineSetup key={chosen} engine={chosen} settings={settings} mayChange={mayChange} />
+          <p className="px-3 text-xs text-gray-500">{REFERENCE[chosen]}</p>
+        </>
       )}
 
       {!mayChange && <p className="text-xs text-gray-500">Only an admin can change which engine this server uses.</p>}
@@ -180,6 +194,7 @@ function AutoEngine({ engine, state, settings, mayChange }: {
             <span className={`text-xs ${ready ? "text-emerald-400" : "text-amber-300"}`}>{ready ? "ready" : NEEDS[engine] ?? "not set up"}</span>
           </span>
           {state?.detail && <span className="text-xs text-gray-500">{state.detail}</span>}
+          <span className="text-xs text-gray-500">{REFERENCE[engine]}</span>
         </span>
         <button
           type="button"

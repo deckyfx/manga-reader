@@ -100,7 +100,13 @@ export async function runPageStage(
       // The same blocks translate() works on, or a run that skipped the excluded ones would look partial
       wholeStage = covers(job.blocks.filter(translatesWithPage));
       const before = snapshot("translated_text");
-      await pipeline.translate(job, engines, idsOf(awaitsTranslation));
+      try {
+        await pipeline.translate(job, engines, idsOf(awaitsTranslation));
+      } catch (err) {
+        // The lines a translation that failed part of the way did give are kept: what is built on them is out of date
+        if (snapshot("translated_text") !== before) await PageStore.markStale(pageId, [...STAGE_OUTDATES.translate]);
+        throw err;
+      }
       changed = snapshot("translated_text") !== before;
       break;
     }

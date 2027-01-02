@@ -1,8 +1,8 @@
 /**
  * Checks before publishing: what on a page is probably wrong, as a list a person goes through before readers see it.
  *
- * - Text: a block with no translation, Japanese left in one, a word written twice, `!?` where the house writes `?!`, and
- *   one Japanese line translated two ways in the chapter.
+ * - Text: Japanese the reader looped on (one character dozens of times), a block with no translation, Japanese left in
+ *   one, a word written twice, `!?` where the house writes `?!`, and one Japanese line translated two ways in the chapter.
  * - Lettering, as the burn would draw it (the shared typesetter, from the blocks' stored text areas, as the Studio's
  *   preview does): text that overflows, text at the smallest size, a character no font draws, a size far from the
  *   page's usual one, and two blocks' lettering on top of each other.
@@ -19,6 +19,7 @@ import { getTypesetter } from "@/services/typeset-service";
 import { planLettering } from "@/shared/lettering-plan";
 import { stripRichText } from "@/shared/rich-text";
 import { resolveStyle } from "@/shared/text-styles";
+import { readerLoops } from "@/shared/reader-loops";
 import {
   checkGroup,
   CHECK_KINDS,
@@ -190,6 +191,12 @@ function textIssues(input: CheckInput, onBlock: OnBlock): void {
   const lines = input.lines ?? chapterLines([{ id: input.page.id, blocks: input.blocks }]);
   for (const block of input.blocks) {
     if (!block.include || (block.kind !== "text" && block.kind !== "sfx")) continue;
+    // The text is kept as read, for a person to see; what was sent to be translated had the run cut short
+    const loops = readerLoops(block.source_text ?? "");
+    if (loops.length > 0) {
+      const runs = loops.map(({ char, count }) => `「${char}」 ${count} times`).join(", ");
+      onBlock(block, "reader_loop", `The reader repeated ${runs}: read it again or correct the Japanese`, loops.map(({ char, count }) => `${char}${count}`).join("|"));
+    }
     // The words, not the markup that letters them: `[b]THE[/b] THE` is a doubled word, and `[i]` is no Japanese
     const translation = stripRichText(block.translated_text)?.trim() ?? "";
     if (block.kind === "text" && translation === "" && block.source_text?.trim()) {

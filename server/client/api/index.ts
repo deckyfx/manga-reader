@@ -423,6 +423,9 @@ export const startWorkspaceRun = (id: number, body: { force?: boolean; sfx_level
 /** Progress of that run, or `{ pending }` when none has started. */
 export const getWorkspaceRun = (id: number) => unwrap(api.studio.api.workspaces({ id }).run.get());
 
+/** Stops that run: the page it is on ends "Stopped" and no page after it starts. 409 when none is going. */
+export const stopWorkspaceRun = (id: number) => unwrap(api.studio.api.workspaces({ id }).run.stop.post());
+
 /** Publishes every page of the workspace holding work readers can't see yet (a draft publishes over its origin). */
 /** Publishes the workspace's edited pages, or only these of them (the ones the person was told about). */
 export const publishWorkspace = (id: number, pageIds?: string[]) =>
@@ -938,6 +941,12 @@ export type FinalizeReport = Awaited<ReturnType<typeof finalizePages>>;
 
 export const rerunPage = (id: string, body?: { sfx_level?: SfxLevel }) =>
   unwrap(api.studio.api.pages({ id }).rerun.post(body ?? {}));
+
+/**
+ * Stops the page's run, queued or going: it ends "Stopped", keeping what its finished stages made. One waiting its turn
+ * ends at once; one running stops its remote request at once, or else before its next stage. 409 when none is going.
+ */
+export const stopPageRun = (id: string) => unwrap(api.studio.api.pages({ id }).stop.post());
 
 /** Discards the work done on a page: it goes back to its original, untouched, as an import leaves it. */
 export const resetPage = (id: string) => unwrap(api.studio.api.pages({ id }).reset.post());

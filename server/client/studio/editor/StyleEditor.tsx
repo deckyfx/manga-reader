@@ -1,11 +1,10 @@
 /**
- * Lettering in the page editor: a block's style editor, the floating lettering panel, and the small fields they are
+ * Lettering in the page editor: a block's style editor (the block window's Lettering tab) and the small fields it is
  * built from. Split out of pages/StudioPageEditor.tsx.
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlignCenter, AlignLeft, AlignRight, Loader2, Trash2, X } from "lucide-react";
-import { MarkupTools } from "./MarkupTools";
+import { AlignCenter, AlignLeft, AlignRight, Info, Loader2, X } from "lucide-react";
 import {
   type BlockPatch,
   type FontChoice,
@@ -22,7 +21,7 @@ import { Toggle } from "../../components/Toggle";
 import { LOOK_FIELDS, lookOverride, overriddenFields, resolveStyle } from "../../../src/shared/text-styles";
 import { isInstalledFont, ORIENTATIONS } from "../../../src/shared/typeset";
 import { useLettering } from "./lettering-context";
-import { nextVisit, STYLE_STEP_MS, useSaveBlock } from "./block-save";
+import { STYLE_STEP_MS, useSaveBlock } from "./block-save";
 import { SaveQueue } from "./save-queue";
 
 /**
@@ -95,17 +94,25 @@ const ORIENTATION_LABELS: Record<Orientation, string> = {
 /** An installed font's name as shown: its file name without the extension. */
 export const fontLabel = (file: string): string => file.replace(/\.(ttf|otf)$/i, "");
 
+/** A built-in font's name as shown: its file name in words (`ComicNeue-BoldItalic.ttf` is "Comic Neue Bold Italic"). */
+const builtInLabel = (file: string): string => fontLabel(file).replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_]+/g, " ");
+
+/** Why capitals can't be switched off in Anime Ace, whose lower-case letters are small capitals. */
+export const ANIME_ACE_CAPITALS = "Anime Ace has capitals only: its lower-case letters are drawn as capitals too, so this changes nothing in it. Choose a font with lower case (Comic Neue, or one installed) to letter without capitals.";
+
 /**
  * The controls for how lettering looks, shared by a block's style and a named style's. `shown` is what is drawn now and
  * `base` what an unset field falls back to — the block's named style, or nothing for a named style itself — so a value
  * chosen equal to it is left unset rather than stored again.
  */
-export function LookFields({ shown, base, onChange, disabled, installedFonts }: {
+export function LookFields({ shown, base, onChange, disabled, installedFonts, builtInFonts = [] }: {
   shown: StyleLook;
   base: StyleLook;
   onChange: (patch: Partial<StyleLook>) => void;
   disabled: boolean;
   installedFonts: readonly InstalledFont[];
+  /** Those of `installedFonts` that come with the server, listed under a heading of their own. */
+  builtInFonts?: readonly InstalledFont[];
 }) {
   const pick = <K extends LookField>(key: K, value: StyleLook[K]) =>
     // A number being stepped through stays set even at the automatic value (see lookOverride)
@@ -113,6 +120,10 @@ export function LookFields({ shown, base, onChange, disabled, installedFonts }: 
   const font = shown.font ?? "bold";
   // A font a style names that the folder no longer has is still shown, so it can be seen and changed
   const fonts = installedFonts.includes(font as InstalledFont) || !isInstalledFont(font) ? installedFonts : [...installedFonts, font as InstalledFont];
+  const builtIn = fonts.filter((file) => builtInFonts.includes(file));
+  const folder = fonts.filter((file) => !builtInFonts.includes(file));
+  // Anime Ace (one of its variants, not an installed font) has no lower case for the capitals switch to show
+  const capitalsOnly = !isInstalledFont(font);
   return (
     <>
       <label className="flex items-center justify-between gap-2">
@@ -128,9 +139,14 @@ export function LookFields({ shown, base, onChange, disabled, installedFonts }: 
             <option value="bold">Bold</option>
             <option value="italic">Italic</option>
           </optgroup>
-          {fonts.length > 0 && (
+          {builtIn.length > 0 && (
+            <optgroup label="Built in">
+              {builtIn.map((file) => <option key={file} value={file}>{builtInLabel(file)}</option>)}
+            </optgroup>
+          )}
+          {folder.length > 0 && (
             <optgroup label="Installed">
-              {fonts.map((file) => (
+              {folder.map((file) => (
                 <option key={file} value={file}>{fontLabel(file)}{installedFonts.includes(file) ? "" : " (missing)"}</option>
               ))}
             </optgroup>
@@ -179,15 +195,23 @@ export function LookFields({ shown, base, onChange, disabled, installedFonts }: 
           {ORIENTATIONS.map((value) => <option key={value} value={value}>{ORIENTATION_LABELS[value]}</option>)}
         </select>
       </label>
-      <Toggle
-        size="sm"
-        checked={shown.uppercase ?? true}
-        disabled={disabled}
-        onChange={(on) => pick("uppercase", on)}
-        className="gap-1.5"
-      >
-        Capitals
-      </Toggle>
+      <span className="flex items-center gap-1.5">
+        <Toggle
+          size="sm"
+          checked={shown.uppercase ?? true}
+          disabled={disabled || capitalsOnly}
+          onChange={(on) => pick("uppercase", on)}
+          className="gap-1.5"
+        >
+          Capitals
+        </Toggle>
+        {capitalsOnly && (
+          // Focusable, so the reason can be reached without a mouse; the switch itself is disabled and can't be
+          <span tabIndex={0} role="img" aria-label={ANIME_ACE_CAPITALS} title={ANIME_ACE_CAPITALS} className="text-gray-400 hover:text-gray-200 focus-visible:outline focus-visible:outline-indigo-400 rounded-full">
+            <Info size={12} aria-hidden />
+          </span>
+        )}
+      </span>
     </>
   );
 }
@@ -204,10 +228,10 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
   onChanged: (detail: StudioPageDetail) => void;
   trackSave: (save: Promise<unknown>) => void;
   setBlockStyle: (blockId: number, style: TextStyle | null) => void;
-  /** Starts expanded (the floating lettering panel). */
+  /** Starts expanded (the block window's Lettering tab). */
   open?: boolean;
 }) {
-  const { styles, workspaceId, installedFonts, applyStyle, choosingStyle, registerFlush, heldStyles, editStamp, afterShortcuts, pressCount } = useLettering();
+  const { styles, workspaceId, installedFonts, builtInFonts, applyStyle, choosingStyle, registerFlush, heldStyles, editStamp, afterShortcuts, pressCount } = useLettering();
   // While a style chosen for the block waits to be saved, its look stays as it is: the choice replaces it on landing.
   // So does the look of a block whose style is being deleted, which gives the block the look it has then
   const choosing = choosingStyle.has(block.id) || (block.style_id !== null && heldStyles.has(block.style_id));
@@ -336,7 +360,7 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
             ))}
           </div>
         )}
-        <LookFields shown={shown} base={base} onChange={change} disabled={locked} installedFonts={installedFonts} />
+        <LookFields shown={shown} base={base} onChange={change} disabled={locked} installedFonts={installedFonts} builtInFonts={builtInFonts} />
         <NumberField label="Rotation °" value={style.rotation} min={-180} max={180} step={1} placeholder="0" disabled={locked}
           onChange={(v) => change({ rotation: v === 0 ? undefined : v })} />
         <div className="flex items-center justify-end">
@@ -370,103 +394,6 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
       </div>
       {error && <p className="px-2 pb-2 text-xs text-red-400">{error}</p>}
     </details>
-  );
-}
-
-/**
- * The floating editor next to selected lettering (Lettering mode): its text, drawn live on the page as you type and
- * saved after a short pause, and its style.
- */
-export function LetteringPanel({ pageId, block, disabled, onChanged, trackSave, setBlockStyle, setBlockText, onDelete }: {
-  pageId: string;
-  block: StudioBlock;
-  disabled: boolean;
-  onChanged: (detail: StudioPageDetail) => void;
-  trackSave: (save: Promise<unknown>) => void;
-  setBlockStyle: (blockId: number, style: TextStyle | null) => void;
-  setBlockText: (blockId: number, text: string) => void;
-  onDelete: () => void;
-}) {
-  const qc = useQueryClient();
-  const saved = block.translated_text ?? "";
-  const [text, setText] = useState(saved);
-  const editing = useRef(false);
-  // Follow the server value unless the user is typing here
-  useEffect(() => {
-    if (!editing.current) setText(saved);
-  }, [saved]);
-  const saveBlock = useSaveBlock(pageId);
-  /**
-   * Counts visits to the field: the saves of one visit are one undo step. What that step puts back is read from the
-   * server by the canvas when the visit's first save has its turn, so an undo still running when the field was
-   * entered is already in it.
-   */
-  const visit = useRef(0);
-  // Each text goes with the visit it was typed in, read when it is scheduled: a save that waits for the one before
-  // can run after the field was entered again, and must still count as the visit it came from
-  const { schedule: scheduleText, flush: flushText, saving, error } = useDebouncedSave<{ text: string; visit: number }>(
-    600,
-    (next) => saveBlock(block.id, { translated_text: next.text }, {
-      label: "Type lettering",
-      merge: `lettering:${block.id}:${next.visit}`,
-    }).then(onChanged),
-    trackSave,
-    // The preview showed the unsaved text: go back to what the server has
-    () => void qc.invalidateQueries({ queryKey: ["studio-page", pageId] }),
-    (next) => String(next.visit),
-  );
-
-  const field = useRef<HTMLTextAreaElement>(null);
-  const typed = (next: string) => {
-    setText(next);
-    setBlockText(block.id, next);
-    // Typed without the field having been entered (focus can be put there by script): a visit of its own
-    if (visit.current === 0) visit.current = nextVisit();
-    scheduleText({ text: next, visit: visit.current });
-  };
-
-  const isSfx = block.kind === "sfx";
-  return (
-    <div className="p-2.5 space-y-2 text-xs">
-      <div className="flex items-center gap-2">
-        <span className={`font-semibold ${isSfx ? "text-orange-400" : "text-sky-400"}`}>#{block.id}</span>
-        <span className="text-gray-400">{isSfx ? "Sound effect lettering" : "Text lettering"}</span>
-        {saving && <Loader2 size={11} className="animate-spin text-gray-500" />}
-        <button
-          type="button"
-          onClick={onDelete}
-          disabled={disabled}
-          title="Delete this region (Ctrl+Z undoes it)"
-          className="ml-auto flex items-center gap-1 rounded px-1.5 py-0.5 text-gray-400 hover:bg-red-900/50 hover:text-red-200 disabled:opacity-40"
-        >
-          <Trash2 size={12} />
-          Delete
-        </button>
-      </div>
-      <textarea
-        ref={field}
-        data-lettering-text
-        value={text}
-        disabled={disabled}
-        rows={3}
-        onFocus={() => {
-          editing.current = true;
-          visit.current = nextVisit();
-        }}
-        onBlur={() => {
-          editing.current = false;
-          flushText();
-        }}
-        onChange={(e) => typed(e.target.value)}
-        placeholder={isSfx ? "New lettering for this sound effect" : "Translation"}
-        title="Enter starts a new line in the lettering; otherwise the text wraps to the bubble"
-        className="w-full resize-y bg-gray-950 border border-gray-700 rounded-md px-2 py-1.5 text-sm focus:outline-none focus:border-violet-500"
-      />
-      <MarkupTools field={field} disabled={disabled} onChange={typed} />
-      {error && <p className="text-red-400">{error}</p>}
-      {text.trim() === "" && <p className="text-gray-500">Type to letter this {isSfx ? "sound effect" : "block"}.</p>}
-      <StyleEditor pageId={pageId} block={block} disabled={disabled} onChanged={onChanged} trackSave={trackSave} setBlockStyle={setBlockStyle} open />
-    </div>
   );
 }
 
@@ -556,18 +483,5 @@ export function ColorField({ label, value, fallback, disabled, onChange }: {
         className="h-5 w-8 bg-transparent disabled:opacity-40"
       />
     </div>
-  );
-}
-
-export function IconButton({ title, disabled, onClick, children }: { title: string; disabled: boolean; onClick: () => void; children: React.ReactNode }) {
-  return (
-    <button
-      title={title}
-      disabled={disabled}
-      onClick={onClick}
-      className="p-1 rounded text-gray-400 hover:text-gray-50 hover:bg-gray-800 disabled:opacity-40"
-    >
-      {children}
-    </button>
   );
 }

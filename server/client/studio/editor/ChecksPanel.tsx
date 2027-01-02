@@ -8,10 +8,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, Eye, EyeOff, ListChecks, Loader2 } from "lucide-react";
 import { dismissCheck, getChapterChecks, getWorkspaceChecks, restoreCheck, type CheckIssue, type PageChecks } from "../../api";
 import type { ConfirmOptions } from "../../components/ConfirmDialog";
+import { useDelayedFlag } from "../../hooks/useDelayedFlag";
 import type { CheckGroup, CheckKind } from "../../../src/shared/page-checks";
 
 /** A check's name in a list. */
 export const CHECK_LABELS: Record<CheckKind, string> = {
+  reader_loop: "reader looped",
   untranslated: "no translation",
   japanese: "Japanese left",
   doubled_word: "doubled word",
@@ -65,18 +67,8 @@ function IssueRow({ issue, selected, onOpen, action }: {
   );
 }
 
-/** This page's checks. */
-export function ChecksPanel({ pageId, checks, loading, error, selectedBlock, onSelectBlock, onChanged }: {
-  pageId: string;
-  checks: PageChecks | undefined;
-  loading: boolean;
-  error: Error | null;
-  selectedBlock: number | null;
-  onSelectBlock: (blockId: number) => void;
-  /** The checks as the server has them after a dismissal or a restore. */
-  onChanged: (checks: PageChecks) => void;
-}) {
-  const [showDismissed, setShowDismissed] = useState(false);
+/** Dismissing a check, and showing one again, with the checks as the server has them after either. */
+function useCheckActions(pageId: string, onChanged: (checks: PageChecks) => void) {
   const qc = useQueryClient();
   const changed = (next: PageChecks) => {
     onChanged(next);
@@ -90,17 +82,81 @@ export function ChecksPanel({ pageId, checks, loading, error, selectedBlock, onS
     onError: () => void qc.invalidateQueries({ queryKey: ["studio-checks", pageId] }),
   });
   const restoreM = useMutation({ mutationFn: (issue: CheckIssue) => restoreCheck(pageId, issue), onSuccess: changed });
+  return { dismissM, restoreM };
+}
+
+/**
+ * One block's checks, for the block window: what is open, with dismiss, and what was dismissed, with show again. The
+ * page's list (ChecksPanel) holds the same checks; both are read from the one page query.
+ */
+export function BlockChecks({ pageId, blockId, checks, loading, onChanged }: {
+  pageId: string;
+  blockId: number;
+  checks: PageChecks | undefined;
+  loading: boolean;
+  onChanged: (checks: PageChecks) => void;
+}) {
+  const { dismissM, restoreM } = useCheckActions(pageId, onChanged);
+  const mine = (checks?.issues ?? []).filter((issue) => issue.block_id === blockId);
+  const busy = dismissM.isPending || restoreM.isPending;
+  const failure = dismissM.error ?? restoreM.error;
+  const row = (issue: CheckIssue) => (
+    <li key={issue.key} className="flex items-start gap-1.5 rounded-md px-1.5 py-1 text-xs hover:bg-gray-900">
+      <span className={`shrink-0 rounded-full px-1.5 text-[10px] ${GROUP_COLOURS[issue.group]}`}>{CHECK_LABELS[issue.check]}</span>
+      <span className={`min-w-0 flex-1 ${issue.dismissed ? "text-gray-600 line-through" : "text-gray-300"}`}>{issue.message}</span>
+      <button
+        type="button"
+        onClick={() => (issue.dismissed ? restoreM : dismissM).mutate(issue)}
+        disabled={busy}
+        title={issue.dismissed ? "Show this check again" : "Fine as it is: hide this until the block changes"}
+        aria-label={`${issue.dismissed ? "Show again" : "Dismiss"}: ${issue.message}`}
+        className="flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-gray-400 hover:bg-gray-800 hover:text-gray-50 disabled:opacity-40"
+      >
+        {issue.dismissed ? <Eye size={12} /> : <EyeOff size={12} />}
+        {issue.dismissed ? "Show" : "Dismiss"}
+      </button>
+    </li>
+  );
+  return (
+    <div className="space-y-1.5">
+      {loading && <Loader2 size={12} className="animate-spin text-gray-500" aria-label="Checking" />}
+      {failure && <p className="text-xs text-red-400">{failure.message}</p>}
+      {checks?.pending && <p className="text-xs text-gray-500">Checked after the run.</p>}
+      {checks && !checks.pending && mine.length === 0 && <p className="text-xs text-gray-500">Nothing to look at on this block.</p>}
+      <ul className="space-y-0.5">
+        {mine.filter((issue) => !issue.dismissed).map(row)}
+        {mine.filter((issue) => issue.dismissed).map(row)}
+      </ul>
+    </div>
+  );
+}
+
+/** This page's checks. */
+export function ChecksPanel({ pageId, checks, loading, error, selectedBlock, onSelectBlock, onChanged }: {
+  pageId: string;
+  checks: PageChecks | undefined;
+  loading: boolean;
+  error: Error | null;
+  selectedBlock: number | null;
+  onSelectBlock: (blockId: number) => void;
+  /** The checks as the server has them after a dismissal or a restore. */
+  onChanged: (checks: PageChecks) => void;
+}) {
+  const [showDismissed, setShowDismissed] = useState(false);
+  const { dismissM, restoreM } = useCheckActions(pageId, onChanged);
   const issues = checks?.issues ?? [];
   const open = issues.filter((issue) => !issue.dismissed);
   const dismissed = issues.filter((issue) => issue.dismissed);
   const busy = dismissM.isPending || restoreM.isPending;
+  // Every save asks for the checks again; a spinner only for an answer that takes a while
+  const loadingShown = useDelayedFlag(loading);
   const failure = error ?? dismissM.error ?? restoreM.error;
 
   return (
     <div className="space-y-1.5" aria-label="Checks before publishing">
       <div className="flex items-center gap-2 text-xs text-gray-400">
         <ListChecks size={13} /> Checks before publishing
-        {loading && <Loader2 size={12} className="animate-spin text-gray-500" />}
+        {loadingShown && <Loader2 size={12} className="animate-spin text-gray-500" />}
         <span className={`ml-auto ${open.length > 0 ? "text-amber-300" : "text-gray-500"}`}>
           {checks?.pending ? "after the run" : `${open.length} open`}
         </span>
@@ -181,13 +237,14 @@ export function GroupChecks({ scope, currentPageId, onOpen }: {
     enabled: expanded,
   });
   const pages = (listQ.data?.pages ?? []).filter((page) => page.open > 0);
+  const fetchingShown = useDelayedFlag(listQ.isFetching);
 
   return (
     <div className="space-y-1.5">
       <button onClick={() => setExpanded((shown) => !shown)} className="flex w-full items-center gap-2 text-xs text-gray-400 hover:text-gray-200">
         {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
         Checks across the {scope.kind}
-        {listQ.isFetching && <Loader2 size={12} className="animate-spin text-gray-500" />}
+        {fetchingShown && <Loader2 size={12} className="animate-spin text-gray-500" />}
         {listQ.data && (
           <span className={`ml-auto ${listQ.data.open > 0 ? "text-amber-300" : "text-gray-500"}`}>
             {listQ.data.open} open on {pages.length} page{pages.length === 1 ? "" : "s"}

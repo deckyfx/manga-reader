@@ -60,7 +60,7 @@ export const MAX_BRUSH = 200;
 export const DEFAULT_BRUSH = 24;
 
 export const TOOL_HINTS: Record<Tool, string> = {
-  select: "Click a region to select, drag to move, handles to resize, Delete to remove, Tab / Shift+Tab the next / previous; drag empty space to pan; Shift- or Ctrl-click adds a region to change several, Shift-drag chooses an area",
+  select: "Click a region to select, double-click or Enter to edit it, drag to move, handles to resize, Delete to remove, Tab / Shift+Tab the next / previous; drag empty space to pan; Shift- or Ctrl-click adds a region to change several, Shift-drag chooses an area",
   rect: "Drag on empty space to draw a rectangle",
   ellipse: "Drag on empty space to draw an ellipse",
   polygon: "Click to add points; Enter, double-click or the first point to finish; Esc to cancel",
@@ -81,11 +81,16 @@ export const RETOUCH_HINTS: Record<RetouchBrush, string> = {
 /** Instead of the select tool's hint, or Lettering mode's, while the boxes are hidden: nothing on the page can be picked. */
 export const HIDDEN_BOXES_HINT = "Region boxes are hidden: H shows them again, choosing one in the list shows its own; drag to pan";
 
-export const LETTERING_HINT = "Drag lettering to move it, handles to resize, the top knob to rotate; double-click to edit the text; Tab / Shift+Tab the next / previous; Shift- or Ctrl-click or Shift-drag to change several";
+export const LETTERING_HINT = "Drag lettering to move it, handles to resize, the top knob to rotate; double-click or Enter opens the block window; Tab / Shift+Tab the next / previous; Shift- or Ctrl-click or Shift-drag to change several";
 
-/** Lettering panel size: 300 wide; its content scrolls past 340, plus the grab bar and borders. */
-export const PANEL_WIDTH = 300;
-export const PANEL_OUTER_HEIGHT = 372;
+/**
+ * The block window's width, and the least of its height kept inside the canvas area when it is dragged: it grows with
+ * what its tab holds, up to 80% of the window's height, and scrolls past that.
+ */
+export const PANEL_WIDTH = 440;
+export const PANEL_OUTER_HEIGHT = 240;
+/** How tall the block window is taken to be when it is placed beside a bubble, before it has been measured. */
+export const PANEL_PLACING_HEIGHT = 460;
 
 /** Regions chosen together (amber, distinct from text, sfx and lettering); the side list's cards use the same. */
 export const PICK_COLOR = "#fcd34d";
@@ -108,7 +113,8 @@ export const WHEEL_HINTS: Record<WheelMode, string> = {
 
 /** Actions the keyboard handler and toolbar call into the canvas closure. */
 export interface CanvasActions {
-  finishPolygon: () => void;
+  /** Finishes the polygon being drawn; false when none is. */
+  finishPolygon: () => boolean;
   cancelDrawing: () => void;
   deleteSelected: () => void;
   fit: () => void;

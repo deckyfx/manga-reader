@@ -7,6 +7,7 @@ import type { Canvas } from "fabric";
 import { useCanvasStore } from "../../stores/canvas";
 import type { RetouchBrush } from "../../api";
 import { isTyping, paints, ZOOM_STEP, type CanvasActions, type Tool } from "./config";
+import { keyboardOnPage } from "../editor/editor-keys";
 import type { CommandHistory } from "./history";
 
 interface ShortcutDeps {
@@ -18,19 +19,22 @@ interface ShortcutDeps {
   actionsRef: RefObject<CanvasActions | null>;
   /** The canvas's latest props, read when a key is pressed; what it is set to comes from the store. */
   live: RefObject<{ selectedId: number | null; onSelect: (id: number | null) => void }>;
-  /** Puts the keyboard in the floating panel's lettering text field. */
-  focusLetteringText: () => void;
+  /** Opens the block window on a block, with the keyboard in it. */
+  openBlock: (id: number | null) => void;
 }
 
-export function useCanvasShortcuts({ enqueue, history, canvasRef, spaceRef, actionsRef, live, focusLetteringText }: ShortcutDeps): void {
+export function useCanvasShortcuts({ enqueue, history, canvasRef, spaceRef, actionsRef, live, openBlock }: ShortcutDeps): void {
   useEffect(() => {
     const { setMode, setTool, setBrushLayer, setRetouchBrush, setBrushSize, setShowMask, setShowBoxes, setPeekOriginal } = useCanvasStore.getState();
     const undo = () => enqueue(() => history.undo());
     const redo = () => enqueue(() => history.redo());
     const onKeyDown = (e: KeyboardEvent) => {
       if (isTyping(e.target)) return;
+      // In the block window the plain keys are its own: Space and Enter press its buttons, Escape closes it, Delete
+      // deletes no region. Undo and redo still reach the canvas
+      const inWindow = e.target instanceof Element && e.target.closest("[role='dialog']") !== null;
       const canvas = canvasRef.current;
-      if (e.code === "Space") {
+      if (e.code === "Space" && !inWindow) {
         e.preventDefault();
         if (!spaceRef.current && canvas) {
           spaceRef.current = true;
@@ -52,7 +56,7 @@ export function useCanvasShortcuts({ enqueue, history, canvasRef, spaceRef, acti
         redo();
         return;
       }
-      if (mod || e.altKey) return;
+      if (mod || e.altKey || inWindow) return;
       // Region tool keys switch back to Regions mode
       const pickTool = (next: Tool) => {
         setMode("regions");
@@ -70,10 +74,6 @@ export function useCanvasShortcuts({ enqueue, history, canvasRef, spaceRef, acti
         setRetouchBrush(brushes[key]!);
       }
       else if (key === "l") setMode((current) => (current === "lettering" ? "regions" : "lettering"));
-      else if (key === "enter" && useCanvasStore.getState().mode === "lettering" && live.current.selectedId !== null) {
-        e.preventDefault();
-        focusLetteringText();
-      }
       else if (key === "x") setBrushLayer((layer) => (layer === "add" ? "erase" : "add"));
       else if (key === "[") setBrushSize((size) => size / 1.25);
       else if (key === "]") setBrushSize((size) => size * 1.25);
@@ -81,7 +81,14 @@ export function useCanvasShortcuts({ enqueue, history, canvasRef, spaceRef, acti
       else if (key === "h") setShowBoxes((shown) => !shown);
       // Held: the key repeats while it is down, and only letting go (below) ends it
       else if (key === "o") setPeekOriginal(true);
-      else if (key === "enter") actionsRef.current?.finishPolygon();
+      else if (key === "enter") {
+        // A polygon being drawn is finished first; otherwise the selected block's window opens, when the keyboard is
+        // the page's (Enter on a focused button presses the button)
+        if (actionsRef.current?.finishPolygon()) return;
+        if (live.current.selectedId === null || !keyboardOnPage(document.activeElement)) return;
+        e.preventDefault();
+        openBlock(live.current.selectedId);
+      }
       else if (key === "escape") {
         actionsRef.current?.cancelDrawing();
         live.current.onSelect(null);
@@ -114,6 +121,6 @@ export function useCanvasShortcuts({ enqueue, history, canvasRef, spaceRef, acti
       window.removeEventListener("blur", onBlur);
       setPeekOriginal(false);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- registered once per history: the refs never change, and focusLetteringText, new every render, reads only a ref
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- registered once per history: the refs never change, and openBlock, new every render, reads only a ref
   }, [enqueue, history]);
 }

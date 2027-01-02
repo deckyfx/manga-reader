@@ -13,6 +13,7 @@
  * POST   /studio/api/workspaces/:id/publish   publish every page holding work readers can't see yet
  * POST   /studio/api/workspaces/:id/run       translate the pages that need it ("Run all"); progress is polled
  * GET    /studio/api/workspaces/:id/run       progress of that run, or how many pages one would translate now
+ * POST   /studio/api/workspaces/:id/run/stop  stop that run: the page it is on, and every page after it
  */
 import Elysia, { t } from "elysia";
 import type { Workspace } from "@/db/schema";
@@ -21,7 +22,7 @@ import { ErrBody } from "@/lib/schemas";
 import { authContext } from "@/plugins/auth/index";
 import { PageSummary, toSummary } from "@/plugins/studio/page-summary";
 import { publishBlocker, publishDraft } from "@/services/draft-publish";
-import { batchRun, pagesNeedingRun, startBatchRun } from "@/services/page-batch";
+import { batchRun, pagesNeedingRun, startBatchRun, stopBatchRun } from "@/services/page-batch";
 import { discardPage } from "@/services/page-discard";
 import { editBlocker } from "@/services/page-editable";
 import { fileWorkspaceIntoChapter } from "@/services/workspace-file";
@@ -64,6 +65,8 @@ const WorkspaceSummary = t.Object({
   error: t.Integer(),
   running: t.Integer(),
   first_page_id: t.Nullable(t.String()),
+  /** Its size, 0 × 0 until its original is stored: what the cover's address is versioned by. */
+  first_page_size: t.Nullable(t.Object({ width: t.Integer(), height: t.Integer() })),
   /** Where the next upload batch should start, so a batch lands after every page already here. */
   next_index: t.Integer(),
 });
@@ -80,6 +83,8 @@ const WorkspaceRun = t.Object({
   startedAt: t.String(),
   finishedAt: t.Nullable(t.String()),
   error: t.Nullable(t.String()),
+  /** Somebody stopped it. */
+  stopped: t.Boolean(),
   /** How many pages a run would take now; sent with a run that has finished, so Run all knows there is nothing left. */
   pending: t.Optional(t.Integer()),
 });
@@ -123,7 +128,7 @@ function parseTags(json: string): string[] {
 const Name = t.String({ minLength: 1, maxLength: 200 });
 
 function toWorkspace(workspace: Workspace, counts: WorkspaceCounts | undefined, seriesOf?: { id: number; title: string }) {
-  const c = counts ?? { pages: 0, done: 0, idle: 0, stale: 0, error: 0, running: 0, firstPageId: null, nextIndex: 0 };
+  const c = counts ?? { pages: 0, done: 0, idle: 0, stale: 0, error: 0, running: 0, firstPageId: null, firstPageSize: null, nextIndex: 0 };
   return {
     id: workspace.id,
     name: workspace.name,
@@ -144,6 +149,7 @@ function toWorkspace(workspace: Workspace, counts: WorkspaceCounts | undefined, 
     error: c.error,
     running: c.running,
     first_page_id: c.firstPageId,
+    first_page_size: c.firstPageSize,
     next_index: c.nextIndex,
   };
 }
@@ -504,6 +510,19 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
       response: { 200: t.Union([WorkspaceRun, t.Object({ workspace_id: t.Integer(), pending: t.Integer() })]), 404: ErrBody },
     },
     )
+
+  .post(
+    "/:id/run/stop",
+    // Not under the workspace's lock, nor the page's: the run holds the page's for as long as the page runs, and a stop
+    // that waited for it would only arrive once there was nothing left to stop
+    async ({ params, status }) => {
+      if (!(await WorkspaceStore.findById(params.id))) return status(404, { error: "workspace not found" });
+      const state = stopBatchRun(runKey(params.id));
+      if (!state) return status(409, { error: "this workspace isn't being translated" });
+      return { ...state, workspaceId: params.id };
+    },
+    { params: WorkspaceParams, response: { 200: WorkspaceRun, 404: ErrBody, 409: ErrBody } },
+  )
 
   .post(
     "/:id/file",

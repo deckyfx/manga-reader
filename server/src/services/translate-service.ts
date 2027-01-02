@@ -302,6 +302,7 @@ async function runSugoi(texts: string[], signal?: AbortSignal): Promise<Translat
       const answer: unknown = await readBody(response, signal);
       // A list back for a list, but a server asked for one sentence may answer with the string itself
       const texts = typeof answer === "string" ? [answer] : Array.isArray(answer) && answer.every((t) => typeof t === "string") ? answer as string[] : null;
+      if (texts === null || texts.length !== batch.length) log.warn({ asked: batch.length, answer: rawStart(answer) }, "Sugoi's answer can't be used");
       // Not transient: the same request would be answered the same way, and the fault is worth seeing
       if (texts === null) throw new Error("Sugoi server answered in a shape this doesn't understand");
       if (texts.length !== batch.length) throw new Error(`Sugoi server answered with ${texts.length} translations for ${batch.length} texts`);
@@ -332,6 +333,9 @@ async function readBody(response: Response, signal?: AbortSignal): Promise<unkno
     throw new Transient(`the answer didn't arrive in full: ${err instanceof Error ? err.message : String(err)}`, undefined, { cause: err });
   }
 }
+
+/** The start of an answer that couldn't be used, for the log: enough to see what the server was doing. */
+const rawStart = (answer: unknown): string => (JSON.stringify(answer) ?? String(answer)).slice(0, 400);
 
 /** Splits into pieces of at most `size`; one empty piece is never returned. */
 function chunk<T>(items: readonly T[], size: number): T[][] {
@@ -433,6 +437,7 @@ async function runDeepL(texts: string[], options: DeepLOptions, signal?: AbortSi
       const json = await readBody(res, signal) as { translations?: { text: string }[] };
       const answered = json.translations;
       // Position is the only thing tying a translation to the text it came from, so a short answer is an error
+      if (!answered || answered.length !== batch.length) log.warn({ asked: batch.length, answer: rawStart(json) }, "DeepL's answer can't be used");
       if (!answered || answered.length !== batch.length) throw new Error(`DeepL answered with ${answered?.length ?? 0} translations for ${batch.length} texts`);
       return answered.map((t) => t.text);
     }, { signal, onRetry: ({ attempt, waitMs, reason }) => log.warn({ attempt, waitMs }, `DeepL: ${reason} — trying again`) });

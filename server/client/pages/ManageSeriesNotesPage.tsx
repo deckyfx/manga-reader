@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Loader2, Save } from "lucide-react";
 import { getSeries } from "../api";
 import { useConfirm } from "../components/ConfirmDialog";
+import { EngineReferenceNotice } from "../components/EngineReferenceNotice";
 import { SeriesNotesForm, useSeriesNotes } from "../components/SeriesNotesEditor";
 
 /**
@@ -92,6 +93,7 @@ export function ManageSeriesNotesPage() {
 
       <div className="min-h-0 flex-1 overflow-y-auto hud-clear">
         <div className="mx-auto max-w-6xl space-y-6 p-4">
+          <EngineReferenceNotice kept="series-notes" />
           <p className="text-sm text-gray-400">
             Given to the language model with every page of this series, before the pages that came earlier, so it knows who
             is who and what things are called. The model treats them as reference, not as instructions. DeepL, Sugoi and the

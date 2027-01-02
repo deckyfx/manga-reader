@@ -18,6 +18,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth/AuthProvider";
 import { useConfirm } from "../../components/ConfirmDialog";
+import { EngineReferenceNotice } from "../../components/EngineReferenceNotice";
 import { useToast } from "../../components/Toast";
 import { fieldClass } from "../../lib/styles";
 import { GLOSSARY_EN_MAX, GLOSSARY_JA_MAX, GLOSSARY_NOTE_MAX, type GlossaryFormat } from "../../../src/shared/glossary";
@@ -124,9 +125,11 @@ export function GlossarySection() {
 
   return (
     <div className="flex max-w-4xl flex-col gap-3 text-sm">
+      <EngineReferenceNotice kept="glossary" />
       <p className="text-xs text-gray-500">
         When a page has one of these words, the language model is told its English with that page. A series' own glossary
-        wins for the same word, and an entry here wins over the dictionary's note on it. DeepL doesn't use this glossary yet.
+        wins for the same word, and an entry here wins over the dictionary's note on it. Only the language model uses this
+        glossary; DeepL, Sugoi and the built-in model don't.
       </p>
 
       <div className="flex flex-wrap items-center gap-2">

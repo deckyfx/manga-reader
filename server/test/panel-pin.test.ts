@@ -1,6 +1,6 @@
 /** Where the lettering panel was dragged to, kept in this browser for every page (client/studio/canvas/panel-pin.ts). */
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { clampPanelPin, PANEL_PIN_KEY, readPanelPin, savePanelPin } from "../client/studio/canvas/panel-pin";
+import { areaSpot, clampPanelPin, PANEL_PIN_KEY, readPanelPin, savePanelPin } from "../client/studio/canvas/panel-pin";
 import { PANEL_OUTER_HEIGHT, PANEL_WIDTH } from "../client/studio/canvas/config";
 
 /** A Storage that is a Map, so the code under test runs as in a browser. */
@@ -76,5 +76,21 @@ describe("kept inside the canvas area", () => {
   test("an area smaller than the panel puts it at the corner, never off the left or top", () => {
     expect(clampPanelPin({ left: 50, top: 50 }, 100, 100)).toEqual({ left: 0, top: 0 });
     expect(clampPanelPin({ left: -20, top: -5 }, 1000, 800)).toEqual({ left: 0, top: 0 });
+  });
+});
+
+describe("the Compare view's window", () => {
+  test("a place kept from a wider canvas is shown inside the narrower Compare area, and what is kept is left alone", () => {
+    savePanelPin({ left: 900, top: 650 });
+    const kept = readPanelPin();
+    const spot = areaSpot(kept, { width: 600, height: 700 });
+    expect(spot).toEqual({ left: 600 - PANEL_WIDTH, top: 700 - PANEL_OUTER_HEIGHT });
+    expect(readPanelPin()).toEqual({ left: 900, top: 650 });
+    // A wider area shows it where it was put
+    expect(areaSpot(kept, { width: 1400, height: 900 })).toEqual({ left: 900, top: 650 });
+  });
+
+  test("nothing kept: the area's top right", () => {
+    expect(areaSpot(null, { width: 1000, height: 800 })).toEqual({ left: 1000 - PANEL_WIDTH - 8, top: 8 });
   });
 });

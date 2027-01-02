@@ -71,6 +71,18 @@ describe("each check on a page", () => {
     expect(raised([block(1), block(2, { translated_text: "Where are you going?" }), block(3, { translated_text: "Wait for me!" })])).toEqual([]);
   });
 
+  test("a reader loop: one character read dozens of times, said with its count, untranslated or not", () => {
+    const looped = `名前が似ている「ラブロ${"グ".repeat(66)}`;
+    const issues = findIssues({ page: PAGE, blocks: [block(1, { source_text: looped, translated_text: null })], stages: [] }, typesetter);
+    expect(issues.map((issue) => issue.check)).toEqual(["reader_loop", "untranslated"]);
+    expect(issues[0]!.message).toBe("The reader repeated 「グ」 66 times: read it again or correct the Japanese");
+    // Emphasis as it is lettered is no loop
+    expect(only("reader_loop", raised([block(1, { source_text: "ぎゃああああああ！！！ すごーーーーーーーーい・・・・・・" })]))).toEqual([]);
+    // The fingerprint says how long the loop is, so one read again to another length is looked at again
+    const other = findIssues({ page: PAGE, blocks: [block(1, { source_text: `ラブロ${"グ".repeat(40)}`, translated_text: null })], stages: [] }, typesetter);
+    expect(other[0]!.fingerprint).not.toBe(issues[0]!.fingerprint);
+  });
+
   test("no translation: a block in the cleaning with Japanese and nothing in English", () => {
     expect(raised([block(1, { translated_text: null })])).toEqual(["1:untranslated"]);
     expect(raised([block(1, { translated_text: "  " })])).toEqual(["1:untranslated"]);

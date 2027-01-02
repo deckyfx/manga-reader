@@ -1,6 +1,7 @@
 import { type ReactNode } from "react";
 import { Link } from "react-router";
 import { pageFileUrl, type StudioPageSummary } from "../api";
+import { listOriginalVersion, resultVersion } from "../studio/editor/image-versions";
 import { pageStatus, StatusBadge } from "./StatusBadge";
 
 /** What a page is called in the Studio: its name, else the file name of its source, else the tail of its id. */
@@ -49,7 +50,8 @@ export function StudioPageCard({ page, caption, actions, badge, selecting = fals
       >
         <div className="aspect-2/3 overflow-hidden bg-gray-950">
           <img
-            src={pageFileUrl(page.id, page.has_result ? "result.png" : "original.png", `${page.updated_at}-${page.revision}`)}
+            // Versioned by the image shown, not by `updated_at`, which a run's every step and every edit move
+            src={page.has_result ? pageFileUrl(page.id, "result.png", resultVersion(page)) : pageFileUrl(page.id, "original.png", listOriginalVersion(page))}
             alt=""
             loading="lazy"
             className="h-full w-full object-contain"

@@ -1,10 +1,10 @@
 /**
- * The page editor's whole-page views: the page while it is being translated, two stage images compared (zoomed and
- * moved like the editing canvas), and a finalized page. Split out of pages/StudioPageEditor.tsx.
+ * The page editor's whole-page views: the progress laid over the page while it is being translated, two stage images
+ * compared (zoomed and moved like the editing canvas), and a finalized page. Split out of pages/StudioPageEditor.tsx.
  */
 import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefObject, type SyntheticEvent } from "react";
-import { Loader2 } from "lucide-react";
-import { PAGE_IMAGES, pageFileUrl, type PageImage } from "../../api";
+import { Loader2, Square } from "lucide-react";
+import { PAGE_IMAGES, type PageImage } from "../../api";
 import { JobProgress } from "../../components/JobProgress";
 import { usePageJobEvents } from "../../hooks/usePageJobEvents";
 import { useCanvasStore } from "../../stores/canvas";
@@ -16,8 +16,8 @@ import { wheelIntent } from "../canvas/wheel";
 type TurnPage = (direction: -1 | 1) => void;
 
 /**
- * Page turning for the views that can't be edited: without it the wheel would walk onto a finished or a running page
- * and have no way off. They scroll where they are taller than the window, and that comes first.
+ * Page turning for the view that can't be edited: without it the wheel would walk onto a finished page and have no way
+ * off. It scrolls where it is taller than the window, and that comes first.
  */
 function useWheelTurns(ref: RefObject<HTMLElement | null>, onTurnPage: TurnPage): void {
   const turnPage = useRef(onTurnPage);
@@ -40,50 +40,51 @@ function useWheelTurns(ref: RefObject<HTMLElement | null>, onTurnPage: TurnPage)
   }, [ref]);
 }
 
-/** Shown while the page runs in the pipeline (e.g. re-submitted from the extension): the original dimmed, with live progress. */
-export function ProcessingView({ pageId, status, version, job, onTurnPage }: {
-  pageId: string;
-  status: string;
-  version: string;
-  job: ReturnType<typeof usePageJobEvents>;
-  onTurnPage: TurnPage;
-}) {
-  const section = useRef<HTMLElement>(null);
-  useWheelTurns(section, onTurnPage);
-  const [originalLoaded, setOriginalLoaded] = useState(true);
-  // original.png may not exist yet when a run starts; try again for each new version instead of spinning forever
-  useEffect(() => setOriginalLoaded(true), [version]);
-
+/**
+ * Laid over the editor while the page runs in the pipeline (re-run here, or reached by a workspace run): its progress,
+ * over the page as it was, which stays up and read-only beneath it. Only the card takes the pointer, so the wheel still
+ * zooms, moves and turns the page underneath.
+ *
+ * Stop ends the run as "Stopped" (POST …/pages/:id/stop). Nothing is asked first: what the run finished is kept, and
+ * the page can be run again. A run working on this machine stops before its next stage, so the card says it is stopping
+ * until it has; it is gone with the run, which is what ends "stopping".
+ */
+export function ProcessingOverlay({ status, job, onStop }: { status: string; job: ReturnType<typeof usePageJobEvents>; onStop: () => Promise<unknown> }) {
+  const [stopping, setStopping] = useState(false);
+  const stop = () => {
+    setStopping(true);
+    // Refused (it ended meanwhile) or failed: the button comes back; the caller has said why
+    onStop().catch(() => setStopping(false));
+  };
   return (
-    <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
-      <section ref={section} className="flex-1 min-w-0 min-h-0 overflow-auto p-4 flex items-start justify-center">
-        {originalLoaded ? (
-          <img
-            src={pageFileUrl(pageId, "original.png", version)}
-            alt=""
-            onError={() => setOriginalLoaded(false)}
-            className="block max-h-[calc(100vh-8rem)] w-auto opacity-40"
-          />
-        ) : (
-          <Loader2 className="mt-8 animate-spin text-gray-600" />
-        )}
-      </section>
-      {/* Stacked below lg, its height follows its progress log up to 40% of the window, and takes no room for the
-          resource monitor there: the image above it would pay for that room, for a log nobody needs to click */}
-      <aside className="max-h-[40vh] lg:max-h-none lg:w-96 shrink-0 border-t lg:border-t-0 lg:border-l border-gray-800 overflow-y-auto lg:hud-clear p-4 space-y-3">
+    <div className="pointer-events-none absolute inset-0 z-30 bg-gray-950/35">
+      <div
+        role="status"
+        className="pointer-events-auto absolute left-1/2 top-14 w-96 max-w-[calc(100%-1.5rem)] -translate-x-1/2 space-y-3 rounded-xl border border-gray-700 bg-gray-900/95 p-4 shadow-xl"
+      >
         <div className="flex items-center gap-2 text-sm">
           <Loader2 size={14} className="animate-spin text-indigo-400" />
-          <span className="font-medium">{status === "queued" ? "Waiting in the queue…" : "Translating this page…"}</span>
+          <span className="font-medium">{stopping ? "Stopping…" : status === "queued" ? "Waiting in the queue…" : "Translating this page…"}</span>
+          <button
+            type="button"
+            onClick={stop}
+            disabled={stopping}
+            title="Stop this run: what it finished is kept, and the page can be run again"
+            className="ml-auto flex items-center gap-1 rounded-md border border-gray-700 px-2 py-0.5 text-xs text-gray-300 hover:border-red-500/60 hover:text-red-300 disabled:opacity-50"
+          >
+            <Square size={10} className="fill-current" />
+            Stop
+          </button>
         </div>
-        <p className="text-xs text-gray-500">
-          This page was submitted again. Editing is paused and the editor reloads when the run finishes.
+        <p className="text-xs text-gray-400">
+          Editing is paused while the page runs; its new images come in when the run is over.
         </p>
         {job.status === "idle" && job.lines.length === 0 ? (
-          <p className="text-xs text-gray-600">Waiting for progress…</p>
+          <p className="text-xs text-gray-500">Waiting for progress…</p>
         ) : (
-          <JobProgress job={job} maxLogHeight="max-h-[60vh]" />
+          <JobProgress job={job} maxLogHeight="max-h-[30vh]" />
         )}
-      </aside>
+      </div>
     </div>
   );
 }
@@ -102,7 +103,7 @@ const FIT_MARGIN = 16;
  * Two stage images on top of each other with a slider revealing the left one. The wheel works as it does on the
  * editing canvas — the same wheel mode, Shift and Ctrl — and dragging the page moves it.
  */
-export function StageCompare({ pageId, version, onTurnPage }: { pageId: string; version: string; onTurnPage: TurnPage }) {
+export function StageCompare({ imageUrl, onTurnPage }: { imageUrl: (file: PageImage) => string; onTurnPage: TurnPage }) {
   const [left, setLeft] = useState<PageImage>("original.png");
   const [right, setRight] = useState<PageImage>("result.png");
   const [split, setSplit] = useState(50);
@@ -231,20 +232,11 @@ export function StageCompare({ pageId, version, onTurnPage }: { pageId: string; 
   };
 
   // A stage not made yet (no result before a render, no SFX pass) fails to load: that side is missing, and the other
-  // shows whole rather than cut at the split. Keyed by address, so a new version of the page is tried afresh
-  const leftUrl = pageFileUrl(pageId, left, version);
-  const rightUrl = pageFileUrl(pageId, right, version);
-  const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
-  const markFailed = (url: string) => setFailed((current) => (current.has(url) ? current : new Set(current).add(url)));
-  // A failure is forgotten once that address loads after all (a network hiccup rather than a stage not made)
-  const markLoaded = (url: string) => setFailed((current) => {
-    if (!current.has(url)) return current;
-    const next = new Set(current);
-    next.delete(url);
-    return next;
-  });
-  const leftMissing = failed.has(leftUrl);
-  const rightMissing = failed.has(rightUrl);
+  // shows whole rather than cut at the split. Each side keeps what it shows until the next image has loaded
+  const leftImage = useSwappedImage(imageUrl(left));
+  const rightImage = useSwappedImage(imageUrl(right));
+  const leftMissing = leftImage.missing;
+  const rightMissing = rightImage.missing;
   shown.current = size !== null || (leftMissing && rightMissing);
   const missing = [leftMissing && left, rightMissing && right].filter((file): file is PageImage => !!file);
 
@@ -307,29 +299,19 @@ export function StageCompare({ pageId, version, onTurnPage }: { pageId: string; 
             visibility: view ? "visible" : "hidden",
           }}
         >
-          <img
-            src={rightUrl}
-            alt=""
-            draggable={false}
-            onLoad={(e) => {
-              measure(e);
-              markLoaded(rightUrl);
-            }}
-            onError={() => markFailed(rightUrl)}
-            className="absolute inset-0 h-full w-full max-w-none"
-          />
-          <img
-            src={leftUrl}
-            alt=""
-            draggable={false}
-            onLoad={(e) => {
-              measure(e);
-              markLoaded(leftUrl);
-            }}
-            onError={() => markFailed(leftUrl)}
-            className="absolute inset-0 h-full w-full max-w-none"
-            style={{ clipPath: rightMissing ? undefined : `inset(0 ${100 - split}% 0 0)` }}
-          />
+          {rightImage.src !== null && (
+            <img src={rightImage.src} alt="" draggable={false} onLoad={measure} className="absolute inset-0 h-full w-full max-w-none" />
+          )}
+          {leftImage.src !== null && (
+            <img
+              src={leftImage.src}
+              alt=""
+              draggable={false}
+              onLoad={measure}
+              className="absolute inset-0 h-full w-full max-w-none"
+              style={{ clipPath: rightMissing ? undefined : `inset(0 ${100 - split}% 0 0)` }}
+            />
+          )}
         </div>
         {/* Outside the scaled layer, so the line stays one width at any zoom */}
         {view && size && missing.length === 0 && (
@@ -345,8 +327,39 @@ export function StageCompare({ pageId, version, onTurnPage }: { pageId: string; 
 
 const clampZoom = (zoom: number): number => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
 
+/**
+ * What to show for an image asked for at `url`: the image shown before, until the new one has loaded and decoded aside,
+ * so a new version or another stage replaces it without a blank or a broken image in between. `missing` when `url`
+ * can't be loaded — a stage not made yet — and then nothing is shown. A failure belongs to its address, which is the
+ * image and its version (image-versions.ts): a version that only moves when the file may have changed is tried again
+ * only then.
+ */
+function useSwappedImage(url: string): { src: string | null; missing: boolean } {
+  const [state, setState] = useState<{ src: string | null; failed: string | null }>({ src: null, failed: null });
+  useEffect(() => {
+    let cancelled = false;
+    const image = new Image();
+    image.onload = () => {
+      // Decoded before it is swapped in, so the swap itself doesn't wait on it; a decode that fails still shows it
+      image.decode().catch(() => undefined).then(() => {
+        if (!cancelled) setState({ src: url, failed: null });
+      });
+    };
+    image.onerror = () => {
+      if (!cancelled) setState({ src: null, failed: url });
+    };
+    image.src = url;
+    return () => {
+      cancelled = true;
+      image.onload = null;
+      image.onerror = null;
+    };
+  }, [url]);
+  return { src: state.src, missing: state.failed === url };
+}
+
 /** A finalized page: only its final image is left, and what can still be done with it. */
-export function FinalizedView({ pageId, rawKept, version, onTurnPage }: { pageId: string; rawKept: boolean; version: string | number; onTurnPage: TurnPage }) {
+export function FinalizedView({ rawKept, imageUrl, onTurnPage }: { rawKept: boolean; imageUrl: string; onTurnPage: TurnPage }) {
   const container = useRef<HTMLDivElement>(null);
   useWheelTurns(container, onTurnPage);
   return (
@@ -357,7 +370,7 @@ export function FinalizedView({ pageId, rawKept, version, onTurnPage }: { pageId
           ? "The original is kept, so Redo job in the actions menu can rebuild it."
           : "Its original was deleted too, so it is read-only."}
       </p>
-      <img src={pageFileUrl(pageId, "result.png", version)} alt="The finished page" className="max-h-[80vh] max-w-full object-contain" />
+      <img src={imageUrl} alt="The finished page" className="max-h-[80vh] max-w-full object-contain" />
     </div>
   );
 }

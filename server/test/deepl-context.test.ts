@@ -220,8 +220,8 @@ describe("the page before", () => {
 });
 
 describe("a page that says too much", () => {
-  /** 50 characters, told apart by number. */
-  const line = (n: number) => `${String(n).padStart(3, "0")}${"あ".repeat(47)}`;
+  /** 50 characters, told apart by number; two kana by turns, since one repeated is what a reader's loop looks like. */
+  const line = (n: number) => `${String(n).padStart(3, "0")}${"あい".repeat(24).slice(0, 47)}`;
 
   test("keeps the lines around the block being translated", async () => {
     await translate(await strip(), [250]);
@@ -296,10 +296,11 @@ describe("a page that says too much", () => {
 
   test("context only takes the room the texts leave", async () => {
     // A full batch, fifty texts of three-byte characters: 830 each leave room for a line of context but not for the
-    // usual 4000 characters, and 865 each, which fit on their own, leave none
+    // usual 4000 characters, and 865 each, which fit on their own, leave none (two kanji by turns: one repeated would be
+    // cut as a reader's loop)
     for (const [length, lines] of [[830, 1], [865, 0]] as const) {
       asked = [];
-      await translate(await loosePage(Array.from({ length: 50 }, (_, i) => block(i + 1, "長".repeat(length)))));
+      await translate(await loosePage(Array.from({ length: 50 }, (_, i) => block(i + 1, "長短".repeat(length).slice(0, length)))));
       expect(asked.map((body) => body.text.length)).toEqual([50]);
       expect(Buffer.byteLength(JSON.stringify(asked[0]!))).toBeLessThanOrEqual(128 * 1024);
       expect(asked[0]!.context?.split("\n").length ?? 0).toBe(lines);

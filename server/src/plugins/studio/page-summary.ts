@@ -33,6 +33,8 @@ export const PageSummary = t.Object({
   created_at: t.String(),
   updated_at: t.String(),
   has_result: t.Boolean(),
+  /** Moves whenever result.png is written (a burn, a rollback, a lock, a draft published over it): its version, for caches. */
+  result_seq: t.Integer(),
   /** Published at least once: this is the version readers get. */
   published: t.Boolean(),
   /** The current burn is newer than the last publish, so readers can't see it yet. */
@@ -71,6 +73,7 @@ export function toSummary(page: Page) {
     created_at: page.createdAt,
     updated_at: page.updatedAt,
     has_result: existsSync(join(pageDir(page.id), "result.png")),
+    result_seq: page.resultSeq,
     // A draft of a chapter page is measured against that page: it is what readers actually get
     published: publishedFile(page.originPageId ?? page.id) !== null,
     // A draft's `publishedSeq` records publishes over its chapter page too, so one rule answers for both
