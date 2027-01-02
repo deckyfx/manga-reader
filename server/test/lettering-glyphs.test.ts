@@ -115,8 +115,11 @@ describe("braces and the caret", () => {
 });
 
 describe("Japanese", () => {
-  /** Kana, kanji and the marks that go with them, a sample of each kind the font was cut to. */
-  const JAPANESE = "あがゃゝアヴッヽㇰｱ漢字読鬱𠮟叱々〆〇ー【】";
+  /**
+   * Kana, kanji and the marks that go with them, a sample of each kind the font was cut to: jōyō kanji (鬱 and 𠮟 from
+   * beyond JIS's first level) and first-level kanji the jōyō list leaves out (嘘 嬉 喋 噛).
+   */
+  const JAPANESE = "あがゃゝアヴッヽㇰｱ漢字読鬱𠮟叱嘘嬉喋噛々〆〇ー【】";
 
   test.each([...FONT_VARIANTS])("%s: kana and kanji are lettered in the Japanese font's glyphs, never the empty box", async (variant) => {
     const face = await faceOf(variant), japanese = await load("japanese");
