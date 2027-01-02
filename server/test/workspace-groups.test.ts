@@ -50,12 +50,19 @@ describe("grouping", () => {
   });
 
   test("a time may come as a Date or an ISO string, and SQLite's is UTC", () => {
-    const groups = groupWorkspaces([
-      ws(1, A, new Date("2027-01-01T10:00:00Z")),
-      ws(2, B, "2027-01-01T11:00:00Z"),
-      ws(3, [3, "Gamma"], "2027-01-01 10:30:00"),
-    ]);
-    expect(groups.map((group) => group.key)).toEqual(["series-2", "series-3", "series-1"]);
+    // bun test runs in UTC, where reading SQLite's time as local would go unnoticed: somewhere east of it, it wouldn't
+    const zone = process.env.TZ;
+    process.env.TZ = "Asia/Jakarta";
+    try {
+      const groups = groupWorkspaces([
+        ws(1, A, new Date("2027-01-01T10:00:00Z")),
+        ws(2, B, "2027-01-01T11:00:00Z"),
+        ws(3, [3, "Gamma"], "2027-01-01 10:30:00"),
+      ]);
+      expect(groups.map((group) => group.key)).toEqual(["series-2", "series-3", "series-1"]);
+    } finally {
+      process.env.TZ = zone ?? "Etc/UTC";
+    }
   });
 
   test("series worked on at the same time are in title order", () => {
