@@ -1,8 +1,8 @@
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, BookOpen, CheckSquare, ChevronRight, Flag, FolderInput, FolderPlus, ImageUp, Layers, Loader2, Plus, Search, Trash2, X } from "lucide-react";
-import { createWorkspace, listPages, listReports, listWorkspaces, pageFileUrl, type PageScope, type StudioPageSummary } from "../api";
+import { Ban, BookOpen, CheckSquare, ChevronRight, ChevronsDownUp, ChevronsUpDown, Flag, FolderInput, FolderPlus, ImageUp, Layers, ListOrdered, Loader2, NotebookPen, Plus, Search, Settings2, Trash2, X } from "lucide-react";
+import { createWorkspace, listPages, listReports, listWorkspaces, pageFileUrl, type PageScope, type StudioPageSummary, type StudioWorkspace } from "../api";
 
 type PageLocation = NonNullable<StudioPageSummary["location"]>;
 import { ChapterPicker } from "../components/ChapterPicker";
@@ -17,6 +17,9 @@ import { AddPagesDialog } from "../components/AddPagesDialog";
 import { SeriesSelect } from "../components/SeriesSelect";
 import { StudioPageCard, pageLabel } from "../components/StudioPageCard";
 import { useToast } from "../components/Toast";
+import { useAuth } from "../auth/AuthProvider";
+import { ago, when } from "../lib/format";
+import { groupWorkspaces, readFolded, readLayout, saveFolded, saveLayout, sectionOpen, type WorkspaceLayout } from "../lib/workspace-groups";
 
 const SCOPES: { value: PageScope; label: string; hint: string }[] = [
   { value: "inbox", label: "Inbox", hint: "Drafts: pages from the extension and uploads, not filed into a chapter yet" },
@@ -199,53 +202,7 @@ export function StudioPagesPage() {
             <button type="button" onClick={() => void workspacesQ.refetch()} className="text-gray-300 underline hover:text-gray-50">Try again</button>
           </p>
         )}
-        {workspaces.length > 0 && (
-          <section className="mb-6">
-            <h2 className="mb-2 flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-gray-500">
-              <Layers size={13} /> Workspaces
-            </h2>
-            <div className="grid gap-4 grid-cols-[repeat(auto-fill,minmax(320px,1fr))]">
-              {workspaces.map((workspace) => (
-                <Link
-                  key={workspace.id}
-                  to={`/studio/w/${workspace.id}`}
-                  className="flex gap-4 overflow-hidden rounded-xl border border-gray-800 bg-gray-900 p-3 transition-colors hover:border-indigo-500"
-                >
-                  <div className="h-36 w-24 shrink-0 overflow-hidden rounded-lg bg-gray-950">
-                    {workspace.first_page_id ? (
-                      <img src={pageFileUrl(workspace.first_page_id, "original.png", workspace.updated_at)} alt="" loading="lazy" className="h-full w-full object-cover" />
-                    ) : (
-                      // Nothing to show as its cover yet: said so, rather than a blank that reads as a page still loading
-                      <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 rounded-lg border-2 border-dashed border-gray-800 text-red-400">
-                        <Ban size={28} strokeWidth={1.75} aria-hidden />
-                        <span className="text-[11px] font-medium text-gray-500">No pages</span>
-                      </div>
-                    )}
-                  </div>
-                  <div className="flex min-w-0 flex-1 flex-col gap-1">
-                    <div className="line-clamp-2 break-words text-sm font-medium leading-snug text-gray-200" title={workspace.name}>{workspace.name}</div>
-                    {workspace.series_title && <div className="truncate text-xs text-gray-400" title={`Translated for ${workspace.series_title}`}>{workspace.series_title}</div>}
-                    <div className="text-xs text-gray-500">
-                      {workspace.pages} page{workspace.pages === 1 ? "" : "s"}
-                      {workspace.running > 0 && <span className="text-indigo-400"> · {workspace.running} running</span>}
-                    </div>
-                    <div className="flex flex-wrap gap-1 text-[11px] text-gray-500">
-                      {workspace.source_provider && <span className="truncate" title={workspace.source_url ?? undefined}>{workspace.source_provider}</span>}
-                      {workspace.chapter_id !== null && <span className="rounded-full bg-indigo-900/50 px-1.5 text-indigo-300">in a chapter</span>}
-                      {workspace.adult && <span className="rounded-full bg-rose-900/50 px-1.5 text-rose-300">adult</span>}
-                    </div>
-                    <div className="mt-auto flex flex-wrap gap-1 text-[11px]">
-                      {workspace.done > 0 && <span className="rounded-full bg-emerald-900/50 px-1.5 text-emerald-300">{workspace.done} done</span>}
-                      {workspace.idle > 0 && <span className="rounded-full bg-gray-800 px-1.5 text-gray-400">{workspace.idle} to do</span>}
-                      {workspace.stale > 0 && <span className="rounded-full bg-amber-900/50 px-1.5 text-amber-300">{workspace.stale} stale</span>}
-                      {workspace.error > 0 && <span className="rounded-full bg-red-900/50 px-1.5 text-red-300">{workspace.error} failed</span>}
-                    </div>
-                  </div>
-                </Link>
-              ))}
-            </div>
-          </section>
-        )}
+        {workspaces.length > 0 && <WorkspaceList workspaces={workspaces} />}
 
         {pagesQ.isLoading && <Loader2 className="animate-spin text-gray-500" />}
         {pagesQ.error && <p className="text-sm text-red-400">{pagesQ.error.message}</p>}
@@ -387,6 +344,180 @@ export function StudioPagesPage() {
         />
       )}
     </div>
+  );
+}
+
+/**
+ * The workspaces, grouped by the series they are translated for: a section per series that folds, ordered by when it
+ * was last worked on, with those of no series last. What was folded, and whether the list is grouped at all or flat
+ * and newest first, is remembered per account in this browser. A section with a page running stays open.
+ */
+function WorkspaceList({ workspaces }: { workspaces: StudioWorkspace[] }) {
+  const { account } = useAuth();
+  const owner = account?.id ?? null;
+  // Read again when the account changes (it can load after this first renders, or be switched): each keeps its own
+  const [stored, setStored] = useState(() => ({ owner, layout: readLayout(owner), folded: readFolded(owner) }));
+  if (stored.owner !== owner) setStored({ owner, layout: readLayout(owner), folded: readFolded(owner) });
+  const { layout, folded } = stored;
+  const groups = useMemo(() => groupWorkspaces(workspaces), [workspaces]);
+
+  const setLayout = (next: WorkspaceLayout) => {
+    saveLayout(owner, next);
+    setStored((current) => ({ ...current, layout: next }));
+  };
+  const setFolded = (next: Set<string>) => {
+    saveFolded(owner, next);
+    setStored((current) => ({ ...current, folded: next }));
+  };
+  const setOpen = (key: string, open: boolean) => {
+    // The toggle event also follows a change made by Expand / Collapse all: the same answer changes nothing
+    if (folded.has(key) === !open) return;
+    const next = new Set(folded);
+    if (open) next.delete(key);
+    else next.add(key);
+    setFolded(next);
+  };
+
+  return (
+    <section className="mb-6">
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <h2 className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-gray-500">
+          <Layers size={13} /> Workspaces
+        </h2>
+        <div className="ml-auto flex items-center gap-1 text-xs">
+          {layout === "series" && (
+            <>
+              <button type="button" onClick={() => setFolded(new Set())} className="flex items-center gap-1 rounded-md px-2 py-1 text-gray-400 hover:bg-gray-800 hover:text-gray-50">
+                <ChevronsUpDown size={13} /> Expand all
+              </button>
+              <button
+                type="button"
+                onClick={() => setFolded(new Set([...folded, ...groups.map((group) => group.key)]))}
+                title="Sections with a page running stay open"
+                className="flex items-center gap-1 rounded-md px-2 py-1 text-gray-400 hover:bg-gray-800 hover:text-gray-50"
+              >
+                <ChevronsDownUp size={13} /> Collapse all
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={() => setLayout(layout === "newest" ? "series" : "newest")}
+            aria-pressed={layout === "newest"}
+            title={layout === "newest" ? "Group the workspaces by series again" : "Every workspace in one list, the most recently worked on first"}
+            className={`flex items-center gap-1 rounded-md border px-2 py-1 transition-colors ${
+              layout === "newest" ? "border-indigo-500 text-indigo-300" : "border-gray-700 text-gray-400 hover:bg-gray-800 hover:text-gray-50"
+            }`}
+          >
+            <ListOrdered size={13} /> Newest first
+          </button>
+        </div>
+      </div>
+      {layout === "newest" ? (
+        <WorkspaceGrid workspaces={workspaces} />
+      ) : (
+        <div className="space-y-3">
+          {groups.map((group) => {
+            const pinned = group.running > 0;
+            const name = group.title ?? "No series";
+            return (
+              <details key={group.key} open={sectionOpen(group, folded)} onToggle={(e) => !pinned && setOpen(group.key, e.currentTarget.open)} className="group/series">
+                <summary
+                  // Running, it stays open: its progress isn't to be folded away
+                  onClick={pinned ? (e) => e.preventDefault() : undefined}
+                  title={pinned ? "Kept open while a page in it runs" : undefined}
+                  className={`mb-2 flex list-none flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-500 hover:text-gray-300 [&::-webkit-details-marker]:hidden ${pinned ? "" : "cursor-pointer"}`}
+                >
+                  <ChevronRight size={13} className="shrink-0 transition-transform group-open/series:rotate-90" aria-hidden />
+                  <span className={`min-w-0 break-words text-sm font-medium ${group.seriesId === null ? "text-gray-400" : "text-gray-200"}`}>{name}</span>
+                  <span>
+                    {group.workspaces.length} workspace{group.workspaces.length === 1 ? "" : "s"}
+                  </span>
+                  {group.running > 0 && (
+                    <span className="flex items-center gap-1 text-indigo-400">
+                      <Loader2 size={11} className="animate-spin" aria-hidden /> {group.running} running
+                    </span>
+                  )}
+                  {group.latest > 0 && <span title={when(new Date(group.latest))}>· worked on {ago(new Date(group.latest))}</span>}
+                  {group.seriesId !== null && (
+                    <span className="flex items-center gap-0.5">
+                      <Link
+                        to={`/manage/series/${group.seriesId}/notes`}
+                        onClick={(e) => e.stopPropagation()}
+                        title="The series' notes, characters and glossary"
+                        aria-label={`Notes for ${name}`}
+                        className="rounded p-0.5 text-gray-500 hover:bg-gray-800 hover:text-gray-50"
+                      >
+                        <NotebookPen size={13} />
+                      </Link>
+                      <Link
+                        to={`/manage/series/${group.seriesId}`}
+                        onClick={(e) => e.stopPropagation()}
+                        title="Open the series in Manage"
+                        aria-label={`Open ${name} in Manage`}
+                        className="rounded p-0.5 text-gray-500 hover:bg-gray-800 hover:text-gray-50"
+                      >
+                        <Settings2 size={13} />
+                      </Link>
+                    </span>
+                  )}
+                </summary>
+                <WorkspaceGrid workspaces={group.workspaces} />
+              </details>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function WorkspaceGrid({ workspaces }: { workspaces: readonly StudioWorkspace[] }) {
+  return (
+    <div className="grid gap-4 grid-cols-[repeat(auto-fill,minmax(320px,1fr))]">
+      {workspaces.map((workspace) => <WorkspaceCard key={workspace.id} workspace={workspace} />)}
+    </div>
+  );
+}
+
+/** A workspace's card: its cover, name, series, source and how its pages stand. */
+function WorkspaceCard({ workspace }: { workspace: StudioWorkspace }) {
+  return (
+    <Link
+      to={`/studio/w/${workspace.id}`}
+      className="flex gap-4 overflow-hidden rounded-xl border border-gray-800 bg-gray-900 p-3 transition-colors hover:border-indigo-500"
+    >
+      <div className="h-36 w-24 shrink-0 overflow-hidden rounded-lg bg-gray-950">
+        {workspace.first_page_id ? (
+          <img src={pageFileUrl(workspace.first_page_id, "original.png", workspace.updated_at)} alt="" loading="lazy" className="h-full w-full object-cover" />
+        ) : (
+          // Nothing to show as its cover yet: said so, rather than a blank that reads as a page still loading
+          <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 rounded-lg border-2 border-dashed border-gray-800 text-red-400">
+            <Ban size={28} strokeWidth={1.75} aria-hidden />
+            <span className="text-[11px] font-medium text-gray-500">No pages</span>
+          </div>
+        )}
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div className="line-clamp-2 break-words text-sm font-medium leading-snug text-gray-200" title={workspace.name}>{workspace.name}</div>
+        {workspace.series_title && <div className="truncate text-xs text-gray-400" title={`Translated for ${workspace.series_title}`}>{workspace.series_title}</div>}
+        <div className="text-xs text-gray-500">
+          {workspace.pages} page{workspace.pages === 1 ? "" : "s"}
+          {workspace.running > 0 && <span className="text-indigo-400"> · {workspace.running} running</span>}
+        </div>
+        <div className="flex flex-wrap gap-1 text-[11px] text-gray-500">
+          {workspace.source_provider && <span className="truncate" title={workspace.source_url ?? undefined}>{workspace.source_provider}</span>}
+          {workspace.chapter_id !== null && <span className="rounded-full bg-indigo-900/50 px-1.5 text-indigo-300">in a chapter</span>}
+          {workspace.adult && <span className="rounded-full bg-rose-900/50 px-1.5 text-rose-300">adult</span>}
+        </div>
+        <div className="mt-auto flex flex-wrap gap-1 text-[11px]">
+          {workspace.done > 0 && <span className="rounded-full bg-emerald-900/50 px-1.5 text-emerald-300">{workspace.done} done</span>}
+          {workspace.idle > 0 && <span className="rounded-full bg-gray-800 px-1.5 text-gray-400">{workspace.idle} to do</span>}
+          {workspace.stale > 0 && <span className="rounded-full bg-amber-900/50 px-1.5 text-amber-300">{workspace.stale} stale</span>}
+          {workspace.error > 0 && <span className="rounded-full bg-red-900/50 px-1.5 text-red-300">{workspace.error} failed</span>}
+        </div>
+      </div>
+    </Link>
   );
 }
 
