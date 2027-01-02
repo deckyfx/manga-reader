@@ -460,7 +460,9 @@ async function translate(address: RemoteAddress, texts: readonly string[], befor
    * holding every other page behind it; the limit still lets one descent in halves reach a single bad line first.
    */
   let fruitless = 0;
-  const patience = Math.ceil(Math.log2(Math.max(1, work.length))) + 2;
+  // A descent to one line is ceil(log2 n) + 1 requests and its warmer retry one more; the last is the sibling half, so a
+  // page whose first line always fails still gets its other lines asked for
+  const patience = Math.ceil(Math.log2(Math.max(1, work.length))) + 3;
   const anyAnswered = (): boolean => work.some((line) => done.has(line.place));
 
   /** Asks for lines until each is translated or has had its chances (see above). */

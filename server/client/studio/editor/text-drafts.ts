@@ -145,6 +145,26 @@ interface DraftState {
   drop: (opening: number, blockId: number) => void;
 }
 
+/**
+ * Text whose save was refused (the block had changed) after its editor had moved on, by page and block: offered again,
+ * as a refused draft waiting for the choice, when the page is next opened. Kept in this browser tab's memory only.
+ */
+const refusedAway = new Map<string, Map<number, TextDraft>>();
+
+/**
+ * Keeps text refused after its editor moved on. The page open in another opening takes it at once, unless something is
+ * typed over that block there already (which is newer); any other page gets it when next opened.
+ */
+export function keepRefusedAway(pageId: string, blockId: number, draft: TextDraft): void {
+  const state = useTextDrafts.getState();
+  if (state.pageId === pageId && state.opening !== 0) {
+    if (!state.drafts.has(blockId)) useTextDrafts.setState({ drafts: new Map(state.drafts).set(blockId, draft) });
+    return;
+  }
+  const kept = refusedAway.get(pageId) ?? new Map<number, TextDraft>();
+  refusedAway.set(pageId, kept.set(blockId, draft));
+}
+
 /** The open page's drafts, shared by the block window (which writes them) and everything that shows a block. */
 export const useTextDrafts = create<DraftState>((set, get) => {
   /** Applies `change` only while the drafts are this opening's. */
@@ -157,7 +177,12 @@ export const useTextDrafts = create<DraftState>((set, get) => {
     pageId: null,
     opening: 0,
     drafts: new Map(),
-    open: (pageId, opening) => set({ pageId, opening, drafts: new Map() }),
+    // A page opens with nothing typed over it, but for text refused while it wasn't open, offered again for the choice
+    open: (pageId, opening) => {
+      const kept = refusedAway.get(pageId);
+      refusedAway.delete(pageId);
+      set({ pageId, opening, drafts: new Map(kept ?? []) });
+    },
     type: (opening, block, field, text) => inOpening(opening, (drafts) => typeDraft(drafts, block, field, text)),
     settle: (opening, saved) => inOpening(opening, (drafts) => settleDraft(drafts, saved)),
     conflict: (opening, blockId) => inOpening(opening, (drafts) => conflictDraft(drafts, blockId)),

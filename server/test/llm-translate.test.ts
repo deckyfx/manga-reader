@@ -518,9 +518,20 @@ describe("an answer", () => {
     const page = await loosePage(lines.map((ja, i) => block(i + 1, ja)));
     const prose = (): Response => Response.json({ choices: [{ message: { content: "Sure! Here is the translation of your page:" }, finish_reason: "stop" }] });
     script = Array.from({ length: 80 }, () => prose);
-    await expect(translate(page)).rejects.toThrow(/gave no usable answer 7 times in a row/);
-    // ceil(log2(20)) + 2: enough to halve down to one line, against 59 requests before
-    expect(asked.length).toBe(7);
+    await expect(translate(page)).rejects.toThrow(/gave no usable answer 8 times in a row/);
+    // ceil(log2(20)) + 3: enough to halve down to one line and still ask its sibling half, against 59 requests before
+    expect(asked.length).toBe(8);
+  });
+
+  test("whose first line always spoils the answer still asks for the other lines, and translates them", async () => {
+    const poisoned = "ラブロググ";
+    const lines = [poisoned, "二つ", "三つ", "四つ", "五つ", "六つ", "七つ", "八つ", "九つ"];
+    const page = await loosePage(lines.map((ja, i) => block(i + 1, ja)));
+    const prose = (): Response => Response.json({ choices: [{ message: { content: "I can't." }, finish_reason: "stop" }] });
+    script = Array.from({ length: 40 }, () => (keys: string[]) => (keys.some((key) => key.includes(poisoned)) ? prose() : translated(keys)));
+    await expect(translate(page)).rejects.toThrow(/left 1 of 9 texts untranslated, the first of them 「ラブロググ」/);
+    const result = await stored(page);
+    expect([...result.values()].map((en) => en !== null)).toEqual([false, true, true, true, true, true, true, true, true]);
   });
 
   test("lost halfway through its halves keeps the lines the first half gave, and says why the rest weren't", async () => {

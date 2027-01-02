@@ -5,7 +5,7 @@
  *
  * Lettering repeats characters too, so the rule is about how long a run is and what it is a run of:
  *
- * - letters (kana, kanji, Latin, digits): ten or more of one. A scream is 「ああああ」 or 「ぎゃああああああ」, four to
+ * - letters (kana, kanji, Latin; never digits, since a long number is a number): ten or more of one. A scream is 「ああああ」 or 「ぎゃああああああ」, four to
  *   eight; ten in a bubble is already rare, and a looping reader writes dozens.
  * - the marks lettering stretches (ー ～ ！ ？ ・ … っ ♡ and the like): twenty or more. 「すごーーーーーーーーい」 and
  *   「・・・・・・」 are drawn on purpose, and a run of them says nothing more at twenty than at three.
@@ -36,7 +36,8 @@ export const LOOP_KEPT = 3;
 const STRETCHED = /[ー〜～~!！?？・･…‥.。、,，っッ♡♥❤☆★\-－―—─]/u;
 
 /** Every run of one character repeated at least as often as {@link LETTER_LOOP}, whatever it is; checked per character after. */
-const RUN = new RegExp(`(\\P{White_Space})\\1{${LETTER_LOOP - 1},}`, "gu");
+// Digits are left out: a long number (10000000000) is a number, and cutting it would change what it says
+const RUN = new RegExp(`([^\\p{White_Space}\\p{Nd}])\\1{${LETTER_LOOP - 1},}`, "gu");
 
 /** The loops in a text, in order, without changing it. */
 export function readerLoops(text: string): ReaderLoop[] {

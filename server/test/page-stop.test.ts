@@ -302,6 +302,28 @@ describe("stopping a page", () => {
     expect(events.at(-1)).toMatchObject({ type: "done" });
   });
 
+  test("an upload stopped while it waits for its turn keeps its original, so it can be run again", async () => {
+    // Another page's work holds the queue: the upload never reaches its turn
+    const other = Promise.withResolvers<void>();
+    gates.push(other.resolve);
+    runs.push(runExclusive(() => other.promise));
+    const sent = await submitPageJob(async () => Buffer.from(await png(`#${crypto.randomUUID().slice(0, 6)}`, WIDTH, HEIGHT)), { source: "upload", force: true });
+    if (!sent.ok) throw new Error(sent.error);
+    startedPages.add(sent.job_id);
+    expect(stopPageRun(sent.job_id)).toBe(true);
+    await until(async () => (await PageStore.findById(sent.job_id))?.errorMessage === STOPPED && !pageRunLive(sent.job_id), "the upload to be stopped");
+    expect(existsSync(join(pageDir(sent.job_id), "original.png"))).toBe(true);
+    other.resolve();
+    await runExclusive(async () => {});
+    expect(detections).toBe(0);
+    const again = await runStoredPage(sent.job_id, { source: "test", force: true });
+    expect(again.ok).toBe(true);
+    if (again.ok) {
+      runs.push(again.done);
+      stopPageRun(sent.job_id);
+    }
+  });
+
   test("an upload stopped as its turn begins keeps its original, so it can be run again", async () => {
     const clear = PageStore.clearStages.bind(PageStore);
     let stoppedId = null as string | null;

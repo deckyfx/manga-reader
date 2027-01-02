@@ -101,6 +101,31 @@ describe("a text save", () => {
     expect(page.stored.get(1)?.translated_text).toBe("Hi there");
   });
 
+  test("from an earlier visit never names a revision a later visit's save made, so it can't overwrite newer text", async () => {
+    const page = server("p1");
+    const first = opened("p1", page);
+    const old = first.saver.type(block(1), "translated_text", "Old", 1);
+    // Back on the page later: something newer typed and saved there
+    const second = opened("p1", page);
+    await second.saver.send(second.saver.type(block(1), "translated_text", "Newer", 1));
+    opened("p2", server("p2"));
+    // The first visit's save goes only now: over the revision it was typed over, so the server refuses it
+    await expect(first.saver.send(old)).rejects.toBeInstanceOf(UnsavedTextError);
+    expect(page.stored.get(1)?.translated_text).toBe("Newer");
+  });
+
+  test("refused after the editor moved on is offered again, with the choice, when the page is next opened", async () => {
+    const page = server("p1");
+    const { saver } = opened("p1", page);
+    const target = saver.type(block(1), "translated_text", "Mine", 1);
+    opened("p2", server("p2"));
+    // A run translated the bubble meanwhile
+    page.stored.set(1, block(1, { translated_text: "The run's", text_rev: 7 }));
+    await expect(saver.send(target)).rejects.toBeInstanceOf(UnsavedTextError);
+    opened("p1", page);
+    expect(useTextDrafts.getState().drafts.get(1)).toMatchObject({ translated_text: "Mine", conflict: true });
+  });
+
   test("while the editor is still open, saves the draft as it is then: what was typed since, or nothing once taken back", async () => {
     const page = server("p1");
     const { saver } = opened("p1", page);
