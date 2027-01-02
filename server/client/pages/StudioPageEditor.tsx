@@ -266,9 +266,12 @@ export function StudioPageEditor() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- selectBlock is a new function every render and reads only the store
   }, [pageQ.data, askedBlock]);
 
-  const [published, setPublished] = useState<{ revision: number; notified: number; open_checks?: number | null } | null>(null);
+  /** A publish (or a rollback, which publishes an older revision) said as a notice, so the toolbar doesn't move. */
   const onPublished = (result: { revision: number; notified: number; open_checks?: number | null }) => {
-    setPublished(result);
+    toast.success(
+      `Published rev ${result.revision} · ${result.notified} open tab${result.notified === 1 ? "" : "s"} updated` +
+        (result.open_checks ? ` · ${result.open_checks} check${result.open_checks === 1 ? "" : "s"} still open` : ""),
+    );
     void qc.invalidateQueries({ queryKey: ["studio-page", id] });
     void qc.invalidateQueries({ queryKey: ["studio-history", id] });
   };
@@ -1103,12 +1106,6 @@ export function StudioPageEditor() {
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {actionError && <span className="text-xs text-red-400">{actionError.message}</span>}
           {styleError && <span className="text-xs text-red-400">Style not applied: {styleError}</span>}
-          {published && !publishM.isPending && (
-            <span className="text-xs text-emerald-400">
-              Published rev {published.revision} · {published.notified} open tab{published.notified === 1 ? "" : "s"} updated
-              {published.open_checks ? ` · ${published.open_checks} check${published.open_checks === 1 ? "" : "s"} still open` : ""}
-            </span>
-          )}
           {(!page.finalized || page.locked) && (
             // A state of the page rather than a step of its work, so beside the Actions menu rather than in it. A finalized
             // page shows it only while locked, to be unlocked (and then redone)
