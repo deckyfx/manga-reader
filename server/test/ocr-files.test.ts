@@ -85,6 +85,26 @@ describe("removing a reader's files", () => {
     expect(existsSync(join(folder("baberu"), "vision_int4.onnx"))).toBe(true);
   });
 
+  test("is refused for a reader whose folder holds the chosen reader's files (OCR_MODELS_DIR inside it), not for a folder beside it", async () => {
+    standIn("hayai");
+    standIn("baberu");
+    holdSetting("OCR_ENGINE", "charspot");
+    const before = Bun.env.OCR_MODELS_DIR;
+    Bun.env.OCR_MODELS_DIR = join(folder("hayai"), "charspot");
+    try {
+      const { cookie } = await signedIn("admin");
+      const refused = await remove("hayai", { cookie });
+      expect(refused.status).toBe(409);
+      expect(refused.body.error).toBe("The chosen reader's files are in Hayai's folder (OCR_MODELS_DIR).");
+      expect(existsSync(folder("hayai"))).toBe(true);
+      // A folder merely named like the start of another isn't inside it
+      expect((await remove("baberu", { cookie })).status).toBe(200);
+    } finally {
+      if (before === undefined) delete Bun.env.OCR_MODELS_DIR;
+      else Bun.env.OCR_MODELS_DIR = before;
+    }
+  });
+
   test("is refused while a reader is being downloaded or made ready", async () => {
     standIn("manga-ocr");
     holdSetting("OCR_ENGINE", "charspot");

@@ -152,8 +152,10 @@ loops and drops lines on long passages and reads パ as バ; CharSpot drops Lati
 (`f文` for `if文`). CharSpot also reads a crop in about 29 ms, against about 95 ms for Hayai.
 
 **Upgrading from a version where Hayai was the default:** a server whose Settings never named a reader (it was left on
-the default) reads with CharSpot after the upgrade, and downloads it (about 193 MB) at its next start; Hayai goes on
-reading while it arrives. To keep Hayai, choose it in Settings → Models. A server whose Settings name a reader keeps it.
+the default) reads with CharSpot after the upgrade, and downloads it (about 193 MB) at its next start; reading waits
+for it, as it does for any model a start downloads (Hayai doesn't stand in meanwhile: only a reader changed in Settings
+while the server runs is covered by the one before). To keep Hayai, choose it in Settings → Models before upgrading, or
+after, where it takes over at once since its files are there. A server whose Settings name a reader keeps it.
 
 Each reader's files can be removed from the same list once it isn't the one chosen ("Remove files", admins only):
 its folder under `data/models/` is deleted, and choosing it again downloads it again. Nothing is removed while a reader

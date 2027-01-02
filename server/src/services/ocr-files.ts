@@ -8,7 +8,7 @@
  * downloads and checks its files again, as a first choice would.
  */
 import { readdirSync, rmSync, statSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { env } from "@/env";
 import { childLogger } from "@/lib/logger";
 import { runtime } from "@/runtime-config";
@@ -61,8 +61,10 @@ function heldBack(engine: OcrEngineName): string | null {
   const chosen = runtime.OCR_ENGINE;
   if (engine === chosen) return `${name} is the reader chosen in Settings: choose another one first.`;
   if (engine === ocrEngineHandling()) return `${name} still reads until ${OCR_ENGINES[chosen].name} can take over.`;
-  // An expert's OCR_MODELS_DIR may name this reader's folder for the chosen one's files
-  if (resolve(ownOcrFolder(engine)) === resolve(env.OCR_MODELS_DIR)) return `The chosen reader's files are in ${name}'s folder (OCR_MODELS_DIR).`;
+  // An expert's OCR_MODELS_DIR may put the chosen reader's files in this reader's folder, or in one inside it, which
+  // removing this folder would take with it. Compared by path components, not as strings (hayai2 isn't inside hayai)
+  const inside = relative(resolve(ownOcrFolder(engine)), resolve(env.OCR_MODELS_DIR));
+  if (inside === "" || (!inside.startsWith("..") && !isAbsolute(inside))) return `The chosen reader's files are in ${name}'s folder (OCR_MODELS_DIR).`;
   return null;
 }
 
@@ -89,6 +91,10 @@ export async function removeOcrFiles(engine: OcrEngineName): Promise<string | nu
     const held = heldBack(engine);
     if (held) return held;
     if ((await releaseOcrEngine(engine)) === "busy") return `${OCR_ENGINES[engine].name} is reading a crop now: try again in a moment.`;
+    // Asked again after that wait, with nothing in between from here to the removal: a reader chosen in Settings while
+    // the model was let go is saved at once, before its own turn in this queue, and must keep its files
+    const chosenMeanwhile = heldBack(engine);
+    if (chosenMeanwhile) return chosenMeanwhile;
     const dir = ownOcrFolder(engine);
     const bytes = ocrBytesOnDisk(engine);
     rmSync(dir, { recursive: true, force: true });
