@@ -91,9 +91,14 @@ describe("giving up a turn", () => {
     const waiting = runExclusiveResult(async () => { log.push("waiting ran"); }, undefined, giveUp.signal);
     const behind = runExclusiveResult(recorder(log, "behind"));
     giveUp.abort(reason);
-    // Said while the work ahead still holds the queue
-    await expect(waiting).rejects.toBe(reason);
-    ahead.resolve();
+    try {
+      // Said while the work ahead still holds the queue
+      const said = await Promise.race([waiting.then(() => "resolved", (err: unknown) => err), Bun.sleep(500).then(() => "still waiting")]);
+      expect(said).toBe(reason);
+    } finally {
+      // Let go however that went, so a failure here doesn't hold the queue for every test after it
+      ahead.resolve();
+    }
     await holding;
     await behind;
     expect(log).toEqual(["behind in", "behind out"]);
