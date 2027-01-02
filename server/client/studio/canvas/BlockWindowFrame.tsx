@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { GripHorizontal, LocateFixed } from "lucide-react";
 import { PANEL_WIDTH } from "./config";
-import { clampPanelPin, readPanelPin, savePanelPin, type PanelPin } from "./panel-pin";
+import { areaSpot, clampPanelPin, readPanelPin, savePanelPin, type PanelPin } from "./panel-pin";
 
 /** Where the window sits and how it moves, from whoever places it (the canvas, or the Compare view). */
 export interface WindowPlace {
@@ -116,12 +116,15 @@ export function BlockWindowFrame({ spot, pinned, onPin, hostRef, label, header, 
 export function WindowArea({ children, window: render }: { children: ReactNode; window: ((place: WindowPlace) => ReactNode) | null }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const [pin, setPin] = useState<PanelPin | null>(readPanelPin);
-  const [width, setWidth] = useState(0);
+  // Both sides are followed: a place kept from a wider or taller canvas is shown inside this area, not off its edge
+  const [area, setArea] = useState({ width: 0, height: 0 });
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
-    setWidth(host.clientWidth);
-    const observer = new ResizeObserver(() => setWidth(host.clientWidth));
+    const measure = () => setArea((current) =>
+      current.width === host.clientWidth && current.height === host.clientHeight ? current : { width: host.clientWidth, height: host.clientHeight });
+    measure();
+    const observer = new ResizeObserver(measure);
     observer.observe(host);
     return () => observer.disconnect();
   }, []);
@@ -129,11 +132,11 @@ export function WindowArea({ children, window: render }: { children: ReactNode; 
     setPin(next);
     savePanelPin(next);
   };
-  const spot = pin ?? { left: Math.max(8, width - PANEL_WIDTH - 8), top: 8 };
+  const spot = areaSpot(pin, area);
   return (
     <div ref={hostRef} className="relative flex min-h-0 min-w-0 flex-1">
       {children}
-      {render && width > 0 && render({ spot, pinned: pin !== null, onPin, hostRef })}
+      {render && area.width > 0 && render({ spot, pinned: pin !== null, onPin, hostRef })}
     </div>
   );
 }

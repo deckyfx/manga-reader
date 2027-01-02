@@ -49,6 +49,16 @@ export function clampPanelPin(pin: PanelPin, width: number, height: number): Pan
   return left === pin.left && top === pin.top ? pin : { left, top };
 }
 
+/**
+ * Where the window sits in an area that places it with no bubble to put it beside (the Compare view): the place it was
+ * dragged to, kept inside this area (a place kept from a wider canvas would be off its edge, Follow with it), or else
+ * the area's top right. What is kept stays as it was, as on the canvas: the next wider area gets it back.
+ */
+export function areaSpot(pin: PanelPin | null, area: { width: number; height: number }): PanelPin {
+  if (pin) return clampPanelPin(pin, area.width, area.height);
+  return { left: Math.max(8, area.width - PANEL_WIDTH - 8), top: 8 };
+}
+
 /** A bubble's bounds on screen, in the canvas area's pixels. */
 export interface ScreenBounds {
   left: number;
