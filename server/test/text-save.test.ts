@@ -161,6 +161,42 @@ describe("a page action's wait on the drafts", () => {
     expect(page.stored.get(1)).toMatchObject({ translated_text: "Mine", text_rev: 6 });
   });
 
+  test("saves what was typed while its own saves were out before it lets the action go", async () => {
+    const page = server("p1");
+    const { saver } = opened("p1", page);
+    saver.type(block(1), "translated_text", "A", 1);
+    page.hold();
+    let settled = false;
+    const waiting = saver.settleAll().then(() => { settled = true; });
+    await flushed();
+    // Typed while the save of "A" is on its way
+    saver.type(block(1), "translated_text", "B", 1);
+    page.held.shift()!.answer();
+    await flushed();
+    await flushed();
+    expect(settled).toBe(false);
+    page.held.shift()!.answer();
+    await waiting;
+    expect(page.stored.get(1)?.translated_text).toBe("B");
+    expect(useTextDrafts.getState().drafts.size).toBe(0);
+  });
+
+  test("refuses the action while somebody keeps typing through every round", async () => {
+    const page = server("p1");
+    const { saver } = opened("p1", page);
+    saver.type(block(1), "translated_text", "0", 1);
+    page.hold();
+    // Its outcome taken at once: it fails before the loop below is done with it
+    const waiting = saver.settleAll().then(() => null, (err: unknown) => err);
+    for (let round = 1; round <= 3; round++) {
+      await flushed();
+      saver.type(block(1), "translated_text", String(round), 1);
+      page.held.shift()!.answer();
+      await flushed();
+    }
+    expect(await waiting).toBeInstanceOf(UnsavedTextError);
+  });
+
   test("waits for a save under way, and lets go of a draft over a bubble deleted since", async () => {
     const page = server("p1", [block(1), block(2)]);
     const { saver } = opened("p1", page);

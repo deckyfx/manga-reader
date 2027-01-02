@@ -13,7 +13,7 @@ import { dirname, join } from "node:path";
 import { bootState } from "@/boot-state";
 import { maskToPng } from "@/lib/mask";
 import { inferenceHandlers, inferenceQueue } from "@/queue/inference-queue";
-import { hasPendingLock, runExclusive } from "@/queue/page-queue";
+import { hasPendingLock, runExclusive, withPageLock } from "@/queue/page-queue";
 import { pageEngines } from "@/services/page-engines";
 import { pageRunLive, runStoredPage, stopPageRun, STOPPED } from "@/services/page-jobs";
 import { PagePipeline } from "@/services/page-pipeline";
@@ -216,6 +216,27 @@ describe("stopping a page", () => {
     // Its turn, when it comes, does nothing
     other.resolve();
     await runExclusive(async () => {});
+    expect(detections).toBe(0);
+    expect(await PageStore.findById(pageId!)).toMatchObject({ status: "error", errorMessage: STOPPED });
+  });
+
+  test("waiting for the page while a Studio action holds it lets go at once, not when the action ends", async () => {
+    const { pages: [pageId] } = await newWorkspace(1);
+    // A Studio edit or run holds the page
+    const action = Promise.withResolvers<void>();
+    gates.push(action.resolve);
+    runs.push(withPageLock(pageId!, () => action.promise));
+    const { done } = await startRun(pageId!);
+
+    expect((await stop(pageId!)).status).toBe(202);
+    const ended = await Promise.race([done.then(() => true), Bun.sleep(1_000).then(() => false)]);
+    expect(ended).toBe(true);
+    expect(pageRunLive(pageId!)).toBe(false);
+    expect(await PageStore.findById(pageId!)).toMatchObject({ status: "error", errorMessage: STOPPED });
+
+    // Its turn at the page, when the action ends, does nothing
+    action.resolve();
+    await withPageLock(pageId!, async () => {});
     expect(detections).toBe(0);
     expect(await PageStore.findById(pageId!)).toMatchObject({ status: "error", errorMessage: STOPPED });
   });

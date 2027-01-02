@@ -235,7 +235,19 @@ async function startRun(
   await PageStore.update(id, { status: "queued", errorMessage: null });
   // Page lock before the global queue (the same order as Studio runs): a Studio edit, run or publish already
   // holding the lock finishes before this run clears the page's files, stages and blocks
-  const done = withPageLock(id, async () => {
+  /** Its lock's turn came: from then on a stop is the run's own business (the queue's wait, or runJob). */
+  let entered = false;
+  let released = false;
+  /** Lets go of the run's pending slot and handle, once, whichever way it ends. */
+  const release = (): void => {
+    if (released) return;
+    released = true;
+    pendingPages--;
+    // A run of the page started after this one was stopped has a handle of its own
+    if (liveRuns.get(id) === run) liveRuns.delete(id);
+  };
+  const locked = withPageLock(id, async () => {
+    entered = true;
     // Stopped while it waited for the page: it was said so then, and nothing is left to do
     if (stop.aborted) return;
     let resume = false;
@@ -282,11 +294,21 @@ async function startRun(
   })
     // runJob reports pipeline errors itself; anything that escapes still has to end the job for its subscribers
     .catch((err: unknown) => failJob(id, err))
-    .finally(() => {
-      pendingPages--;
-      // A run of the page started after this one was stopped has a handle of its own
-      if (liveRuns.get(id) === run) liveRuns.delete(id);
+    .finally(release);
+  // Stopped while a Studio action holds the page, it stops waiting for it: `done` settles and its slot is let go at
+  // once. Its turn at the lock, when it comes, finds the stop and does nothing
+  const done = new Promise<void>((resolve) => {
+    const onStop = (): void => {
+      if (entered) return;
+      release();
+      resolve();
+    };
+    stop.addEventListener("abort", onStop, { once: true });
+    void locked.finally(() => {
+      stop.removeEventListener("abort", onStop);
+      resolve();
     });
+  });
   return { done };
 }
 

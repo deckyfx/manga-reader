@@ -84,6 +84,9 @@ const textsOf = (draft: TextDraft): DraftTexts => ({
 const chains = new Map<string, Promise<number | undefined>>();
 
 /** Saves the block window's text for one opening of the page editor (see the file's comment). */
+/** How many rounds of saves a page action waits through for text typed meanwhile (see TextSaver.settleAll). */
+const SETTLE_ROUNDS = 3;
+
 export class TextSaver {
   constructor(private readonly deps: TextSaverDeps) {}
 
@@ -183,6 +186,22 @@ export class TextSaver {
    * for the person's choice after a refusal, or when a draft still can't be saved: an action must not run then.
    */
   async settleAll(): Promise<void> {
+    // Text typed while a round's saves were out is a draft of its own, saved by the next round; a person still typing
+    // after a few rounds is told so rather than have the action run over what they type
+    for (let round = 0; round < SETTLE_ROUNDS; round++) {
+      await this.settleRound();
+      if (!this.here() || this.unsavedBlocks().length === 0) return;
+    }
+    throw new UnsavedTextError("A bubble's text is still being typed: try again once it is done", this.unsavedBlocks()[0]!);
+  }
+
+  /** This opening's drafts on bubbles that still exist, conflicts left out: what a round of saves leaves unsaved. */
+  private unsavedBlocks(): number[] {
+    return [...useTextDrafts.getState().drafts].filter(([blockId, draft]) => !draft.conflict && this.deps.hasBlock(blockId)).map(([blockId]) => blockId);
+  }
+
+  /** One round of {@link settleAll}: waits for the saves under way, then saves every draft left. */
+  private async settleRound(): Promise<void> {
     const prefix = `${this.deps.pageId}:`;
     await Promise.all([...chains].filter(([key]) => key.startsWith(prefix)).map(([, chain]) => chain));
     if (!this.here()) return;
