@@ -594,6 +594,47 @@ describe("installed fonts", () => {
   }));
 });
 
+describe("Comic Neue, which comes with the server", () => {
+  const FAMILY = ["ComicNeue-Bold.ttf", "ComicNeue-BoldItalic.ttf", "ComicNeue-Italic.ttf", "ComicNeue-Regular.ttf"];
+
+  test("is listed, served with its licence and lettered in with an empty fonts folder", () => withFontsDir(async () => {
+    const { cookie } = await signedIn("contributor");
+    const listed = await call<{ installed: { file: string; bytes: number; bundled: boolean }[] }>("GET", "/studio/api/fonts", undefined, { cookie });
+    expect(listed.body.installed.filter((f) => f.bundled).map((f) => f.file)).toEqual(FAMILY);
+    expect(listed.body.installed.every((f) => f.bytes > 10_000)).toBe(true);
+
+    const served = await app.handle(new Request("http://localhost/studio/api/fonts/installed/ComicNeue-Regular.ttf", { headers: { cookie: `${SESSION_COOKIE}=${cookie}` } }));
+    expect(served.status).toBe(200);
+    expect(served.headers.get("link")).toContain("OFL.txt");
+    expect((await served.arrayBuffer()).byteLength).toBe(listed.body.installed.find((f) => f.file === "ComicNeue-Regular.ttf")!.bytes);
+
+    // Its regular face loads the rest of its family, so a bold or italic run letters in the family's own face
+    const typesetter = await getTypesetter(["ComicNeue-Regular.ttf"]);
+    for (const face of FAMILY) expect([face, typesetter.hasFont(face)]).toEqual([face, true]);
+  }));
+
+  test("letters lower case where Anime Ace, which has capitals only, can't", async () => {
+    const typesetter = await getTypesetter(["ComicNeue-Regular.ttf"]);
+    const area = rectArea({ x: 0, y: 0, w: 600, h: 200 }, false);
+    const draw = (font: FontChoice, uppercase: boolean, text: string) =>
+      typesetBlock(typesetter, { id: 1, text, area, style: { font, uppercase } }, { width: 1000, height: 1000 }, 40)!.paths!.d;
+    expect(draw("ComicNeue-Regular.ttf", false, "Hello there")).not.toBe(draw("ComicNeue-Regular.ttf", false, "HELLO THERE"));
+    expect(draw("ComicNeue-Regular.ttf", true, "Hello there")).toBe(draw("ComicNeue-Regular.ttf", false, "HELLO THERE"));
+    expect(draw("ComicNeue-Regular.ttf", false, "Hello there")).not.toBe(draw("regular", false, "Hello there"));
+  });
+
+  test("gives way to a file of the same name in the fonts folder", () => withFontsDir(async (dir) => {
+    const { cookie } = await signedIn("contributor");
+    await copyFile(FONT_FILES.italic, join(dir, "ComicNeue-Regular.ttf"));
+    const listed = await call<{ installed: { file: string; bytes: number; bundled: boolean }[] }>("GET", "/studio/api/fonts", undefined, { cookie });
+    const regular = listed.body.installed.filter((f) => f.file === "ComicNeue-Regular.ttf");
+    expect(regular).toEqual([{ file: "ComicNeue-Regular.ttf", bytes: Bun.file(FONT_FILES.italic).size, bundled: false }]);
+    const served = await app.handle(new Request("http://localhost/studio/api/fonts/installed/ComicNeue-Regular.ttf", { headers: { cookie: `${SESSION_COOKIE}=${cookie}` } }));
+    expect(served.headers.get("link")).toBeNull();
+    expect((await served.arrayBuffer()).byteLength).toBe(Bun.file(FONT_FILES.italic).size);
+  }));
+});
+
 describe("the Studio's installed fonts", () => {
   test("a font that failed to load is asked for again; one that loaded is not", async () => {
     const typesetter = await getTypesetter();
@@ -640,6 +681,7 @@ describe("the doctor", () => {
     try {
       Bun.env.FONTS_DIR = dir;
       expect((await fonts()).at(-1)).toMatchObject({ state: "ok", detail: expect.stringContaining("none installed") });
+      expect(await fonts()).toContainEqual({ area: "fonts", state: "ok", detail: expect.stringContaining("4 built in beside Anime Ace") });
       await mkdir(dir, { recursive: true });
       await copyFile(FONT_FILES.regular, join(dir, "Good.ttf"));
       expect((await fonts()).at(-1)).toMatchObject({ state: "ok", detail: expect.stringContaining("1 installed") });

@@ -58,7 +58,7 @@ import { decodeBase64Image, MAX_IMAGE_BYTES, runStoredPage, submitPageJob } from
 import { MASK_LAYER_FILES, PagePipeline, sfxChosen, type BlockShape, type PageBlock } from "@/services/page-pipeline";
 import { runPageStage, sfxLevelFor, type RunnableStage } from "@/services/page-stages";
 import { lockPage, resetPage, unlockPage } from "@/services/page-lock";
-import { FONT_FILES, installedFontFile, listInstalledFonts } from "@/services/typeset-service";
+import { BUNDLED_FONTS, FONT_FILES, installedFontFile, isBundledFont, listInstalledFonts } from "@/services/typeset-service";
 import { applyTuning, staleStagesFor, tuningError, type TuningKey } from "@/shared/page-tuning";
 import { bakeStyle, type StyleLook } from "@/shared/text-styles";
 import { FONT_NAMES, INSTALLED_FONT_PATTERN, type TextStyle } from "@/shared/typeset";
@@ -603,8 +603,11 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
     {
       response: {
         200: t.Object({
-          /** Fonts in the server's fonts folder, by file name: what a style's `font` names. */
-          installed: t.Array(t.Object({ file: t.String(), bytes: t.Integer() })),
+          /**
+           * Fonts a style can choose besides Anime Ace, by file name (what a style's `font` names): the server's fonts
+           * folder's, and those that come with the server (`bundled`; Comic Neue).
+           */
+          installed: t.Array(t.Object({ file: t.String(), bytes: t.Integer(), bundled: t.Boolean() })),
         }),
       },
     },
@@ -616,7 +619,12 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       const file = await installedFontFile(params.file);
       if (!file) return status(404, { error: "no such font" });
       return new Response(file, {
-        headers: { "content-type": params.file.toLowerCase().endsWith(".otf") ? "font/otf" : "font/ttf", "cache-control": "no-cache" },
+        headers: {
+          "content-type": params.file.toLowerCase().endsWith(".otf") ? "font/otf" : "font/ttf",
+          "cache-control": "no-cache",
+          // One that comes with the server is handed on with its licence, as the fallbacks are
+          ...(isBundledFont(params.file) && file.name === BUNDLED_FONTS[params.file] ? { link: `</studio/api/fonts/ascii/OFL.txt>; rel="license"` } : {}),
+        },
       });
     },
     { params: t.Object({ file: t.String({ pattern: INSTALLED_FONT_PATTERN }) }), response: { 404: ErrBody } },

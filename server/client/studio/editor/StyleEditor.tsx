@@ -4,7 +4,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlignCenter, AlignLeft, AlignRight, Loader2, X } from "lucide-react";
+import { AlignCenter, AlignLeft, AlignRight, Info, Loader2, X } from "lucide-react";
 import {
   type BlockPatch,
   type FontChoice,
@@ -94,17 +94,25 @@ const ORIENTATION_LABELS: Record<Orientation, string> = {
 /** An installed font's name as shown: its file name without the extension. */
 export const fontLabel = (file: string): string => file.replace(/\.(ttf|otf)$/i, "");
 
+/** A built-in font's name as shown: its file name in words (`ComicNeue-BoldItalic.ttf` is "Comic Neue Bold Italic"). */
+const builtInLabel = (file: string): string => fontLabel(file).replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_]+/g, " ");
+
+/** Why capitals can't be switched off in Anime Ace, whose lower-case letters are small capitals. */
+export const ANIME_ACE_CAPITALS = "Anime Ace has capitals only: its lower-case letters are drawn as capitals too, so this changes nothing in it. Choose a font with lower case (Comic Neue, or one installed) to letter without capitals.";
+
 /**
  * The controls for how lettering looks, shared by a block's style and a named style's. `shown` is what is drawn now and
  * `base` what an unset field falls back to — the block's named style, or nothing for a named style itself — so a value
  * chosen equal to it is left unset rather than stored again.
  */
-export function LookFields({ shown, base, onChange, disabled, installedFonts }: {
+export function LookFields({ shown, base, onChange, disabled, installedFonts, builtInFonts = [] }: {
   shown: StyleLook;
   base: StyleLook;
   onChange: (patch: Partial<StyleLook>) => void;
   disabled: boolean;
   installedFonts: readonly InstalledFont[];
+  /** Those of `installedFonts` that come with the server, listed under a heading of their own. */
+  builtInFonts?: readonly InstalledFont[];
 }) {
   const pick = <K extends LookField>(key: K, value: StyleLook[K]) =>
     // A number being stepped through stays set even at the automatic value (see lookOverride)
@@ -112,6 +120,10 @@ export function LookFields({ shown, base, onChange, disabled, installedFonts }: 
   const font = shown.font ?? "bold";
   // A font a style names that the folder no longer has is still shown, so it can be seen and changed
   const fonts = installedFonts.includes(font as InstalledFont) || !isInstalledFont(font) ? installedFonts : [...installedFonts, font as InstalledFont];
+  const builtIn = fonts.filter((file) => builtInFonts.includes(file));
+  const folder = fonts.filter((file) => !builtInFonts.includes(file));
+  // Anime Ace (one of its variants, not an installed font) has no lower case for the capitals switch to show
+  const capitalsOnly = !isInstalledFont(font);
   return (
     <>
       <label className="flex items-center justify-between gap-2">
@@ -127,9 +139,14 @@ export function LookFields({ shown, base, onChange, disabled, installedFonts }: 
             <option value="bold">Bold</option>
             <option value="italic">Italic</option>
           </optgroup>
-          {fonts.length > 0 && (
+          {builtIn.length > 0 && (
+            <optgroup label="Built in">
+              {builtIn.map((file) => <option key={file} value={file}>{builtInLabel(file)}</option>)}
+            </optgroup>
+          )}
+          {folder.length > 0 && (
             <optgroup label="Installed">
-              {fonts.map((file) => (
+              {folder.map((file) => (
                 <option key={file} value={file}>{fontLabel(file)}{installedFonts.includes(file) ? "" : " (missing)"}</option>
               ))}
             </optgroup>
@@ -178,15 +195,23 @@ export function LookFields({ shown, base, onChange, disabled, installedFonts }: 
           {ORIENTATIONS.map((value) => <option key={value} value={value}>{ORIENTATION_LABELS[value]}</option>)}
         </select>
       </label>
-      <Toggle
-        size="sm"
-        checked={shown.uppercase ?? true}
-        disabled={disabled}
-        onChange={(on) => pick("uppercase", on)}
-        className="gap-1.5"
-      >
-        Capitals
-      </Toggle>
+      <span className="flex items-center gap-1.5">
+        <Toggle
+          size="sm"
+          checked={shown.uppercase ?? true}
+          disabled={disabled || capitalsOnly}
+          onChange={(on) => pick("uppercase", on)}
+          className="gap-1.5"
+        >
+          Capitals
+        </Toggle>
+        {capitalsOnly && (
+          // Focusable, so the reason can be reached without a mouse; the switch itself is disabled and can't be
+          <span tabIndex={0} role="img" aria-label={ANIME_ACE_CAPITALS} title={ANIME_ACE_CAPITALS} className="text-gray-400 hover:text-gray-200 focus-visible:outline focus-visible:outline-indigo-400 rounded-full">
+            <Info size={12} aria-hidden />
+          </span>
+        )}
+      </span>
     </>
   );
 }
@@ -206,7 +231,7 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
   /** Starts expanded (the block window's Lettering tab). */
   open?: boolean;
 }) {
-  const { styles, workspaceId, installedFonts, applyStyle, choosingStyle, registerFlush, heldStyles, editStamp, afterShortcuts, pressCount } = useLettering();
+  const { styles, workspaceId, installedFonts, builtInFonts, applyStyle, choosingStyle, registerFlush, heldStyles, editStamp, afterShortcuts, pressCount } = useLettering();
   // While a style chosen for the block waits to be saved, its look stays as it is: the choice replaces it on landing.
   // So does the look of a block whose style is being deleted, which gives the block the look it has then
   const choosing = choosingStyle.has(block.id) || (block.style_id !== null && heldStyles.has(block.style_id));
@@ -335,7 +360,7 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
             ))}
           </div>
         )}
-        <LookFields shown={shown} base={base} onChange={change} disabled={locked} installedFonts={installedFonts} />
+        <LookFields shown={shown} base={base} onChange={change} disabled={locked} installedFonts={installedFonts} builtInFonts={builtInFonts} />
         <NumberField label="Rotation °" value={style.rotation} min={-180} max={180} step={1} placeholder="0" disabled={locked}
           onChange={(v) => change({ rotation: v === 0 ? undefined : v })} />
         <div className="flex items-center justify-end">

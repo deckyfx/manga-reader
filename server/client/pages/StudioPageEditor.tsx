@@ -662,6 +662,7 @@ export function StudioPageEditor() {
     styles: pageStyles ?? [],
     workspaceId,
     installedFonts: (fontsQ.data?.installed ?? []).map((font) => font.file as LetteringContextValue["installedFonts"][number]),
+    builtInFonts: (fontsQ.data?.installed ?? []).filter((font) => font.bundled).map((font) => font.file as LetteringContextValue["builtInFonts"][number]),
     applyStyle,
     choosingStyle,
     registerFlush,

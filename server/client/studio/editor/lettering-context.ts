@@ -11,8 +11,10 @@ export interface LetteringContextValue {
   styles: NamedStyle[];
   /** The page's workspace; null for a loose page, which has no styles of its own. */
   workspaceId: number | null;
-  /** Fonts in the server's fonts folder. */
+  /** Fonts a style can choose besides Anime Ace: the server's fonts folder's and those that come with it. */
   installedFonts: InstalledFont[];
+  /** Those of them that come with the server (Comic Neue), offered under a heading of their own. */
+  builtInFonts: InstalledFont[];
   /** Letters the block in this style (null: none); its look overrides go, where its text sits stays. */
   applyStyle: (blockId: number, styleId: number | null) => void;
   /**
@@ -46,6 +48,7 @@ export const LetteringContext = createContext<LetteringContextValue>({
   styles: [],
   workspaceId: null,
   installedFonts: [],
+  builtInFonts: [],
   applyStyle: () => {},
   choosingStyle: new Set(),
   registerFlush: () => () => {},

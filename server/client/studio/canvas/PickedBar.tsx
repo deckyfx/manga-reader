@@ -123,7 +123,7 @@ export function PickedBar({ count, disabled, onStyle, styles, onNamedStyle, onIn
           </button>
         ))}
       </span>
-      <span className="flex items-center gap-0.5">
+      <span className="flex items-center gap-0.5" title="Regions in Anime Ace stay in capitals either way: it has no lower case">
         Capitals
         <button type="button" disabled={disabled} onClick={() => onStyle({ uppercase: true }, `Capitals in ${count} regions`)} className={button}>on</button>
         <button type="button" disabled={disabled} onClick={() => onStyle({ uppercase: false }, `No capitals in ${count} regions`)} className={button}>off</button>

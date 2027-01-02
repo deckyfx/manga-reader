@@ -101,8 +101,15 @@ export async function fonts(): Promise<Check[]> {
     const { fontsDir, getTypesetter, listInstalledFonts } = await import("@/services/typeset-service");
     await getTypesetter();
     const checks: Check[] = [{ area: "fonts", state: "ok", detail: "the three Anime Ace faces and their fallbacks (symbols, punctuation, Japanese) load and parse" }];
+    const listed = await listInstalledFonts();
+    // Comic Neue, which comes with the server (unless the fonts folder has a file of its name, listed below instead)
+    const bundled = listed.filter((font) => font.bundled).map((font) => font.file);
+    const withBundled = await getTypesetter(bundled);
+    const unbundled = bundled.filter((file) => !withBundled.hasFont(file));
+    if (unbundled.length > 0) checks.push({ area: "fonts", state: "bad", detail: `${unbundled.join(", ")}, built in, can't be read` });
+    else if (bundled.length > 0) checks.push({ area: "fonts", state: "ok", detail: `${bundled.length} built in beside Anime Ace: ${bundled.join(", ")}` });
     // Fonts somebody put in the fonts folder for lettering styles: one that doesn't parse letters as Anime Ace instead
-    const installed = (await listInstalledFonts()).map((font) => font.file);
+    const installed = listed.filter((font) => !font.bundled).map((font) => font.file);
     const typesetter = await getTypesetter(installed);
     const unread = installed.filter((file) => !typesetter.hasFont(file));
     if (installed.length === 0) checks.push({ area: "fonts", state: "ok", detail: `none installed — .ttf or .otf files in ${fontsDir()} can be chosen for styles` });

@@ -10,7 +10,12 @@ import animeAceItalic from "../../assets/fonts/anime-ace/animeace_i.ttf" with { 
 // To add one: pyftsubset DelaGothicOne-Regular.ttf --text='♥♡♪…' --layout-features='' --no-hinting --name-IDs='*'
 //   --notdef-outline --drop-tables+=GSUB,GPOS,GDEF,BASE,vhea,vmtx,DSIG,gasp
 import symbols from "../../assets/fonts/dela-gothic-one/dela-gothic-symbols.ttf" with { type: "file" };
+// Comic Neue (OFL, google/fonts at 6b14a9e, ofl/comicneue): a lettering family with real lower case, which Anime Ace
+// hasn't, offered beside the fonts folder's; its Bold is also the fallback for ASCII punctuation. See @/lib/licences.
 import ascii from "../../assets/fonts/comic-neue/ComicNeue-Bold.ttf" with { type: "file" };
+import comicNeue from "../../assets/fonts/comic-neue/ComicNeue-Regular.ttf" with { type: "file" };
+import comicNeueItalic from "../../assets/fonts/comic-neue/ComicNeue-Italic.ttf" with { type: "file" };
+import comicNeueBoldItalic from "../../assets/fonts/comic-neue/ComicNeue-BoldItalic.ttf" with { type: "file" };
 // Noto Sans JP (OFL, google/fonts), instanced at Bold and cut down to kana, the jōyō and JIS first-level kanji and their
 // marks by `bun run fonts:subset` (scripts/subset-fonts.ts). Its licence goes wherever it does: see @/lib/licences.
 import japanese from "../../assets/fonts/noto-sans-jp/NotoSansJP-Bold-lettering.ttf" with { type: "file" };
@@ -30,6 +35,21 @@ const log = childLogger("typeset");
 export const FONT_FILES: Record<FontName, string> = { regular: animeAce, bold: animeAceBold, italic: animeAceItalic, symbols, ascii, japanese };
 
 /**
+ * Fonts that come with the server and are offered as if installed: listed with the fonts folder's, chosen for a style
+ * by the same file name, grouped into a family by it (`shared/font-family.ts`), and read from the executable. A file of
+ * the same name in the fonts folder is used in its place.
+ */
+export const BUNDLED_FONTS: Readonly<Record<string, string>> = {
+  "ComicNeue-Regular.ttf": comicNeue,
+  "ComicNeue-Bold.ttf": ascii,
+  "ComicNeue-Italic.ttf": comicNeueItalic,
+  "ComicNeue-BoldItalic.ttf": comicNeueBoldItalic,
+};
+
+/** Whether a font is one of those that come with the server, whatever the fonts folder holds. */
+export const isBundledFont = (name: string): boolean => Object.hasOwn(BUNDLED_FONTS, name);
+
+/**
  * Where installed fonts are: any TrueType or OpenType file put here can be chosen for a style. Read when asked, so a
  * font added while the server runs is offered at once; one replaced under the same name is read again after a restart.
  */
@@ -39,10 +59,12 @@ export const fontsDir = (): string => env.FONTS_DIR;
 export interface InstalledFontFile {
   file: InstalledFont;
   bytes: number;
+  /** Comes with the server (see {@link BUNDLED_FONTS}) rather than from the fonts folder. */
+  bundled: boolean;
 }
 
 /** The fonts in the fonts folder, by name; none when there is no such folder. Files named otherwise are left out. */
-export async function listInstalledFonts(): Promise<InstalledFontFile[]> {
+async function folderFonts(): Promise<InstalledFontFile[]> {
   let names: string[];
   try {
     names = await readdir(fontsDir());
@@ -51,18 +73,32 @@ export async function listInstalledFonts(): Promise<InstalledFontFile[]> {
     throw err;
   }
   const fonts: InstalledFontFile[] = [];
-  for (const name of names.filter(isInstalledFont).sort((a, b) => a.localeCompare(b))) {
+  for (const name of names.filter(isInstalledFont)) {
     const info = await stat(join(fontsDir(), name)).catch(() => null);
-    if (info?.isFile()) fonts.push({ file: name, bytes: info.size });
+    if (info?.isFile()) fonts.push({ file: name, bytes: info.size, bundled: false });
   }
   return fonts;
 }
 
-/** An installed font's file, or null when there is no such font. The name is checked, so it can't reach elsewhere. */
+/** The fonts a style can choose besides Anime Ace, by name: the fonts folder's and those that come with the server. */
+export async function listInstalledFonts(): Promise<InstalledFontFile[]> {
+  const fonts = await folderFonts();
+  for (const [name, path] of Object.entries(BUNDLED_FONTS)) {
+    if (!isInstalledFont(name) || fonts.some((font) => font.file === name)) continue;
+    fonts.push({ file: name, bytes: Bun.file(path).size, bundled: true });
+  }
+  return fonts.sort((a, b) => a.file.localeCompare(b.file));
+}
+
+/**
+ * An installed font's file, or null when there is no such font: the fonts folder's, else the one that comes with the
+ * server by that name. The name is checked, so it can't reach elsewhere.
+ */
 export async function installedFontFile(name: string): Promise<ReturnType<typeof Bun.file> | null> {
   if (!isInstalledFont(name)) return null;
   const file = Bun.file(join(fontsDir(), name));
-  return (await file.exists()) ? file : null;
+  if (await file.exists()) return file;
+  return isBundledFont(name) ? Bun.file(BUNDLED_FONTS[name]) : null;
 }
 
 /** Grey levels from the bubble background still counted as background when flood-filling the interior. */
@@ -223,7 +259,8 @@ const unreadable = new Map<string, string>();
 /** The installed font's file as it is now, to tell whether a failed one has changed since. */
 async function fileState(name: InstalledFont): Promise<string> {
   const info = await stat(join(fontsDir(), name)).catch(() => null);
-  return info?.isFile() ? `${info.size}:${info.mtimeMs}` : "missing";
+  if (info?.isFile()) return `${info.size}:${info.mtimeMs}`;
+  return isBundledFont(name) ? "bundled" : "missing";
 }
 
 /**

@@ -125,7 +125,7 @@ function StyleRow({ pageId, workspaceId, style, index, onMoveUp, canApply, onApp
   disabled: boolean;
   trackSave: (save: Promise<unknown>) => void;
 }) {
-  const { installedFonts, registerFlush, whenSaved, holdStyle } = useLettering();
+  const { installedFonts, builtInFonts, registerFlush, whenSaved, holdStyle } = useLettering();
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(style.name);
   /** The name field holds an edit of somebody's here, not yet saved: a refreshed name mustn't replace it. */
@@ -273,7 +273,7 @@ function StyleRow({ pageId, workspaceId, style, index, onMoveUp, canApply, onApp
               className="min-w-0 flex-1 bg-gray-900 border border-gray-700 rounded px-1 py-0.5 text-gray-200"
             />
           </label>
-          <LookFields shown={look} base={{}} onChange={change} disabled={disabled || deleting} installedFonts={installedFonts} />
+          <LookFields shown={look} base={{}} onChange={change} disabled={disabled || deleting} installedFonts={installedFonts} builtInFonts={builtInFonts} />
           <p className="col-span-2 text-[11px] text-gray-500">
             A change shows here at once. Pages using this style need Burn lettering again; they are marked for it, not burned.
           </p>
