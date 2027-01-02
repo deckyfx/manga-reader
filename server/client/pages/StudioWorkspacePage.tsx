@@ -113,6 +113,15 @@ export function StudioWorkspacePage() {
     refetchInterval: (query) => ("running" in (query.state.data ?? {}) && (query.state.data as { running: boolean }).running ? RUN_POLL_MS : false),
   });
 
+  // What a run would take is asked again whenever the pages are read again (a page unlocked, added or edited), so Run
+  // all isn't left disabled, or counting, by what was true before. A run going reports its own count
+  const pagesRead = workspaceQ.dataUpdatedAt;
+  useEffect(() => {
+    if (pagesRead === 0 || (runQ.data && "running" in runQ.data && runQ.data.running)) return;
+    void qc.invalidateQueries({ queryKey: ["workspace-run", id] });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the pages were read again, not on every poll of the run
+  }, [pagesRead, id, qc]);
+
   // Polling stops the moment a run reports itself finished, so the page data it changed is reloaded once, here
   const seenFinish = useRef<string | null>(null);
   const finishedAt = runQ.data && "finishedAt" in runQ.data ? runQ.data.finishedAt : null;
@@ -268,14 +277,8 @@ export function StudioWorkspacePage() {
     });
     if (ok) rerunM.mutate({ workspaceId: target, pageIds: going });
   };
-  /** Run all: the pages that need it. With none, it says how to start finished pages over rather than doing nothing. */
-  const runAll = () => {
-    if (pending === 0) {
-      toast.info("Every page is finished. To run some again from their originals, pick them with Select and use Re-run");
-      return;
-    }
-    runM.mutate();
-  };
+  /** Nothing left to run: every page is processed (the button is disabled, and its tooltip says how to start pages over). */
+  const allProcessed = pending === 0 && pages.length > 0;
 
   /**
    * Closes the workspace and goes back to the Studio at once, with the workspace already off the list: deleting its
@@ -419,16 +422,22 @@ export function StudioWorkspacePage() {
               <BookOpen size={14} /> Filed chapter
             </Link>
           )}
-          <button
-            onClick={runAll}
-            disabled={runM.isPending || run?.running === true || pages.length === 0}
+          {/* The tooltip is on a wrapper: some browsers show none for a disabled button */}
+          <span
             title={run?.running
               ? "A run is going"
-              : "Translate the pages that need it, keeping edits made to them. To start finished pages over, pick them with Select and use Re-run"}
-            className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-indigo-500 disabled:opacity-40"
+              : allProcessed
+                ? "All pages have been processed. To start some over from their originals, pick them with Select and use Re-run"
+                : "Translate the pages that need it, keeping edits made to them. To start finished pages over, pick them with Select and use Re-run"}
           >
-            <Play size={14} /> Run all{pending ? ` (${pending})` : ""}
-          </button>
+            <button
+              onClick={() => runM.mutate()}
+              disabled={runM.isPending || run?.running === true || pages.length === 0 || allProcessed}
+              className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-indigo-500 disabled:opacity-40"
+            >
+              <Play size={14} /> Run all{pending ? ` (${pending})` : ""}
+            </button>
+          </span>
           <button
             onClick={() => setClosing({ keepPages: false })}
             aria-label="Close workspace"
