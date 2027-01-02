@@ -255,18 +255,23 @@ export function StudioPageEditor() {
   // A canvas save lets the next one go as soon as it is queued, since the canvas keeps its own order from there. The
   // path is chosen when a save's turn comes
   const saveTurn = useRef<Promise<void>>(Promise.resolve());
+  /** The last save handed to the canvas, which a save without one waits for (the canvas may just have gone for Compare). */
+  const lastCanvasSave = useRef<Promise<unknown>>(Promise.resolve());
   const saveBlock: SaveBlock = useCallback((blockId, after, step) => {
     let next!: () => void;
     const turn = new Promise<void>((resolve) => { next = resolve; });
     const before = saveTurn.current;
     saveTurn.current = turn;
-    return before.then(() => {
+    return before.then(async () => {
       const canvas = canvasHandle.current;
       if (canvas) {
         const queued = canvas.saveBlock(blockId, after, step);
+        lastCanvasSave.current = queued;
         next();
         return queued;
       }
+      // Switching from Canvas to Compare leaves the canvas's saves still landing: read the block after they have
+      await Promise.allSettled([lastCanvasSave.current]);
       const direct = saveBlockNow(id, blockId, after);
       void direct.then(next, next);
       return direct;
