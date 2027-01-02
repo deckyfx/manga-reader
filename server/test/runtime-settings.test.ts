@@ -451,7 +451,7 @@ describe("switching models", () => {
       expect(body.parts.ocr.error).toBeString();
       // Still reading with what it had: the switch never left it without a reader
       expect(bootState.ocrReady).toBe(true);
-      expect(body.ocr_engines.map((engine: { id: string }) => engine.id).sort()).toEqual(["baberu", "hayai", "manga-ocr"]);
+      expect(body.ocr_engines.map((engine: { id: string }) => engine.id).sort()).toEqual(["baberu", "charspot", "hayai", "manga-ocr"]);
     } finally {
       bootState.ocrReady = ready;
       if (endpoint === undefined) delete Bun.env.HF_ENDPOINT;

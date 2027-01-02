@@ -102,7 +102,7 @@ describe("the setup wizard", () => {
     expect(body).toMatchObject({ databasePath: "/srv/manga/data/ocr.db", asks: { port: true, reachable: true } });
     expect(body.translators.map((choice: { value: string }) => choice.value)).toEqual(["local", "deepl", "sugoi", "llm", "auto"]);
     // Everything the steps offer comes from the server, so the page and Settings can't offer different things
-    expect(body.ocrs.map((choice: { value: string }) => choice.value).sort()).toEqual(["baberu", "hayai", "manga-ocr"]);
+    expect(body.ocrs.map((choice: { value: string }) => choice.value).sort()).toEqual(["baberu", "charspot", "hayai", "manga-ocr"]);
     expect(body.llmModels.map((choice: { value: string }) => choice.value)).toEqual(["index-translate-9b"]);
     expect(body.sfxLevels.map((choice: { value: string }) => choice.value)).toEqual(["off", "mild", "moderate", "aggressive"]);
     expect(body.models.map((model: { part: string }) => model.part).sort()).toEqual(["bubble", "dictionary", "inpaint", "ocr", "text_seg", "translate"]);
