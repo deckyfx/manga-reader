@@ -35,6 +35,11 @@ export interface LetteringContextValue {
    * otherwise overtake the press waiting on an earlier save), and one made before doesn't wait, which keeps the order.
    */
   afterShortcuts: (stamp: number) => Promise<void>;
+  /**
+   * How many shortcut presses there have been. A form edit made after a press starts a draft and a save of its own
+   * (its save group is this count), rather than joining an edit from before the press that the press waits for.
+   */
+  pressCount: () => number;
 }
 
 export const LetteringContext = createContext<LetteringContextValue>({
@@ -49,6 +54,7 @@ export const LetteringContext = createContext<LetteringContextValue>({
   holdStyle: () => () => {},
   editStamp: () => 0,
   afterShortcuts: async () => {},
+  pressCount: () => 0,
 });
 
 export const useLettering = (): LetteringContextValue => useContext(LetteringContext);

@@ -298,3 +298,49 @@ describe("saving typed text after a pause", () => {
     await answer();
   });
 });
+
+describe("a Lettering edit made after a shortcut press", () => {
+  /**
+   * The sequence: save A in flight, edit B waiting behind it, a shortcut press that waits for both, then edit C, which
+   * waits for the press. `pressGroup` is the group C is given: the press's own (what the editor does) or B's.
+   */
+  async function sequence(pressGroup: string): Promise<"finished" | "stuck"> {
+    const tracked: Promise<unknown>[] = [];
+    let now = 0;
+    const timers: { run: () => void; due: number }[] = [];
+    const queue = new SaveQueue<{ name: string; afterPress: boolean }>(100, {
+      saving: () => {},
+      error: () => {},
+      setTimer: (run, ms) => { const timer = { run, due: now + ms }; timers.push(timer); return timer; },
+      clearTimer: (timer) => { const at = timers.indexOf(timer as (typeof timers)[number]); if (at >= 0) timers.splice(at, 1); },
+    });
+    const tick = (ms: number) => { now += ms; for (const t of [...timers]) if (t.due <= now) { timers.splice(timers.indexOf(t), 1); t.run(); } };
+    let answerA!: () => void;
+    let press: Promise<unknown> = Promise.resolve();
+    const save = async (value: { name: string; afterPress: boolean }) => {
+      if (value.name === "A") return new Promise<void>((resolve) => { answerA = resolve; });
+      // An edit made after the press goes after it (`afterShortcuts`)
+      if (value.afterPress) await press;
+    };
+    const track = (saving: Promise<unknown>) => void tracked.push(saving.catch(() => {}));
+    queue.schedule({ name: "A", afterPress: false }, save, track, { group: "0" });
+    tick(100);
+    queue.schedule({ name: "B", afterPress: false }, save, track, { group: "0" });
+    // The press: flushes B, and waits for every save made before it
+    queue.flush();
+    press = Promise.allSettled([...tracked]);
+    queue.schedule({ name: "C", afterPress: true }, save, track, { group: pressGroup });
+    queue.flush();
+    answerA();
+    const all = Promise.allSettled([press, ...tracked]).then(() => "finished" as const);
+    return Promise.race([all, Bun.sleep(300).then(() => "stuck" as const)]);
+  }
+
+  test("goes in a save of its own, so it and the press don't wait on each other", async () => {
+    expect(await sequence("1")).toBe("finished");
+  });
+
+  test("(folded into the edit from before the press, as before, they did)", async () => {
+    expect(await sequence("0")).toBe("stuck");
+  });
+});

@@ -207,7 +207,7 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
   /** Starts expanded (the floating lettering panel). */
   open?: boolean;
 }) {
-  const { styles, workspaceId, installedFonts, applyStyle, choosingStyle, registerFlush, heldStyles, editStamp, afterShortcuts } = useLettering();
+  const { styles, workspaceId, installedFonts, applyStyle, choosingStyle, registerFlush, heldStyles, editStamp, afterShortcuts, pressCount } = useLettering();
   // While a style chosen for the block waits to be saved, its look stays as it is: the choice replaces it on landing.
   // So does the look of a block whose style is being deleted, which gives the block the look it has then
   const choosing = choosingStyle.has(block.id) || (block.style_id !== null && heldStyles.has(block.style_id));
@@ -226,6 +226,8 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
   const sent = useRef<Partial<TextStyle>>({});
   /** When each draft was last changed, in the order of edits and shortcut presses (see `afterShortcuts`). */
   const stamps = useRef(new WeakMap<Partial<TextStyle>, number>());
+  /** How many shortcut presses there had been when each draft began: its save group (see `pressCount`). */
+  const pressesAt = useRef(new WeakMap<Partial<TextStyle>, number>());
   const qc = useQueryClient();
   const saveBlock = useSaveBlock(pageId);
   const pending = { ...sent.current, ...(draft.current ?? {}) };
@@ -252,6 +254,8 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
     trackSave,
     // The preview showed the unsaved style: go back to what the server has
     () => void qc.invalidateQueries({ queryKey: ["studio-page", pageId] }),
+    // A draft begun after a shortcut press is a save of its own, never folded into one from before the press
+    (fields) => String(pressesAt.current.get(fields) ?? 0),
   );
 
   // A style chosen for the block sends this waiting look first, rather than waiting out its pause
@@ -259,9 +263,16 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
 
   const change = (patch: Partial<TextStyle>) => {
     // Every field changed since the last save began; those sent already aren't in it, but still show until they land
-    const fields = { ...(draft.current ?? {}), ...patch };
+    // A press since the draft began: that draft stays a save of its own (the press waits for it), shown as on its
+    // way, and this edit begins a new one
+    const presses = pressCount();
+    const earlier = draft.current;
+    const startOver = earlier !== null && (pressesAt.current.get(earlier) ?? 0) !== presses;
+    if (startOver) sent.current = { ...sent.current, ...earlier };
+    const fields = { ...(startOver ? {} : earlier ?? {}), ...patch };
     draft.current = fields;
     stamps.current.set(fields, editStamp());
+    pressesAt.current.set(fields, presses);
     setBlockStyle(block.id, compactStyle({ ...(block.style ?? {}), ...sent.current, ...fields }));
     schedule(fields);
   };
