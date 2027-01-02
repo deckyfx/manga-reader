@@ -31,6 +31,11 @@ describe("a reader loop", () => {
     expect(readerLoops("ー".repeat(MARK_LOOP))).toHaveLength(1);
   });
 
+  test("isn't a number: digits are left as they are, full-width ones too", () => {
+    expect(collapseReaderLoops("残高は10000000000円").text).toBe("残高は10000000000円");
+    expect(readerLoops("１００００００００００")).toEqual([]);
+  });
+
   test("isn't spaces: they are only spacing", () => {
     expect(readerLoops(" ".repeat(40))).toEqual([]);
   });

@@ -16,7 +16,7 @@
  */
 import { ApiError, type BlockPatch, type StudioPageDetail } from "../../api";
 import { nextVisit } from "./block-save";
-import { useTextDrafts, type DraftedBlock, type DraftField, type TextDraft } from "./text-drafts";
+import { keepRefusedAway, useTextDrafts, type DraftedBlock, type DraftField, type TextDraft } from "./text-drafts";
 
 /** The texts of a draft that were typed (a field left out wasn't). */
 export type DraftTexts = Pick<TextDraft, DraftField>;
@@ -81,14 +81,20 @@ const textsOf = (draft: TextDraft): DraftTexts => ({
  * when it saved nothing or failed. Kept across openings, so a save asked for on a return visit waits for one still
  * landing from the visit before.
  */
-const chains = new Map<string, Promise<number | undefined>>();
+const chains = new Map<string, Promise<Landed | undefined>>();
+
+/** A revision a save made, and the opening of the editor whose save made it. */
+interface Landed {
+  rev: number;
+  opening: number;
+}
 
 /**
  * The revision each block's last save made, by page and block. A save that runs after the editor has moved on can't ask
  * the drafts which revision it is over; once the block's chain has emptied it can't ask the save before it either, and
  * the revision it was typed over may be older than one this editor's own save made since. Revisions only go up.
  */
-const landedRevs = new Map<string, number>();
+const landedRevs = new Map<string, Landed>();
 
 /** Saves the block window's text for one opening of the page editor (see the file's comment). */
 /** How many rounds of saves a page action waits through for text typed meanwhile (see TextSaver.settleAll). */
@@ -147,8 +153,16 @@ export class TextSaver {
     return mine.then(() => {});
   }
 
+  /**
+   * A revision a save made, as one this opening's save may name: only one made by this opening or an earlier one. A
+   * later visit's save is text typed after this, which an older edit still waiting mustn't overwrite by naming it.
+   */
+  private usable(landed: Landed | undefined): number | undefined {
+    return landed && landed.opening <= this.deps.opening ? landed.rev : undefined;
+  }
+
   /** One save, in its turn; `landed` is the revision the block's save before it made, if it saved. */
-  private async run(target: TextSaveTarget, landed: number | undefined): Promise<number | undefined> {
+  private async run(target: TextSaveTarget, landed: Landed | undefined): Promise<Landed | undefined> {
     const { opening, save, changed, refused, isSfx } = this.deps;
     let texts: DraftTexts;
     let rev: number;
@@ -163,7 +177,7 @@ export class TextSaver {
       // The editor has moved on (another page, or this one opened again): what was typed is saved as it was asked
       // for, over the revision the block's save before it made, which the drafts can no longer say
       texts = target.texts;
-      rev = Math.max(landed ?? target.rev, landedRevs.get(`${this.deps.pageId}:${target.blockId}`) ?? target.rev, target.rev);
+      rev = Math.max(this.usable(landed) ?? target.rev, this.usable(landedRevs.get(`${this.deps.pageId}:${target.blockId}`)) ?? target.rev, target.rev);
     }
     if (texts.source_text === undefined && texts.translated_text === undefined) return undefined;
     try {
@@ -174,15 +188,18 @@ export class TextSaver {
       changed(detail);
       const answered = detail.blocks.find((b) => b.id === target.blockId);
       if (answered) {
-        landedRevs.set(`${this.deps.pageId}:${target.blockId}`, answered.text_rev);
+        landedRevs.set(`${this.deps.pageId}:${target.blockId}`, { rev: answered.text_rev, opening });
         useTextDrafts.getState().settle(opening, answered);
       }
-      return answered?.text_rev;
+      return answered ? { rev: answered.text_rev, opening } : undefined;
     } catch (err) {
       // The block moved on since the typing began: kept, for the person to choose, and still a failure, so an action
       // waiting on the saves doesn't run over the page's text as if this had been saved
       if (err instanceof ApiError && err.status === 409) {
-        useTextDrafts.getState().conflict(opening, target.blockId);
+        // Refused after the editor moved on: kept for the page, and offered with the choice when it is next open (or
+        // at once, in another opening of it that has nothing typed over the block), rather than lost with no word
+        if (this.here()) useTextDrafts.getState().conflict(opening, target.blockId);
+        else keepRefusedAway(this.deps.pageId, target.blockId, { ...texts, rev, conflict: true });
         refused();
         throw new UnsavedTextError(conflictMessage(1), target.blockId, { cause: err });
       }

@@ -442,6 +442,13 @@ export async function submitPageJob(load: () => Promise<Buffer>, options: Submit
         return { ok: true, job_id: id, cached: true };
       }
 
+      // A new upload has no original yet (detection writes it): stored now, so a run stopped before its turn can still
+      // be run again rather than sent again. A page that has one keeps it as it is until its own turn
+      const original = join(pageDir(id), "original.png");
+      if (!existsSync(original)) {
+        await mkdir(pageDir(id), { recursive: true });
+        await Bun.write(original, page);
+      }
       await startRun(id, page, { ...options, sfxLevel });
       queued = true;
       return { ok: true, job_id: id, cached: false };
