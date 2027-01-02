@@ -87,6 +87,20 @@ describe("a text save", () => {
     expect(page.stored.get(1)?.translated_text).toBe("Hi there");
   });
 
+  test("asked after another page opened, names the revision this block's last save made, not the older one it was typed over", async () => {
+    const page = server("p1");
+    const { saver } = opened("p1", page);
+    // Saved, and the block's chain has emptied since
+    await saver.send(saver.type(block(1), "translated_text", "Hi", 1));
+    await flushed();
+    // Typed again over the page's data as it was before that save landed (text_rev 3), then another page opens
+    const target = saver.type(block(1), "translated_text", "Hi there", 1);
+    opened("p2", server("p2"));
+    await saver.send(target);
+    expect(page.calls.map((call) => [call.patch.translated_text, call.patch.rev])).toEqual([["Hi", 3], ["Hi there", 4]]);
+    expect(page.stored.get(1)?.translated_text).toBe("Hi there");
+  });
+
   test("while the editor is still open, saves the draft as it is then: what was typed since, or nothing once taken back", async () => {
     const page = server("p1");
     const { saver } = opened("p1", page);

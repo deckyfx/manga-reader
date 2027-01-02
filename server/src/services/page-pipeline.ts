@@ -544,8 +544,12 @@ export class PagePipeline {
           b.needs_translate = false;
           b.translation_edited = false;
         }
-        if (out.engine) engine = out.engine;
-        if (out.told) sent = mergeSent(sent, out.told);
+        // A partial answer that brought nothing back translated nothing: it doesn't replace the notes that went with
+        // the page's last translation, which every block still has
+        if (!partly || out.texts.some((text) => text.trim())) {
+          if (out.engine) engine = out.engine;
+          if (out.told) sent = mergeSent(sent, out.told);
+        }
       }
     } catch (err) {
       // A later batch failed or was stopped: the batches before it are kept, rather than lost with the run. The failure

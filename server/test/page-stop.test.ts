@@ -15,7 +15,7 @@ import { maskToPng } from "@/lib/mask";
 import { inferenceHandlers, inferenceQueue } from "@/queue/inference-queue";
 import { hasPendingLock, runExclusive, withPageLock } from "@/queue/page-queue";
 import { pageEngines } from "@/services/page-engines";
-import { pageRunLive, runStoredPage, stopPageRun, STOPPED } from "@/services/page-jobs";
+import { pageRunLive, runStoredPage, stopPageRun, STOPPED, submitPageJob } from "@/services/page-jobs";
 import { PagePipeline } from "@/services/page-pipeline";
 import { inpaintModelPath } from "@/services/inpaint-service";
 import { textSegModelPath } from "@/services/text-seg-service";
@@ -274,6 +274,57 @@ describe("stopping a page", () => {
     expect(await PageStore.findById(pageId!)).toMatchObject({ status: "error", errorMessage: STOPPED });
     expect(events.some((event) => event.type === "done")).toBe(false);
     expect(events.at(-1)).toMatchObject({ type: "error", error: STOPPED });
+  });
+
+  test("once it is being recorded as translated is refused: the page ends translated, and nobody was told it stopped", async () => {
+    const { pages: [pageId] } = await newWorkspace(1);
+    spyOn(pageEngines, "translate").mockImplementation(async (texts) => ({ texts: texts.map((ja) => `EN ${ja}`), engine: "llm" }));
+    spyOn(PagePipeline.prototype, "clean").mockImplementation(async function (this: PagePipeline, _job, kind) {
+      if (kind === "text") await Bun.write(this.path("clean-text.png"), Bun.file(this.path("original.png")));
+      return null;
+    });
+    spyOn(PagePipeline.prototype, "render").mockImplementation(async function (this: PagePipeline) {
+      await Bun.write(this.path("result.png"), Bun.file(this.path("original.png")));
+      return { input: "clean-text.png", pageFontSize: 0, blocks: [], skipped: [] };
+    });
+    const update = PageStore.update.bind(PageStore);
+    let refused = null as boolean | null;
+    spyOn(PageStore, "update").mockImplementation(async (id, fields) => {
+      // The stop lands as the page is recorded done
+      if (id === pageId && fields.status === "done") refused = !stopPageRun(id);
+      return update(id, fields);
+    });
+    const { done } = await startRun(pageId!);
+    const events = eventsOf(pageId!);
+    await done;
+    expect(refused).toBe(true);
+    expect((await PageStore.findById(pageId!))?.status).toBe("done");
+    expect(events.at(-1)).toMatchObject({ type: "done" });
+  });
+
+  test("an upload stopped as its turn begins keeps its original, so it can be run again", async () => {
+    const clear = PageStore.clearStages.bind(PageStore);
+    let stoppedId = null as string | null;
+    const clearing = spyOn(PageStore, "clearStages").mockImplementation(async (id) => {
+      stoppedId = id;
+      stopPageRun(id);
+      await clear(id);
+    });
+    const sent = await submitPageJob(async () => Buffer.from(await png(`#${crypto.randomUUID().slice(0, 6)}`, WIDTH, HEIGHT)), { source: "upload", force: true });
+    if (!sent.ok) throw new Error(sent.error);
+    startedPages.add(sent.job_id);
+    await until(async () => (await PageStore.findById(sent.job_id))?.errorMessage === STOPPED && !pageRunLive(sent.job_id), "the upload to be stopped");
+    expect(stoppedId).toBe(sent.job_id);
+    expect(detections).toBe(0);
+    expect(existsSync(join(pageDir(sent.job_id), "original.png"))).toBe(true);
+    clearing.mockRestore();
+    const again = await runStoredPage(sent.job_id, { source: "test", force: true });
+    expect(again.ok).toBe(true);
+    if (again.ok) {
+      startedPages.add(sent.job_id);
+      runs.push(again.done);
+      stopPageRun(sent.job_id);
+    }
   });
 
   test("being translated drops the language model's request at once, and ends it stopped with what it had finished", async () => {

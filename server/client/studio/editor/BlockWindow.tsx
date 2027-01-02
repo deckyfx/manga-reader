@@ -349,7 +349,8 @@ export function BlockWindow(props: BlockWindowProps) {
   }, [focusRequest]);
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key !== "Escape") return;
+    // Escape while Japanese is being composed cancels the conversion, which is the input method's, not the window's
+    if (e.key !== "Escape" || e.nativeEvent.isComposing || e.keyCode === 229) return;
     // Back to the page: the canvas's keys work again (nothing focused is the page's, see editor-keys.ts)
     e.preventDefault();
     e.stopPropagation();

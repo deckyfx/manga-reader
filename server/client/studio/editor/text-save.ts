@@ -83,6 +83,13 @@ const textsOf = (draft: TextDraft): DraftTexts => ({
  */
 const chains = new Map<string, Promise<number | undefined>>();
 
+/**
+ * The revision each block's last save made, by page and block. A save that runs after the editor has moved on can't ask
+ * the drafts which revision it is over; once the block's chain has emptied it can't ask the save before it either, and
+ * the revision it was typed over may be older than one this editor's own save made since. Revisions only go up.
+ */
+const landedRevs = new Map<string, number>();
+
 /** Saves the block window's text for one opening of the page editor (see the file's comment). */
 /** How many rounds of saves a page action waits through for text typed meanwhile (see TextSaver.settleAll). */
 const SETTLE_ROUNDS = 3;
@@ -156,7 +163,7 @@ export class TextSaver {
       // The editor has moved on (another page, or this one opened again): what was typed is saved as it was asked
       // for, over the revision the block's save before it made, which the drafts can no longer say
       texts = target.texts;
-      rev = landed ?? target.rev;
+      rev = Math.max(landed ?? target.rev, landedRevs.get(`${this.deps.pageId}:${target.blockId}`) ?? target.rev, target.rev);
     }
     if (texts.source_text === undefined && texts.translated_text === undefined) return undefined;
     try {
@@ -166,7 +173,10 @@ export class TextSaver {
       });
       changed(detail);
       const answered = detail.blocks.find((b) => b.id === target.blockId);
-      if (answered) useTextDrafts.getState().settle(opening, answered);
+      if (answered) {
+        landedRevs.set(`${this.deps.pageId}:${target.blockId}`, answered.text_rev);
+        useTextDrafts.getState().settle(opening, answered);
+      }
       return answered?.text_rev;
     } catch (err) {
       // The block moved on since the typing began: kept, for the person to choose, and still a failure, so an action

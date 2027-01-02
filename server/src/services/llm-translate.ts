@@ -454,12 +454,26 @@ async function translate(address: RemoteAddress, texts: readonly string[], befor
     }
   };
 
+  /**
+   * Answers in a row that gave no line at all, while none of the page has come back yet. A model that never answers
+   * usably (a server that ignores the schema and writes prose) would otherwise be asked about 3n times for n lines,
+   * holding every other page behind it; the limit still lets one descent in halves reach a single bad line first.
+   */
+  let fruitless = 0;
+  const patience = Math.ceil(Math.log2(Math.max(1, work.length))) + 2;
+  const anyAnswered = (): boolean => work.some((line) => done.has(line.place));
+
   /** Asks for lines until each is translated or has had its chances (see above). */
   const settle = async (asked: readonly Line[], temperature = 0): Promise<void> => {
     // Never a request with no lines in it: a half can be empty, or answered already
     const lines = asked.filter((line) => !done.has(line.place));
     if (lines.length === 0) return;
+    if (!anyAnswered() && fruitless >= patience) {
+      throw new Error(`The language model gave no usable answer ${fruitless} times in a row: is the address a chat server that follows a JSON schema?`);
+    }
+    const answeredBefore = done.size;
     const whole = await askFor(lines, temperature);
+    fruitless = done.size > answeredBefore ? 0 : fruitless + 1;
     const left = lines.filter((line) => !done.has(line.place));
     if (left.length === 0) return;
     if (lines.length === 1) {
