@@ -439,6 +439,34 @@ The same lookup can prefill the form wherever a series is made (SeriesForm, the 
 
 ---
 
+## 17. CharSpot as the reader, and removing readers' files (added 2027-01-02, done in PR D)
+
+**Why.** Hayai v2.7 looped on long passages (the 66 グ page) and dropped lines. CharSpot v2-base
+(`muscgab/manga-ocr-charspot-v2-base`, Apache-2.0, 47M parameters, ONNX published) finds and classifies each character
+and orders them, with no text decoder, so it can't loop.
+
+**Trial** on 1,079 crops of the user's pages (the pipeline's own `crops/`), read by both through `ocr:compare`:
+- The readings were the same on 642; 291 more differed only in punctuation style (CharSpot writes `!?` half-width).
+- Of the 146 real disagreements, judged by eye against the crop: CharSpot right 91, Hayai 33, both wrong 12, style 8,
+  unclear 2.
+  - By kind: narration and titles 69 / 14, dialogue 19 / 4, code 1 / 11, SFX 2 / 0, art with no lettering 0 / 4.
+  - CharSpot also won on horizontal text (67 / 26), despite its card's warning.
+- Hayai's failures: loops and dropped lines on long passages, パ read as バ, kanji slips in handwritten fonts, `\` as V.
+- CharSpot's failures: Latin letters dropped (if → f, IDE → DE, `<script>` → `<scipt>`), code punctuation, 先 → 失,
+  invented kanji on bare art.
+- Speed: 29 ms a crop against 95 ms (median, CPU). Caveat: the sample is mostly one series, heavy on notes and code.
+
+**Done.**
+- CharSpot is a fourth reader, a port of its author's preprocessing held to their Python byte for byte.
+- It is the default (`DEFAULT_OCR_ENGINE`); a server whose Settings name a reader keeps it, and one on the default
+  downloads CharSpot (~193 MB) at its next start.
+- Settings → Models lists each reader's files on disk, with **Remove files** for a reader not in use.
+
+**Considered and dropped:** Hayai re-reading blocks that are mostly Latin or code. The best rule found (30% of the
+reading Latin or code) fixed 18 crops for 6 made worse, about 1%, at the cost of a second model, a setting and special
+cases; the language model mostly puts such words right anyway, and a person fixes the rest. A per-block "Read again
+with…" would be the simpler tool if code pages keep coming.
+
 ## PRs
 
 CodeRabbit reviews one PR an hour, so these are cut to go one after another:
@@ -448,10 +476,11 @@ CodeRabbit reviews one PR an hour, so these are cut to go one after another:
 | A (#71, merged 2027-01-02) | 1, 2, 3, 4 | Quick fixes to the lists and the orientation shortcut, and what testing it found (braces, size keys, selection actions, the status strip, the glossary-aware retranslation). |
 | B (#72, merged 2027-01-02) | 5, 6, 7, 7b, 8, 10 | Combobox, shared tabs, the reader's chapters, workspaces by series; Japanese lettering, page and bubble keys, the panel's place; Ollama; SFX → text; the filing dialog; page runs stop blocking other pages. |
 | C (#73, in review) | 12, 14, 15, 15b | The block panel and block window (with the redraw fix); the DeepL glossary clean-up and notices; less blinking; the reader-loop guard, split retry and Stop; Comic Neue built in. |
-| D | 11, 13 | Lettering fit: narrow boxes, then measured ink. Regression burns before and after. |
-| E | 16 | Metadata: spike, then the migration, fetchers and the two-column form. |
+| D (in review after C) | 17 | CharSpot as the default reader, and removing readers' files. |
+| E | 11, 13 | Lettering fit: narrow boxes, then measured ink. Regression burns before and after. |
+| F | 16 | Metadata: spike, then the migration, fetchers and the two-column form. |
 
-Only E needs a migration. Its number is taken when it is written, never reserved.
+Only F needs a migration. Its number is taken when it is written, never reserved.
 
 ## Decided
 
@@ -462,3 +491,4 @@ Only E needs a migration. Its number is taken when it is written, never reserved
 - DeepL: no glossary support; the promises of one are cleaned up, and Settings, the glossary editors and the block
   window say so (item 14).
 - The glossary bubble (9): dropped; it was item 12's redraw bug.
+- OCR: CharSpot is the default reader; Hayai, Baberu and Manga-OCR stay as choices. No automatic second reader.
