@@ -64,6 +64,8 @@ const WorkspaceSummary = t.Object({
   error: t.Integer(),
   running: t.Integer(),
   first_page_id: t.Nullable(t.String()),
+  /** Its size, 0 × 0 until its original is stored: what the cover's address is versioned by. */
+  first_page_size: t.Nullable(t.Object({ width: t.Integer(), height: t.Integer() })),
   /** Where the next upload batch should start, so a batch lands after every page already here. */
   next_index: t.Integer(),
 });
@@ -123,7 +125,7 @@ function parseTags(json: string): string[] {
 const Name = t.String({ minLength: 1, maxLength: 200 });
 
 function toWorkspace(workspace: Workspace, counts: WorkspaceCounts | undefined, seriesOf?: { id: number; title: string }) {
-  const c = counts ?? { pages: 0, done: 0, idle: 0, stale: 0, error: 0, running: 0, firstPageId: null, nextIndex: 0 };
+  const c = counts ?? { pages: 0, done: 0, idle: 0, stale: 0, error: 0, running: 0, firstPageId: null, firstPageSize: null, nextIndex: 0 };
   return {
     id: workspace.id,
     name: workspace.name,
@@ -144,6 +146,7 @@ function toWorkspace(workspace: Workspace, counts: WorkspaceCounts | undefined, 
     error: c.error,
     running: c.running,
     first_page_id: c.firstPageId,
+    first_page_size: c.firstPageSize,
     next_index: c.nextIndex,
   };
 }

@@ -20,6 +20,7 @@ import { useToast } from "../components/Toast";
 import { useAuth } from "../auth/AuthProvider";
 import { ago, when } from "../lib/format";
 import { groupWorkspaces, readFolded, readLayout, saveFolded, saveLayout, sectionOpen, type WorkspaceLayout } from "../lib/workspace-groups";
+import { listOriginalVersion } from "../studio/editor/image-versions";
 
 const SCOPES: { value: PageScope; label: string; hint: string }[] = [
   { value: "inbox", label: "Inbox", hint: "Drafts: pages from the extension and uploads, not filed into a chapter yet" },
@@ -489,7 +490,8 @@ function WorkspaceCard({ workspace }: { workspace: StudioWorkspace }) {
     >
       <div className="h-36 w-24 shrink-0 overflow-hidden rounded-lg bg-gray-950">
         {workspace.first_page_id ? (
-          <img src={pageFileUrl(workspace.first_page_id, "original.png", workspace.updated_at)} alt="" loading="lazy" className="h-full w-full object-cover" />
+          // Versioned by the cover page's size, not the workspace's `updated_at`, which a rename or a new series moves
+          <img src={pageFileUrl(workspace.first_page_id, "original.png", listOriginalVersion(workspace.first_page_size ?? { width: 0, height: 0 }))} alt="" loading="lazy" className="h-full w-full object-cover" />
         ) : (
           // Nothing to show as its cover yet: said so, rather than a blank that reads as a page still loading
           <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 rounded-lg border-2 border-dashed border-gray-800 text-red-400">

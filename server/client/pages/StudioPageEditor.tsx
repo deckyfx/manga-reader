@@ -67,7 +67,8 @@ import { LetteringContext, type LetteringContextValue } from "../studio/editor/l
 import { StylesPanel } from "../studio/editor/StylesPanel";
 import { readToolset, saveToolset, toolsetScope } from "../studio/toolset";
 import { useEditorPage, useEditorStore } from "../stores/editor";
-import { ProcessingView, StageCompare, FinalizedView } from "../studio/editor/views";
+import { ProcessingOverlay, StageCompare, FinalizedView } from "../studio/editor/views";
+import { useHeldWhile, useImageVersions } from "../studio/editor/image-versions";
 import { BlockEditor, readTranslateClean, SfxBlockRow, type QuickClean } from "../studio/editor/BlockRows";
 import { LetteringPanel } from "../studio/editor/StyleEditor";
 import { HistoryPanel } from "../studio/editor/HistoryPanel";
@@ -740,6 +741,25 @@ export function StudioPageEditor() {
     );
   }, [id, qc]);
 
+  // Each image's version follows what writes that file (image-versions.ts), so a save reloads nothing. While the page
+  // runs, its files are deleted and written again stage by stage: the editor keeps to the images it had until it's over
+  const running = isBusy(pageQ.data?.page.status);
+  const latestVersions = useImageVersions(pageQ.data ? {
+    stages: pageQ.data.stages,
+    resultSeq: pageQ.data.page.result_seq,
+    revision: pageQ.data.page.revision,
+    imagesNonce,
+  } : null);
+  // A page opened mid-run has nothing from before it to hold, so it shows what there is
+  const versions = useHeldWhile(latestVersions, running) ?? latestVersions;
+  // The canvas stays up through a run, so what its remount used to do is done when the run ends: the mask and retouch
+  // layers are read again (a run from the start deletes them) and undo forgets steps about blocks made anew
+  const wasRunning = useRef(running);
+  useEffect(() => {
+    if (wasRunning.current && !running) canvasHandle.current?.forgetWork();
+    wasRunning.current = running;
+  }, [running]);
+
   const detail = pageQ.data;
   if (pageQ.isLoading) return <Loader2 className="m-4 animate-spin text-gray-500" />;
   if (!detail) return <p className="m-4 text-sm text-red-400">{pageQ.error?.message ?? "Page not found"}</p>;
@@ -765,7 +785,8 @@ export function StudioPageEditor() {
     if (focused instanceof HTMLElement && isTyping(focused)) focused.blur();
     void navigate(`/studio/pages/${pageId}`, { state: { block: blockId } });
   };
-  const version = `${page.updated_at}-${page.revision}-${renderStage?.updated_at ?? ""}-${imagesNonce}`;
+  /** A page image's address, at the version the editor shows. */
+  const imageUrl = (file: PageImage): string => pageFileUrl(page.id, file, versions?.[file]);
   // A block's "Read, translate, clean" ends in Clean text
   const cleaning = cleanTextM.isPending || cleanSfxM.isPending || quickM.isPending;
   const quick: QuickClean = {
@@ -1249,18 +1270,19 @@ export function StudioPageEditor() {
       )}
 
       {page.finalized && !busy ? (
-        <FinalizedView pageId={page.id} rawKept={page.raw_kept} version={version} onTurnPage={turnPage} />
-      ) : busy ? (
-        <ProcessingView pageId={page.id} status={page.status} version={version} job={job} onTurnPage={turnPage} />
+        <FinalizedView rawKept={page.raw_kept} imageUrl={imageUrl("result.png")} onTurnPage={turnPage} />
       ) : (
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
+      // Kept mounted while the page runs, read-only under the run's progress: taking it down for the run, then up
+      // again, fitted it afresh and reloaded every layer, which is most of what blinked
+      <div className="relative flex-1 min-h-0 flex flex-col lg:flex-row">
+        {busy && <ProcessingOverlay status={page.status} job={job} />}
         {view === "canvas" ? (
           <PageCanvas
             ref={canvasHandle}
             afterSaves={afterSaves}
             pageId={page.id}
-            imageUrl={pageFileUrl(page.id, canvasImage, version)}
-            originalUrl={pageFileUrl(page.id, "original.png", version)}
+            imageUrl={imageUrl(canvasImage)}
+            originalUrl={imageUrl("original.png")}
             page={{ width: page.width, height: page.height }}
             blocks={blocks}
             styles={detail.styles}
@@ -1322,7 +1344,7 @@ export function StudioPageEditor() {
             }
           />
         ) : (
-          <StageCompare pageId={page.id} version={version} onTurnPage={turnPage} />
+          <StageCompare imageUrl={imageUrl} onTurnPage={turnPage} />
         )}
 
         {panelCollapsed ? (

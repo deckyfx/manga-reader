@@ -25,6 +25,7 @@ import {
   Undo2,
   WandSparkles,
 } from "lucide-react";
+import { useDelayedFlag } from "../../hooks/useDelayedFlag";
 import { showsTextLayer, useCanvasStore } from "../../stores/canvas";
 import { boxesStatus, hiddenBoxesLabel } from "./layer-sync";
 import { HIDDEN_BOXES_HINT, KIND_HINTS, LETTERING_HINT, MAX_BRUSH, MIN_BRUSH, paints, RETOUCH_HINTS, TOOL_HINTS, WHEEL_HINTS, type CanvasActions, type Tool } from "./config";
@@ -59,6 +60,8 @@ export function CanvasToolbar({
 }: CanvasToolbarProps) {
   // What the canvas is set to: the store, so the canvas doesn't have to hand it all down
   const { tool, mode, kind, brushLayer, retouchBrush, brushSize, showMask, showBoxes, wheelMode, zoom, paintedAreas, recleaning, busyCount, error, peekOriginal } = useCanvasStore();
+  // Said only for a save that takes a while: one that lands at once would swap the hints for "Saving…" and back
+  const savingShown = useDelayedFlag(busyCount > 0);
   const { setTool, setMode, setKind, setBrushLayer, setRetouchBrush, setBrushSize, setShowMask, setShowText, setShowBoxes, setPeekOriginal } = useCanvasStore.getState();
   const showTextLayer = showsTextLayer(useCanvasStore.getState(), textPreviewAvailable);
 const toolButton = (value: Tool, icon: ReactNode, label: string, shortcut: string) => (
@@ -283,7 +286,7 @@ const toolButton = (value: Tool, icon: ReactNode, label: string, shortcut: strin
         fitTitle="Fit page (F)"
       />
       <span className="ml-auto text-xs truncate max-w-full">
-        {error ? <span className="text-red-400">{error}</span> : busyCount > 0 ? <span className="text-gray-400">{recleaning ? "Re-cleaning…" : "Saving…"}</span> : <span className="text-gray-500">{!showBoxes && (mode === "lettering" || tool === "select") ? HIDDEN_BOXES_HINT : mode === "lettering" ? LETTERING_HINT : tool === "retouch" ? RETOUCH_HINTS[retouchBrush] : TOOL_HINTS[tool]} · {WHEEL_HINTS[wheelMode]}, Ctrl+wheel zooms, Space-drag pans, hold O for the original</span>}
+        {error ? <span className="text-red-400">{error}</span> : savingShown ? <span className="text-gray-400">{recleaning ? "Re-cleaning…" : "Saving…"}</span> : <span className="text-gray-500">{!showBoxes && (mode === "lettering" || tool === "select") ? HIDDEN_BOXES_HINT : mode === "lettering" ? LETTERING_HINT : tool === "retouch" ? RETOUCH_HINTS[retouchBrush] : TOOL_HINTS[tool]} · {WHEEL_HINTS[wheelMode]}, Ctrl+wheel zooms, Space-drag pans, hold O for the original</span>}
       </span>
     </div>
   );
