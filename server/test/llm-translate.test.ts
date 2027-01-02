@@ -609,3 +609,31 @@ describe("Settings", () => {
     expect((await call("POST", "/api/settings/llm/download", undefined, { cookie })).status).toBe(403);
   });
 });
+
+describe("an Ollama server", () => {
+  // Ollama answers its own `/api/version` beside the OpenAI-compatible endpoint the fake above speaks
+  const ollama = Bun.serve({
+    port: 0,
+    async fetch(request) {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/version") return Response.json({ version: "0.40.25" });
+      if (path !== "/v1/chat/completions") return new Response("no", { status: 404 });
+      const body = (await request.json()) as Body;
+      const keys = body.response_format.json_schema.schema.required;
+      asked.push({ body, keys, authorization: request.headers.get("authorization") });
+      return translated(keys);
+    },
+  });
+  afterAll(() => ollama.stop(true));
+
+  test("is asked not to think first, which would spend the answer's tokens on reasoning", async () => {
+    holdSetting("LLM_URL", `http://127.0.0.1:${ollama.port}/v1`);
+    await translate(await loosePage([block(1, "一")]));
+    expect((asked.at(-1)!.body as unknown as Record<string, unknown>).reasoning_effort).toBe("none");
+  });
+
+  test("another OpenAI-compatible server isn't told, since it may not take the value", async () => {
+    await translate(await loosePage([block(1, "二")]));
+    expect(asked.at(-1)!.body).not.toHaveProperty("reasoning_effort");
+  });
+});

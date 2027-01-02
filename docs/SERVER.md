@@ -196,6 +196,8 @@ Whichever is chosen, the extension and the desktop app use it: they ask whether 
 
 #### Using Ollama
 
+Models that think before answering (Qwen 3.5 and others) are asked not to when translating (`reasoning_effort: "none"`, sent to Ollama only): otherwise the reasoning uses up the answer's tokens and the page comes back empty. Measured on a Mac mini M4 with Ollama 0.40.25 and `qwen3.5-uncensored:9b`: 25 s of thinking and an empty answer with it, 2 s and a whole answer without.
+
 [Ollama](https://ollama.com) on another machine (a Mac mini, say) can be the language-model server. What it needs:
 
 - **The address, with `/v1`**: `http://<that machine>:11434/v1` in *A language-model server of its own instead*, under

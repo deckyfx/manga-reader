@@ -89,6 +89,23 @@ export async function ollamaVersion(llmUrl: string, key: string): Promise<string
   return typeof version === "string" && version ? version : null;
 }
 
+/** How long whether an address is Ollama's is remembered for translation, so a page doesn't ask first every time. */
+const KNOWN_FOR_MS = 5 * 60_000;
+const knownOllama = new Map<string, { ollama: boolean; at: number }>();
+
+/**
+ * Whether the address is Ollama's, remembered for a few minutes: asked before each translation request, which turns
+ * thinking off there (see `llm-translate.ts`). A failed probe counts as not Ollama, which only leaves thinking as the
+ * model has it.
+ */
+export async function isOllama(llmUrl: string, key: string): Promise<boolean> {
+  const known = knownOllama.get(llmUrl);
+  if (known && Date.now() - known.at < KNOWN_FOR_MS) return known.ollama;
+  const ollama = (await ollamaVersion(llmUrl, key)) !== null;
+  knownOllama.set(llmUrl, { ollama, at: Date.now() });
+  return ollama;
+}
+
 /** The models pulled there (`/api/tags`), or null when it doesn't say. */
 export async function ollamaModels(llmUrl: string, key: string): Promise<OllamaModel[] | null> {
   const answer = await askJson(`${ollamaBase(llmUrl)}/api/tags`, key, ASK_TIMEOUT_MS);

@@ -16,6 +16,7 @@ import { childLogger } from "@/lib/logger";
 import { retryAfterMs, Transient, withRetry } from "@/lib/retry";
 import { llamaServer, type LlamaAddress } from "@/services/llama-server";
 import { llmNotReady } from "@/services/llm-install";
+import { isOllama } from "@/services/ollama";
 import type { TranslatedLine, TranslatedStory } from "@/services/translation-context";
 import { noteLine, type DictionaryNote } from "@/services/translation-notes";
 import type { GlossaryEntry } from "@/shared/glossary";
@@ -215,7 +216,7 @@ export function storyStart(sizes: readonly number[], budget: number): number {
 class TooLong extends Error {}
 
 /** Sends one conversation and returns what the model wrote, whatever that is. */
-async function ask(address: LlamaAddress & { model?: string }, messages: readonly Message[], lines: readonly Line[], temperature: number, signal?: AbortSignal): Promise<string> {
+async function ask(address: RemoteAddress, messages: readonly Message[], lines: readonly Line[], temperature: number, signal?: AbortSignal): Promise<string> {
   const keys = lines.map(keyOf);
   const deadline = AbortSignal.timeout(runtime.LLM_TIMEOUT_MS);
   // The Japanese again, its English, and room to spare: enough for any answer, and an end to one that repeats itself
@@ -227,6 +228,10 @@ async function ask(address: LlamaAddress & { model?: string }, messages: readonl
       headers: { "content-type": "application/json", ...(address.key ? { authorization: `Bearer ${address.key}` } : {}) },
       body: JSON.stringify({
         ...(address.model ? { model: address.model } : {}),
+        // A model that thinks first (Qwen 3.5 and others, with Ollama) would spend the answer's tokens on its reasoning
+        // and answer nothing: measured on Ollama 0.40, 400 tokens of thinking and an empty page, against 2 s and a whole
+        // answer without. Only Ollama is told, since another server may not take the value
+        ...(address.ollama ? { reasoning_effort: "none" } : {}),
         messages,
         temperature,
         max_tokens: maxTokens,
@@ -295,6 +300,9 @@ function readAnswer(content: string, lines: readonly Line[], targetLang: string)
   return found;
 }
 
+/** Where a request goes: llama-server's address, or the one in Settings (with its model, and whether it is Ollama's). */
+type RemoteAddress = LlamaAddress & { model?: string; ollama?: boolean };
+
 /**
  * The page's settled lines that agree with the words the series' notes and the glossary render one way. A line that
  * says such a word otherwise (translated before the entry was added) is left out: given as settled English it is an
@@ -330,7 +338,7 @@ export interface LlmResult {
  * Translates texts, in the order they are given. Throws when some are still missing after they were asked for twice: a
  * page with holes in it is not a translated page.
  */
-async function translate(address: LlamaAddress & { model?: string }, texts: readonly string[], before: TranslatedStory | undefined, given: { dictionary: readonly DictionaryNote[]; glossary: readonly GlossaryEntry[]; related: readonly GlossaryEntry[] }, targetLang: string, signal?: AbortSignal): Promise<LlmResult> {
+async function translate(address: RemoteAddress, texts: readonly string[], before: TranslatedStory | undefined, given: { dictionary: readonly DictionaryNote[]; glossary: readonly GlossaryEntry[]; related: readonly GlossaryEntry[] }, targetLang: string, signal?: AbortSignal): Promise<LlmResult> {
   const work = texts.map((ja, i): Line => ({ place: before?.places[i] ?? i + 1, ja })).filter((line) => line.ja.trim());
   // A conversation in reading order, whatever order they are stored in
   work.sort((a, b) => a.place - b.place);
@@ -423,7 +431,10 @@ export function translateWithLlm({ texts, context, targetLang = "en" }: LlmInput
         const notReady = llmNotReady();
         if (notReady) throw new Error(notReady);
         const given = { dictionary: context?.dictionary ?? [], glossary: context?.glossary ?? [], related: context?.related ?? [] };
-        if (runtime.LLM_URL) return translate({ url: runtime.LLM_URL, key: runtime.LLM_API_KEY, model: runtime.LLM_MODEL }, texts, context?.story, given, targetLang, signal);
+        if (runtime.LLM_URL) {
+          const remote = { url: runtime.LLM_URL, key: runtime.LLM_API_KEY, model: runtime.LLM_MODEL };
+          return translate({ ...remote, ollama: await isOllama(remote.url, remote.key) }, texts, context?.story, given, targetLang, signal);
+        }
         return llamaServer.use((address) => translate(address, texts, context?.story, given, targetLang, signal));
       },
       { signal, baseMs: 1_000, onRetry: ({ attempt, waitMs, reason }) => log.warn({ attempt, waitMs }, `${reason} — trying again`) },
