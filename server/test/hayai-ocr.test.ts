@@ -236,7 +236,7 @@ describe("choosing the engine", () => {
     const dir = mkdtempSync(join(tmpdir(), "ocr-engine-"));
     try {
       bootState.ocrReady = false;
-      for (const [engine, says] of [["hayai", /Hayai OCR model files missing/], ["baberu", /Baberu OCR model files missing/], ["manga-ocr", /OCR model files not found/]] as const) {
+      for (const [engine, says] of [["hayai", /Hayai OCR model files missing/], ["baberu", /Baberu OCR model files missing/], ["charspot", /CharSpot OCR model files missing/], ["manga-ocr", /OCR model files not found/]] as const) {
         holdSetting("OCR_ENGINE", engine);
         await expect(loadOcrEngine(dir)).rejects.toThrow(says);
       }
