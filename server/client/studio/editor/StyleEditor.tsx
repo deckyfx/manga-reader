@@ -1,11 +1,10 @@
 /**
- * Lettering in the page editor: a block's style editor, the floating lettering panel, and the small fields they are
+ * Lettering in the page editor: a block's style editor (the block window's Lettering tab) and the small fields it is
  * built from. Split out of pages/StudioPageEditor.tsx.
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlignCenter, AlignLeft, AlignRight, Loader2, Trash2, X } from "lucide-react";
-import { MarkupTools } from "./MarkupTools";
+import { AlignCenter, AlignLeft, AlignRight, Loader2, X } from "lucide-react";
 import {
   type BlockPatch,
   type FontChoice,
@@ -22,7 +21,7 @@ import { Toggle } from "../../components/Toggle";
 import { LOOK_FIELDS, lookOverride, overriddenFields, resolveStyle } from "../../../src/shared/text-styles";
 import { isInstalledFont, ORIENTATIONS } from "../../../src/shared/typeset";
 import { useLettering } from "./lettering-context";
-import { nextVisit, STYLE_STEP_MS, useSaveBlock } from "./block-save";
+import { STYLE_STEP_MS, useSaveBlock } from "./block-save";
 import { SaveQueue } from "./save-queue";
 
 /**
@@ -204,7 +203,7 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
   onChanged: (detail: StudioPageDetail) => void;
   trackSave: (save: Promise<unknown>) => void;
   setBlockStyle: (blockId: number, style: TextStyle | null) => void;
-  /** Starts expanded (the floating lettering panel). */
+  /** Starts expanded (the block window's Lettering tab). */
   open?: boolean;
 }) {
   const { styles, workspaceId, installedFonts, applyStyle, choosingStyle, registerFlush, heldStyles, editStamp, afterShortcuts, pressCount } = useLettering();
@@ -373,103 +372,6 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
   );
 }
 
-/**
- * The floating editor next to selected lettering (Lettering mode): its text, drawn live on the page as you type and
- * saved after a short pause, and its style.
- */
-export function LetteringPanel({ pageId, block, disabled, onChanged, trackSave, setBlockStyle, setBlockText, onDelete }: {
-  pageId: string;
-  block: StudioBlock;
-  disabled: boolean;
-  onChanged: (detail: StudioPageDetail) => void;
-  trackSave: (save: Promise<unknown>) => void;
-  setBlockStyle: (blockId: number, style: TextStyle | null) => void;
-  setBlockText: (blockId: number, text: string) => void;
-  onDelete: () => void;
-}) {
-  const qc = useQueryClient();
-  const saved = block.translated_text ?? "";
-  const [text, setText] = useState(saved);
-  const editing = useRef(false);
-  // Follow the server value unless the user is typing here
-  useEffect(() => {
-    if (!editing.current) setText(saved);
-  }, [saved]);
-  const saveBlock = useSaveBlock(pageId);
-  /**
-   * Counts visits to the field: the saves of one visit are one undo step. What that step puts back is read from the
-   * server by the canvas when the visit's first save has its turn, so an undo still running when the field was
-   * entered is already in it.
-   */
-  const visit = useRef(0);
-  // Each text goes with the visit it was typed in, read when it is scheduled: a save that waits for the one before
-  // can run after the field was entered again, and must still count as the visit it came from
-  const { schedule: scheduleText, flush: flushText, saving, error } = useDebouncedSave<{ text: string; visit: number }>(
-    600,
-    (next) => saveBlock(block.id, { translated_text: next.text }, {
-      label: "Type lettering",
-      merge: `lettering:${block.id}:${next.visit}`,
-    }).then(onChanged),
-    trackSave,
-    // The preview showed the unsaved text: go back to what the server has
-    () => void qc.invalidateQueries({ queryKey: ["studio-page", pageId] }),
-    (next) => String(next.visit),
-  );
-
-  const field = useRef<HTMLTextAreaElement>(null);
-  const typed = (next: string) => {
-    setText(next);
-    setBlockText(block.id, next);
-    // Typed without the field having been entered (focus can be put there by script): a visit of its own
-    if (visit.current === 0) visit.current = nextVisit();
-    scheduleText({ text: next, visit: visit.current });
-  };
-
-  const isSfx = block.kind === "sfx";
-  return (
-    <div className="p-2.5 space-y-2 text-xs">
-      <div className="flex items-center gap-2">
-        <span className={`font-semibold ${isSfx ? "text-orange-400" : "text-sky-400"}`}>#{block.id}</span>
-        <span className="text-gray-400">{isSfx ? "Sound effect lettering" : "Text lettering"}</span>
-        {saving && <Loader2 size={11} className="animate-spin text-gray-500" />}
-        <button
-          type="button"
-          onClick={onDelete}
-          disabled={disabled}
-          title="Delete this region (Ctrl+Z undoes it)"
-          className="ml-auto flex items-center gap-1 rounded px-1.5 py-0.5 text-gray-400 hover:bg-red-900/50 hover:text-red-200 disabled:opacity-40"
-        >
-          <Trash2 size={12} />
-          Delete
-        </button>
-      </div>
-      <textarea
-        ref={field}
-        data-lettering-text
-        value={text}
-        disabled={disabled}
-        rows={3}
-        onFocus={() => {
-          editing.current = true;
-          visit.current = nextVisit();
-        }}
-        onBlur={() => {
-          editing.current = false;
-          flushText();
-        }}
-        onChange={(e) => typed(e.target.value)}
-        placeholder={isSfx ? "New lettering for this sound effect" : "Translation"}
-        title="Enter starts a new line in the lettering; otherwise the text wraps to the bubble"
-        className="w-full resize-y bg-gray-950 border border-gray-700 rounded-md px-2 py-1.5 text-sm focus:outline-none focus:border-violet-500"
-      />
-      <MarkupTools field={field} disabled={disabled} onChange={typed} />
-      {error && <p className="text-red-400">{error}</p>}
-      {text.trim() === "" && <p className="text-gray-500">Type to letter this {isSfx ? "sound effect" : "block"}.</p>}
-      <StyleEditor pageId={pageId} block={block} disabled={disabled} onChanged={onChanged} trackSave={trackSave} setBlockStyle={setBlockStyle} open />
-    </div>
-  );
-}
-
 /** A number input that only reports values inside [min, max]; empty means unset. Shows the saved value on blur. */
 export function NumberField({ label, value, min, max, step, start, placeholder, disabled, onChange }: {
   label: string;
@@ -556,18 +458,5 @@ export function ColorField({ label, value, fallback, disabled, onChange }: {
         className="h-5 w-8 bg-transparent disabled:opacity-40"
       />
     </div>
-  );
-}
-
-export function IconButton({ title, disabled, onClick, children }: { title: string; disabled: boolean; onClick: () => void; children: React.ReactNode }) {
-  return (
-    <button
-      title={title}
-      disabled={disabled}
-      onClick={onClick}
-      className="p-1 rounded text-gray-400 hover:text-gray-50 hover:bg-gray-800 disabled:opacity-40"
-    >
-      {children}
-    </button>
   );
 }

@@ -1,0 +1,164 @@
+/**
+ * Text typed into the block window and not saved yet, kept beside the page's block data rather than inside a field.
+ *
+ * The page query's cache holds each block as the server last said it was; this store holds, per block, only the texts
+ * somebody changed and the text revision (`text_rev`) they were written over. What every view shows — the canvas's
+ * lettering, the panel's row, the window — is the block with its draft laid over it (`withDrafts`), so typing redraws
+ * the page at once, and a refetch of the page (a poll, a run finishing) can't undo a preview, since it replaces only
+ * what is under the draft.
+ *
+ * A save names the draft's revision; the server refuses it (409) when the block has moved on since (a run, the script
+ * page, another tab). The draft is then kept and marked, and the person chooses: save theirs over the block's new text
+ * (`keepMine`, which rebases it on that revision) or take the block's (`drop`). Pure functions first, for tests; the
+ * store after.
+ */
+import { create } from "zustand";
+
+/** The two texts a person types: the Japanese, and the English (or a sound effect's new lettering). */
+export type DraftField = "source_text" | "translated_text";
+
+/** What is typed over one block: the fields changed (a field left out wasn't), and the revision they were written over. */
+export interface TextDraft {
+  source_text?: string;
+  translated_text?: string;
+  /** The block's `text_rev` when the typing began, moved on by each of this draft's own saves. */
+  rev: number;
+  /** The server refused its save: the block changed since `rev`. Cleared by a choice. */
+  conflict?: boolean;
+}
+
+export type Drafts = ReadonlyMap<number, TextDraft>;
+
+/** The parts of a block the drafts read and lay themselves over. */
+export interface DraftedBlock {
+  id: number;
+  source_text: string | null;
+  translated_text: string | null;
+  text_rev: number;
+}
+
+const hasText = (draft: TextDraft): boolean => draft.source_text !== undefined || draft.translated_text !== undefined;
+
+/**
+ * The blocks as they are shown: each with its draft's texts over its own. The same array comes back when no draft
+ * applies, so what is worked out from it (the lettering plan) isn't worked out again for nothing.
+ */
+export function withDrafts<B extends DraftedBlock>(blocks: B[], drafts: Drafts): B[] {
+  if (drafts.size === 0 || !blocks.some((block) => drafts.has(block.id))) return blocks;
+  return blocks.map((block) => {
+    const draft = drafts.get(block.id);
+    if (!draft) return block;
+    return {
+      ...block,
+      ...(draft.source_text !== undefined ? { source_text: draft.source_text } : {}),
+      ...(draft.translated_text !== undefined ? { translated_text: draft.translated_text } : {}),
+    };
+  });
+}
+
+/**
+ * A page as it is shown: its blocks with what is typed over them (see withDrafts), everything else as the server sent
+ * it. The same page comes back when nothing is typed over it.
+ */
+export function shownPage<P extends { blocks: DraftedBlock[] }>(page: P | undefined, drafts: Drafts): P | undefined {
+  if (!page) return page;
+  const blocks = withDrafts(page.blocks, drafts) as P["blocks"];
+  return blocks === page.blocks ? page : { ...page, blocks };
+}
+
+/**
+ * The drafts after `text` was typed into `field` of `block` (as the page data has it now). A draft begun now is written
+ * over the block's revision as shown; one already there keeps its own. Even text typed back to what the page shows
+ * stays a draft until a save says so (`settleDraft`): an earlier save still on its way may be about to change the page.
+ */
+export function typeDraft(drafts: Drafts, block: DraftedBlock, field: DraftField, text: string): Drafts {
+  const current = drafts.get(block.id);
+  return new Map(drafts).set(block.id, { ...(current ?? { rev: block.text_rev }), [field]: text });
+}
+
+/**
+ * The drafts after one of this block's saves landed, with the block as the server answered. What the answer holds
+ * is no longer a draft; what was typed since stays, written over the revision that save made.
+ */
+export function settleDraft(drafts: Drafts, saved: DraftedBlock): Drafts {
+  const current = drafts.get(saved.id);
+  if (!current) return drafts;
+  const draft: TextDraft = { ...current, rev: saved.text_rev };
+  delete draft.conflict;
+  for (const field of ["source_text", "translated_text"] as const) {
+    if (draft[field] !== undefined && draft[field] === (saved[field] ?? "")) delete draft[field];
+  }
+  const next = new Map(drafts);
+  if (hasText(draft)) next.set(saved.id, draft);
+  else next.delete(saved.id);
+  return next;
+}
+
+/** The drafts after the server refused a block's save because the block moved on: kept, and marked for a choice. */
+export function conflictDraft(drafts: Drafts, blockId: number): Drafts {
+  const current = drafts.get(blockId);
+  if (!current) return drafts;
+  return new Map(drafts).set(blockId, { ...current, conflict: true });
+}
+
+/**
+ * "Save mine": the draft written over the block's revision now (`rev`, as the page shows it), so its next save replaces
+ * the new text knowingly rather than being refused again.
+ */
+export function rebaseDraft(drafts: Drafts, blockId: number, rev: number): Drafts {
+  const current = drafts.get(blockId);
+  if (!current) return drafts;
+  const draft: TextDraft = { ...current, rev };
+  delete draft.conflict;
+  return new Map(drafts).set(blockId, draft);
+}
+
+/** The drafts without this block's ("Take the page's": what was typed over it is let go). */
+export function dropDraft(drafts: Drafts, blockId: number): Drafts {
+  if (!drafts.has(blockId)) return drafts;
+  const next = new Map(drafts);
+  next.delete(blockId);
+  return next;
+}
+
+interface DraftState {
+  /** The page the drafts are typed over: a save landing after another page opened changes nothing here. */
+  pageId: string | null;
+  drafts: Drafts;
+  /** A page opens with nothing typed over it. */
+  open: (pageId: string) => void;
+  type: (pageId: string, block: DraftedBlock, field: DraftField, text: string) => void;
+  settle: (pageId: string, saved: DraftedBlock) => void;
+  conflict: (pageId: string, blockId: number) => void;
+  keepMine: (pageId: string, blockId: number, rev: number) => void;
+  drop: (pageId: string, blockId: number) => void;
+}
+
+/** The open page's drafts, shared by the block window (which writes them) and everything that shows a block. */
+export const useTextDrafts = create<DraftState>((set, get) => {
+  /** Applies `change` only while the drafts are this page's. */
+  const onPage = (pageId: string, change: (drafts: Drafts) => Drafts) => {
+    if (get().pageId !== pageId) return;
+    const next = change(get().drafts);
+    if (next !== get().drafts) set({ drafts: next });
+  };
+  return {
+    pageId: null,
+    drafts: new Map(),
+    open: (pageId) => set({ pageId, drafts: new Map() }),
+    type: (pageId, block, field, text) => onPage(pageId, (drafts) => typeDraft(drafts, block, field, text)),
+    settle: (pageId, saved) => onPage(pageId, (drafts) => settleDraft(drafts, saved)),
+    conflict: (pageId, blockId) => onPage(pageId, (drafts) => conflictDraft(drafts, blockId)),
+    keepMine: (pageId, blockId, rev) => onPage(pageId, (drafts) => rebaseDraft(drafts, blockId, rev)),
+    drop: (pageId, blockId) => onPage(pageId, (drafts) => dropDraft(drafts, blockId)),
+  };
+});
+
+/** The drafts of page `pageId`, or none while the store holds another page's. */
+export function usePageDrafts(pageId: string): Drafts {
+  const mine = useTextDrafts((state) => state.pageId === pageId);
+  const drafts = useTextDrafts((state) => state.drafts);
+  return mine ? drafts : NO_DRAFTS;
+}
+
+const NO_DRAFTS: Drafts = new Map();
