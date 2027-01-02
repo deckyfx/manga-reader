@@ -117,6 +117,22 @@ its series (`workspaces.series_id`, or its chapter's, `WorkspaceStore.seriesFor`
   - A section with a running page unfolds by itself, so progress isn't hidden.
 - A "Newest first" switch keeps the flat list for whoever wants it.
 
+## 7b. From testing PR A (added 2027-01-02, going with PR B)
+
+- **Japanese lettered as squares** (e.g. a bubble whose English is still Japanese). By design a character no font draws
+  is its empty box, so that it is noticed; Anime Ace and both fallbacks (Dela Gothic's symbols, Comic Neue Bold's
+  punctuation) cover Latin only. Options, to decide in PR B:
+  - a Japanese fallback font bundled (Noto Sans JP is several MB whole; it would need cutting down with font tools
+    this machine hasn't got), used only for kana and kanji;
+  - a Japanese `.ttf` / `.otf` put in `data/fonts` used as that fallback when there is one;
+  - and in any case, the "Japanese left over" check said louder where it happens.
+- **← / → turn to the previous / next page** in the editor (the workspace's or chapter's order, as the page strip),
+  not while typing, and distinct from Ctrl/⌘ + ← / → (orientation).
+- **Tab / Shift+Tab select the next / previous bubble**, in reading order, only while a bubble is selected and the focus
+  isn't in a field or on a button (Tab is how the keyboard moves between controls otherwise).
+- **The Lettering panel keeps where it was put**: its pinned position saved in this browser and used on every page,
+  rather than reset on each.
+
 ## 8. "File into chapter": a bigger dialog, in tabs, that copes with hundreds of chapters — medium
 
 **Today.** `client/components/ChapterPicker.tsx` works in two steps: pick a series (or make one, :191-243), then pick a
@@ -404,7 +420,7 @@ CodeRabbit reviews one PR an hour, so these are cut to go one after another:
 | PR | Items | Notes |
 |---|---|---|
 | A | 1, 2, 3, 4 | Quick fixes to the lists and the orientation shortcut. |
-| B | 5, 6, 7 | Combobox, shared tabs, the reader's chapters, workspaces by series. |
+| B | 5, 6, 7, 7b | Combobox, shared tabs, the reader's chapters, workspaces by series; Japanese lettering, page and bubble keys, the panel's place. |
 | C | 8 | The filing dialog. |
 | D | 10 | Page runs stop blocking other pages. |
 | E | 12, 14 | The block panel and block window; fixes the redraw bug; DeepL glossary clean-up and notices. |
