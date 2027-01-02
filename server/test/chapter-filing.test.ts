@@ -45,11 +45,17 @@ describe("the volume list", () => {
 });
 
 describe("the latest chapter and the volume opened on", () => {
-  test("is the highest number, wherever it is in the order", () => {
-    const top = ch("12", "Twelve");
-    const groups = volumeGroups([{ id: 1, number: "2", title: "Two", chapters: [top] }], [ch("3", "Three"), ch("Extra", "Bonus")]);
+  test("is the highest number, wherever it is in the order, and the dialog opens on its volume", () => {
+    const top = ch("12", "Twelve", 1);
+    const groups = volumeGroups(
+      [
+        { id: 1, number: "1", title: "One", chapters: [ch("1", "First")] },
+        { id: 2, number: "2", title: "Two", chapters: [top] },
+      ],
+      [ch("3", "Three"), ch("Extra", "Bonus")],
+    );
     expect(latestChapter(groups)).toBe(top);
-    expect(openingGroup(groups)).toBe(1);
+    expect(openingGroup(groups)).toBe(2);
   });
 
   test("reads decimals and a number with a letter after it", () => {
@@ -57,9 +63,11 @@ describe("the latest chapter and the volume opened on", () => {
     expect(latestChapter(volumeGroups([], [ch("10", "Ten"), half, ch("9b", "Nine")]))).toBe(half);
   });
 
-  test("of two with one number, the later in the series' order", () => {
+  test("of two with one number, the later in the series' order, whichever is listed first", () => {
     const later = ch("5", "Again", 50);
-    expect(latestChapter(volumeGroups([], [later, ch("5", "First", 10)]))).toBe(later);
+    const earlier = ch("5", "First", 10);
+    expect(latestChapter(volumeGroups([], [later, earlier]))).toBe(later);
+    expect(latestChapter(volumeGroups([], [earlier, later]))).toBe(later);
   });
 
   test("is the last in the series' order when no chapter has a number", () => {
@@ -112,6 +120,16 @@ describe("the chapter search", () => {
   test("finds titles, case and width ignored, those starting with it first", () => {
     expect(found("STAND")).toEqual([stand.id, c312.id]);
     expect(found("ｂｅａｃｈ")).toEqual([c31.id]);
+  });
+
+  test("ranks before the series' order: the number itself, a number starting with it, then titles by where they have it", () => {
+    const has = ch("1", "The last stand");
+    const starts = ch("2", "Stand up");
+    const longer = ch("3120", "Far");
+    const exact = ch("312", "Near");
+    const ordered = volumeGroups([], [has, starts, longer, exact]);
+    expect(searchChapters(ordered, "stand").map((hit) => hit.chapter)).toEqual([starts, has]);
+    expect(searchChapters(ordered, "312").map((hit) => hit.chapter)).toEqual([exact, longer]);
   });
 
   test("says which volume each is in, and finds nothing for nothing typed", () => {
