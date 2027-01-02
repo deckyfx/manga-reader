@@ -8,6 +8,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, Eye, EyeOff, ListChecks, Loader2 } from "lucide-react";
 import { dismissCheck, getChapterChecks, getWorkspaceChecks, restoreCheck, type CheckIssue, type PageChecks } from "../../api";
 import type { ConfirmOptions } from "../../components/ConfirmDialog";
+import { useDelayedFlag } from "../../hooks/useDelayedFlag";
 import type { CheckGroup, CheckKind } from "../../../src/shared/page-checks";
 
 /** A check's name in a list. */
@@ -94,13 +95,15 @@ export function ChecksPanel({ pageId, checks, loading, error, selectedBlock, onS
   const open = issues.filter((issue) => !issue.dismissed);
   const dismissed = issues.filter((issue) => issue.dismissed);
   const busy = dismissM.isPending || restoreM.isPending;
+  // Every save asks for the checks again; a spinner only for an answer that takes a while
+  const loadingShown = useDelayedFlag(loading);
   const failure = error ?? dismissM.error ?? restoreM.error;
 
   return (
     <div className="space-y-1.5" aria-label="Checks before publishing">
       <div className="flex items-center gap-2 text-xs text-gray-400">
         <ListChecks size={13} /> Checks before publishing
-        {loading && <Loader2 size={12} className="animate-spin text-gray-500" />}
+        {loadingShown && <Loader2 size={12} className="animate-spin text-gray-500" />}
         <span className={`ml-auto ${open.length > 0 ? "text-amber-300" : "text-gray-500"}`}>
           {checks?.pending ? "after the run" : `${open.length} open`}
         </span>
@@ -181,13 +184,14 @@ export function GroupChecks({ scope, currentPageId, onOpen }: {
     enabled: expanded,
   });
   const pages = (listQ.data?.pages ?? []).filter((page) => page.open > 0);
+  const fetchingShown = useDelayedFlag(listQ.isFetching);
 
   return (
     <div className="space-y-1.5">
       <button onClick={() => setExpanded((shown) => !shown)} className="flex w-full items-center gap-2 text-xs text-gray-400 hover:text-gray-200">
         {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
         Checks across the {scope.kind}
-        {listQ.isFetching && <Loader2 size={12} className="animate-spin text-gray-500" />}
+        {fetchingShown && <Loader2 size={12} className="animate-spin text-gray-500" />}
         {listQ.data && (
           <span className={`ml-auto ${listQ.data.open > 0 ? "text-amber-300" : "text-gray-500"}`}>
             {listQ.data.open} open on {pages.length} page{pages.length === 1 ? "" : "s"}

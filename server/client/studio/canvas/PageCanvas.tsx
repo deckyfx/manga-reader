@@ -103,6 +103,9 @@ interface PolygonDraft {
   rubber: Line;
 }
 
+/** What the canvas says when its background image can't be loaded. */
+const IMAGE_FAILED = "Could not load the page image";
+
 /**
  * Fabric canvas for editing a page's regions: draw rectangles, ellipses and polygons, move / resize / delete them,
  * zoom and pan, undo and redo. The server is the source of truth: every change is sent right away and the canvas
@@ -1273,14 +1276,16 @@ export function PageCanvas({
           fittedRef.current = true;
         }
         shownRef.current = true;
+        // The canvas stays up through a run, so an image missing while the page ran can arrive afterwards
+        if (useCanvasStore.getState().error === IMAGE_FAILED) setError(null);
         canvas.requestRenderAll();
       })
       .catch(() => {
         if (cancelled) return;
         // Nothing more is coming: the wheel may go past a page whose image is missing
         shownRef.current = true;
-        offerCleaned("Could not load the page image");
-        setError("Could not load the page image");
+        offerCleaned(IMAGE_FAILED);
+        setError(IMAGE_FAILED);
       });
     return () => {
       cancelled = true;
