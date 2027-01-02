@@ -165,16 +165,19 @@ export function SettingField({
           )}
         </div>
       )}
-      {testM.data && (
-        <p role="status" className={`flex items-center gap-1.5 text-xs ${testM.data.ok ? "text-emerald-400" : "text-red-400"}`}>
-          {testM.data.ok ? <CheckCircle2 size={13} /> : <XCircle size={13} />} {testM.data.detail}
-        </p>
-      )}
-      {testM.data?.warning && (
-        <p className="flex items-start gap-1.5 rounded-lg border border-amber-400/40 bg-amber-400/10 px-2 py-1.5 text-xs text-amber-200">
-          <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden /> <span>{testM.data.warning}</span>
-        </p>
-      )}
+      {/* One live region, always there, so the test's result is announced with its warning rather than without it */}
+      <div role="status" className="contents">
+        {testM.data && (
+          <p className={`flex items-center gap-1.5 text-xs ${testM.data.ok ? "text-emerald-400" : "text-red-400"}`}>
+            {testM.data.ok ? <CheckCircle2 size={13} aria-hidden /> : <XCircle size={13} aria-hidden />} {testM.data.detail}
+          </p>
+        )}
+        {testM.data?.warning && (
+          <p className="flex items-start gap-1.5 rounded-lg border border-amber-400/40 bg-amber-400/10 px-2 py-1.5 text-xs text-amber-200">
+            <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden /> <span>{testM.data.warning}</span>
+          </p>
+        )}
+      </div>
       {(save.error ?? testM.error) && <p className="text-xs text-red-400">{(save.error ?? testM.error)?.message}</p>}
     </div>
   );
