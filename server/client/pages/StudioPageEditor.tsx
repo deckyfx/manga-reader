@@ -68,7 +68,7 @@ import { StylesPanel } from "../studio/editor/StylesPanel";
 import { readToolset, saveToolset, toolsetScope } from "../studio/toolset";
 import { useEditorPage, useEditorStore } from "../stores/editor";
 import { ProcessingView, StageCompare, FinalizedView } from "../studio/editor/views";
-import { BlockEditor, SfxBlockRow } from "../studio/editor/BlockRows";
+import { BlockEditor, readTranslateClean, SfxBlockRow, type QuickClean } from "../studio/editor/BlockRows";
 import { LetteringPanel } from "../studio/editor/StyleEditor";
 import { HistoryPanel } from "../studio/editor/HistoryPanel";
 import { TuningPanel } from "../studio/editor/TuningPanel";
@@ -293,6 +293,16 @@ export function StudioPageEditor() {
   };
   const cleanTextM = useMutation({ mutationFn: () => runStage(id, "clean_text"), onSuccess: afterClean, onError: failed });
   const cleanSfxM = useMutation({ mutationFn: () => runStage(id, "clean_sfx"), onSuccess: afterClean, onError: failed });
+  /** "Read, translate, clean" for one block: here rather than in its row, which a block made text replaces as it runs. */
+  const quickM = useMutation({
+    mutationFn: (blockId: number) => readTranslateClean(id, blockId, setDetail),
+    onSuccess: ({ detail, said, complete }) => {
+      if (complete) afterClean(detail);
+      if (complete) toast.success(said);
+      else toast.info(said);
+    },
+    onError: failed,
+  });
   const publishM = useMutation({ mutationFn: () => publishPage(id), onSuccess: onPublished, onError: failed });
   /** Set while a Publish asks for the latest checks (and maybe confirms) before it is sent: one at a time. */
   const [askingToPublish, setAskingToPublish] = useState(false);
@@ -725,7 +735,13 @@ export function StudioPageEditor() {
     void navigate(`/studio/pages/${pageId}`, { state: { block: blockId } });
   };
   const version = `${page.updated_at}-${page.revision}-${renderStage?.updated_at ?? ""}-${imagesNonce}`;
-  const cleaning = cleanTextM.isPending || cleanSfxM.isPending;
+  // A block's "Read, translate, clean" ends in Clean text
+  const cleaning = cleanTextM.isPending || cleanSfxM.isPending || quickM.isPending;
+  const quick: QuickClean = {
+    run: (blockId) => afterSaves(`quick:${blockId}`, () => quickM.mutate(blockId)),
+    busy: cleaning || busy || [...queued].some((key) => key.startsWith("quick:")),
+    running: quickM.isPending ? quickM.variables ?? null : null,
+  };
 
   /** A stage's status in the latest page data: queued actions re-check it, since the saves they waited for can outdate it. */
   const latestStageStatus = (name: string) =>
@@ -1320,13 +1336,13 @@ export function StudioPageEditor() {
           {typesetterError && <p className="text-xs text-red-400">Lettering preview unavailable: {typesetterError}</p>}
           {placeError && <p className="text-xs text-amber-400">Couldn't place the lettering yet: {placeError}</p>}
           {textBlocks.map((block) => (
-            <BlockEditor key={block.id} pageId={page.id} block={block} disabled={frozen} onChanged={setDetail} trackSave={trackSave} afterSaves={afterSaves} queued={queued} selected={selectedBlock === block.id} picked={picked.includes(block.id)} onSelect={() => selectBlock(block.id)} onPick={() => pickBlock(block.id)} setBlockStyle={setBlockStyle} onDelete={() => void removeBlock(block.id)} />
+            <BlockEditor key={block.id} pageId={page.id} block={block} disabled={frozen} onChanged={setDetail} trackSave={trackSave} afterSaves={afterSaves} queued={queued} quick={quick} selected={selectedBlock === block.id} picked={picked.includes(block.id)} onSelect={() => selectBlock(block.id)} onPick={() => pickBlock(block.id)} setBlockStyle={setBlockStyle} onDelete={() => void removeBlock(block.id)} />
           ))}
           {sfxBlocks.length > 0 && (
             <div className="pt-2 border-t border-gray-800 space-y-1.5">
               <div className="text-xs text-gray-400">Sound effects · ticked ones are removed by Clean SFX; give one lettering to draw it again</div>
               {sfxBlocks.map((block) => (
-                <SfxBlockRow key={block.id} pageId={page.id} block={block} disabled={frozen} onChanged={setDetail} trackSave={trackSave} selected={selectedBlock === block.id} picked={picked.includes(block.id)} onSelect={() => selectBlock(block.id)} onPick={() => pickBlock(block.id)} setBlockStyle={setBlockStyle} onDelete={() => void removeBlock(block.id)} />
+                <SfxBlockRow key={block.id} pageId={page.id} block={block} disabled={frozen} onChanged={setDetail} trackSave={trackSave} quick={quick} selected={selectedBlock === block.id} picked={picked.includes(block.id)} onSelect={() => selectBlock(block.id)} onPick={() => pickBlock(block.id)} setBlockStyle={setBlockStyle} onDelete={() => void removeBlock(block.id)} />
               ))}
             </div>
           )}

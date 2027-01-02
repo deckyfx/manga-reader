@@ -1,6 +1,7 @@
 /**
  * The strip under the canvas toolbar while several blocks are chosen: one change for all of them — the lettering font,
- * size, alignment, capitals and colours, whether they are cleaned, or deleting them. Each is one undo step.
+ * size, alignment, capitals and colours, whether they are cleaned, what they are (text or sound effects), or deleting
+ * them. Each is one undo step.
  */
 import { useState, type ReactNode } from "react";
 import { AlignCenter, AlignLeft, AlignRight, Eraser, Trash2, X } from "lucide-react";
@@ -19,13 +20,15 @@ interface PickedBarProps {
   styles: readonly Pick<NamedStyle, "id" | "name">[];
   onNamedStyle: (styleId: number | null) => void;
   onInclude: (include: boolean) => void;
+  /** Makes every chosen block a text block or a sound effect. */
+  onKind: (kind: "text" | "sfx") => void;
   onDelete: () => void;
   onClear: () => void;
 }
 
 const button = "flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-gray-800 disabled:opacity-40";
 
-export function PickedBar({ count, disabled, onStyle, styles, onNamedStyle, onInclude, onDelete, onClear }: PickedBarProps) {
+export function PickedBar({ count, disabled, onStyle, styles, onNamedStyle, onInclude, onKind, onDelete, onClear }: PickedBarProps) {
   const [size, setSize] = useState("");
   const sizeValue = Number(size);
   const sizeValid = size !== "" && Number.isInteger(sizeValue) && sizeValue >= 6 && sizeValue <= 400;
@@ -142,6 +145,11 @@ export function PickedBar({ count, disabled, onStyle, styles, onNamedStyle, onIn
         Clean
         <button type="button" disabled={disabled} onClick={() => onInclude(true)} className={button}>on</button>
         <button type="button" disabled={disabled} onClick={() => onInclude(false)} className={button}>off</button>
+      </span>
+      <span className="flex items-center gap-0.5" title="What they are: text is read, translated and removed by Clean text; sound effects are removed by Clean SFX">
+        Make
+        <button type="button" disabled={disabled} onClick={() => onKind("text")} className={button}>text</button>
+        <button type="button" disabled={disabled} onClick={() => onKind("sfx")} className={button}>SFX</button>
       </span>
       <button
         type="button"

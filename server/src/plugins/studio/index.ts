@@ -459,9 +459,10 @@ const BlockEditBody = {
   /**
    * Makes it a text block or a sound effect (the detector took one for the other): it leaves one clean pass for the
    * other, is cleaned as the new kind by a person's choice, and a block made text is read and translated. Only with
-   * `include`, `include_edited` and `needs_ocr`, which an undo sends to put back what the change replaced.
+   * `include`, `include_edited` and `needs_ocr`, which an undo sends to put back what the change replaced. Not
+   * `t.UnionEnum`, whose default Elysia would fill into every edit that says nothing of the kind.
    */
-  kind: t.Optional(t.UnionEnum(["text", "sfx"])),
+  kind: optionalEnum(["text", "sfx"] as const),
 };
 
 /** Why an edit of `block` can't be made as sent, or null when it can. */

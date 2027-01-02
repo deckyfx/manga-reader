@@ -4,7 +4,7 @@
  */
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { BookMarked, BookOpen, CheckCircle2, Languages, Loader2, PencilLine, ScanText, Trash2, TriangleAlert } from "lucide-react";
+import { BookMarked, BookOpen, CheckCircle2, Languages, Loader2, Megaphone, PencilLine, ScanText, Trash2, TriangleAlert, Type, WandSparkles } from "lucide-react";
 import { runStage, type TextStyle, type StudioBlock, type StudioPageDetail } from "../../api";
 import { Toggle } from "../../components/Toggle";
 import { ExplainPanel } from "../../components/ExplainPanel";
@@ -43,8 +43,65 @@ export function useSavedText(saved: string) {
   return { text, setText, dirty: text !== saved };
 }
 
+/** "Read, translate, clean" as the page editor runs it, for one block at a time: every run cleans the page's whole text. */
+export interface QuickClean {
+  /** Reads the block again, translates it and cleans the page's text, once every save waiting is in. */
+  run: (blockId: number) => void;
+  /** Whether one can't start now: one is running or waiting for saves, or the page is being cleaned. */
+  busy: boolean;
+  /** The block one is running on, or null. */
+  running: number | null;
+}
+
+/** What a "Read, translate, clean" came to: the page as it ended, what to say, and whether every step ran. */
+export interface QuickCleanResult {
+  detail: StudioPageDetail;
+  said: string;
+  complete: boolean;
+}
+
+/**
+ * Reads block `blockId` again, translates it, then cleans the page's text, as its OCR and Translate buttons and the
+ * page's Clean text would one after another. Each step's page goes to `onStep` as it comes, so the editor follows along;
+ * the first step that fails stops the rest and throws, saying which it was. A block that reads as nothing (reading then
+ * leaves it out of cleaning) or that somebody left out has nothing to translate or clean, and stops there too.
+ */
+export async function readTranslateClean(pageId: string, blockId: number, onStep: (detail: StudioPageDetail) => void): Promise<QuickCleanResult> {
+  const step = async (failure: string, run: () => Promise<StudioPageDetail>): Promise<StudioPageDetail> => {
+    let detail: StudioPageDetail;
+    try {
+      detail = await run();
+    } catch (err) {
+      throw new Error(`${failure}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+    }
+    onStep(detail);
+    return detail;
+  };
+  const read = await step(`Reading #${blockId} failed`, () => runStage(pageId, "ocr", [blockId]));
+  const block = read.blocks.find((b) => b.id === blockId);
+  if (block?.kind !== "text") throw new Error(`#${blockId} is no longer a text block`);
+  if (!(block.source_text ?? "").trim() || !block.include) {
+    const why = (block.source_text ?? "").trim() ? "is left out of cleaning (tick its clean first)" : "reads as no text";
+    return { detail: read, complete: false, said: `#${blockId} ${why}, so it was neither translated nor cleaned` };
+  }
+  await step(`Translating #${blockId} failed`, () => runStage(pageId, "translate", [blockId]));
+  const cleaned = await step("Cleaning the page's text failed", () => runStage(pageId, "clean_text"));
+  // Cleaning the text again removes the SFX pass built on it, which the page menu then asks for again
+  const sfxDue = cleaned.stages.some((stage) => stage.stage === "clean_sfx" && stage.status === "stale");
+  return { detail: cleaned, complete: true, said: `#${blockId} read, translated and cleaned${sfxDue ? " · Clean SFX is due again" : ""}` };
+}
+
+/** Saves a block's new kind (see the block PATCH's `kind`) as a step Undo takes back. */
+function useKindChange(pageId: string, block: StudioBlock, onChanged: (detail: StudioPageDetail) => void) {
+  const saveBlock = useSaveBlock(pageId);
+  return useMutation({
+    mutationFn: (kind: "text" | "sfx") => saveBlock(block.id, { kind }, { label: kind === "text" ? "Make it text" : "Make it a sound effect" }),
+    onSuccess: onChanged,
+  });
+}
+
 /** One text block: editable source text and translation, plus per-block OCR and translation re-runs. */
-export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, afterSaves, queued, selected, picked, onSelect, onPick, setBlockStyle, onDelete }: {
+export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, afterSaves, queued, quick, selected, picked, onSelect, onPick, setBlockStyle, onDelete }: {
   pageId: string;
   block: StudioBlock;
   disabled: boolean;
@@ -55,6 +112,7 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
   afterSaves: (key: string, action: () => void) => void;
   /** Keys of actions currently waiting on saves. */
   queued: ReadonlySet<string>;
+  quick: QuickClean;
   /** Selected on the canvas: highlighted and scrolled into view. */
   selected: boolean;
   /** One of several blocks chosen together. */
@@ -86,8 +144,10 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
     mutationFn: (stage: "ocr" | "translate") => runStage(pageId, stage, [block.id]),
     onSuccess: onChanged,
   });
-  const locked = disabled || runM.isPending;
-  const error = saveM.error ?? runM.error;
+  const kindM = useKindChange(pageId, block, onChanged);
+  const quickRunning = quick.running === block.id;
+  const locked = disabled || runM.isPending || quickRunning;
+  const error = saveM.error ?? runM.error ?? kindM.error;
 
   return (
     <div
@@ -110,7 +170,7 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
           </span>
         )}
         {block.render && <span className="text-gray-500">{block.render.font_size}px</span>}
-        {(saveM.isPending || runM.isPending) && <Loader2 size={12} className="animate-spin text-gray-500" />}
+        {(saveM.isPending || runM.isPending || quickRunning || kindM.isPending) && <Loader2 size={12} className="animate-spin text-gray-500" />}
         {(source.dirty || translation.dirty) && !saveM.isPending && <span className="text-amber-400">unsaved</span>}
         <IncludeToggle pageId={pageId} block={block} disabled={locked} onChanged={onChanged} trackSave={trackSave} title="Remove this block's lettering when the text is cleaned" />
         <span className="ml-auto flex gap-1">
@@ -120,10 +180,16 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
           <IconButton title="Translate again" disabled={locked || queued.has(translateKey) || !source.text.trim()} onClick={() => afterSaves(translateKey, () => runM.mutate("translate"))}>
             <Languages size={13} />
           </IconButton>
+          <IconButton title="Read, translate, clean: read this block again, translate it, then clean the page's text" disabled={locked || quick.busy} onClick={() => quick.run(block.id)}>
+            <WandSparkles size={13} />
+          </IconButton>
           <IconButton title={explaining ? "Hide what the words mean" : "Explain the Japanese: what its words mean"} disabled={!(block.source_text ?? "").trim()} onClick={() => setExplaining(!explaining)}>
             <BookOpen size={13} />
           </IconButton>
           <AddToGlossaryButton cardRef={cardRef} sourceText={source.text} translatedText={translation.text} />
+          <IconButton title="It's a sound effect: make it one (removed by Clean SFX, not read or translated; Ctrl+Z takes it back)" disabled={locked || kindM.isPending} onClick={() => void trackSave(kindM.mutateAsync("sfx"))}>
+            <Megaphone size={13} />
+          </IconButton>
           <IconButton title="Delete this region" disabled={locked} onClick={onDelete}>
             <Trash2 size={13} />
           </IconButton>
@@ -219,12 +285,13 @@ function ByHand({ block }: { block: StudioBlock }) {
 }
 
 /** One sound-effect region: selectable, with its include-in-cleaning toggle and optional new lettering. */
-export function SfxBlockRow({ pageId, block, disabled, onChanged, trackSave, selected, picked, onSelect, onPick, setBlockStyle, onDelete }: {
+export function SfxBlockRow({ pageId, block, disabled, onChanged, trackSave, quick, selected, picked, onSelect, onPick, setBlockStyle, onDelete }: {
   pageId: string;
   block: StudioBlock;
   disabled: boolean;
   onChanged: (detail: StudioPageDetail) => void;
   trackSave: (save: Promise<unknown>) => void;
+  quick: QuickClean;
   selected: boolean;
   picked: boolean;
   onSelect: () => void;
@@ -242,6 +309,13 @@ export function SfxBlockRow({ pageId, block, disabled, onChanged, trackSave, sel
     mutationFn: (text: string) => saveBlock(block.id, { translated_text: text }, { label: "Edit lettering" }),
     onSuccess: onChanged,
   });
+  const kindM = useKindChange(pageId, block, onChanged);
+  // Made text, this row gives way to a text block's editor; the read, translate and clean that follows is the editor's,
+  // queued behind the change, so it runs only once the block is text
+  const makeText = (thenClean: boolean) => {
+    void trackSave(kindM.mutateAsync("text"));
+    if (thenClean) quick.run(block.id);
+  };
   return (
     <div
       ref={rowRef}
@@ -252,10 +326,16 @@ export function SfxBlockRow({ pageId, block, disabled, onChanged, trackSave, sel
         <span className="font-semibold text-orange-400">#{block.id}</span>
         <BlockNeeds block={block} />
         <span className="text-gray-500 tabular-nums">{block.w}×{block.h}</span>
-        {saveM.isPending && <Loader2 size={12} className="animate-spin text-gray-500" />}
+        {(saveM.isPending || kindM.isPending) && <Loader2 size={12} className="animate-spin text-gray-500" />}
         <span className="ml-auto">
           <IncludeToggle pageId={pageId} block={block} disabled={disabled} onChanged={onChanged} trackSave={trackSave} title="Remove this sound effect when SFX are cleaned" />
         </span>
+        <IconButton title="It's text, not a sound effect: make it a text block (read, translated, removed by Clean text; Ctrl+Z takes it back)" disabled={disabled || kindM.isPending} onClick={() => makeText(false)}>
+          <Type size={13} />
+        </IconButton>
+        <IconButton title="Make it text, then read it, translate it and clean the page's text" disabled={disabled || kindM.isPending || quick.busy} onClick={() => makeText(true)}>
+          <WandSparkles size={13} />
+        </IconButton>
         <IconButton title="Delete this region" disabled={disabled} onClick={onDelete}>
           <Trash2 size={13} />
         </IconButton>
@@ -269,7 +349,7 @@ export function SfxBlockRow({ pageId, block, disabled, onChanged, trackSave, sel
         placeholder="New lettering (optional)"
         className="w-full resize-y bg-gray-950 border border-gray-800 rounded-md px-2 py-1 text-sm focus:outline-none focus:border-indigo-500"
       />
-      {saveM.error && <p className="text-red-400">{saveM.error.message}</p>}
+      {(saveM.error ?? kindM.error) && <p className="text-red-400">{(saveM.error ?? kindM.error)?.message}</p>}
       {lettering.text.trim() !== "" && (
         <StyleEditor pageId={pageId} block={block} disabled={disabled} onChanged={onChanged} trackSave={trackSave} setBlockStyle={setBlockStyle} />
       )}

@@ -145,6 +145,12 @@ test("a kind changed and undone is the block it was, either way round", async ()
   }
 });
 
+test("an edit that says nothing of the kind leaves it as it is", async () => {
+  const pageId = await pageWith([{ kind: "sfx", x: 20, y: 20, w: 80, h: 60 }]);
+  expect((await patch(pageId, 1, { translated_text: "BOOM" })).status).toBe(200);
+  expect(await blockOf(pageId, 1)).toMatchObject({ kind: "sfx", translated_text: "BOOM" });
+});
+
 describe("a kind change is refused", () => {
   test("on a locked page", async () => {
     const pageId = await pageWith([{ kind: "sfx", x: 20, y: 20, w: 80, h: 60 }]);

@@ -445,6 +445,11 @@ export function PageCanvas({
     editBlocksAsOne(ids, include ? `Clean ${ids.length} regions` : `Leave ${ids.length} regions uncleaned`, () => ({ include }));
   }, [editBlocksAsOne]);
 
+  /** Makes several blocks text blocks or sound effects, as one step; undo gives each its kind and cleaning choice back. */
+  const kindBlocks = useCallback((ids: readonly number[], kind: "text" | "sfx") => {
+    editBlocksAsOne(ids, kind === "text" ? `Make ${ids.length} regions text` : `Make ${ids.length} regions sound effects`, () => ({ kind }));
+  }, [editBlocksAsOne]);
+
   /**
    * A block's text, cleaning choice or style from the side panel or the lettering panel: saved after the canvas's own
    * changes and recorded, so Undo takes it back — by saving what was there, an edit like any other. What was there is
@@ -1552,6 +1557,7 @@ export function PageCanvas({
           styles={styles.filter((s) => s.workspace_id === workspaceId)}
           onNamedStyle={(styleId) => onNamedStyle?.(picked, styleId)}
           onInclude={(include) => includeBlocks(picked, include)}
+          onKind={(kind) => kindBlocks(picked, kind)}
           onDelete={() => deleteWhenSaved(picked)}
           onClear={() => onSelect(null)}
         />
