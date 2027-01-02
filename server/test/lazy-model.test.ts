@@ -212,3 +212,25 @@ describe("a model switched off, and an idle time changed", () => {
     expect(model.state).toBe("loaded");
   });
 });
+
+describe("a model that takes turns", () => {
+  test("two heavy models never run at once: each use waits for the turn the other holds", async () => {
+    let tail: Promise<void> = Promise.resolve();
+    const turn = <R>(work: () => Promise<R>): Promise<R> => {
+      const result = tail.then(work);
+      tail = result.then(() => {}, () => {});
+      return result;
+    };
+    const lama = new LazyModel<string>({ name: "LaMa", load: async () => "lama", idleMs: () => 0, turn });
+    const detector = new LazyModel<string>({ name: "Detector", load: async () => "detector", idleMs: () => 0, turn });
+    let inside = 0, most = 0;
+    const work = async () => {
+      inside++;
+      most = Math.max(most, inside);
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      inside--;
+    };
+    await Promise.all([lama.use(work), detector.use(work), lama.use(work)]);
+    expect(most).toBe(1);
+  });
+});

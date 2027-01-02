@@ -10,6 +10,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import sharp from "sharp";
 import { SESSION_COOKIE } from "@/services/auth";
+import { runExclusiveResult } from "@/queue/page-queue";
 import { PageStore, pageDir, type StageName } from "@/stores/page-store";
 import { app, call, png, signedIn } from "./harness";
 
@@ -265,5 +266,27 @@ describe("publish history", () => {
 
     expect((await fetchRaw(`/studio/api/pages/${pageId}/history/2`, cookie)).status).toBe(404);
     expect((await call("GET", "/studio/api/pages/no-such-page/history", undefined, { cookie })).status).toBe(404);
+  });
+});
+
+describe("Studio work while another page runs", () => {
+  test("placing text on one page doesn't wait for another page's run to let go of the queue", async () => {
+    const { cookie } = await signedIn("contributor");
+    const pageId = await studioPage(cookie);
+    // Another page's whole run, holding the queue (as one waiting on a remote language model does)
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const run = runExclusiveResult(() => held, "another page's run");
+    try {
+      const answer = await Promise.race([
+        call("POST", `/studio/api/pages/${pageId}/place`, undefined, { cookie }),
+        Bun.sleep(3000).then(() => "still waiting" as const),
+      ]);
+      // Answered (placed, or nothing to place on yet) while the other run still holds the queue
+      expect(answer).not.toBe("still waiting");
+    } finally {
+      release();
+      await run;
+    }
   });
 });

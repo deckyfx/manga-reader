@@ -164,7 +164,7 @@ It was the redraw bug (item 12): after the text was changed in the right panel, 
 translation until it was clicked, so it looked as if the glossary had been ignored. The button goes through the same
 translate path as a page run, with the same engine and the same glossary.
 
-## 10. A page run no longer blocks other pages — medium
+## 10. A page run no longer blocks other pages — medium (done in PR B)
 
 **Today.** One lane serialises all heavy work (`runExclusive`, `queue/page-queue.ts:22-40`). A page run holds it for the
 **whole run**, translation included (`page-jobs.ts:198`). So a burn, a text placement or a re-clean on *any* page waits
@@ -420,9 +420,8 @@ CodeRabbit reviews one PR an hour, so these are cut to go one after another:
 | PR | Items | Notes |
 |---|---|---|
 | A | 1, 2, 3, 4 | Quick fixes to the lists and the orientation shortcut. |
-| B | 5, 6, 7, 7b | Combobox, shared tabs, the reader's chapters, workspaces by series; Japanese lettering, page and bubble keys, the panel's place. |
+| B | 5, 6, 7, 7b, 10 | Combobox, shared tabs, the reader's chapters, workspaces by series; Japanese lettering, page and bubble keys, the panel's place; Ollama; SFX → text; page runs stop blocking other pages (PR D folded in). |
 | C | 8 | The filing dialog. |
-| D | 10 | Page runs stop blocking other pages. |
 | E | 12, 14 | The block panel and block window; fixes the redraw bug; DeepL glossary clean-up and notices. |
 | F | 11, 13 | Lettering fit: narrow boxes, then measured ink. Regression burns before and after. |
 | G | 15 | Blinking, with recordings before and after. |

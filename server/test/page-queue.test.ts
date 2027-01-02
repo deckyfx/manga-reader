@@ -10,6 +10,8 @@ import { describe, expect, test } from "bun:test";
 import {
   currentWork,
   hasPendingLock,
+  modelTurn,
+  runBeside,
   runExclusive,
   runExclusiveResult,
   withChapterLock,
@@ -211,5 +213,40 @@ describe("locks that are not pages", () => {
       withPageLock("workspace", recorder(log, "page")),
     ]);
     expect(log).toEqual(["workspace in", "page in", "workspace out", "page out"]);
+  });
+});
+
+describe("Studio work beside the page queue", () => {
+  test("doesn't wait for a page's run holding the queue, and says what it is doing beside it", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const run = runExclusiveResult(() => held, "page A run");
+    await breathe();
+    let done = false;
+    const burn = runBeside(async () => {
+      expect(currentWork()).toBe("page A run · page B render");
+      done = true;
+      return "burned";
+    }, "page B render");
+    expect(await burn).toBe("burned");
+    // It finished while A's run still held the queue
+    expect(done).toBe(true);
+    release();
+    await run;
+    expect(currentWork()).toBeNull();
+  });
+});
+
+describe("the heavy models' turns", () => {
+  test("one call at a time, in the order asked, whoever asks", async () => {
+    const log: string[] = [];
+    await Promise.all([modelTurn(recorder(log, "lama A")), modelTurn(recorder(log, "detect B")), modelTurn(recorder(log, "lama C"))]);
+    expect(log).toEqual(["lama A in", "lama A out", "detect B in", "detect B out", "lama C in", "lama C out"]);
+  });
+
+  test("a failed call doesn't stop the next", async () => {
+    const failed = modelTurn(async () => { throw new Error("boom"); });
+    await expect(failed).rejects.toThrow("boom");
+    expect(await modelTurn(async () => "next")).toBe("next");
   });
 });

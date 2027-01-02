@@ -88,6 +88,8 @@ export function bubbleModelPath(): string {
 }
 
 const detector = holdModel("bubble", {
+  // Heavy: one call at a time with the other heavy models, whoever asks (page-queue modelTurn)
+  oneAtATime: true,
   name: "Bubble detector",
   load: () => BubbleDetector.load(bubbleModelPath()),
   unload: (loaded) => loaded.release(),

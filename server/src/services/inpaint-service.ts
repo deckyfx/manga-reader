@@ -419,6 +419,8 @@ export function inpaintModelPath(): string {
 }
 
 const lama = holdModel("inpaint", {
+  // Heavy: one call at a time with the other heavy models, whoever asks (page-queue modelTurn)
+  oneAtATime: true,
   name: "LaMa",
   load: () => ort.InferenceSession.create(inpaintModelPath(), SESSION_OPTIONS),
   unload: (session) => session.release(),

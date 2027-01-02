@@ -42,6 +42,8 @@ export interface LazyModelOptions<T> {
   onUnloaded?: () => void;
   /** Told when nothing uses it any more, loaded or not. */
   onQuiet?: () => void;
+  /** A turn every use waits for first, shared with other models that mustn't run at the same time (page-queue's `modelTurn`). */
+  turn?: <R>(work: () => Promise<R>) => Promise<R>;
   /** Told of every load that succeeds or fails, for the readiness the server reports. */
   onLoad?: (outcome: { ok: true } | { ok: false; error: Error }) => void;
   clock?: IdleClock;
@@ -90,6 +92,12 @@ export class LazyModel<T> {
 
   /** Runs `task` with the model in memory, loading it when it isn't. */
   async use<R>(task: (model: T) => Promise<R>): Promise<R> {
+    // A model that takes turns with others waits for its turn first, and counts as in use only once it has it
+    if (this.options.turn) return this.options.turn(() => this.useNow(task));
+    return this.useNow(task);
+  }
+
+  private async useNow<R>(task: (model: T) => Promise<R>): Promise<R> {
     this.users++;
     this.timer?.cancel();
     this.timer = null;

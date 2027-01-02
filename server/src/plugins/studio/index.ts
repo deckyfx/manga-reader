@@ -45,7 +45,7 @@ import { join } from "node:path";
 import type { Page, PageStageRow } from "@/db/schema";
 import { childLogger } from "@/lib/logger";
 import { ErrBody, optionalEnum } from "@/lib/schemas";
-import { runExclusiveResult, withPageLock } from "@/queue/page-queue";
+import { runBeside, withPageLock } from "@/queue/page-queue";
 import { fetchImage } from "@/services/image-fetch";
 import { enginesNotReady, ocrNotReady, pageEngines } from "@/services/page-engines";
 import { historyFile, listHistory, restoreResult } from "@/services/page-history";
@@ -310,7 +310,7 @@ const RecleanResult = t.Object({ ...PageDetail.properties, patch: t.Nullable(Cle
  */
 async function refreshInk(pageId: string, label: string): Promise<void> {
   try {
-    await runExclusiveResult(async () => {
+    await runBeside(async () => {
       const pipeline = new PagePipeline(pageDir(pageId), () => {}, PageStore.repository(pageId));
       const job = await pipeline.readJob();
       if (job) {
@@ -933,8 +933,9 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       const sfxLevel = level === "off" && asked === undefined ? sfxLevelWhenOn() : level;
 
       try {
-        // The page lock keeps edits out while this reads, processes and writes the blocks; the global queue shares the CPU
-        await runExclusiveResult(() => {
+        // The page lock keeps edits out (and waits for the page's own run) while this reads, processes and writes the
+        // blocks; it doesn't wait for other pages' runs (runBeside), and the heavy models take their turns call by call
+        await runBeside(() => {
           const pipeline = new PagePipeline(pageDir(params.id), () => {}, PageStore.repository(params.id));
           return runPageStage(params.id, pipeline, stage, pageEngines, { blockIds: body.block_ids, sfxLevel });
         }, `page ${params.id} ${stage}`);
@@ -964,7 +965,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       const check = await editablePage(params.id);
       if ("code" in check) return status(check.code, { error: check.error });
       try {
-        await runExclusiveResult(async () => {
+        await runBeside(async () => {
           const job = await PageStore.readJob(params.id);
           if (!job) throw new Error("page has no blocks yet");
           const pipeline = new PagePipeline(pageDir(params.id), () => {}, PageStore.repository(params.id));
@@ -1051,7 +1052,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
         // Marked before the cleaned image is rewritten, so a failure after the write can't leave render looking fresh.
         await PageStore.markStale(params.id, ["render"]);
         await PageStore.noteHandEdit(params.id);
-        patch = await runExclusiveResult(async () => {
+        patch = await runBeside(async () => {
           const pipeline = new PagePipeline(pageDir(params.id), () => {}, PageStore.repository(params.id));
           return (await pipeline.recleanAreas(body.areas, painted)).patch;
         }, `page ${params.id} re-clean`);
