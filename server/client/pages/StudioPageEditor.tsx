@@ -62,6 +62,7 @@ import { buildLettering, relayoutBlock, useInstalledFonts, useTypesetter } from 
 import { placementOf, type StyleLook } from "../../src/shared/text-styles";
 import type { Orientation } from "../../src/shared/typeset";
 import { orientationStep, sizeStep } from "../studio/editor/style-steps";
+import { keyboardOnPage, ownsArrowKeys, plainKeyAction, stepBlock } from "../studio/editor/editor-keys";
 import { LetteringContext, type LetteringContextValue } from "../studio/editor/lettering-context";
 import { StylesPanel } from "../studio/editor/StylesPanel";
 import { readToolset, saveToolset, toolsetScope } from "../studio/toolset";
@@ -328,6 +329,29 @@ export function StudioPageEditor() {
       // Taken from the browser (its bookmarks, address bar, print, reload and zoom) only while the editor has the
       // keyboard, and only when the shortcut had something to do: with no block selected, Ctrl + Plus still zooms
       if (run() !== false) e.preventDefault();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+  /**
+   * What ← / → and Tab do on this page as it is now (see editor-keys.ts); set each render once the page is read, read
+   * by the key handler. Each says whether it had anything to do, and only then is the key taken from the browser.
+   */
+  const plainKeys = useRef<{ turn: (direction: -1 | 1) => boolean; bubble: (step: -1 | 1) => boolean }>({ turn: () => false, bubble: () => false });
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const action = plainKeyAction(e);
+      // A dialog keeps its keys while it is open, as for the other shortcuts
+      if (!action || e.defaultPrevented || document.querySelector("[aria-modal='true']")) return;
+      if (action.kind === "turn") {
+        // Typing moves the caret, and a menu, tab list or slider moves within itself
+        if (isTyping(e.target) || ownsArrowKeys(e.target)) return;
+        if (plainKeys.current.turn(action.direction)) e.preventDefault();
+        return;
+      }
+      // Tab is how the keyboard goes from control to control: taken only while nothing has the focus but the page
+      if (!keyboardOnPage(document.activeElement)) return;
+      if (plainKeys.current.bubble(action.step)) e.preventDefault();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -976,6 +1000,24 @@ export function StudioPageEditor() {
     },
   };
 
+  plainKeys.current = {
+    // As the header's links do: a link leaves the page without waiting for saves, which go on after it
+    turn: (direction) => {
+      if (!(direction === 1 ? nextPage : previousPage)) return false;
+      turnPage(direction);
+      return true;
+    },
+    // In the side panel's order, text blocks then sound effects; not on a page whose blocks aren't shown
+    bubble: (step) => {
+      const current = useEditorStore.getState().selectedBlock;
+      if (current === null || busy || page.finalized) return false;
+      const next = stepBlock([...textBlocks, ...sfxBlocks].map((b) => b.id), current, step);
+      if (next === null) return false;
+      selectBlock(next);
+      return true;
+    },
+  };
+
   const findScope = workspaceId !== null ? { workspace_id: workspaceId } : page.location ? { chapter_id: page.location.chapter_id } : null;
 
   // The series this page is translated for: its chapter's, else its workspace's. Words added from a block go to its notes
@@ -1012,7 +1054,7 @@ export function StudioPageEditor() {
               <Link
                 to={previousPage ? `/studio/pages/${previousPage.id}` : "#"}
                 aria-disabled={!previousPage}
-                title="Previous page in the chapter"
+                title="Previous page in the chapter (←)"
                 aria-label="Previous page in the chapter"
                 className={`rounded p-1 ${previousPage ? "hover:bg-gray-800 hover:text-gray-50" : "pointer-events-none opacity-30"}`}
               >
@@ -1022,7 +1064,7 @@ export function StudioPageEditor() {
               <Link
                 to={nextPage ? `/studio/pages/${nextPage.id}` : "#"}
                 aria-disabled={!nextPage}
-                title="Next page in the chapter"
+                title="Next page in the chapter (→)"
                 aria-label="Next page in the chapter"
                 className={`rounded p-1 ${nextPage ? "hover:bg-gray-800 hover:text-gray-50" : "pointer-events-none opacity-30"}`}
               >
@@ -1044,7 +1086,7 @@ export function StudioPageEditor() {
                 <Link
                   to={previousPage ? `/studio/pages/${previousPage.id}` : "#"}
                   aria-disabled={!previousPage}
-                  title="Previous page in the workspace"
+                  title="Previous page in the workspace (←)"
                   aria-label="Previous page in the workspace"
                   className={`rounded p-1 ${previousPage ? "hover:bg-gray-800 hover:text-gray-50" : "pointer-events-none opacity-30"}`}
                 >
@@ -1054,7 +1096,7 @@ export function StudioPageEditor() {
                 <Link
                   to={nextPage ? `/studio/pages/${nextPage.id}` : "#"}
                   aria-disabled={!nextPage}
-                  title="Next page in the workspace"
+                  title="Next page in the workspace (→)"
                   aria-label="Next page in the workspace"
                   className={`rounded p-1 ${nextPage ? "hover:bg-gray-800 hover:text-gray-50" : "pointer-events-none opacity-30"}`}
                 >
