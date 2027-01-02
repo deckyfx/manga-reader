@@ -73,5 +73,10 @@ async function readyEngine(engine: OcrEngineName, dir: string): Promise<void> {
       BaberuOcr.check(dir);
       return serveOcr("Baberu OCR", () => BaberuOcr.load(dir));
     }
+    case "charspot": {
+      const { CharspotOcr } = await import("@/services/charspot-ocr-service");
+      CharspotOcr.check(dir);
+      return serveOcr("CharSpot OCR", () => CharspotOcr.load(dir));
+    }
   }
 }

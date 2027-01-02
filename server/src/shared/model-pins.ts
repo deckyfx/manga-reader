@@ -77,6 +77,8 @@ export const PINNED_MODELS: Readonly<Record<string, PinnedModel>> = {
   // The author's own ONNX repo (JustANormalTinkerer/hayai-ocr-v2.7-supernova-onnx) has neither, though it holds a
   // slightly newer fine-tune under the same file names: OCR_MODEL_REPO can name it.
   "artsaraiva/hayai-ocr-v2.7-onnx": { revision: "faa0433c8d5150f1745ea1e3b711ecc674498fdc", supersedes: [] },
+  // CharSpot v2-base as published on 2026-12-26 (model.onnx, model_fast.onnx, config.json, vocab.json)
+  "muscgab/manga-ocr-charspot-v2-base": { revision: "3f3bbaed5d98be333f4b61d39cc83edde42ad571", supersedes: [] },
   "mayocream/manga-ocr-onnx": { revision: "24b12778d85800835e2ca409236de281b8ab7b9f", supersedes: [] },
   "Xenova/opus-mt-ja-en": { revision: "1a906cfaaf7c8f4193f67f5885c082aa6dbd9d16", supersedes: [] },
   "ogkalu/lama-manga-onnx-dynamic": { revision: "ee4ed4a8447b6730fc41d34f90876b6c48af925a", supersedes: [] },
@@ -105,6 +107,15 @@ export const OCR_ENGINES = {
     folder: "hayai",
     files: ["hayai_prefill_int4.onnx", "hayai_decode_int8.onnx", "pos_embedding.npy", "tokenizer.json"],
     bytes: 199_400_000,
+  },
+  charspot: {
+    name: "CharSpot",
+    hint: "Japanese only; finds each character rather than writing the text, and reads a crop in one pass",
+    repo: "muscgab/manga-ocr-charspot-v2-base",
+    folder: "charspot",
+    // The faster of its two graphs on a processor (services/charspot-ocr-service.ts says why), and what it reads with
+    files: ["model_fast.onnx", "config.json", "vocab.json"],
+    bytes: 193_100_000,
   },
   "manga-ocr": {
     name: "Manga-OCR",
