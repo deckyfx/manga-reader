@@ -288,7 +288,7 @@ describe("stopping a page", () => {
       return { input: "clean-text.png", pageFontSize: 0, blocks: [], skipped: [] };
     });
     const update = PageStore.update.bind(PageStore);
-    let refused: boolean | null = null;
+    let refused = null as boolean | null;
     spyOn(PageStore, "update").mockImplementation(async (id, fields) => {
       // The stop lands as the page is recorded done
       if (id === pageId && fields.status === "done") refused = !stopPageRun(id);
@@ -304,7 +304,7 @@ describe("stopping a page", () => {
 
   test("an upload stopped as its turn begins keeps its original, so it can be run again", async () => {
     const clear = PageStore.clearStages.bind(PageStore);
-    let stoppedId: string | null = null;
+    let stoppedId = null as string | null;
     const clearing = spyOn(PageStore, "clearStages").mockImplementation(async (id) => {
       stoppedId = id;
       stopPageRun(id);
