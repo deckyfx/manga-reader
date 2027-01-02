@@ -124,6 +124,9 @@ export function SeriesCombobox({ list, value, onChange, onCreate, disabled, busy
   }, [disabled, open, close]);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    // While an input method is composing (a Japanese title), Enter confirms the word and the arrows pick its
+    // candidates: none of them is the picker's. 229 is what some browsers report for such a key
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       if (!open) {
