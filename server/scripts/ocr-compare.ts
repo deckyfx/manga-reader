@@ -2,11 +2,11 @@
  * Compare the OCR engines on bubble crops.
  *
  *   bun run ocr:compare <image|dir>...
- *   ENGINES=baberu,hayai bun run ocr:compare <image|dir>...
+ *   ENGINES=hayai,charspot bun run ocr:compare <image|dir>...
  *
  * Put the correct text in `<image>.txt` beside an image to also get a character error rate.
- * Compares every engine whose model is in data/models, or the ones named; a model gets there by starting the server
- * once with its OCR_ENGINE.
+ * Compares every engine whose model is in data/models, or the ones named; a model gets there by choosing its reader in
+ * Settings → Models once, which downloads it.
  */
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { basename, extname, join } from "node:path";

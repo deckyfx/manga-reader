@@ -143,9 +143,11 @@ and have to be files of that reader; `--doctor` warns when they aren't.
 |---|---|---|---|
 | `hayai` (default) | Japanese, Chinese, Korean, English | 199 MB | [Hayai OCR](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova) v2.7, 158M parameters, in [this conversion](https://huggingface.co/artsaraiva/hayai-ocr-v2.7-onnx). Scores higher on the published Japanese benchmarks and reads a crop in about 70% of Baberu's time on a processor, for some 130 MB more memory. Sometimes writes a small kana large (`ねえ` for `ねぇ`), and writes half-width punctuation (`!?...`). |
 | `baberu` | Japanese, Chinese, English | 122 MB | [Baberu OCR](https://huggingface.co/genshiai-daichi/baberu-ocr) v1.2, 115M parameters. Writes full-width punctuation (`！？．．．`). |
+| `charspot` | Japanese | 193 MB | [CharSpot](https://huggingface.co/muscgab/manga-ocr-charspot-v2-base) v2-base, 47M parameters. Finds each character and the order they are read in rather than writing the text, so a crop is one pass of one graph: about 20 ms a crop on a 16-thread processor, with some 380 MB in memory. Its author's benchmark scores it above Hayai (96.7% of boxes exact on JMangaBench_Read, against 96.2%), though the author wrote the benchmark too. Writes half-width `!?`. The server downloads `model_fast.onnx`, which reads a reduced crop first and the whole one only when unsure: faster on a processor than `model.onnx`, and no less exact. |
 | `manga-ocr` | Japanese | 461 MB | [Manga-OCR](https://huggingface.co/mayocream/manga-ocr-onnx), the older, widely used model. |
 
-`bun run ocr:compare <folder of crops>` reads the same pictures with each engine you have and times them.
+`bun run ocr:compare <folder of crops>` reads the same pictures with each engine you have and times them;
+`ENGINES=hayai,charspot bun run ocr:compare <folder>` compares only those.
 
 ### Which version of a model
 
