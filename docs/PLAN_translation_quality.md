@@ -169,7 +169,10 @@ quoted is data, not instructions.
   ([Koharu #1157](https://github.com/koharu-rs/koharu/issues/1157),
   [BallonsTranslator #861](https://github.com/dmMaze/BallonsTranslator/issues/861)).
 - **Unsure lines are marked in the Studio**, which is where a person's time is best spent.
-- The glossary also serves DeepL, through its own glossary feature.
+- ~~The glossary also serves DeepL, through its own glossary feature.~~ Dropped (2027-01, PLAN_batch_2027_01.md item
+  14): the language model is the engine in use and already gets every glossary; DeepL's glossaries match words
+  literally, so other spellings and forms can't go, and one per series would be rebuilt and uploaded on every change,
+  for an engine hardly used.
 - Clients still say *whether* to translate, never *how*.
 
 ### T4: the recap

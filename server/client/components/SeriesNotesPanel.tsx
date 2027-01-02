@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Link, useNavigate } from "react-router";
 import { ExternalLink, Languages, Loader2, Save, X } from "lucide-react";
 import { useConfirm } from "./ConfirmDialog";
+import { EngineReferenceNotice } from "./EngineReferenceNotice";
 import { NotesLoading, SeriesNotesForm, useSeriesNotes } from "./SeriesNotesEditor";
 
 /**
@@ -133,6 +134,7 @@ export function SeriesNotesPanel({
         )}
 
         <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          <EngineReferenceNotice kept="series-notes" newTab className="mb-3" />
           <p className="mb-4 text-xs text-gray-500">
             Given to the language model with every page of this series, as reference. DeepL, Sugoi and the built-in model
             don't use them.

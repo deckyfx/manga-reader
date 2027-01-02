@@ -5,6 +5,7 @@ import { Link } from "react-router";
 import { checkJitendex, getJitendex, getSettings, patchDictionaryNotes, updateJitendex, type JitendexStatus } from "../../api";
 import { useAuth } from "../../auth/AuthProvider";
 import { useConfirm } from "../../components/ConfirmDialog";
+import { EngineReferenceNotice } from "../../components/EngineReferenceNotice";
 import { Toggle } from "../../components/Toggle";
 import { when } from "../../lib/format";
 import { downloadSize } from "../../../src/shared/download-size";
@@ -61,13 +62,14 @@ function DictionaryNotes({ mayChange }: { mayChange: boolean }) {
 
   return (
     <div className="flex flex-col gap-2">
+      <EngineReferenceNotice kept="dictionary-notes" />
       <div className="flex flex-col gap-2 rounded-lg bg-gray-800 px-3 py-2">
         <div className="flex items-center justify-between gap-3">
           <span className="flex flex-col text-gray-400">
             Dictionary notes
             <span className="text-xs text-gray-500">
               {notes.available
-                ? "The language model is told what the dictionary says about a page's slang, crude and Internet words (not DeepL, which reads them worse)"
+                ? "Only the language model is told what the dictionary says about a page's slang, crude and Internet words; DeepL, Sugoi and the built-in model aren't (DeepL, told them, did worse)"
                 : "The dictionary isn't loaded, so pages go without notes"}
             </span>
           </span>
