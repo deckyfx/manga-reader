@@ -366,7 +366,7 @@ function ActionsTab({ pageId, block, disabled, onChanged, trackSave, afterSaves,
           <Action icon={<Megaphone size={13} />} label="Make it a sound effect" title="Removed by Clean SFX, not read or translated (Ctrl+Z takes it back)"
             busy={kindM.isPending} disabled={locked} onClick={() => void trackSave(kindM.mutateAsync("sfx"))} />
         )}
-        <Action icon={<Trash2 size={13} />} label="Delete" title="Delete this region (Ctrl+Z undoes it on the canvas)" danger disabled={disabled} onClick={onDelete} />
+        <Action icon={<Trash2 size={13} />} label="Delete" title="Delete this region (Ctrl+Z undoes it on the canvas)" danger disabled={disabled || kindM.isPending} onClick={onDelete} />
       </div>
       {error && <p className="text-red-400">{error.message}</p>}
       {explaining && source && <ExplainPanel text={block.source_text ?? ""} />}

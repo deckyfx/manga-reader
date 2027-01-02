@@ -460,10 +460,12 @@ const BlockEditBody = {
   /**
    * Makes it a text block or a sound effect (the detector took one for the other): it leaves one clean pass for the
    * other, is cleaned as the new kind by a person's choice, and a block made text is read and translated. Only with
-   * `include`, `include_edited` and `needs_ocr`, which an undo sends to put back what the change replaced. Not
-   * `t.UnionEnum`, whose default Elysia would fill into every edit that says nothing of the kind.
+   * `include`, `include_edited`, `needs_ocr` and `needs_translate`, which an undo sends to put back what the change
+   * replaced. Not `t.UnionEnum`, whose default Elysia would fill into every edit that says nothing of the kind.
    */
   kind: optionalEnum(["text", "sfx"] as const),
+  /** Whether the block waits for a translation, as an undo of a kind change puts it back. Only alongside `kind`. */
+  needs_translate: t.Optional(t.Boolean()),
 };
 
 /** Why an edit of `block` can't be made as sent, or null when it can. */
@@ -473,7 +475,7 @@ function editRefusal(
   body: {
     source_text?: string | null; translated_text?: string; include?: boolean; include_edited?: boolean; style?: TextStyle | null;
     style_id?: number | null; clear_look?: boolean; source_edited?: boolean; translation_edited?: boolean; needs_ocr?: boolean; confirmed?: boolean; rev?: number;
-    kind?: "text" | "sfx";
+    kind?: "text" | "sfx"; needs_translate?: boolean;
   },
 ): { code: 404 | 409 | 422; error: string } | null {
   if (body.source_text === undefined && body.translated_text === undefined && body.include === undefined && body.style === undefined
@@ -494,6 +496,7 @@ function editRefusal(
     return { code: 422, error: "whether to read a region again goes with its source text or its kind" };
   }
   if (body.include_edited !== undefined && body.include === undefined) return { code: 422, error: "whose choice the cleaning is goes with that choice" };
+  if (body.needs_translate !== undefined && body.kind === undefined) return { code: 422, error: "whether a block waits for a translation goes with its kind" };
   const box = body.style?.box;
   if (box && (box.x + box.w > page.width || box.y + box.h > page.height)) return { code: 422, error: "text box extends outside the page" };
   if (!block) return { code: 404, error: "block not found" };

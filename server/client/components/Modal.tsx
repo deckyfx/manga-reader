@@ -114,9 +114,12 @@ export function Modal({ title, onClose, children, footer, width = "max-w-lg", he
   );
 }
 
-/** The controls inside `frame` that can take focus now, in order: shown, and not disabled (by themselves or a fieldset). */
+/**
+ * The controls inside `frame` that Tab reaches now, in order: shown, not disabled (by themselves or a fieldset), and not
+ * taken out of the Tab order with a negative `tabIndex` (a tab list's unselected tabs, which its arrow keys reach).
+ */
 function focusableIn(frame: HTMLElement | null): HTMLElement[] {
   return Array.from(
     frame?.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea") ?? [],
-  ).filter((el) => el.offsetParent !== null && !el.matches(":disabled"));
+  ).filter((el) => el.offsetParent !== null && !el.matches(":disabled") && el.tabIndex >= 0);
 }

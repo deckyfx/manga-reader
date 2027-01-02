@@ -282,8 +282,12 @@ describe("Studio work while another page runs", () => {
         call("POST", `/studio/api/pages/${pageId}/place`, undefined, { cookie }),
         Bun.sleep(3000).then(() => "still waiting" as const),
       ]);
-      // Answered (placed, or nothing to place on yet) while the other run still holds the queue
+      // Answered while the other run still holds the queue, and by placement itself: this page has nothing cleaned to
+      // place on yet, which only placement finds out (a refusal before it would answer as quickly)
       expect(answer).not.toBe("still waiting");
+      if (answer === "still waiting") return;
+      expect(answer.status).toBe(409);
+      expect((answer.body as { error?: string }).error).toBe("No cleaned page yet — clean the text blocks first");
     } finally {
       release();
       await run;

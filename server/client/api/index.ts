@@ -479,9 +479,11 @@ export interface BlockPatch {
   rev?: number;
   /**
    * Makes it a text block or a sound effect; cleaned as that by a person's choice, and read when made text. Only with
-   * `include`, `include_edited` and `needs_ocr`, which an undo sends with it.
+   * `include`, `include_edited`, `needs_ocr` and `needs_translate`, which an undo sends with it.
    */
   kind?: "text" | "sfx";
+  /** Whether it waits for a translation; an undo sends it with `kind`. */
+  needs_translate?: boolean;
 }
 
 /** The pages a find and replace goes through, and what it looks for (see src/shared/find-replace.ts). */

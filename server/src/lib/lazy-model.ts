@@ -59,6 +59,11 @@ export class LazyModel<T> {
   /** The load in progress, which every use arriving meanwhile waits on. */
   private loading: Promise<T> | null = null;
   private users = 0;
+  /**
+   * Uses waiting for their turn (see `turn`), not yet counted in `users`. They are about to load the model, so it isn't
+   * let go under them, and a release asked for meanwhile waits for them to end too.
+   */
+  private waiting = 0;
   private lastUsed = 0;
   private timer: { cancel(): void } | null = null;
   private failure: Error | null = null;
@@ -85,16 +90,38 @@ export class LazyModel<T> {
     return this.failure;
   }
 
-  /** How many uses are running now. */
+  /** How many uses are running now (not those still waiting for their turn). */
   get inUse(): number {
     return this.users;
   }
 
   /** Runs `task` with the model in memory, loading it when it isn't. */
   async use<R>(task: (model: T) => Promise<R>): Promise<R> {
-    // A model that takes turns with others waits for its turn first, and counts as in use only once it has it
-    if (this.options.turn) return this.options.turn(() => this.useNow(task));
-    return this.useNow(task);
+    const turn = this.options.turn;
+    if (!turn) return this.useNow(task);
+    // A model that takes turns with others waits for its turn first, and counts as in use only once it has it; until
+    // then it counts as waiting, so that a release asked for meanwhile is kept for when it ends
+    this.waiting++;
+    let waits = true;
+    const stopWaiting = () => {
+      if (!waits) return;
+      waits = false;
+      this.waiting--;
+    };
+    try {
+      return await turn(() => {
+        // Counted as a user before it stops counting as waiting (useNow counts it before its first await)
+        const running = this.useNow(task);
+        stopWaiting();
+        return running;
+      });
+    } finally {
+      // A turn that never came (the queue refused it) leaves nothing waiting, and maybe a release to honour
+      if (waits) {
+        stopWaiting();
+        if (this.unwanted && this.users === 0 && this.waiting === 0) void this.release();
+      }
+    }
   }
 
   private async useNow<R>(task: (model: T) => Promise<R>): Promise<R> {
@@ -107,16 +134,18 @@ export class LazyModel<T> {
       this.users--;
       this.lastUsed = this.clock.now();
       if (this.users === 0) {
-        if (this.unwanted) void this.release();
-        else this.scheduleRelease();
+        // A release asked for while a use waited for its turn waits for that use too
+        if (this.unwanted) {
+          if (this.waiting === 0) void this.release();
+        } else this.scheduleRelease();
         this.options.onQuiet?.();
       }
     }
   }
 
-  /** Lets the model go now, unless something is using it. Resolves once it has been let go. */
+  /** Lets the model go now, unless something is using it or waiting to. Resolves once it has been let go. */
   async release(): Promise<boolean> {
-    if (this.users > 0) return false;
+    if (this.users > 0 || this.waiting > 0) return false;
     this.unwanted = false;
     if (this.model === null) return false;
     const model = this.model;
@@ -134,11 +163,11 @@ export class LazyModel<T> {
   }
 
   /**
-   * Lets the model go now, or when the use running now ends: for a model switched off, which must not wait for an idle
-   * time that may be "never". A use that starts before then loads it again, as any would.
+   * Lets the model go now, or when the uses running or waiting for their turn now end: for a model switched off, which
+   * must not wait for an idle time that may be "never". A use that starts later loads it again, as any would.
    */
   async releaseWhenIdle(): Promise<void> {
-    if (this.users > 0) {
+    if (this.users > 0 || this.waiting > 0) {
       this.unwanted = true;
       return;
     }
@@ -164,7 +193,7 @@ export class LazyModel<T> {
    */
   async releaseIfIdle(): Promise<boolean> {
     const idle = this.options.idleMs();
-    if (idle <= 0 || this.users > 0 || this.model === null) return false;
+    if (idle <= 0 || this.users > 0 || this.waiting > 0 || this.model === null) return false;
     const waited = this.clock.now() - this.lastUsed;
     if (waited < idle) {
       // Used again since this timer was set, and done with again: wait out the rest

@@ -142,15 +142,15 @@ describe("the undo stack and the work around it", () => {
 
   test("what an undo sends back is the server's block, for the fields the save changes", () => {
     const block = {
-      kind: "sfx" as const, source_text: "元", source_edited: true, needs_ocr: false, translated_text: null, translation_edited: false,
+      kind: "sfx" as const, source_text: "元", source_edited: true, needs_ocr: false, needs_translate: false, translated_text: null, translation_edited: false,
       include: false, include_edited: false, style: { font_size: 20 }, style_id: null, named_style: null,
     };
     expect(undoPatch(block, { translated_text: "Mine" })).toEqual({ translated_text: "", translation_edited: false });
     expect(undoPatch(block, { source_text: "直" })).toEqual({ source_text: "元", source_edited: true, needs_ocr: false });
     // A cleaning choice goes back with whose it was: here a sound-effect level's, not a person's
     expect(undoPatch(block, { include: true, style: null })).toEqual({ include: false, include_edited: false, style: { font_size: 20 } });
-    // A new kind chose what is cleaned and read too, and all of it goes back
-    expect(undoPatch(block, { kind: "text" })).toEqual({ kind: "sfx", include: false, include_edited: false, needs_ocr: false });
+    // A new kind chose what is cleaned, read and translated too, and all of it goes back
+    expect(undoPatch(block, { kind: "text" })).toEqual({ kind: "sfx", include: false, include_edited: false, needs_ocr: false, needs_translate: false });
     // A source text never read goes back unread, and waiting to be read
     expect(undoPatch({ ...block, source_text: null, source_edited: false, needs_ocr: true }, { source_text: "typed" }))
       .toEqual({ source_text: null, source_edited: false, needs_ocr: true });
