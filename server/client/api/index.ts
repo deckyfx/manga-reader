@@ -472,6 +472,11 @@ export interface BlockPatch {
   confirmed?: boolean;
   /** The text revision the sender read; the server refuses the save when the block holds another. */
   rev?: number;
+  /**
+   * Makes it a text block or a sound effect; cleaned as that by a person's choice, and read when made text. Only with
+   * `include`, `include_edited` and `needs_ocr`, which an undo sends with it.
+   */
+  kind?: "text" | "sfx";
 }
 
 /** The pages a find and replace goes through, and what it looks for (see src/shared/find-replace.ts). */
