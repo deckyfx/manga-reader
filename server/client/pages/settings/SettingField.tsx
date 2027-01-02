@@ -18,8 +18,11 @@ export function useSaveRuntime() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: patchRuntime,
-    onSuccess: (settings) => {
+    onSuccess: (settings, changes) => {
       qc.setQueryData(["settings"], settings);
+      // What a language-model server has pulled is asked with the saved address and key: a new key (the address keys
+      // the query already, but it is cheap to be sure) can turn a refused answer into a list, and nothing else asks again
+      if ("LLM_URL" in changes || "LLM_API_KEY" in changes) void qc.invalidateQueries({ queryKey: ["llm-models"] });
       return qc.invalidateQueries({ queryKey: ["settings"] });
     },
   });

@@ -221,7 +221,8 @@ function ChapterList({ chapters, placeOf, placesState, setFinished }: ChapterLis
               to={chapter.pages > 0 ? chapterLink(chapter.id, resumeAt) : `/manage/chapters/${chapter.id}`}
               waiting={chapter.pages > 0 && placesState !== "ready"}
             >
-              {chapter.number && <span className="w-10 shrink-0 text-right text-xs tabular-nums text-gray-500">{chapter.number}</span>}
+              {/* A number is free text of up to 20 characters: one that doesn't fit the column wraps rather than overflows */}
+              {chapter.number && <span className="min-w-10 max-w-[40%] shrink-0 break-all text-right text-xs tabular-nums text-gray-500">{chapter.number}</span>}
               <span className={`min-w-0 flex-1 break-words text-sm ${finished ? "text-gray-500" : ""}`}>{chapter.title}</span>
               {resumeAt > 1 && (
                 <span className="shrink-0 rounded-full bg-indigo-600/25 px-2 py-0.5 text-[11px] text-indigo-200" title="Continue where you left off">

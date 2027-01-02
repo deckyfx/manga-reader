@@ -42,9 +42,15 @@ export interface BlockEdit {
   confirmed?: boolean;
   /**
    * What the block is: a line of text (read, translated, cleaned by the text pass) or a sound effect (cleaned by the SFX
-   * pass only). Only with `include`, `include_edited`, `needs_ocr` and `rev`, which an undo sends to put it back as it was.
+   * pass only). Only with `include`, `include_edited`, `needs_ocr`, `needs_translate` and `rev`, which an undo sends to
+   * put it back as it was.
    */
   kind?: BlockKind;
+  /**
+   * Whether the block waits for a translation, as an undo of a kind change puts it back: a sound effect made text may
+   * start waiting, and made a sound effect again nothing else would stop it. Only alongside `kind`.
+   */
+  needs_translate?: boolean;
 }
 
 /**
@@ -153,7 +159,9 @@ export function planBlockEdit(
  */
 function kindChange(block: PageBlock, edit: BlockEdit, kind: BlockKind, stale: Set<StageName>): BlockFields {
   for (const s of [...leavingOutdates(block.kind), ...joiningOutdates(kind)]) stale.add(s);
-  if (kind === "sfx") return { kind, include: edit.include ?? true, includeEdited: edit.include_edited ?? true, needsOcr: edit.needs_ocr };
+  if (kind === "sfx") {
+    return { kind, include: edit.include ?? true, includeEdited: edit.include_edited ?? true, needsOcr: edit.needs_ocr, needsTranslate: edit.needs_translate };
+  }
   const source = Boolean(block.source_text?.trim());
   return {
     kind,
@@ -161,7 +169,7 @@ function kindChange(block: PageBlock, edit: BlockEdit, kind: BlockKind, stale: S
     includeEdited: edit.include_edited ?? true,
     needsOcr: edit.needs_ocr ?? !block.source_edited,
     // Waiting for a translation when it says something and has none, or one older than what it says now; a block not
-    // read yet is told by its reading
-    needsTranslate: source && (!block.translated_text?.trim() || block.needs_translate === true),
+    // read yet is told by its reading. An undo says what it was
+    needsTranslate: edit.needs_translate ?? (source && (!block.translated_text?.trim() || block.needs_translate === true)),
   };
 }

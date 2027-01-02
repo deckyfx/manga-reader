@@ -769,8 +769,11 @@ export function turnedArea(area: TextArea): TextArea {
 }
 
 
-/** A letter to stack, with its width at MEASURE_SIZE; a word is its letters, and a typed line break starts a column. */
-type StackedLetter = Piece & { width: number };
+/**
+ * A letter to stack, with its width at MEASURE_SIZE; a word is its letters, and a typed line break starts a column.
+ * Japanese also has how far it is drawn above and below the baseline, as shares of the size (see `stacked`).
+ */
+type StackedLetter = Piece & { width: number; reach?: { above: number; below: number } };
 type StackedWord = StackedLetter[] & { newColumn?: boolean; blank?: boolean };
 
 /** The text's words as letters to stack, in capitals unless the style says otherwise. */
@@ -789,7 +792,7 @@ function stackedWords(text: string, spans: readonly LineSpan[], uppercase: boole
       for (const char of word.text) {
         const letter = slicePiece(letters, from, from + char.length);
         from += char.length;
-        column.push({ ...letter, width: measure(looks, letter, MEASURE_SIZE) });
+        column.push({ ...letter, width: measure(looks, letter, MEASURE_SIZE), ...(isJapaneseScript(char) ? { reach: drawnReach(looks, letter) } : {}) });
       }
       // A typed line break starts a column of its own
       if (index === 0 && stacked.length > 0) column.newColumn = true;
@@ -799,6 +802,15 @@ function stackedWords(text: string, spans: readonly LineSpan[], uppercase: boole
   // A blank column with nothing after it would only push the text aside
   while (stacked.at(-1)?.blank) stacked.pop();
   return stacked;
+}
+
+/** How far a letter is drawn above and below the baseline, as shares of the block's size. */
+function drawnReach(looks: readonly RunLook[], letter: Piece): { above: number; below: number } {
+  const look = looks[letter.spans[0]?.run ?? 0];
+  const path = look.path(letter.forms, 0, 0, MEASURE_SIZE);
+  if (path.commands.length === 0) return { above: 0, below: 0 };
+  const box = path.getBoundingBox();
+  return { above: -box.y1 / MEASURE_SIZE, below: box.y2 / MEASURE_SIZE };
 }
 
 /**
@@ -1076,14 +1088,21 @@ export class Typesetter {
     // own, so the value a style keeps by default (and the editor drops as a default) letters the same either way
     const spacing = STACKED_LINE_HEIGHT * ((style.line_height ?? LINE_HEIGHT) / LINE_HEIGHT);
     const rowScale = words.flat().reduce((most, letter) => Math.max(most, runs[letter.spans[0]?.run ?? 0].scale), 0);
-    const rows = new TextRows(geometry, spacing * rowScale, MEASURE_SIZE);
+    // Japanese is drawn taller than a capital (its fallback font is sized so its capitals match these), and a row a
+    // capital fits in is too short for a kanji: rows run into each other and out of the box while the layout says it
+    // fits. So the row is as tall as the tallest Japanese letter needs, measured both ways from the row's middle, where
+    // the capitals are centred. Latin letters keep the spacing they were tuned for: their accents are drawn squashed
+    const middle = (face.capHeight * rowScale) / 2;
+    const reach = words.flat().reduce((most, { reach: r }) => (r ? Math.max(most, 2 * (r.above - middle), 2 * (r.below + middle)) : most), 0);
+    const rowUnit = spacing * Math.max(rowScale, reach);
+    const rows = new TextRows(geometry, rowUnit, MEASURE_SIZE);
     const align = style.align ?? "center";
     const most = style.font_size ?? Math.floor(maxFontSize);
     const least = style.font_size ?? MIN_FONT_SIZE;
 
     /** The letters placed at this size, or null when they don't fit. */
     const place = (size: number, force: boolean): { lines: LayoutLine[]; broken: boolean } | null => {
-      const lineHeight = Math.max(1, Math.round(size * spacing * rowScale));
+      const lineHeight = Math.max(1, Math.round(size * rowUnit));
       const tallest = Math.max(1, Math.floor(geometry.height / lineHeight));
       for (let cap = tallest; cap >= 1; cap--) {
         const { columns, broken } = packColumns(words, cap);

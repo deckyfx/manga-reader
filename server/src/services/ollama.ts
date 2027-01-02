@@ -94,17 +94,49 @@ const KNOWN_FOR_MS = 5 * 60_000;
 const knownOllama = new Map<string, { ollama: boolean; at: number }>();
 
 /**
- * Whether the address is Ollama's, remembered for a few minutes: asked before each translation request, which turns
- * thinking off there (see `llm-translate.ts`). A failed probe counts as not Ollama, which only leaves thinking as the
- * model has it.
+ * What the probe was asked with: the address and a short hash of the key, never the key itself. A probe refused for a
+ * wrong key says "not Ollama", and the right key saved after it must be asked again rather than told that for minutes.
+ */
+const probeIdentity = (llmUrl: string, key: string): string =>
+  key ? `${llmUrl} ${new Bun.CryptoHasher("sha256").update(key).digest("hex").slice(0, 16)}` : llmUrl;
+
+/**
+ * Whether the address is Ollama's, remembered for a few minutes for that address and key: asked before each
+ * translation request, which turns thinking off there (see `llm-translate.ts`). A failed probe counts as not Ollama,
+ * which only leaves thinking as the model has it.
  */
 export async function isOllama(llmUrl: string, key: string): Promise<boolean> {
-  const known = knownOllama.get(llmUrl);
+  const identity = probeIdentity(llmUrl, key);
+  const known = knownOllama.get(identity);
   if (known && Date.now() - known.at < KNOWN_FOR_MS) return known.ollama;
   const ollama = (await ollamaVersion(llmUrl, key)) !== null;
-  knownOllama.set(llmUrl, { ollama, at: Date.now() });
+  knownOllama.set(identity, { ollama, at: Date.now() });
   return ollama;
 }
+
+/**
+ * How long an Ollama that refused `reasoning_effort` is left without it before it is tried again: an older Ollama (0.11
+ * takes the value only for gpt-oss, and answers 400 for any other model) may be upgraded meanwhile.
+ */
+const REFUSED_FOR_MS = 60 * 60_000;
+const refusedThinkingOff = new Map<string, number>();
+
+/** Whether a translation request to this Ollama should carry `reasoning_effort: "none"` (see `llm-translate.ts`). */
+export function takesThinkingOff(llmUrl: string): boolean {
+  const at = refusedThinkingOff.get(llmUrl);
+  return at === undefined || Date.now() - at >= REFUSED_FOR_MS;
+}
+
+/** Remembers that this Ollama refused `reasoning_effort`, so the next requests go without it. */
+export function refusedThinkingOffAt(llmUrl: string): void {
+  refusedThinkingOff.set(llmUrl, Date.now());
+}
+
+/**
+ * Whether a 400's text is Ollama refusing the thinking level: `think value "none" is not supported for this model` in
+ * the versions that take a string level only for gpt-oss; anything naming thinking or reasoning, to be safe.
+ */
+export const refusesThinkingOff = (said: string): boolean => /think|reasoning/i.test(said);
 
 /** The models pulled there (`/api/tags`), or null when it doesn't say. */
 export async function ollamaModels(llmUrl: string, key: string): Promise<OllamaModel[] | null> {

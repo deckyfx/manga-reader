@@ -636,4 +636,68 @@ describe("an Ollama server", () => {
     await translate(await loosePage([block(1, "二")]));
     expect(asked.at(-1)!.body).not.toHaveProperty("reasoning_effort");
   });
+
+  test("an older Ollama that refuses the thinking level is asked again without it, and from then on not told", async () => {
+    // Ollama 0.11 takes a string thinking level only for gpt-oss, and refuses any other model's request with this
+    const old = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (path === "/api/version") return Response.json({ version: "0.11.11" });
+        if (path !== "/v1/chat/completions") return new Response("no", { status: 404 });
+        const body = (await request.json()) as Body;
+        const keys = body.response_format.json_schema.schema.required;
+        asked.push({ body, keys, authorization: request.headers.get("authorization") });
+        if ("reasoning_effort" in body) {
+          return Response.json(
+            { error: { message: 'think value "none" is not supported for this model', type: "invalid_request_error", param: null, code: null } },
+            { status: 400 },
+          );
+        }
+        return translated(keys);
+      },
+    });
+    try {
+      holdSetting("LLM_URL", `http://127.0.0.1:${old.port}/v1`);
+      const first = await translate(await loosePage([block(1, "三")]));
+      expect(first.get(1)).toBe(english("1 三"));
+      expect(asked.map(({ body }) => "reasoning_effort" in body)).toEqual([true, false]);
+      // Remembered for that address: the next page goes without it at once
+      asked = [];
+      await translate(await loosePage([block(1, "四")]));
+      expect(asked.map(({ body }) => "reasoning_effort" in body)).toEqual([false]);
+    } finally {
+      await old.stop(true);
+    }
+  });
+
+  test("is asked again with a key saved after a probe the old key failed", async () => {
+    // An Ollama behind a proxy that wants a key, even for its version
+    const guarded = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (path === "/api/version") {
+          return request.headers.get("authorization") === "Bearer right" ? Response.json({ version: "0.40.25" }) : new Response("no", { status: 401 });
+        }
+        if (path !== "/v1/chat/completions") return new Response("no", { status: 404 });
+        const body = (await request.json()) as Body;
+        const keys = body.response_format.json_schema.schema.required;
+        asked.push({ body, keys, authorization: request.headers.get("authorization") });
+        return translated(keys);
+      },
+    });
+    try {
+      holdSetting("LLM_URL", `http://127.0.0.1:${guarded.port}/v1`);
+      holdSetting("LLM_API_KEY", "wrong");
+      await translate(await loosePage([block(1, "五")]));
+      // Refused, so not known for Ollama: nothing said about thinking
+      expect(asked.at(-1)!.body).not.toHaveProperty("reasoning_effort");
+      holdSetting("LLM_API_KEY", "right");
+      await translate(await loosePage([block(1, "六")]));
+      expect((asked.at(-1)!.body as unknown as Record<string, unknown>).reasoning_effort).toBe("none");
+    } finally {
+      await guarded.stop(true);
+    }
+  });
 });

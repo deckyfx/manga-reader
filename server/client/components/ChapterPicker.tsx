@@ -91,6 +91,9 @@ export function ChapterPicker({
   // A one-shot made here whose pages haven't gone in yet: if filing fails, the dialog says what was made
   const [madeOneshot, setMadeOneshot] = useState<string | null>(null);
   const [seriesId, setSeriesId] = useState<number | null>(initialSeriesId);
+  // The series open now, for a request's late answer to check it still belongs to the form on screen
+  const seriesNow = useRef(seriesId);
+  seriesNow.current = seriesId;
   const [keepDraft, setKeepDraft] = useState(true);
   // The new-series form, null while closed
   const [newSeries, setNewSeries] = useState<{ title: string; tags: string; adult: boolean } | null>(null);
@@ -190,10 +193,12 @@ export function ChapterPicker({
         keepDetail(detail);
         volumeId = madeId;
         // Chosen from here on: should the chapter be refused, trying again puts it in this volume rather than making
-        // a second one
-        setVolumeChoice(madeId);
-        setVolumeNumber(null);
-        setVolumeTitle("");
+        // a second one. Only while this series is still the one open: another series' form must not get its volume
+        if (seriesNow.current === id) {
+          setVolumeChoice(madeId);
+          setVolumeNumber(null);
+          setVolumeTitle("");
+        }
       }
       const { chapter_id: chapterId, ...detail } = await createChapter({
         series_id: id,
@@ -202,16 +207,18 @@ export function ChapterPicker({
         number: form.number.trim() || null,
       });
       keepDetail(detail);
-      return { chapterId, volumeId };
+      return { chapterId, volumeId, seriesId: id };
     },
-    onSuccess: ({ chapterId, volumeId }) => {
+    onSuccess: ({ chapterId, volumeId, seriesId: madeIn }) => {
       // The chapter is made: should filing fail, it is there to choose on the other tab, and the form is ready for the
-      // next rather than offering to make this one again
-      setTabChoice("existing");
-      setChapterSearch("");
-      setVolumePick(volumeId ?? NO_VOLUME);
-      setChapterNumber(null);
-      setChapterTitle(pageLabel ?? "");
+      // next rather than offering to make this one again (the form of this series only)
+      if (seriesNow.current === madeIn) {
+        setTabChoice("existing");
+        setChapterSearch("");
+        setVolumePick(volumeId ?? NO_VOLUME);
+        setChapterNumber(null);
+        setChapterTitle(pageLabel ?? "");
+      }
       fileM.mutate(chapterId);
     },
   });
@@ -429,12 +436,14 @@ export function ChapterPicker({
                 </p>
               )}
             </div>
+            {/* Not while something is being made or filed here: its answer belongs to this series' form */}
             <button
               onClick={() => {
                 openSeries(null);
                 setMadeOneshot(null);
               }}
-              className="flex shrink-0 items-center gap-1 text-xs text-indigo-300 hover:text-indigo-200"
+              disabled={busy}
+              className="flex shrink-0 items-center gap-1 text-xs text-indigo-300 hover:text-indigo-200 disabled:opacity-40"
             >
               <ArrowLeft size={12} /> Another series
             </button>
@@ -476,8 +485,9 @@ export function ChapterPicker({
                     id: "new",
                     label: "New chapter / volume",
                     panel: (
+                      // Scrolls by itself: the dialog's body doesn't, and "New volume…" can make the form taller than a short window
                       <form
-                        className="max-w-2xl space-y-4"
+                        className="min-h-0 max-w-2xl flex-1 space-y-4 overflow-y-auto pr-1"
                         onSubmit={(e) => {
                           e.preventDefault();
                           if (!chapterTitle.trim() || (formVolume === "new" && !volumeTitle.trim())) return;

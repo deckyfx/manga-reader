@@ -16,7 +16,7 @@ import { childLogger } from "@/lib/logger";
 import { retryAfterMs, Transient, withRetry } from "@/lib/retry";
 import { llamaServer, type LlamaAddress } from "@/services/llama-server";
 import { llmNotReady } from "@/services/llm-install";
-import { isOllama } from "@/services/ollama";
+import { isOllama, refusedThinkingOffAt, refusesThinkingOff, takesThinkingOff } from "@/services/ollama";
 import type { TranslatedLine, TranslatedStory } from "@/services/translation-context";
 import { noteLine, type DictionaryNote } from "@/services/translation-notes";
 import type { GlossaryEntry } from "@/shared/glossary";
@@ -221,6 +221,7 @@ async function ask(address: RemoteAddress, messages: readonly Message[], lines: 
   const deadline = AbortSignal.timeout(runtime.LLM_TIMEOUT_MS);
   // The Japanese again, its English, and room to spare: enough for any answer, and an end to one that repeats itself
   const maxTokens = 128 + lines.reduce((sum, line) => sum + 32 + line.ja.length * 5, 0);
+  const thinkingOff = address.ollama === true && takesThinkingOff(address.url);
   let response: Response;
   try {
     response = await fetch(`${address.url}/chat/completions`, {
@@ -230,8 +231,9 @@ async function ask(address: RemoteAddress, messages: readonly Message[], lines: 
         ...(address.model ? { model: address.model } : {}),
         // A model that thinks first (Qwen 3.5 and others, with Ollama) would spend the answer's tokens on its reasoning
         // and answer nothing: measured on Ollama 0.40, 400 tokens of thinking and an empty page, against 2 s and a whole
-        // answer without. Only Ollama is told, since another server may not take the value
-        ...(address.ollama ? { reasoning_effort: "none" } : {}),
+        // answer without. Only Ollama is told, since another server may not take the value, and not an Ollama that
+        // refused it
+        ...(thinkingOff ? { reasoning_effort: "none" } : {}),
         messages,
         temperature,
         max_tokens: maxTokens,
@@ -258,6 +260,13 @@ async function ask(address: RemoteAddress, messages: readonly Message[], lines: 
     const said = (await response.text()).slice(0, 300);
     if (response.status === 429 || response.status >= 500) throw new Transient(`The language model answered ${response.status}: ${said}`, retryAfterMs(response.headers.get("retry-after")));
     if (response.status === 400 && /context/i.test(said)) throw new TooLong(`The page is too long for the language model: ${said}`);
+    // An older Ollama takes a thinking level only for gpt-oss and refuses the request for any other model: asked again
+    // without it, once (remembered, so the second ask goes without), and the model thinks as it would have before
+    if (response.status === 400 && thinkingOff && refusesThinkingOff(said)) {
+      log.info({ said }, "The language model's Ollama refused reasoning_effort: asking without it");
+      refusedThinkingOffAt(address.url);
+      return ask(address, messages, lines, temperature, signal);
+    }
     throw new Error(`The language model answered ${response.status}: ${said}`);
   }
   const answer = (await response.json()) as Completion;

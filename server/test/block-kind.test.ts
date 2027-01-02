@@ -130,7 +130,7 @@ test("a kind changed and undone is the block it was, either way round", async ()
   Object.assign(job.blocks[0]!, { source_text: "ねえ", source_edited: false, needs_ocr: false, include_edited: false });
   PageStore.writeJob(pageId, job);
 
-  const fields = ["kind", "include", "include_edited", "needs_ocr", "source_text", "translated_text", "source_edited", "translation_edited"] as const;
+  const fields = ["kind", "include", "include_edited", "needs_ocr", "needs_translate", "source_text", "translated_text", "source_edited", "translation_edited"] as const;
   // A text block made a sound effect, then that sound effect made text
   for (let round = 0; round < 2; round++) {
     const stored = await blockOf(pageId, 1);
@@ -143,6 +143,28 @@ test("a kind changed and undone is the block it was, either way round", async ()
     // …and made again, for the next round to start from
     expect((await patch(pageId, 1, change)).status).toBe(200);
   }
+});
+
+test("a sound effect with a text and no translation, made text and undone, doesn't go on waiting for one", async () => {
+  // Read, not translated, and not waiting: translation passes sound effects by
+  const pageId = await pageWith([{ kind: "sfx", x: 20, y: 20, w: 80, h: 60, source_text: "ドン" }]);
+  const job = (await PageStore.readJob(pageId))!;
+  Object.assign(job.blocks[0]!, { needs_translate: false });
+  PageStore.writeJob(pageId, job);
+  const stored = await blockOf(pageId, 1);
+  expect(stored).toMatchObject({ kind: "sfx", source_text: "ドン", translated_text: null, needs_translate: false });
+
+  const change = { kind: "text" as const };
+  expect((await patch(pageId, 1, change)).status).toBe(200);
+  // As text it has something to translate
+  expect((await blockOf(pageId, 1)).needs_translate).toBe(true);
+  expect((await patch(pageId, 1, undoPatch(stored, change))).status).toBe(200);
+  expect(await blockOf(pageId, 1)).toMatchObject({ kind: "sfx", needs_translate: false });
+});
+
+test("whether a block waits for a translation is sent only with its kind", async () => {
+  const pageId = await pageWith([{ kind: "sfx", x: 20, y: 20, w: 80, h: 60 }]);
+  expect((await patch(pageId, 1, { include: true, needs_translate: false })).status).toBe(422);
 });
 
 test("an edit that says nothing of the kind leaves it as it is", async () => {

@@ -146,7 +146,8 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
   });
   const kindM = useKindChange(pageId, block, onChanged);
   const quickRunning = quick.running === block.id;
-  const locked = disabled || runM.isPending || quickRunning;
+  // While its kind changes too: the answer replaces this row, and a draft typed meanwhile (saved only on blur) would go
+  const locked = disabled || runM.isPending || quickRunning || kindM.isPending;
   const error = saveM.error ?? runM.error ?? kindM.error;
 
   return (
@@ -187,7 +188,7 @@ export function BlockEditor({ pageId, block, disabled, onChanged, trackSave, aft
             <BookOpen size={13} />
           </IconButton>
           <AddToGlossaryButton cardRef={cardRef} sourceText={source.text} translatedText={translation.text} />
-          <IconButton title="It's a sound effect: make it one (removed by Clean SFX, not read or translated; Ctrl+Z takes it back)" disabled={locked || kindM.isPending} onClick={() => void trackSave(kindM.mutateAsync("sfx"))}>
+          <IconButton title="It's a sound effect: make it one (removed by Clean SFX, not read or translated; Ctrl+Z takes it back)" disabled={locked} onClick={() => void trackSave(kindM.mutateAsync("sfx"))}>
             <Megaphone size={13} />
           </IconButton>
           <IconButton title="Delete this region" disabled={locked} onClick={onDelete}>
@@ -316,6 +317,8 @@ export function SfxBlockRow({ pageId, block, disabled, onChanged, trackSave, qui
     void trackSave(kindM.mutateAsync("text"));
     if (thenClean) quick.run(block.id);
   };
+  // Held while the kind changes: the answer replaces this row with a text block's, and a draft typed meanwhile would go
+  const locked = disabled || kindM.isPending;
   return (
     <div
       ref={rowRef}
@@ -328,21 +331,21 @@ export function SfxBlockRow({ pageId, block, disabled, onChanged, trackSave, qui
         <span className="text-gray-500 tabular-nums">{block.w}×{block.h}</span>
         {(saveM.isPending || kindM.isPending) && <Loader2 size={12} className="animate-spin text-gray-500" />}
         <span className="ml-auto">
-          <IncludeToggle pageId={pageId} block={block} disabled={disabled} onChanged={onChanged} trackSave={trackSave} title="Remove this sound effect when SFX are cleaned" />
+          <IncludeToggle pageId={pageId} block={block} disabled={locked} onChanged={onChanged} trackSave={trackSave} title="Remove this sound effect when SFX are cleaned" />
         </span>
-        <IconButton title="It's text, not a sound effect: make it a text block (read, translated, removed by Clean text; Ctrl+Z takes it back)" disabled={disabled || kindM.isPending} onClick={() => makeText(false)}>
+        <IconButton title="It's text, not a sound effect: make it a text block (read, translated, removed by Clean text; Ctrl+Z takes it back)" disabled={locked} onClick={() => makeText(false)}>
           <Type size={13} />
         </IconButton>
-        <IconButton title="Make it text, then read it, translate it and clean the page's text" disabled={disabled || kindM.isPending || quick.busy} onClick={() => makeText(true)}>
+        <IconButton title="Make it text, then read it, translate it and clean the page's text" disabled={locked || quick.busy} onClick={() => makeText(true)}>
           <WandSparkles size={13} />
         </IconButton>
-        <IconButton title="Delete this region" disabled={disabled} onClick={onDelete}>
+        <IconButton title="Delete this region" disabled={locked} onClick={onDelete}>
           <Trash2 size={13} />
         </IconButton>
       </div>
       <textarea
         value={lettering.text}
-        disabled={disabled}
+        disabled={locked}
         onChange={(e) => lettering.setText(e.target.value)}
         onBlur={() => lettering.dirty && trackSave(saveM.mutateAsync(lettering.text))}
         rows={1}
@@ -351,7 +354,7 @@ export function SfxBlockRow({ pageId, block, disabled, onChanged, trackSave, qui
       />
       {(saveM.error ?? kindM.error) && <p className="text-red-400">{(saveM.error ?? kindM.error)?.message}</p>}
       {lettering.text.trim() !== "" && (
-        <StyleEditor pageId={pageId} block={block} disabled={disabled} onChanged={onChanged} trackSave={trackSave} setBlockStyle={setBlockStyle} />
+        <StyleEditor pageId={pageId} block={block} disabled={locked} onChanged={onChanged} trackSave={trackSave} setBlockStyle={setBlockStyle} />
       )}
     </div>
   );

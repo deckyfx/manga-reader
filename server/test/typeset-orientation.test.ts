@@ -156,6 +156,36 @@ describe("auto, on a page", () => {
   });
 });
 
+describe("stacked Japanese", () => {
+  /** Each letter's drawn outline, in the area's pixels. */
+  const letterBounds = (layout: ReturnType<Typesetter["layout"]>, area: TextArea) =>
+    layout.lines.map((line) => typesetter.paths({ ...layout, lines: [line] }, area)!.bounds);
+  const overlap = (a: { x1: number; y1: number; x2: number; y2: number }, b: typeof a) => a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y2 && b.y1 < a.y2;
+
+  // A kanji is drawn taller than a capital (sized so the Japanese font's capitals match these), so a row a capital
+  // fits in is too short for it
+  test.each([
+    ["a square just two rows of the size tall", { w: 200, h: 200 }],
+    ["a box tall enough for the kanji's own rows", { w: 200, h: 300 }],
+  ])("kanji don't run into each other, and fit only when they are inside the box: %s", (_, size) => {
+    const area = rectArea({ x: 0, y: 0, ...size }, false);
+    const layout = typesetter.layout("漢漢", area, 100, { orientation: "stacked", font_size: 100 });
+    expect(layout.lines).toHaveLength(2);
+    const [first, second] = letterBounds(layout, area) as [ReturnType<typeof letterBounds>[number], ReturnType<typeof letterBounds>[number]];
+    expect(overlap(first, second)).toBe(false);
+    const inside = [first, second].every((b) => b.x1 >= 0 && b.y1 >= 0 && b.x2 <= size.w && b.y2 <= size.h);
+    expect(layout.fits).toBe(inside);
+  });
+
+  test("the taller box stacks them in one column, which the square can't", () => {
+    const tall = typesetter.layout("漢漢", rectArea({ x: 0, y: 0, w: 200, h: 300 }, false), 100, { orientation: "stacked", font_size: 100 });
+    expect(tall.fits).toBe(true);
+    expect(new Set(tall.lines.map((line) => Math.round(line.x))).size).toBe(1);
+    const square = typesetter.layout("漢漢", rectArea({ x: 0, y: 0, w: 200, h: 200 }, false), 100, { orientation: "stacked", font_size: 100 });
+    expect(square.fits).toBe(false);
+  });
+});
+
 describe("stacked line height", () => {
   test("is read against stacked's own spacing: the usual 1.1 is its normal, and more spreads the letters", () => {
     const area = rectArea({ x: 0, y: 0, w: 60, h: 600 }, false);
