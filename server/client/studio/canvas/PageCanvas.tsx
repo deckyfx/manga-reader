@@ -1557,7 +1557,16 @@ export function PageCanvas({
         />
       )}
       <div ref={panelHostRef} className="relative flex-1 min-h-0 overflow-hidden">
-        <div ref={hostRef} className="absolute inset-0" />
+        <div
+          ref={hostRef}
+          className="absolute inset-0"
+          // Working on the page takes the keyboard back from a toolbar button left focused, so Tab walks the bubbles
+          // (editor-keys.ts: only while the page has the keyboard) rather than the controls
+          onPointerDown={() => {
+            const active = document.activeElement;
+            if (active instanceof HTMLElement && active.matches("button, a, [role='button'], [role='tab'], [role='radio']")) active.blur();
+          }}
+        />
         {mode === "lettering" && panelPosition && panelSpot && selectedId !== null && renderLetteringPanel && (
           <LetteringPanelFrame spot={panelSpot} pinned={panelPin !== null} onPin={pinPanel} hostRef={panelHostRef}>
             {renderLetteringPanel(selectedId)}
