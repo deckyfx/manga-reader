@@ -561,8 +561,11 @@ describe("an import during a Re-run", () => {
     let release!: () => void;
     const held = new Promise<void>((resolve) => { release = resolve; });
     const ran: string[] = [];
+    /** Each run asked for, in order, and whether it was to start the page over from its original. */
+    const runs: { pageId: string; force: boolean }[] = [];
     const spy = spyOn(pageJobs, "runStoredPage").mockImplementation(async (pageId, options) => {
       ran.push(pageId);
+      runs.push({ pageId, force: options?.force ?? false });
       if (pageId === picked) await held;
       return original(pageId, options);
     });
@@ -581,6 +584,11 @@ describe("an import during a Re-run", () => {
       // The Re-run ends, and an ordinary run takes the imported page
       for (let i = 0; i < 100 && !ran.includes(importedId); i++) await Bun.sleep(20);
       expect(ran).toContain(importedId);
+      // The picked page was started over, as asked; the imported one is run by an ordinary run, not started over (the
+      // ordinary run may take the picked page again too, since it failed here: that one isn't forced either)
+      expect(runs[0]).toEqual({ pageId: picked, force: true });
+      expect(runs.filter((r) => r.pageId === importedId)).toEqual([{ pageId: importedId, force: false }]);
+      expect(runs.slice(1).every((r) => !r.force)).toBe(true);
     } finally {
       release();
       spy.mockRestore();
