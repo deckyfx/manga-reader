@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { bootState } from "@/boot-state";
 import { maskToPng } from "@/lib/mask";
+import { inferenceHandlers, inferenceQueue } from "@/queue/inference-queue";
 import { runExclusive } from "@/queue/page-queue";
 import { pageEngines } from "@/services/page-engines";
 import { runStoredPage, STOPPED } from "@/services/page-jobs";
@@ -237,5 +238,42 @@ describe("stopping a workspace's run", () => {
     expect(await statuses(workspace.pages)).toEqual([["error", STOPPED], ...was.slice(1)]);
     // Nothing to stop now
     expect((await call("POST", `/studio/api/workspaces/${workspace.id}/run/stop`, undefined, { cookie })).status).toBe(409);
+  });
+});
+
+describe("the shared model queue", () => {
+  test("drops a job stopped while it waits, and tells one running through its signal", async () => {
+    const usual = inferenceHandlers.ocr;
+    const started: string[] = [];
+    const first = Promise.withResolvers<void>();
+    gates.push(first.resolve);
+    let firstSignal: AbortSignal | null = null;
+    inferenceHandlers.ocr = async (input, signal) => {
+      const name = (input as { name: string }).name;
+      started.push(name);
+      if (name === "running") {
+        firstSignal = signal;
+        await first.promise;
+      }
+      return { text: name };
+    };
+    try {
+      const runningStop = new AbortController();
+      const waitingStop = new AbortController();
+      const running = inferenceQueue.enqueue("ocr", { name: "running" }, runningStop.signal);
+      const waiting = inferenceQueue.enqueue("ocr", { name: "waiting" }, waitingStop.signal);
+      const after = inferenceQueue.enqueue("ocr", { name: "after" });
+      await until(() => started.length === 1, "the first job to start");
+      waitingStop.abort(new Error(STOPPED));
+      await expect(waiting).rejects.toThrow(STOPPED);
+      runningStop.abort(new Error(STOPPED));
+      expect(firstSignal!.aborted).toBe(true);
+      first.resolve();
+      await running;
+      await expect(after).resolves.toEqual({ text: "after" });
+      expect(started).toEqual(["running", "after"]);
+    } finally {
+      inferenceHandlers.ocr = usual;
+    }
   });
 });
