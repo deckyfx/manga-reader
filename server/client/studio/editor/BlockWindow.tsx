@@ -7,7 +7,7 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Link } from "react-router";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BookMarked,
   BookOpen,
@@ -91,6 +91,7 @@ const textSaves = new Map<string, Promise<void>>();
  */
 function useTextSave(pageId: string, sfx: boolean, onChanged: (detail: StudioPageDetail) => void, trackSave: (save: Promise<unknown>) => void) {
   const saveBlock = useSaveBlock(pageId);
+  const qc = useQueryClient();
   const { registerFlush } = useLettering();
   const send = (target: { blockId: number; visit: number }): Promise<void> => {
     const key = `${pageId}:${target.blockId}`;
@@ -113,7 +114,11 @@ function useTextSave(pageId: string, sfx: boolean, onChanged: (detail: StudioPag
       } catch (err) {
         // The block moved on since the typing began: kept, for the person to choose (it still fails, so an action
         // waiting on the saves doesn't run over the page's text as if this had been saved)
-        if (err instanceof ApiError && err.status === 409) useTextDrafts.getState().conflict(pageId, target.blockId);
+        if (err instanceof ApiError && err.status === 409) {
+          useTextDrafts.getState().conflict(pageId, target.blockId);
+          // What it changed to is read now, so the choice is made looking at it (and Save mine names its revision)
+          void qc.invalidateQueries({ queryKey: ["studio-page", pageId] });
+        }
         throw err;
       }
     };

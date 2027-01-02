@@ -121,6 +121,13 @@ model changes. Sizes shown for downloads are decimal (`shared/download-size.ts`)
   again under an old number never repeats one). A PATCH naming `rev` is refused with 409 when the block has moved on;
   the script always names it, and a confirmation must (it approves both texts at that revision); the canvas doesn't.
   The script's unsaved edits live in a session store (`client/studio/script/edit-store.ts`), reset on account change.
+  The page editor's side panel lists its blocks to read (`BlockRow` in `client/studio/editor/BlockRows.tsx`); a block
+  is edited in the block window (`editor/BlockWindow.tsx`: tabs Text, Lettering, Actions, Checks; not modal, placed by
+  the canvas beside its bubble or where it was dragged, `canvas/BlockWindowFrame.tsx`, `panel-pin.ts`). Text typed
+  there is a draft (`editor/text-drafts.ts`) laid over the page query's blocks wherever a block is shown
+  (`shownPage`), so the canvas letters it as it is typed; its save names the draft's `rev`, and a 409 keeps the draft
+  for the person to choose (Save mine / Take the page's). The canvas's redo leaves a save's `rev` out, and a save
+  refused that way keeps the undo history.
   Pages are added through one dialog (`client/components/AddPagesDialog.tsx`): from the Studio's "+ New → Pages", one
   image or address is a page translated at once and more become a new workspace, named there; from a workspace they
   are added to it. A folder (read by the browser) and a zip or tar archive (`POST …/workspaces/:id/pages/archive`,
@@ -191,7 +198,7 @@ ready. A failure before the swap says the dictionary is as it was; one after say
 index cache writes it only when the zip it read is still the one there (`indexJitendex` compares before and after), so
 an update's swap during it can't pair old entries with the new zip. Explain (`/analyze`)
 answers with the server glossary's entries for its text too (`glossary`), shown above the dictionary's words in the
-extension and in the SPA's `ExplainPanel` (My scans, the admin's scans, the Studio's block editor).
+extension and in the SPA's `ExplainPanel` (My scans, the admin's scans, the Studio's block window).
 
 **The server glossary** (`glossary_terms`, `src/stores/glossary-store.ts`, routes in `src/plugins/route-glossary.ts`
 under `/api/settings/glossary`, edited at `/settings/glossary`): one English rendering per Japanese word, for every
@@ -212,8 +219,8 @@ without them all. DeepL gets none; syncing it to a DeepL glossary is still to do
 **The language model** (engine `llm`): chosen on purpose or not at all — `auto` never picks it, a request can't start it, and while it isn't installed pages are refused with the reason rather than translated by something else. `llm-install.ts` fetches a pinned llama.cpp and the model chosen from the catalogue (`LLM_MODELS` in `shared/model-pins.ts`: adding one is an entry; its file is held to the hub's hash and the entry's `sha256`) into `data/llama/` and `data/models/llm/`, only when an admin asks or at a start with the engine already set to it; `llama-server.ts` runs it as a child process (first use to idle timeout, gone with the server, and on `--hot`; `--list-devices` before each start says which GPU `--gpu-layers 99` uses, shown in Settings), and a language-model server's address in Settings replaces both. An Ollama at that address is recognised by its `/api/version` (`services/ollama.ts`, never throwing): `GET /api/settings/llm/models` lists what it has pulled for the model field, and Test (`backend-test.ts`) says its version, whether the model is pulled and the context window it gets (the model's `num_ctx` from `/api/show`, else the loaded window from `/api/ps`, else unknown — said, not guessed), warning under `CONTEXT_TOKENS`, since Ollama cuts a longer prompt from its start and the OpenAI endpoint can't ask for more (docs/SERVER.md → Using Ollama). `translator.ts` is the way in for every engine, because this one stays out of the inference queue: a page takes longer than the queue's limit allows. `llm-translate.ts` sends one page per request after the earlier pages as a conversation with their *final* English. A page's lines already translated go with a request for its other lines as settled English, except those that say a series' glossary word or character name otherwise than the notes do (`settledThatAgree`): the model follows the page's own English over the notes, so asking one bubble again beside old "sales rep" lines kept "Sales reps". Three things there are measured, so keep them: the answer's keys carry the Japanese (without it, lines slipped a bubble), old pages are dropped by halves (one at a time empties the model's cache on every page), and JSON is written in order by hand (a JavaScript object puts `"10"` before `"01"`). Before the conversation, at the end of the system message, come the series' notes, character sheet (a line per character) and glossary (`src/stores/series-notes-store.ts`, edited at `/manage/series/:id/notes`; written by `src/shared/series-brief.ts`, which also refuses a sheet over 3,000 tokens at save, so a page and its answer always fit beside it): the same on every page of a series, so llama.cpp's prompt cache keeps them, and nothing at all for a page with no series, which is asked exactly what it was before. They are people's words, so the rule before them calls them reference, not instructions. A page reaches its series through its chapter, or through the chapter its workspace works on, or else through the series
 its workspace was given (`workspaces.series_id`, chosen where a workspace is made or from the chip on its page; filing
 sets it to the chapter's). The workspace page edits that series' notes in a side panel (`SeriesNotesPanel`, the same
-editor as `/manage/series/:id/notes`, with glossary CSV / JSON import and export), a block's editor adds a word to them
-("Add to glossary"), and `POST /studio/api/workspaces/:id/translate-again` asks every machine translation again (a
+editor as `/manage/series/:id/notes`, with glossary CSV / JSON import and export), the block window adds a word to them
+("Add to glossary", with a note there when the translator in use takes no glossary), and `POST /studio/api/workspaces/:id/translate-again` asks every machine translation again (a
 person's kept, locked pages left) for the next run. The `glossary` check flags a line whose Japanese says a word the
 series' glossary or character sheet renders and whose English doesn't (`missedRenderings` in `shared/page-checks.ts`).
 
