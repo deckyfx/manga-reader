@@ -5,7 +5,9 @@
  *
  * Noto Sans JP is published as one variable font of about 9.6 MB. The lettering needs a single weight of it and only
  * the characters Japanese left in a bubble is written in, so this pins the weight axis to Bold (700) and keeps kana,
- * the jōyō kanji (`joyo-kanji.txt`), the iteration and closing marks and the brackets, in about a tenth of the size.
+ * the jōyō kanji (`joyo-kanji.txt`) and JIS X 0208's first level (`jis-level1-kanji.txt`, which has the everyday
+ * kanji the jōyō list leaves out: 嘘 嬉 喋 噛), the iteration and closing marks and the brackets, in about a tenth of
+ * the size.
  * The output is committed; run this again only to change what it keeps or to move to another release of the font.
  *
  * Both files are downloaded from google/fonts at a fixed commit and held to their git blob hashes, into memory only.
@@ -25,19 +27,22 @@ const FILES = {
 
 const OUT_DIR = join(import.meta.dir, "../assets/fonts/noto-sans-jp");
 const OUT_FONT = join(OUT_DIR, "NotoSansJP-Bold-lettering.ttf");
-const JOYO_FILE = join(import.meta.dir, "joyo-kanji.txt");
-const JOYO_COUNT = 2136;
+/** The kanji lists the subset keeps, each with the number of kanji it must have. */
+const KANJI_LISTS = [
+  { file: join(import.meta.dir, "joyo-kanji.txt"), count: 2136 },
+  { file: join(import.meta.dir, "jis-level1-kanji.txt"), count: 2965 },
+] as const;
 
 /** Every character from `first` to `last`, code points inclusive. */
 const range = (first: number, last: number): string => String.fromCodePoint(...Array.from({ length: last - first + 1 }, (_, i) => first + i));
 
-/** The jōyō kanji, as `joyo-kanji.txt` lists them (comments and whitespace left out), checked to be the whole list. */
-async function joyoKanji(): Promise<string> {
-  const text = await Bun.file(JOYO_FILE).text();
+/** The kanji of one of {@link KANJI_LISTS} (comments and whitespace left out), checked to be the whole list. */
+async function kanji({ file, count }: (typeof KANJI_LISTS)[number]): Promise<string> {
+  const text = await Bun.file(file).text();
   const chars = [...text.split("\n").filter((line) => !line.startsWith("#")).join("").replace(/\s/g, "")];
   const distinct = new Set(chars);
-  if (chars.length !== JOYO_COUNT || distinct.size !== JOYO_COUNT) {
-    throw new Error(`${JOYO_FILE}: expected ${JOYO_COUNT} distinct kanji, found ${chars.length} (${distinct.size} distinct)`);
+  if (chars.length !== count || distinct.size !== count) {
+    throw new Error(`${file}: expected ${count} distinct kanji, found ${chars.length} (${distinct.size} distinct)`);
   }
   return chars.join("");
 }
@@ -49,8 +54,8 @@ async function characters(): Promise<string> {
     range(0x30a0, 0x30ff), // Katakana, with ・ ー ヽ ヾ
     range(0x31f0, 0x31ff), // Katakana phonetic extensions (small ㇰ ㇱ…, for Ainu and sound effects)
     range(0xff61, 0xff9f), // Half-width katakana
-    await joyoKanji(),
-    // Forms the 2010 list allows beside its own 𠮟 塡 剝 頰, and the ones text is usually typed in
+    ...(await Promise.all(KANJI_LISTS.map(kanji))),
+    // Forms the 2010 list allows beside its own 𠮟 塡 剝 頰, and the ones text is usually typed in (first-level already)
     "叱填剥頬",
     "々〆〇〃〻", // iteration, closing and ditto marks, the kanji zero
     "、。「」『』【】〈〉《》〔〕〖〗〘〙〚〛〝〞〟〜〰〽〒〓※…‥", // punctuation and brackets

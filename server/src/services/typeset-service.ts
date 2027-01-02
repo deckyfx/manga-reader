@@ -11,8 +11,8 @@ import animeAceItalic from "../../assets/fonts/anime-ace/animeace_i.ttf" with { 
 //   --notdef-outline --drop-tables+=GSUB,GPOS,GDEF,BASE,vhea,vmtx,DSIG,gasp
 import symbols from "../../assets/fonts/dela-gothic-one/dela-gothic-symbols.ttf" with { type: "file" };
 import ascii from "../../assets/fonts/comic-neue/ComicNeue-Bold.ttf" with { type: "file" };
-// Noto Sans JP (OFL, google/fonts), instanced at Bold and cut down to kana, the jōyō kanji and their marks by
-// `bun run fonts:subset` (scripts/subset-fonts.ts). Its licence goes wherever it does: see @/lib/licences.
+// Noto Sans JP (OFL, google/fonts), instanced at Bold and cut down to kana, the jōyō and JIS first-level kanji and their
+// marks by `bun run fonts:subset` (scripts/subset-fonts.ts). Its licence goes wherever it does: see @/lib/licences.
 import japanese from "../../assets/fonts/noto-sans-jp/NotoSansJP-Bold-lettering.ttf" with { type: "file" };
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
