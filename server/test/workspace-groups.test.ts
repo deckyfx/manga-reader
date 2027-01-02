@@ -14,7 +14,7 @@ interface W {
   running: number;
 }
 
-const ws = (id: number, series: [number, string] | null, updated: string, running = 0): W => ({
+const ws = (id: number, series: [number, string] | null, updated: string | Date, running = 0): W => ({
   id,
   series_id: series?.[0] ?? null,
   series_title: series?.[1] ?? null,
