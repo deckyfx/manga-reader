@@ -1,6 +1,6 @@
 /**
  * Characters Anime Ace has no glyph for: accented letters are its own letters with an accent drawn on, hearts, notes
- * and stars come from a second font, kana and kanji from a fourth, and the rest is written another way. What is
+ * and stars come from a second font, kana and kanji from another, and the rest is written another way. What is
  * measured is what is drawn.
  */
 import { describe, expect, test } from "bun:test";
@@ -141,10 +141,11 @@ describe("Japanese", () => {
       expect(face.advance(char, 100) - (glyph.x2 - glyph.x1)).toBeLessThan(20);
       expect(glyph.x1).toBeGreaterThan(0);
     }
-    // A kanji fills more of the em than a capital does: a little taller than one, never a size larger
-    const kanji = drawn(face, "漢");
-    expect(kanji.y2 - kanji.y1).toBeGreaterThan(height);
-    expect(kanji.y2 - kanji.y1).toBeLessThan(height * 1.4);
+    // A kanji fills more of the em than a capital does, so it stands a little taller than these: as much taller as it
+    // is than the Japanese font's own H (which the font keeps for this), less the fallbacks' 5%
+    const kanji = drawn(face, "漢"), japanese = await load("japanese");
+    const [theirs, theirH] = [japanese.charToGlyph("漢").getBoundingBox(), japanese.charToGlyph("H").getBoundingBox()];
+    expect((kanji.y2 - kanji.y1) / height).toBeCloseTo(((theirs.y2 - theirs.y1) / (theirH.y2 - theirH.y1)) * 0.95, 2);
   });
 
   test("only Japanese is taken from it: never Latin, nor what the stand-ins write the English way", async () => {
