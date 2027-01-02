@@ -20,6 +20,7 @@ import { GlossaryStore } from "@/stores/glossary-store";
 import { TranslationCacheStore } from "@/stores/translation-cache-store";
 import type { DictionaryNote } from "@/services/translation-notes";
 import type { GlossaryEntry } from "@/shared/glossary";
+import { takesReference } from "@/shared/engine-reference";
 import { runtimeSettings } from "@/stores/settings-store";
 
 const log = childLogger("translate");
@@ -51,15 +52,15 @@ export async function translateTexts(input: TranslateManyInput): Promise<Transla
  *
  * Tried on 「でも昨日の筆おろし動画最高やったな〜」 against the real engines: the language model went from "'penis-cutting'
  * video" to "virginity-loss video" with the note, while DeepL, which had managed "first-time video" without one, wrote
- * "'fude-oroshi' video" with it in its context — it took the note as a name to keep, not a meaning. So DeepL gets none;
- * its fixed renderings are for a glossary. Sugoi and the built-in model have nowhere to put a note.
+ * "'fude-oroshi' video" with it in its context — it took the note as a name to keep, not a meaning. So DeepL gets none,
+ * and no glossary either (shared/engine-reference.ts says why). Sugoi and the built-in model have nowhere to put a note.
  *
  * A text without a page (a region scan, a selection) gets them too, beside it rather than in a page's context, since it
  * has none: a scanned 筆おろし is the same word as one on a page. A note is never worth a failed translation: whatever
  * goes wrong making them, the texts go without.
  */
 function withReference(input: TranslateManyInput): ReferencedInput {
-  if (resolveTranslationEngine(input.engine) !== "llm") return input;
+  if (!takesReference(resolveTranslationEngine(input.engine))) return input;
   const reference: Reference = {};
   if (runtimeSettings.dictionaryNotes) {
     try {
