@@ -81,7 +81,7 @@ describe("removing a reader's files", () => {
     const { cookie } = await signedIn("admin");
     const refused = await remove("baberu", { cookie });
     expect(refused.status).toBe(409);
-    expect(refused.body.error).toContain("chosen");
+    expect(refused.body.error).toBe("Baberu is the reader chosen in Settings: choose another one first.");
     expect(existsSync(join(folder("baberu"), "vision_int4.onnx"))).toBe(true);
   });
 
@@ -133,7 +133,7 @@ describe("removing a reader's files", () => {
     const row = (id: string, rows: EngineRow[]) => rows.find((engine) => engine.id === id)!;
     expect(row("baberu", before.body.ocr_engines)).toMatchObject({ downloaded: true, bytes_on_disk: baberuBytes, removal_blocked: null });
     expect(row("hayai", before.body.ocr_engines)).toMatchObject({ downloaded: true, bytes_on_disk: hayaiBytes });
-    expect(row("hayai", before.body.ocr_engines).removal_blocked).toContain("chosen");
+    expect(row("hayai", before.body.ocr_engines).removal_blocked).toContain("is the reader chosen");
     expect(row("manga-ocr", before.body.ocr_engines)).toMatchObject({ downloaded: false, bytes_on_disk: 0 });
 
     const removed = await remove("baberu", { cookie });
