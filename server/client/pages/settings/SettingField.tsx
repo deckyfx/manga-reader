@@ -22,7 +22,8 @@ export function useSaveRuntime() {
       qc.setQueryData(["settings"], settings);
       // What a language-model server has pulled is asked with the saved address and key: a new key (the address keys
       // the query already, but it is cheap to be sure) can turn a refused answer into a list, and nothing else asks again
-      if ("LLM_URL" in changes || "LLM_API_KEY" in changes) void qc.invalidateQueries({ queryKey: ["llm-models"] });
+      // A lookup still running started with the old address or key: cancelled first, or its answer would fill the list
+      if ("LLM_URL" in changes || "LLM_API_KEY" in changes) void qc.cancelQueries({ queryKey: ["llm-models"] }).then(() => qc.invalidateQueries({ queryKey: ["llm-models"] }));
       return qc.invalidateQueries({ queryKey: ["settings"] });
     },
   });
