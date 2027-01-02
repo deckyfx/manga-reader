@@ -270,4 +270,27 @@ describe("a model that takes turns", () => {
     expect(model.state).toBe("unloaded");
     expect(counts).toEqual({ loads: 1, unloads: 1 });
   });
+
+  test("switched off while one use runs and another waits, it is let go once both are done, not between them", async () => {
+    let tail: Promise<void> = Promise.resolve();
+    const turn = <R>(work: () => Promise<R>): Promise<R> => {
+      const result = tail.then(work);
+      tail = result.then(() => {}, () => {});
+      return result;
+    };
+    const counts = { loads: 0, unloads: 0 };
+    const model = new LazyModel<string>({ name: "LaMa", load: async () => `lama ${++counts.loads}`, unload: () => void counts.unloads++, idleMs: () => 0, turn });
+    let finish = () => {};
+    const running = model.use((m) => new Promise<string>((resolve) => (finish = () => resolve(m))));
+    const waiting = model.use(async (m) => m);
+    await Bun.sleep(0);
+    expect(model.inUse).toBe(1);
+    await model.releaseWhenIdle();
+    finish();
+    // The waiting use gets the model the running one had, rather than loading it again after a release between them
+    expect(await Promise.all([running, waiting])).toEqual(["lama 1", "lama 1"]);
+    await Bun.sleep(0);
+    expect(model.state).toBe("unloaded");
+    expect(counts).toEqual({ loads: 1, unloads: 1 });
+  });
 });
