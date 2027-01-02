@@ -143,10 +143,24 @@ function settleReadiness(): void {
   if (REQUIRED.filter(partEnabled).every((part) => PRESENT[part]())) bootState.isReady = true;
 }
 
+/** How many changes of each part are queued or running. */
+const pending = new Map<ModelPart, number>();
+
+/** Whether a part is being changed now, or has a change waiting: its files downloading, being checked or let go. */
+export const partChanging = (part: ModelPart): boolean => (pending.get(part) ?? 0) > 0;
+
 /** Runs a change of one part after the one before it. */
-function inTurn(part: ModelPart, change: () => Promise<void>): Promise<void> {
-  const next = (queue.get(part) ?? Promise.resolve()).then(change, change);
-  queue.set(part, next.catch(() => {}));
+export function inTurn<T>(part: ModelPart, change: () => Promise<T>): Promise<T> {
+  pending.set(part, (pending.get(part) ?? 0) + 1);
+  const run = async (): Promise<T> => {
+    try {
+      return await change();
+    } finally {
+      pending.set(part, (pending.get(part) ?? 1) - 1);
+    }
+  };
+  const next = (queue.get(part) ?? Promise.resolve()).then(run, run);
+  queue.set(part, next.then(() => {}, () => {}));
   return next;
 }
 

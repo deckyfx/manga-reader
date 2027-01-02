@@ -1,6 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
-import { AlertCircle, Loader2 } from "lucide-react";
-import { getSettings } from "../../api";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertCircle, Loader2, Trash2 } from "lucide-react";
+import { getSettings, removeOcrFiles } from "../../api";
 import { useAuth } from "../../auth/AuthProvider";
 import { useConfirm } from "../../components/ConfirmDialog";
 import { Toggle } from "../../components/Toggle";
@@ -69,13 +69,40 @@ function Activity({ part }: { part: Settings["parts"][string] | undefined }) {
   return part.error ? <div className="mt-1 text-xs text-red-400">{part.error}</div> : null;
 }
 
+type OcrEngine = Settings["ocr_engines"][number];
+
+/** Removes a reader's files, once asked whether to, and puts the settings the server answers with in place. */
+function useRemoveOcrFiles() {
+  const qc = useQueryClient();
+  const confirm = useConfirm();
+  const remove = useMutation({
+    mutationFn: removeOcrFiles,
+    onSuccess: (settings) => {
+      qc.setQueryData(["settings"], settings);
+      return qc.invalidateQueries({ queryKey: ["settings"] });
+    },
+  });
+  const ask = async (engine: OcrEngine) => {
+    const confirmed = await confirm({
+      title: `Remove ${engine.name}'s files?`,
+      message: `${downloadSize(engine.bytes_on_disk)} of disk is freed. Choosing ${engine.name} again downloads it again (${downloadSize(engine.bytes)}).`,
+      confirmLabel: "Remove files",
+      danger: true,
+    });
+    if (confirmed) remove.mutate(engine.id);
+  };
+  return { ask, remove };
+}
+
 /**
- * The OCR readers there are: what each is, its size, whether it is downloaded, and which one reads now. Choosing one
- * whose files aren't here downloads them; the reader before goes on reading until the new one can take over.
+ * The OCR readers there are: what each is, its size, whether it is downloaded (and what it takes on disk), and which
+ * one reads now. Choosing one whose files aren't here downloads them; the reader before goes on reading until the new
+ * one can take over. An admin can remove the files of a reader that isn't chosen.
  */
 function OcrPicker({ settings, mayChange }: { settings: Settings; mayChange: boolean }) {
   const confirm = useConfirm();
   const save = useSaveRuntime();
+  const { ask: askRemove, remove } = useRemoveOcrFiles();
   const choose = async (id: string) => {
     const engine = settings.ocr_engines.find((e) => e.id === id);
     if (!engine || id === settings.ocr_engine) return;
@@ -94,26 +121,43 @@ function OcrPicker({ settings, mayChange }: { settings: Settings; mayChange: boo
     <fieldset className="mt-2 flex flex-col gap-1" disabled={!mayChange || save.isPending}>
       <legend className="sr-only">OCR reader</legend>
       {settings.ocr_engines.map((engine) => (
-        <label key={engine.id} className="flex items-start gap-2 text-xs text-gray-300">
-          <input
-            type="radio"
-            name="ocr-engine"
-            value={engine.id}
-            checked={settings.ocr_engine === engine.id}
-            onChange={() => void choose(engine.id)}
-            className="mt-0.5 accent-indigo-500"
-          />
-          <span className="flex flex-col">
-            <span>
-              {engine.name}
-              <span className="ml-1.5 text-gray-500">· {downloadSize(engine.bytes)} · {engine.downloaded ? "downloaded" : "not downloaded"}</span>
-              {settings.ocr_engine_serving === engine.id && <span className="ml-1.5 text-emerald-400/80">reading now</span>}
+        <div key={engine.id} className="flex items-start justify-between gap-2">
+          <label className="flex items-start gap-2 text-xs text-gray-300">
+            <input
+              type="radio"
+              name="ocr-engine"
+              value={engine.id}
+              checked={settings.ocr_engine === engine.id}
+              onChange={() => void choose(engine.id)}
+              className="mt-0.5 accent-indigo-500"
+            />
+            <span className="flex flex-col">
+              <span>
+                {engine.name}
+                <span className="ml-1.5 text-gray-500">
+                  · {downloadSize(engine.bytes)} ·{" "}
+                  {engine.downloaded ? `downloaded (${downloadSize(engine.bytes_on_disk)} on disk)` : engine.bytes_on_disk > 0 ? `partly downloaded (${downloadSize(engine.bytes_on_disk)} on disk)` : "not downloaded"}
+                </span>
+                {settings.ocr_engine_serving === engine.id && <span className="ml-1.5 text-emerald-400/80">reading now</span>}
+              </span>
+              <span className="text-gray-500">{engine.hint}</span>
             </span>
-            <span className="text-gray-500">{engine.hint}</span>
-          </span>
-        </label>
+          </label>
+          {mayChange && engine.bytes_on_disk > 0 && engine.id !== settings.ocr_engine && (
+            <button
+              type="button"
+              onClick={() => void askRemove(engine)}
+              disabled={remove.isPending || !!engine.removal_blocked}
+              title={engine.removal_blocked ?? `Remove ${engine.name}'s files from the server`}
+              className="flex shrink-0 items-center gap-1 rounded-md border border-gray-700 px-2 py-0.5 text-xs text-gray-300 transition-colors hover:border-red-500/60 hover:text-red-300 disabled:opacity-50"
+            >
+              <Trash2 size={12} aria-hidden /> Remove files
+            </button>
+          )}
+        </div>
       ))}
       {save.error && <span className="text-xs text-red-400">{save.error.message}</span>}
+      {remove.error && <span className="text-xs text-red-400" role="alert">{remove.error.message}</span>}
     </fieldset>
   );
 }

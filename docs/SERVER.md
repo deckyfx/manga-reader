@@ -141,11 +141,28 @@ and have to be files of that reader; `--doctor` warns when they aren't.
 
 | Reader | Languages | Download | Notes |
 |---|---|---|---|
-| `hayai` (default) | Japanese, Chinese, Korean, English | 199 MB | [Hayai OCR](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova) v2.7, 158M parameters, in [this conversion](https://huggingface.co/artsaraiva/hayai-ocr-v2.7-onnx). Scores higher on the published Japanese benchmarks and reads a crop in about 70% of Baberu's time on a processor, for some 130 MB more memory. Sometimes writes a small kana large (`ねえ` for `ねぇ`), and writes half-width punctuation (`!?...`). |
+| `hayai` | Japanese, Chinese, Korean, English | 199 MB | [Hayai OCR](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova) v2.7, 158M parameters, in [this conversion](https://huggingface.co/artsaraiva/hayai-ocr-v2.7-onnx). Scores higher on the published Japanese benchmarks and reads a crop in about 70% of Baberu's time on a processor, for some 130 MB more memory. Sometimes writes a small kana large (`ねえ` for `ねぇ`), and writes half-width punctuation (`!?...`). Reads Latin letters and the punctuation of code that CharSpot drops. |
 | `baberu` | Japanese, Chinese, English | 122 MB | [Baberu OCR](https://huggingface.co/genshiai-daichi/baberu-ocr) v1.2, 115M parameters. Writes full-width punctuation (`！？．．．`). |
+| `charspot` (default) | Japanese | 193 MB | [CharSpot](https://huggingface.co/muscgab/manga-ocr-charspot-v2-base) v2-base, 47M parameters. Finds each character and the order they are read in rather than writing the text, so a crop is one pass of one graph: about 20 ms a crop on a 16-thread processor, with some 380 MB in memory. Its author's benchmark scores it above Hayai (96.7% of boxes exact on JMangaBench_Read, against 96.2%), though the author wrote the benchmark too. Writes half-width `!?`. The server downloads `model_fast.onnx`, which reads a reduced crop first and the whole one only when unsure: faster on a processor than `model.onnx`, and no less exact. |
 | `manga-ocr` | Japanese | 461 MB | [Manga-OCR](https://huggingface.co/mayocream/manga-ocr-onnx), the older, widely used model. |
 
-`bun run ocr:compare <folder of crops>` reads the same pictures with each engine you have and times them.
+CharSpot is the default since January 2027, in place of Hayai: on 1,079 crops of real pages the two read differently,
+beyond the style of their punctuation, on 146, and judged by eye CharSpot was right on 91 of them and Hayai on 33. Hayai
+loops and drops lines on long passages and reads パ as バ; CharSpot drops Latin letters and the punctuation of code
+(`f文` for `if文`). CharSpot also reads a crop in about 29 ms, against about 95 ms for Hayai.
+
+**Upgrading from a version where Hayai was the default:** a server whose Settings never named a reader (it was left on
+the default) reads with CharSpot after the upgrade, and downloads it (about 193 MB) at its next start; reading waits
+for it, as it does for any model a start downloads (Hayai doesn't stand in meanwhile: only a reader changed in Settings
+while the server runs is covered by the one before). To keep Hayai, choose it in Settings → Models before upgrading, or
+after, where it takes over at once since its files are there. A server whose Settings name a reader keeps it.
+
+Each reader's files can be removed from the same list once it isn't the one chosen ("Remove files", admins only):
+its folder under `data/models/` is deleted, and choosing it again downloads it again. Nothing is removed while a reader
+is being downloaded or made ready, and neither the reader chosen nor the one still reading until the chosen one is in.
+
+`bun run ocr:compare <folder of crops>` reads the same pictures with each engine you have and times them;
+`ENGINES=hayai,charspot bun run ocr:compare <folder>` compares only those.
 
 ### Which version of a model
 
@@ -498,7 +515,7 @@ To try again after adding them, re-run the failed job from the tag's workflow ru
 
 ## Server Features
 
-- ONNX OCR (Baberu, Hayai or Manga-OCR) and Japanese→English translation: the built-in Opus-MT, DeepL, a self-hosted Sugoi, or a language model
+- ONNX OCR (CharSpot, Hayai, Baberu or Manga-OCR) and Japanese→English translation: the built-in Opus-MT, DeepL, a self-hosted Sugoi, or a language model
 - Jitendex dictionary lookups with Kuromoji tokenization (`/analyze`)
 - Page pipeline: comic text detection, block OCR and translation, LaMa inpainting to clean lettering, bubble-aware typesetting
 - Studio for correcting and re-lettering pages, with per-stage state, partial re-runs, publish history and rollback

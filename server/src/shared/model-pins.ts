@@ -77,6 +77,8 @@ export const PINNED_MODELS: Readonly<Record<string, PinnedModel>> = {
   // The author's own ONNX repo (JustANormalTinkerer/hayai-ocr-v2.7-supernova-onnx) has neither, though it holds a
   // slightly newer fine-tune under the same file names: OCR_MODEL_REPO can name it.
   "artsaraiva/hayai-ocr-v2.7-onnx": { revision: "faa0433c8d5150f1745ea1e3b711ecc674498fdc", supersedes: [] },
+  // CharSpot v2-base as published on 2026-12-26 (model.onnx, model_fast.onnx, config.json, vocab.json)
+  "muscgab/manga-ocr-charspot-v2-base": { revision: "3f3bbaed5d98be333f4b61d39cc83edde42ad571", supersedes: [] },
   "mayocream/manga-ocr-onnx": { revision: "24b12778d85800835e2ca409236de281b8ab7b9f", supersedes: [] },
   "Xenova/opus-mt-ja-en": { revision: "1a906cfaaf7c8f4193f67f5885c082aa6dbd9d16", supersedes: [] },
   "ogkalu/lama-manga-onnx-dynamic": { revision: "ee4ed4a8447b6730fc41d34f90876b6c48af925a", supersedes: [] },
@@ -100,11 +102,20 @@ export const OCR_ENGINES = {
   },
   hayai: {
     name: "Hayai",
-    hint: "the default; gets the most kanji right, and is faster than Baberu",
+    hint: "writes the text rather than finding characters; reads English words and code better, but slower",
     repo: "artsaraiva/hayai-ocr-v2.7-onnx",
     folder: "hayai",
     files: ["hayai_prefill_int4.onnx", "hayai_decode_int8.onnx", "pos_embedding.npy", "tokenizer.json"],
     bytes: 199_400_000,
+  },
+  charspot: {
+    name: "CharSpot",
+    hint: "the default; finds each character rather than writing the text, reads a crop in one pass; Japanese only",
+    repo: "muscgab/manga-ocr-charspot-v2-base",
+    folder: "charspot",
+    // The faster of its two graphs on a processor (services/charspot-ocr-service.ts says why), and what it reads with
+    files: ["model_fast.onnx", "config.json", "vocab.json"],
+    bytes: 193_100_000,
   },
   "manga-ocr": {
     name: "Manga-OCR",
@@ -119,10 +130,13 @@ export const OCR_ENGINES = {
 export type OcrEngineName = keyof typeof OCR_ENGINES;
 
 /**
- * The reader used when the settings name none. Hayai, since 2026-12: on 1,241 crops of real pages it was right in 86 of
- * the 105 places where it and Baberu read differently and a person could tell, against 22 for Baberu v1.2.
+ * The reader used when the settings name none. CharSpot, since 2027-01: on 1,079 crops of real pages it and Hayai read
+ * differently, beyond the style of their punctuation, on 146; judged by eye, CharSpot was right on 91 and Hayai on 33.
+ * Hayai loops and drops lines on long passages and reads パ as バ; CharSpot drops Latin letters and the punctuation of
+ * code. CharSpot also reads a crop in about 29 ms, against about 95 ms for Hayai. (Before it, Hayai: on 1,241 crops it
+ * was right in 86 of the 105 places where it and Baberu v1.2 read differently and a person could tell, against 22.)
  */
-export const DEFAULT_OCR_ENGINE: OcrEngineName = "hayai";
+export const DEFAULT_OCR_ENGINE: OcrEngineName = "charspot";
 
 /** The engine whose own model this repo is, if it is one of theirs. */
 export function engineOfRepo(repo: string | undefined): OcrEngineName | undefined {

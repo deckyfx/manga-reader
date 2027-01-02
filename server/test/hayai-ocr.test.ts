@@ -197,14 +197,18 @@ describe("choosing the engine", () => {
   });
   const ocrModel = () => configuredModels()[0];
 
-  test("hayai is the default, whatever isn't an engine", () => {
+  test("charspot is the default, whatever isn't an engine", () => {
     for (const name of NAMES) writeValue(name, undefined);
-    expect(runtime.OCR_ENGINE).toBe("hayai");
-    expect(env.OCR_MODELS_DIR).toEndWith("/models/hayai");
+    expect(runtime.OCR_ENGINE).toBe("charspot");
+    expect(env.OCR_MODELS_DIR).toEndWith("/models/charspot");
     for (const name of ["", "tesseract", "toString"]) {
       holdSetting("OCR_ENGINE", name);
-      expect(runtime.OCR_ENGINE).toBe("hayai");
+      expect(runtime.OCR_ENGINE).toBe("charspot");
     }
+    // Hayai is kept by a server whose Settings name it
+    holdSetting("OCR_ENGINE", "hayai");
+    expect(runtime.OCR_ENGINE).toBe("hayai");
+    expect(env.OCR_MODELS_DIR).toEndWith("/models/hayai");
   });
 
   test("the engine is Settings' choice; an expert's repo replaces that engine's files, never the engine", () => {
@@ -236,7 +240,7 @@ describe("choosing the engine", () => {
     const dir = mkdtempSync(join(tmpdir(), "ocr-engine-"));
     try {
       bootState.ocrReady = false;
-      for (const [engine, says] of [["hayai", /Hayai OCR model files missing/], ["baberu", /Baberu OCR model files missing/], ["manga-ocr", /OCR model files not found/]] as const) {
+      for (const [engine, says] of [["hayai", /Hayai OCR model files missing/], ["baberu", /Baberu OCR model files missing/], ["charspot", /CharSpot OCR model files missing/], ["manga-ocr", /OCR model files not found/]] as const) {
         holdSetting("OCR_ENGINE", engine);
         await expect(loadOcrEngine(dir)).rejects.toThrow(says);
       }

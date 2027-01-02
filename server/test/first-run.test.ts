@@ -18,7 +18,7 @@ import {
   type Environment,
 } from "@/setup/settings-file";
 import { currentSetupKey, issueSetupKey, newSetupKey, retireSetupKey, setupKeyMatches, setupKeyPath } from "@/setup/setup-key";
-import { settingsFromAnswers } from "@/setup/answers";
+import { DEFAULT_OCR_ENGINE, OCR_CHOICES, settingsFromAnswers } from "@/setup/answers";
 import { fixedListening, renderEnv, saveSettings } from "@/commands/setup";
 import { passwordProblem, usernameProblem } from "@/shared/account-rules";
 
@@ -341,6 +341,13 @@ describe("the setup key", () => {
 });
 
 describe("the answers", () => {
+  test("offer CharSpot as the default reader, and say so beside it alone", () => {
+    // Both askers start on it (the terminal's initial value, the wizard's defaults), and Settings falls back to it
+    expect(DEFAULT_OCR_ENGINE).toBe("charspot");
+    const saysDefault = OCR_CHOICES.filter((choice) => choice.hint.startsWith("the default")).map((choice) => choice.value);
+    expect(saysDefault).toEqual(["charspot"]);
+  });
+
   test("where it listens goes to the file; everything else to Settings, as Settings keeps it", () => {
     expect(settingsFromAnswers({
       port: "8080",

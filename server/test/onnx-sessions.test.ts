@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import * as ort from "onnxruntime-node";
 import { createSessions, releasedOnFailure } from "@/lib/onnx-options";
+import { CharspotOcr } from "@/services/charspot-ocr-service";
 import { HayaiOcr } from "@/services/hayai-ocr-service";
 import { MangaInpainter } from "@/services/inpaint-service";
 
@@ -64,6 +65,18 @@ describe("what is built from sessions", () => {
     for (const file of ["hayai_prefill_int4.onnx", "hayai_decode_int8.onnx", "pos_embedding.npy", "tokenizer.json"]) writeFileSync(join(dir, file), "x");
     await expect(HayaiOcr.load(dir)).rejects.toThrow();
     expect(released.map((path) => basename(path)).sort()).toEqual(["hayai_decode_int8.onnx", "hayai_prefill_int4.onnx"]);
+  });
+
+  test("a CharSpot reader whose config won't parse gives back its session", async () => {
+    const { released, create } = standIn();
+    const dir = mkdtempSync(join(tmpdir(), "charspot-half-"));
+    restore = () => {
+      create.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    };
+    for (const file of ["model_fast.onnx", "config.json", "vocab.json"]) writeFileSync(join(dir, file), "x");
+    await expect(CharspotOcr.load(dir)).rejects.toThrow();
+    expect(released.map((path) => basename(path))).toEqual(["model_fast.onnx"]);
   });
 });
 
