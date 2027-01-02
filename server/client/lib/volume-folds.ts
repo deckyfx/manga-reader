@@ -5,7 +5,7 @@
  */
 import type { Place } from "./read-progress";
 
-/** More chapters than this, over more than one section, and the series folds. */
+/** More chapters than this and the series folds (a series of one section has it open either way). */
 export const LONG_SERIES_CHAPTERS = 20;
 
 /** A section of the list: a volume, or the chapters outside one. */
@@ -34,7 +34,7 @@ export function readingChapter(sections: readonly ChapterSection[], placeOf: (ch
  */
 export function defaultOpenSections(sections: readonly ChapterSection[], placeOf: (chapterId: number) => Place | undefined): Set<string> {
   const total = sections.reduce((sum, section) => sum + section.chapters.length, 0);
-  if (sections.length <= 1 || total <= LONG_SERIES_CHAPTERS) return new Set(sections.map((section) => section.key));
+  if (total <= LONG_SERIES_CHAPTERS) return new Set(sections.map((section) => section.key));
   const reading = readingChapter(sections, placeOf);
   const holding = reading === null ? undefined : sections.find((section) => section.chapters.some((chapter) => chapter.id === reading));
   const open = holding ?? sections[0];
