@@ -287,7 +287,10 @@ style's `orientation` is horizontal, sideways (turned 90° clockwise), stacked (
 auto, which turns only a box at least twice as tall as wide whose horizontal lines would overflow or come out far
 smaller, and then stacks rather than turns sideways while stacked letters at least 60% as large (upright letters read
 more easily); `Typesetter.layout()` letters horizontally unless the style it is given names an orientation, and a style that
-names none gets auto only through `typesetBlock` / `typesetPage`. Fonts beyond Anime Ace are whatever `.ttf` / `.otf` files are in `data/fonts` (`FONTS_DIR`).
+names none gets auto only through `typesetBlock` / `typesetPage`. Fonts beyond Anime Ace are Comic Neue's four faces, which come with the server
+(`BUNDLED_FONTS` in `typeset-service.ts`: listed as `bundled`, under Built in, by file name like an installed font), and
+whatever `.ttf` / `.otf` files are in `data/fonts` (`FONTS_DIR`), where a file of a built-in one's name replaces it.
+Anime Ace's lower case is capitals, so the capitals switch is disabled while it is the font.
 
 **Client** (`client/`): React 19 + TanStack Query + Tailwind v4, Fabric.js canvas for the Studio editor (`client/studio/canvas/`).
 

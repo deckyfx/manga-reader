@@ -275,8 +275,9 @@ Settings are read from the environment first, then the `.env` in the directory i
 place wins over the same one in a weaker. The environment wins because it is what was set for this run or pinned by a
 deployment; `.env` over `settings.env` because it is the file people edit by hand. `--setup` asks again,
 `--doctor` reports what this machine can and cannot run (libraries, models, fonts, folders) and exits non-zero if
-something would stop the server. `--licenses` prints the licences of the three fallback fonts inside the executable (Dela Gothic One's symbols,
-Comic Neue Bold for the braces and caret Anime Ace lacks, and Noto Sans JP, cut down, for Japanese left in a bubble).
+something would stop the server. `--licenses` prints the licences of the other fonts inside the executable (Dela Gothic One's symbols,
+Comic Neue, a lettering family with lower case whose Bold also draws the braces and caret Anime Ace lacks, and Noto
+Sans JP, cut down, for Japanese left in a bubble).
 
 `bun run build --archive` also writes `dist/manga-reader-<target>.tar.gz` — the binary and its libraries, ready to hand
 to CI or to a machine. `--target=` picks one of `ubuntu64` (the default), `linux-arm64`, `macos-arm64`,
