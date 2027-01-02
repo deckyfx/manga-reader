@@ -160,10 +160,12 @@ A page's run (`startRun` in `page-jobs.ts`) can be stopped, queued or going (`st
 `POST /studio/api/pages/:id/stop`, not under the page's lock, which the run holds): it has an `AbortController` from the
 moment it is queued, handed to its engines (`enginesFor` in `page-engines.ts`: the inference queue's `enqueue` takes a
 stop signal, and so do `translateTexts` and the language model's turn). One waiting its turn ends at once and never
-runs (its files are cleared only in its turn); one going drops a remote engine's request at once (Ollama stops writing
-when its client goes), while a model on this machine finishes its call and the run stops before the next stage. The
+runs (its files are cleared only in its turn): its wait for the queue is given up (`runExclusiveResult`'s signal), so
+its page lock, pending slot and `done` are let go then, not when the work ahead of it ends. One going drops a remote
+engine's request at once (Ollama stops writing when its client goes), while a model on this machine finishes its call
+and the run stops before the next stage, before detection, and after the last stage rather than ending translated. The
 page ends `error` with `STOPPED` ("Stopped"), its events say so, and the stage stopped halfway isn't marked failed, just
-due. A workspace's Run all stops through `POST /studio/api/workspaces/:id/run/stop` (`stopBatchRun`): the page it is on,
+due; the translate stage keeps the batches it finished before the one stopped. A workspace's Run all stops through `POST /studio/api/workspaces/:id/run/stop` (`stopBatchRun`): the page it is on,
 and no page after it; its state says `stopped`. The editor's processing card has Stop, the workspace's run bar Stop all;
 neither asks first, since nothing a run finished is lost.
 
@@ -243,7 +245,13 @@ engine, and Settings → Glossary, Settings → Dictionary and the series notes 
 JSON, or `finish_reason: "length"`) is asked for again in halves, each a question of its own, down to one line, which
 gets one more try at temperature 0.3; lines a whole answer left out are asked for together once at 0.3, as before. So
 one line the model loops on costs only itself: the others are kept (`PartialTranslation`, which the pipeline writes
-before failing the stage with "left N of M texts untranslated" for the rest, which still await translation). Every
+before failing the stage with "left N of M texts untranslated" for the rest, which still await translation — a block
+that had English keeps it with `needs_translate` set — and with the engine and what went with the answered requests,
+recorded as any translation's). A half is never sent empty. Lines answered are kept across the tries a busy server is
+given, so a try asks only for the rest; a failure that ends the tries after some came back (a time limit, a refusal) is
+a `PartialTranslation` too, its message saying the failure. A stop is not: it is thrown as it came, and the lines of the
+batch stopped in are dropped, while the pipeline writes the batches finished before it, as it does before any later
+batch's failure. Every
 rejected answer is logged with its finish reason, how many lines were asked and its first 400 characters. Before the conversation, at the end of the system message, come the series' notes, character sheet (a line per character) and glossary (`src/stores/series-notes-store.ts`, edited at `/manage/series/:id/notes`; written by `src/shared/series-brief.ts`, which also refuses a sheet over 3,000 tokens at save, so a page and its answer always fit beside it): the same on every page of a series, so llama.cpp's prompt cache keeps them, and nothing at all for a page with no series, which is asked exactly what it was before. They are people's words, so the rule before them calls them reference, not instructions. A page reaches its series through its chapter, or through the chapter its workspace works on, or else through the series
 its workspace was given (`workspaces.series_id`, chosen where a workspace is made or from the chip on its page; filing
 sets it to the chapter's). The workspace page edits that series' notes in a side panel (`SeriesNotesPanel`, the same

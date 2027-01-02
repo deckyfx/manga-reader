@@ -78,19 +78,43 @@ export function runExclusive(task: () => Promise<void>, label?: string): Promise
   return pageQueue;
 }
 
-/** Like `runExclusive`, but resolves with the task's result, or rejects with its error (including a synchronous throw). */
-export function runExclusiveResult<T>(task: () => Promise<T>, label?: string): Promise<T> {
+/** Why a task given up on was given up on: the signal's reason, or a plain "aborted". */
+const abortReason = (signal: AbortSignal): unknown => signal.reason ?? new Error("aborted");
+
+/**
+ * Like `runExclusive`, but resolves with the task's result, or rejects with its error (including a synchronous throw).
+ *
+ * `signal` gives up waiting: aborted before the task's turn, the promise rejects at once with the signal's reason and
+ * the task never starts (its turn passes straight on). Aborted once the task has started, it changes nothing here: the
+ * task has the signal too, and ends itself.
+ */
+export function runExclusiveResult<T>(task: () => Promise<T>, label?: string, signal?: AbortSignal): Promise<T> {
   let outcome: { ok: true; value: T } | { ok: false; error: unknown };
+  let started = false;
   // Settled after the queue's own bookkeeping, not inside the task: resolving from in there let the caller carry
   // on while this task still counted as the work in progress, so a watcher saw work that had already finished
   const finished = runExclusive(async () => {
+    if (signal?.aborted) {
+      outcome = { ok: false, error: abortReason(signal) };
+      return;
+    }
+    started = true;
     try {
       outcome = { ok: true, value: await task() };
     } catch (error) {
       outcome = { ok: false, error };
     }
   }, label);
-  return finished.then(() => (outcome.ok ? outcome.value : Promise.reject(outcome.error)));
+  const result = finished.then(() => (outcome.ok ? outcome.value : Promise.reject(outcome.error)));
+  if (!signal) return result;
+  return new Promise<T>((resolve, reject) => {
+    const giveUp = (): void => {
+      if (!started) reject(abortReason(signal));
+    };
+    if (signal.aborted) giveUp();
+    else signal.addEventListener("abort", giveUp, { once: true });
+    result.then(resolve, reject).finally(() => signal.removeEventListener("abort", giveUp));
+  });
 }
 
 /** Tail of each page's lock chain; removed once the page has no pending work. */

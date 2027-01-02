@@ -488,51 +488,73 @@ export class PagePipeline {
     // the stage fails naming these, which still wait for a translation, so a run again asks for them alone
     const untranslated: string[] = [];
     let partlyBy: string | null = null;
-    for (let from = 0; from < targets.length; from += size) {
-      const batch = targets.slice(from, from + size);
-      const upto = Math.min(from + batch.length, targets.length);
-      this.report({
-        stage: "translating",
-        message: targets.length === batch.length ? `Translating ${targets.length} text blocks…` : `Translating ${upto}/${targets.length}`,
-        fraction: from / targets.length,
-        detail: true,
-      });
-      let out: Awaited<ReturnType<PipelineEngines["translate"]>>;
-      let partly: PartialTranslation | null = null;
-      try {
-        out = await engines.translate(batch.map((b) => b.source_text ?? ""), contextOf(batch, targets.slice(upto)));
-      } catch (err) {
-        if (!(err instanceof PartialTranslation) || err.translations.length !== batch.length) throw err;
-        partly = err;
-        out = { texts: err.translations, engine: "" };
-      }
-      // Position is what ties a translation to its block, so anything else is a mismatch rather than a guess
-      if (out.texts.length !== batch.length) throw new Error(`the translator answered with ${out.texts.length} translations for ${batch.length} blocks`);
-      if (partly) {
-        untranslated.push(...partly.missing);
-        partlyBy = partly.who;
-      }
-      for (const [i, b] of batch.entries()) {
-        const translated = out.texts[i] ?? "";
-        // Left out by an engine that translated the others: the block keeps what it had, and still waits for one
-        if (partly && !translated.trim()) continue;
-        if (translated !== b.translated_text) {
-          b.needs_render = true;
-          // A confirmation vouched for the old English
-          if (b.confirmed) b.confirmed = false;
+    // Why the translation of the lines left out ended, when a failure ended it rather than the engine leaving them out
+    let partlyBecause: string | undefined;
+    /** Keeps what the batches translated so far: the blocks, and what went with them for the page's record. */
+    const keep = async (): Promise<void> => {
+      await this.writeJob(job);
+      // Replaced by every translation that translated something, so what is kept is what went with the latest: nothing,
+      // after an engine that takes none
+      if (engine) await this.repository.recordSent?.(sentAnything(sent) ? sent : null);
+    };
+    try {
+      for (let from = 0; from < targets.length; from += size) {
+        const batch = targets.slice(from, from + size);
+        const upto = Math.min(from + batch.length, targets.length);
+        this.report({
+          stage: "translating",
+          message: targets.length === batch.length ? `Translating ${targets.length} text blocks…` : `Translating ${upto}/${targets.length}`,
+          fraction: from / targets.length,
+          detail: true,
+        });
+        let out: Awaited<ReturnType<PipelineEngines["translate"]>>;
+        let partly: PartialTranslation | null = null;
+        try {
+          out = await engines.translate(batch.map((b) => b.source_text ?? ""), contextOf(batch, targets.slice(upto)));
+        } catch (err) {
+          if (!(err instanceof PartialTranslation) || err.translations.length !== batch.length) throw err;
+          partly = err;
+          out = { texts: err.translations, engine: err.engine ?? "", ...(err.told ? { told: err.told } : {}) };
         }
-        b.translated_text = translated;
-        b.needs_translate = false;
-        b.translation_edited = false;
+        // Position is what ties a translation to its block, so anything else is a mismatch rather than a guess
+        if (out.texts.length !== batch.length) throw new Error(`the translator answered with ${out.texts.length} translations for ${batch.length} blocks`);
+        if (partly) {
+          untranslated.push(...partly.missing);
+          partlyBy = partly.who;
+          partlyBecause ??= partly.because;
+        }
+        for (const [i, b] of batch.entries()) {
+          const translated = out.texts[i] ?? "";
+          if (partly && !translated.trim()) {
+            // Left out by an engine that translated the others: the block keeps what it had, and still waits for one,
+            // so a run again asks for it (and only the blocks like it). Its English is the machine's from here on, as
+            // a translation of it would have made it; a person's, asked for by id, stays theirs and says nothing new
+            if (b.translation_edited !== true) {
+              b.needs_translate = true;
+              b.translation_edited = false;
+            }
+            continue;
+          }
+          if (translated !== b.translated_text) {
+            b.needs_render = true;
+            // A confirmation vouched for the old English
+            if (b.confirmed) b.confirmed = false;
+          }
+          b.translated_text = translated;
+          b.needs_translate = false;
+          b.translation_edited = false;
+        }
+        if (out.engine) engine = out.engine;
+        if (out.told) sent = mergeSent(sent, out.told);
       }
-      if (out.engine) engine = out.engine;
-      if (out.told) sent = mergeSent(sent, out.told);
+    } catch (err) {
+      // A later batch failed or was stopped: the batches before it are kept, rather than lost with the run. The failure
+      // is what is said, even when keeping them fails too
+      await keep().catch((keepErr: unknown) => log.error({ err: keepErr }, "The blocks translated before a failure couldn't be kept"));
+      throw err;
     }
-    await this.writeJob(job);
-    // Replaced by every translation that translated something, so what is kept is what went with the latest: nothing,
-    // after an engine that takes none
-    if (engine) await this.repository.recordSent?.(sentAnything(sent) ? sent : null);
-    if (partlyBy) throw new Error(untranslatedMessage(partlyBy, untranslated, targets.filter((b) => b.source_text?.trim()).length));
+    await keep();
+    if (partlyBy) throw new Error(untranslatedMessage(partlyBy, untranslated, targets.filter((b) => b.source_text?.trim()).length, partlyBecause));
     const counted = (n: number, one: string, many: string): string => (n > 0 ? `, ${n} ${n === 1 ? one : many}` : "");
     const told = counted(sent.glossary.length, "glossary entry", "glossary entries") + counted(sent.dictionary.length, "dictionary note", "dictionary notes");
     this.report({ stage: "translating", message: `Translated ${targets.length} text blocks${engine ? ` (${engine}${told})` : ""}`, fraction: 1 });
