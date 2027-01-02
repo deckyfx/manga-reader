@@ -32,6 +32,7 @@ interface Block {
   source_edited: boolean;
   translation_edited: boolean;
   text_rev: number;
+  clean: { method: string; ink: number } | null;
   style: null;
   style_id: null;
   named_style: null;
@@ -68,14 +69,21 @@ describe("a sound effect made text", () => {
   test("is cleaned by the text pass, by a person's choice, and read and translated", async () => {
     // Left out by a level, as the detector's sound effects often are
     const pageId = await pageWith([{ kind: "sfx", x: 20, y: 20, w: 80, h: 60, include: false, include_edited: false }]);
+    // Its last clean, as the SFX pass left it
+    const cleaned = (await PageStore.readJob(pageId))!;
+    cleaned.blocks[0]!.clean = { method: "flat", ink: 0.4 };
+    PageStore.writeJob(pageId, cleaned);
     const before = await blockOf(pageId, 1);
     expect(before.include_edited).toBe(false);
+    expect(before.clean).not.toBeNull();
 
     const res = await patch(pageId, 1, { kind: "text" });
     expect(res.status).toBe(200);
     const after = await blockOf(pageId, 1);
     expect(after).toMatchObject({ kind: "text", include: true, include_edited: true, needs_ocr: true, needs_render: true, needs_translate: false });
     expect(after.text_rev).toBeGreaterThan(before.text_rev);
+    // What the SFX pass made of it no longer says anything about it
+    expect(after.clean).toBeNull();
     // It leaves the SFX pass and joins the text pass, which the SFX pass is built on; and it has to be read
     expect(await staleStages(pageId)).toEqual([...STAGES].sort());
     const job = await PageStore.readJob(pageId);
