@@ -115,7 +115,7 @@ describe("keeping them", () => {
       expect(Object.keys((refused as SettingsRefused).problems)).toEqual([name]);
     }
     expect(row("OCR_ENGINE")).toBeUndefined();
-    expect(runtime.OCR_ENGINE).toBe("hayai");
+    expect(runtime.OCR_ENGINE).toBe("charspot");
   });
 });
 
