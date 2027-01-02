@@ -89,7 +89,8 @@ interface RunHandle {
 const liveRuns = new Map<string, RunHandle>();
 
 /**
- * Stops a page's run. One still waiting its turn ends now, as stopped, and never runs. One under way is told through its
+ * Stops a page's run. One still waiting its turn ends now, as stopped, and never runs: it lets go of the page and its
+ * place in the queue at once, whatever runs ahead of it. One under way is told through its
  * signal: a request to a remote engine (the language model, DeepL, Sugoi) is dropped at once — Ollama stops writing when
  * its client goes — while a model on this machine (detection, reading, LaMa) finishes the call it is in, and the run
  * stops before its next stage. Either way the page ends `error` with {@link STOPPED}, keeping what the stages before
@@ -167,6 +168,8 @@ async function runJob(id: string, page: Buffer, options: RunOptions, resume: boo
     } else {
       await PageStore.update(id, { status: "running", sfxLevel: options.sfxLevel, handEdited: false, errorMessage: null });
       await PageStore.clearStages(id);
+      // Stopped while its turn began (clearing the files, or the page's row): detection doesn't start
+      stop.throwIfAborted();
       await measure("detect", () => pipeline.detect(page, options.source));
       await PageStore.setStage(id, "detect", "fresh");
     }
@@ -176,6 +179,9 @@ async function runJob(id: string, page: Buffer, options: RunOptions, resume: boo
       current = stage;
       return measure(stage, work);
     });
+    // Stopped during the last stage, which has no next one to stop before: the run ends stopped, not translated. What
+    // the stage finished is kept, as any stage's is
+    stop.throwIfAborted();
     await PageStore.update(id, { status: "done", sfxLevel: options.sfxLevel });
 
     const result = Buffer.from(await Bun.file(pipeline.path("result.png")).arrayBuffer()).toString("base64");
@@ -255,9 +261,11 @@ async function startRun(
       if (!stop.aborted) await failJob(id, err);
       return;
     }
+    // Stopped while it waits its turn, it stops waiting: the page's lock and its pending slot are let go, and `done`
+    // settles, at once rather than when the work ahead of it ends. The stop was said by stopPageRun
     await runExclusiveResult(async () => {
-      // Stopped while it waited its turn: said so then, and the page is left exactly as it was. Checked and marked
-      // with nothing in between, so a stop is either before (said by stopPageRun) or after (said by runJob)
+      // Its turn came after a stop that the wait missed: nothing is done. Checked and marked with nothing in between,
+      // so a stop is either before (said by stopPageRun) or after (said by runJob)
       if (stop.aborted) return;
       run.started = true;
       // Cleared only now, in its turn, so a run stopped before it leaves every file in place
@@ -268,6 +276,8 @@ async function startRun(
         return;
       }
       await runJob(id, page, options, resume, stop);
+    }, undefined, stop).catch((err: unknown) => {
+      if (err !== stop.reason) throw err;
     });
   })
     // runJob reports pipeline errors itself; anything that escapes still has to end the job for its subscribers
