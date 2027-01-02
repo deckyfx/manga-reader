@@ -213,7 +213,7 @@ describe("stage images", () => {
 describe("lettering fonts", () => {
   test("the three faces and their fallbacks are served as TrueType; nothing else is", async () => {
     const { cookie } = await signedIn("contributor");
-    for (const variant of ["regular", "bold", "italic", "symbols", "ascii"]) {
+    for (const variant of ["regular", "bold", "italic", "symbols", "ascii", "japanese"]) {
       const font = await fetchRaw(`/studio/api/fonts/${variant}`, cookie);
       expect(font.status).toBe(200);
       expect(font.headers.get("content-type")).toBe("font/ttf");
@@ -225,7 +225,11 @@ describe("lettering fonts", () => {
 
   test("the fallbacks, which are under the OFL, say where their licence is, and it is there", async () => {
     const { cookie } = await signedIn("contributor");
-    for (const [name, file] of [["symbols", "assets/fonts/dela-gothic-one/OFL.txt"], ["ascii", "assets/fonts/comic-neue/OFL.txt"]] as const) {
+    for (const [name, file] of [
+      ["symbols", "assets/fonts/dela-gothic-one/OFL.txt"],
+      ["ascii", "assets/fonts/comic-neue/OFL.txt"],
+      ["japanese", "assets/fonts/noto-sans-jp/OFL.txt"],
+    ] as const) {
       const link = (await fetchRaw(`/studio/api/fonts/${name}`, cookie)).headers.get("link") ?? "";
       expect(link).toEndWith("rel=\"license\"");
       const licence = await fetchRaw(link.slice(1, link.indexOf(">")), cookie);

@@ -44,11 +44,11 @@ export function installedFontsIn(styles: readonly TextStyle[]): InstalledFont[] 
 }
 
 /**
- * The font files lettering needs: the variants a block can have, the symbols none of them has (♥ ♪ ★), and the plain
+ * The font files lettering needs: the variants a block can have, the symbols none of them has (♥ ♪ ★), the plain
  * characters a lettering font lacks or draws as something else (`ascii`: Anime Ace's braces are emphasis marks, and it
- * has no caret).
+ * has no caret), and kana and kanji (`japanese`: Japanese left in a bubble, lettered rather than boxed).
  */
-export const FONT_NAMES = [...FONT_VARIANTS, "symbols", "ascii"] as const;
+export const FONT_NAMES = [...FONT_VARIANTS, "symbols", "ascii", "japanese"] as const;
 export type FontName = (typeof FONT_NAMES)[number];
 
 export const TEXT_ALIGNS = ["left", "center", "right"] as const;
@@ -68,8 +68,8 @@ export type LaidOrientation = Exclude<Orientation, "auto">;
 
 /** Every font file, read by `load` — from disk by the server, over HTTP by the Studio. */
 export async function loadFonts(load: (name: FontName) => Promise<ArrayBuffer>): Promise<Record<FontName, ArrayBuffer>> {
-  const [regular, bold, italic, symbols, ascii] = await Promise.all([load("regular"), load("bold"), load("italic"), load("symbols"), load("ascii")]);
-  return { regular, bold, italic, symbols, ascii };
+  const [regular, bold, italic, symbols, ascii, japanese] = await Promise.all(FONT_NAMES.map(load));
+  return { regular, bold, italic, symbols, ascii, japanese };
 }
 
 /** Per-block overrides; every field is optional and falls back to the automatic layout. */
@@ -193,6 +193,14 @@ const DEFAULT_FONT: FontVariant = "bold";
  * a font lacking them should be seen to lack (the page checks say so) rather than be lettered in another font.
  */
 export const isAsciiPunctuation = (char: string): boolean => /^[!-/:-@[-`{-~]$/.test(char);
+/**
+ * Kana, kanji and the marks that go with them (ー, the iteration, closing and ditto marks, the brackets English has no
+ * stand-in for): what the `japanese` fallback font is for. Never the punctuation the stand-ins write the English way
+ * (`「」` as quotes, `、` as a comma, `・`, `〜`), which would otherwise be drawn from it, since what a fallback draws
+ * is taken before a stand-in; and never Latin.
+ */
+const JAPANESE = /^[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}ー゠゛゜〃〆〈〉《》【】〔〕〖〗〘〙〚〛〝〞〟〰〽〒〓※‥ｰﾞﾟ]$/u;
+export const isJapaneseScript = (char: string): boolean => JAPANESE.test(char);
 /**
  * In all three Anime Ace files `I` has crossbars and `i` is the plain capital, and `{` `}` are emphasis marks (short
  * strokes fanning out), not braces.
@@ -835,8 +843,13 @@ export class Typesetter {
 
   /** Parses the three Anime Ace variants (regular, bold, italic) and the fonts that fill in what they lack. */
   static fromBuffers(buffers: Record<FontName, ArrayBuffer>): Typesetter {
-    // The second only for ASCII punctuation: the dashes and curly quotes it also has are written as stand-ins, as before
-    const fallbacks: FallbackFont[] = [parse(buffers.symbols), { font: parse(buffers.ascii), covers: isAsciiPunctuation }];
+    // The second only for ASCII punctuation: the dashes and curly quotes it also has are written as stand-ins, as before.
+    // The third only for Japanese, which no lettering font has, so that it is lettered rather than drawn as empty boxes
+    const fallbacks: FallbackFont[] = [
+      parse(buffers.symbols),
+      { font: parse(buffers.ascii), covers: isAsciiPunctuation },
+      { font: parse(buffers.japanese), covers: isJapaneseScript },
+    ];
     const face = (variant: FontVariant): LetteringFace => new LetteringFace(parse(buffers[variant]), FACE_TRAITS[variant], fallbacks);
     return new Typesetter({ regular: face("regular"), bold: face("bold"), italic: face("italic") }, fallbacks);
   }

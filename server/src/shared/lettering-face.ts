@@ -192,8 +192,8 @@ function edgeMiddle(commands: readonly PathCommand[], extent: Extent, below: boo
 /**
  * A lettering font, and what stands in for the characters it lacks. In order: its own glyph (unless the font's glyph
  * for it is something else: `borrowed`); its own letter with an accent drawn on; the glyph of the first `fallbacks`
- * font that has it (hearts, notes, stars; braces, the caret). What is left is a character of a script nothing here
- * covers, drawn as the font's empty box so that it is noticed.
+ * font that has it (hearts, notes, stars; braces, the caret; kana and kanji). What is left is a character of a script
+ * nothing here covers, drawn as the font's empty box so that it is noticed.
  */
 export class LetteringFace {
   private readonly letters = new Map<string, Letter | null>();
