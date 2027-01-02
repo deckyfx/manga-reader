@@ -100,7 +100,7 @@ export async function fonts(): Promise<Check[]> {
   try {
     const { fontsDir, getTypesetter, listInstalledFonts } = await import("@/services/typeset-service");
     await getTypesetter();
-    const checks: Check[] = [{ area: "fonts", state: "ok", detail: "the three Anime Ace faces and their symbols load and parse" }];
+    const checks: Check[] = [{ area: "fonts", state: "ok", detail: "the three Anime Ace faces and their fallbacks (symbols, punctuation, Japanese) load and parse" }];
     // Fonts somebody put in the fonts folder for lettering styles: one that doesn't parse letters as Anime Ace instead
     const installed = (await listInstalledFonts()).map((font) => font.file);
     const typesetter = await getTypesetter(installed);

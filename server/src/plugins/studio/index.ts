@@ -15,9 +15,9 @@
  * PATCH /studio/api/pages/:id/blocks/:idx        edit source text / translation / include-in-cleaning / lettering style / named style (marks later stages stale)
  * POST  /studio/api/pages/:id/blocks/edit        the same edit on several blocks at once, all or none, answering with them as they were, confirm a line
  * GET   /studio/api/fonts                        the installed fonts a style can use besides Anime Ace
- * GET   /studio/api/fonts/:name                  a lettering font (regular / bold / italic / symbols), for the Studio's live preview
+ * GET   /studio/api/fonts/:name                  a lettering font (regular / bold / italic / symbols / ascii / japanese), for the Studio's live preview
  * GET   /studio/api/fonts/installed/:file        an installed font, for the Studio's live preview
- * GET   /studio/api/fonts/symbols/OFL.txt        the licence the symbol font comes under
+ * GET   /studio/api/fonts/symbols/OFL.txt        the licence the symbol font comes under (likewise ascii/, japanese/)
  * POST  /studio/api/pages/:id/place              find and store each block's text area (no burn), for the live preview
  * PUT   /studio/api/pages/:id/mask/:layer        save a painted mask layer (add / erase) as a PNG
  * DELETE /studio/api/pages/:id/mask/:layer       clear a painted mask layer
@@ -65,7 +65,7 @@ import { FONT_NAMES, INSTALLED_FONT_PATTERN, type TextStyle } from "@/shared/typ
 import { LookSchema, NamedStyleSchema, StyleSchema, toNamedStyle } from "@/plugins/studio/style-schemas";
 import { stylesPlugin } from "@/plugins/studio/styles";
 import { TextStyleStore, type NamedStyle } from "@/stores/text-style-store";
-import { ASCII_FONT_LICENCE, SYMBOL_FONT_LICENCE } from "@/lib/licences";
+import { ASCII_FONT_LICENCE, JAPANESE_FONT_LICENCE, SYMBOL_FONT_LICENCE } from "@/lib/licences";
 import { imageSize, maskFromImage, maskToPng } from "@/lib/mask";
 import { pageDir, PageStore, type BlockFields, type StageName } from "@/stores/page-store";
 import { planBlockEdit } from "@/services/block-edit";
@@ -88,6 +88,9 @@ const PAGE_FILES = [
   "original.png", "overlay.png", "mask.png", "mask-add.png", "mask-erase.png",
   "clean-text.png", "clean-sfx.png", RETOUCH_FILE, "render-overlay.png", "result.png",
 ] as const;
+
+/** The bundled fonts under the OFL, each served with a link to its licence (at `/fonts/<name>/OFL.txt`). */
+const FALLBACK_FONT_LICENCES: ReadonlySet<string> = new Set(["symbols", "ascii", "japanese"]);
 
 /** Largest encoded mask layer accepted (a 1-bit page PNG is far smaller). */
 const MAX_MASK_BYTES = 8 * 1024 * 1024;
@@ -610,7 +613,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
         "content-type": "font/ttf",
         "cache-control": "public, max-age=86400",
         // A browser is handed a copy of the font, and so is told where its licence is
-        ...(params.name === "symbols" || params.name === "ascii" ? { link: `</studio/api/fonts/${params.name}/OFL.txt>; rel="license"` } : {}),
+        ...(FALLBACK_FONT_LICENCES.has(params.name) ? { link: `</studio/api/fonts/${params.name}/OFL.txt>; rel="license"` } : {}),
       },
     }),
     { params: t.Object({ name: t.UnionEnum([...FONT_NAMES]) }) },
@@ -620,6 +623,9 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
     headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=86400" },
   }))
   .get("/fonts/ascii/OFL.txt", () => new Response(ASCII_FONT_LICENCE, {
+    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=86400" },
+  }))
+  .get("/fonts/japanese/OFL.txt", () => new Response(JAPANESE_FONT_LICENCE, {
     headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=86400" },
   }))
 

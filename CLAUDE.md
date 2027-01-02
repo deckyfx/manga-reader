@@ -43,6 +43,7 @@ docker compose up -d --build   # …built here from ./server instead (tagged wit
 docker compose up -d --pull never  # …that local build, never replaced by the published image
 bun run db:generate      # after changing src/db/schema.ts: drizzle-kit generate + re-embed migrations
 bun run page <image>     # run the page pipeline from the CLI (scripts/page.ts)
+bun run fonts:subset     # remake the Japanese fallback font (assets/fonts/noto-sans-jp/) from Noto Sans JP
 bun run types:api        # emit API types for the extension's Eden client (server/types/)
 ```
 
@@ -260,7 +261,7 @@ Studio's preview is), and stage and cleaning state — worked out on every reque
 (`page_check_dismissals`), each with a fingerprint of the block's content and what was found, so it lapses when either
 changes. They never block a publish; the Studio warns with the count, and the page's publish answers with it.
 
-**Lettering** is shared code: `src/shared/typeset.ts` (browser-safe, opentype.js + hyphen) lays out and draws text for both the server burn and the Studio's live preview, so they match. Beside it, `lettering-face.ts` decides which glyphs draw a character (the crossbar I, accents, the fallback fonts: Dela Gothic's symbols for ♥ ♪ ★, Comic Neue Bold for ASCII punctuation a font lacks or decorates — Anime Ace's `{ }` are emphasis marks, its `^` missing — never letters or digits) and `line-breaks.ts` scores where lines end. Text areas are stored unshifted on blocks; style offset / box are applied on top (see `.coderabbit.yaml`).
+**Lettering** is shared code: `src/shared/typeset.ts` (browser-safe, opentype.js + hyphen) lays out and draws text for both the server burn and the Studio's live preview, so they match. Beside it, `lettering-face.ts` decides which glyphs draw a character (the crossbar I, accents, the fallback fonts: Dela Gothic's symbols for ♥ ♪ ★, Comic Neue Bold for ASCII punctuation a font lacks or decorates — Anime Ace's `{ }` are emphasis marks, its `^` missing — never letters or digits, and Noto Sans JP Bold for kana and kanji only (`isJapaneseScript`: never Latin, nor the Japanese punctuation the stand-ins write the English way), so Japanese left in a bubble is lettered rather than boxed; it is cut to kana, the jōyō kanji (`scripts/joyo-kanji.txt`) and their marks by `bun run fonts:subset`, whose output is committed) and `line-breaks.ts` scores where lines end. Text areas are stored unshifted on blocks; style offset / box are applied on top (see `.coderabbit.yaml`).
 A block may also be in a workspace's named style (`text_styles`, `shared/text-styles.ts`): the style's look first, the
 block's own style over it. A translation may carry markup (`shared/rich-text.ts`: `[b]`, `[i]`, `[size=NN%]`, nested;
 anything unbalanced stays literal text), lettered run by run in the family's real face or a made one
