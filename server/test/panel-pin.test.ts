@@ -45,7 +45,7 @@ describe("the kept place", () => {
   });
 
   test("what isn't a place is ignored rather than trusted", () => {
-    for (const saved of ["{not json", "42", "null", '{"left":"1","top":2}', '{"left":1}', "[1,2]"]) {
+    for (const saved of ["{not json", "42", "null", '{"left":"1","top":2}', '{"left":1}', '{"left":1e999,"top":2}', "[1,2]"]) {
       storage.setItem(PANEL_PIN_KEY, saved);
       expect(readPanelPin()).toBeNull();
     }
