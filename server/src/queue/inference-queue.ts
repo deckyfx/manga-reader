@@ -26,22 +26,43 @@ class InferenceQueue {
     return InferenceQueue.instance;
   }
 
-  enqueue<TInput, TOutput>(type: InferenceJobType, input: TInput): Promise<TOutput> {
+  /**
+   * Queues a job. `stop` is the caller giving up (a page run somebody stopped): a job still waiting is taken out of the
+   * queue and never runs, and one running is told through its signal, as a timeout tells it — a remote engine drops
+   * its request at once, a model on this machine stops at its next check.
+   */
+  enqueue<TInput, TOutput>(type: InferenceJobType, input: TInput, stop?: AbortSignal): Promise<TOutput> {
+    if (stop?.aborted) return Promise.reject(stoppedBy(stop));
     if (this.queue.length >= MAX_QUEUE_DEPTH) {
       return Promise.reject(new Error("Inference queue is full; try again later"));
     }
     const controller = new AbortController();
     return new Promise<TOutput>((resolve, reject) => {
-      this.queue.push({
+      const job = {
         type,
         input,
         resolve: resolve as (r: unknown) => void,
         reject,
         signal: controller.signal,
         enqueuedAt: Date.now(),
-      });
-      // Store controller so drain can abort on timeout.
-      (this.queue[this.queue.length - 1] as InferenceJob & { _controller: AbortController })._controller = controller;
+        // Store controller so drain can abort on timeout.
+        _controller: controller,
+      } satisfies InferenceJob & { _controller: AbortController };
+      if (stop) {
+        const onStop = (): void => {
+          const waiting = this.queue.indexOf(job);
+          if (waiting >= 0) {
+            this.queue.splice(waiting, 1);
+            reject(stoppedBy(stop));
+          } else controller.abort(stop.reason);
+        };
+        stop.addEventListener("abort", onStop, { once: true });
+        // Let go once settled either way, so a long run's signal doesn't collect a listener per job
+        const letGo = (): void => stop.removeEventListener("abort", onStop);
+        job.resolve = (result: unknown) => { letGo(); resolve(result as TOutput); };
+        job.reject = (err: Error) => { letGo(); reject(err); };
+      }
+      this.queue.push(job);
       this.drain();
     });
   }
@@ -97,6 +118,11 @@ class InferenceQueue {
         throw new Error(`Unknown inference job type: ${job.type}`);
     }
   }
+}
+
+/** What a job stopped by its caller rejects with: the reason it was given, or a plain "stopped". */
+function stoppedBy(stop: AbortSignal): Error {
+  return stop.reason instanceof Error ? stop.reason : new Error("Stopped");
 }
 
 /** Handlers are registered by each service at boot time. */

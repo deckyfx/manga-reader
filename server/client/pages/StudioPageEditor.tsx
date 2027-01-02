@@ -34,6 +34,7 @@ import {
   placeText,
   publishPage,
   rerunPage,
+  stopPageRun,
   runStage,
   listFonts,
   type BlockPatch,
@@ -350,6 +351,11 @@ export function StudioPageEditor() {
     mutationFn: () => rerunPage(id),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["studio-page", id] }),
     onError: failed,
+  });
+  /** Stops the page's run; the job's end (its "Stopped") is what reloads the page, as after any run. */
+  const stopRun = (pageId: string) => stopPageRun(pageId).catch((error: Error) => {
+    failed(error);
+    throw error;
   });
   const navigate = useNavigate();
   const [discarding, setDiscarding] = useState(false);
@@ -1358,7 +1364,7 @@ export function StudioPageEditor() {
       // Kept mounted while the page runs, read-only under the run's progress: taking it down for the run, then up
       // again, fitted it afresh and reloaded every layer, which is most of what blinked
       <div className="relative flex-1 min-h-0 flex flex-col lg:flex-row">
-        {busy && <ProcessingOverlay status={page.status} job={job} />}
+        {busy && <ProcessingOverlay status={page.status} job={job} onStop={() => stopRun(page.id)} />}
         {view === "canvas" ? (
           <PageCanvas
             ref={canvasHandle}

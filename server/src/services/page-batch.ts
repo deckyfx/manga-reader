@@ -6,7 +6,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { childLogger } from "@/lib/logger";
-import { runStoredPage } from "@/services/page-jobs";
+import { runStoredPage, STOPPED, stopPageRun } from "@/services/page-jobs";
 import { appliedSfxLevel } from "@/services/page-stages";
 import { hasUnpublishedEdits } from "@/services/page-history";
 import { publishPage } from "@/services/page-publish";
@@ -28,6 +28,8 @@ export interface BatchRunState {
   finishedAt: string | null;
   /** Why the run stopped early, or the last page error. */
   error: string | null;
+  /** Somebody stopped it: the page it was on was stopped, and no page after it starts. */
+  stopped: boolean;
 }
 
 const runs = new Map<string, BatchRunState>();
@@ -89,6 +91,21 @@ export async function pagesNeedingRun(pages: readonly Page[], force: boolean, sf
 export const batchRun = (key: string): BatchRunState | null => runs.get(key) ?? null;
 
 /**
+ * Stops a run: the page it is on is stopped (services/page-jobs.ts `stopPageRun`: at once when it waits or talks to a
+ * remote engine, before its next stage otherwise), and no page after it starts. The run's state says it was stopped
+ * once it has ended. Null when there is no run going under this key.
+ */
+export function stopBatchRun(key: string): BatchRunState | null {
+  const state = runs.get(key);
+  if (!state?.running) return null;
+  if (!state.stopped) log.info({ key, pageId: state.currentPageId }, "Run stopped");
+  state.stopped = true;
+  state.error = STOPPED;
+  if (state.currentPageId) stopPageRun(state.currentPageId);
+  return state;
+}
+
+/**
  * Starts a run in the background. Returns its initial state, or null when one is already running under this key (the
  * caller answers 409). Pages run in the order `loadPages` returns; a failing page is counted and the run carries on.
  *
@@ -138,6 +155,7 @@ export async function startBatchRun(
     startedAt: new Date().toISOString(),
     finishedAt: null,
     error: null,
+    stopped: false,
   };
   runs.set(key, state);
 
@@ -177,6 +195,8 @@ export async function startBatchRun(
   const runPage = async (page: Page): Promise<void> => {
     state.currentPageId = page.id;
     try {
+      // Stopped while the last page was ending: this one isn't started
+      if (state.stopped) return;
       // Admission under the page's lock (the run itself queues behind it), so it can't land mid-publish
       const result = await withPageLock(page.id, async () => {
         // Read again under the lock: it may have been finalized or deleted while it waited its turn. Running a finalized
@@ -195,8 +215,12 @@ export async function startBatchRun(
         log.warn({ key, pageId: page.id, error: result.error }, "Run skipped a page");
         return;
       }
+      // Stopped while this page was being admitted, before its run could be found to stop
+      if (state.stopped) stopPageRun(page.id);
       await result.done;
       const after = await PageStore.findById(page.id);
+      // The page the run was stopped on is not a failure of the run's
+      if (state.stopped && after?.status === "error" && after.errorMessage === STOPPED) return;
       if (after?.status === "error") {
         state.failed++;
         state.error = after.errorMessage ?? "page failed";
@@ -226,10 +250,11 @@ export async function startBatchRun(
     // Carries on while there is work, or while a start was refused since the last look — see rescanRequested
     while (batch.length > 0 || (options.follow && rescanRequested.has(key))) {
       for (const page of batch) {
+        if (state.stopped) break;
         attempted.add(page.id);
         await runPage(page);
       }
-      if (!options.follow) break;
+      if (!options.follow || state.stopped) break;
       // Taken before looking, so a request arriving during the look is still there afterwards and forces another
       rescanRequested.delete(key);
       try {
@@ -252,8 +277,9 @@ export async function startBatchRun(
     state.finishedAt = new Date().toISOString();
     // A request left over from a run that didn't follow is handed on, or means nothing to the next run
     const refused = rescanRequested.delete(key);
-    log.info({ key, done: state.done, failed: state.failed }, "Run finished");
-    if (refused && !options.follow) options.afterRefused?.();
+    log.info({ key, done: state.done, failed: state.failed, stopped: state.stopped }, "Run finished");
+    // Not after a stop: whoever stopped it wants the work to end, not start again
+    if (refused && !options.follow && !state.stopped) options.afterRefused?.();
   });
 
   return state;

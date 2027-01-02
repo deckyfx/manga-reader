@@ -14,7 +14,7 @@ import { LLM_BATCH, storyStart } from "@/services/llm-translate";
 import { CONTEXT_TOKENS } from "@/services/llama-server";
 import { briefTokens, SERIES_BRIEF_TOKENS, seriesBrief, textTokens } from "@/shared/series-brief";
 import { enginesNotReady, pageEngines } from "@/services/page-engines";
-import { PagePipeline, type PageBlock, type PageJob } from "@/services/page-pipeline";
+import { awaitsTranslation, PagePipeline, type PageBlock, type PageJob } from "@/services/page-pipeline";
 import { registerTranslateHandler, translationBatchSize } from "@/services/translate-service";
 import { resolveTranslationEngine } from "@/services/translation-engine";
 import { translateTexts } from "@/services/translator";
@@ -462,25 +462,67 @@ describe("an answer", () => {
     expect(asked).toHaveLength(3);
   });
 
-  test("with lines missing twice is an error that names one, and the page keeps what it had", async () => {
+  test("with lines missing twice is an error that names one, and the page keeps the lines it got", async () => {
     const page = await loosePage([block(1, "一つ", { translated_text: "before", translation_edited: false }), block(2, "二つ")]);
     script = [(keys) => answer([[keys[0]!, "One"]]), () => answer([])];
-    await expect(translate(page)).rejects.toThrow(/1 of 2 texts untranslated.*二つ/);
+    await expect(translate(page)).rejects.toThrow(/The language model left 1 of 2 texts untranslated.*二つ/);
     expect(asked).toHaveLength(2);
-    expect(await stored(page)).toEqual(new Map([[1, "before"], [2, null]]));
+    // The line left out still waits for a translation, so a run again asks for it alone
+    expect(await stored(page)).toEqual(new Map([[1, "One"], [2, null]]));
+    expect((await PageStore.readJob(page))!.blocks.map(awaitsTranslation)).toEqual([false, true]);
   });
 
-  test("that breaks off is asked for again whole", async () => {
+  test("that breaks off is asked for again in halves, each a question of its own", async () => {
     script = [() => Response.json({ choices: [{ message: { content: '{"01 一つ": "One", "02' }, finish_reason: "length" }] })];
     const result = await translate(await three());
-    expect(asked[1]!.keys).toHaveLength(3);
+    expect(asked.map((request) => request.keys)).toEqual([["01 一つ", "02 二つ", "03 三つ"], ["01 一つ", "02 二つ"], ["03 三つ"]]);
+    expect(asked.map((request) => request.body.temperature)).toEqual([0, 0, 0]);
+    // The second half is asked knowing what became of the first
+    expect(pairs(asked[2]!.body.messages.at(-2))).toEqual([["01 一つ", english("01 一つ")], ["02 二つ", english("02 二つ")]]);
     expect(result.get(2)).toBe(english("02 二つ"));
+  });
+
+  test("lost to one line the model loops on costs only that line: the rest of the page is translated", async () => {
+    const poisoned = "ラブロググ";
+    const cut = (): Response => Response.json({ choices: [{ message: { content: `{"03 ${poisoned}": "Lablog${"g".repeat(300)}` }, finish_reason: "length" }] });
+    const lines = ["一つ", "二つ", poisoned, "四つ", "五つ", "六つ", "七つ", "八つ", "九つ"];
+    const page = await loosePage(lines.map((ja, i) => block(i + 1, ja)));
+    let looped = 0;
+    script = Array.from({ length: 40 }, () => (keys: string[]) => {
+      if (!keys.some((key) => key.includes(poisoned))) return translated(keys);
+      looped++;
+      return cut();
+    });
+    await expect(translate(page)).rejects.toThrow(/left 1 of 9 texts untranslated, the first of them 「ラブロググ」/);
+    const result = await stored(page);
+    expect([...result.values()].map((en) => en !== null)).toEqual([true, true, false, true, true, true, true, true, true]);
+    // Halved down to the line by itself, which is asked once more with a little chance in it, then left
+    const alone = asked.filter((request) => request.keys.length === 1 && request.keys[0]!.includes(poisoned));
+    expect(alone.map((request) => request.body.temperature)).toEqual([0, 0.3]);
+    expect(looped).toBe(asked.filter((request) => request.keys.some((key) => key.includes(poisoned))).length);
+    expect(looped).toBeLessThanOrEqual(6);
   });
 
   test("in a fence, from a server that takes no schema, is still an answer", async () => {
     script = [() => Response.json({ choices: [{ message: { content: '```json\n{"01 一つ": "One", "02 二つ": "Two", "03 三つ": "Three"}\n```' } }] })];
     expect([...(await translate(await three())).values()]).toEqual(["One", "Two", "Three"]);
     expect(asked).toHaveLength(1);
+  });
+});
+
+describe("a reader loop", () => {
+  test("is cut short in what the model is asked to copy, and kept as read on the page", async () => {
+    const read = `名前が似ている「ラブロ${"グ".repeat(66)}`;
+    const page = await loosePage([block(1, "一つ"), block(2, read)]);
+    const result = await translate(page);
+    expect(asked[0]!.keys).toEqual(["01 一つ", "02 名前が似ている「ラブログググ"]);
+    expect(pairs(asked[0]!.body.messages.at(-1))[1]).toEqual(["02", "名前が似ている「ラブログググ"]);
+    expect(result.get(2)).toBe(english("02 名前が似ている「ラブログググ"));
+    expect((await PageStore.readJob(page))!.blocks[1]!.source_text).toBe(read);
+  });
+
+  test("is cut short for a text by itself too", async () => {
+    expect((await translateTexts({ texts: [`ラブロ${"グ".repeat(30)}`] })).translations).toEqual([english("01 ラブログググ")]);
   });
 });
 

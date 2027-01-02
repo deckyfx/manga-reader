@@ -181,6 +181,7 @@ const ChapterRunSchema = t.Object({
   startedAt: t.String(),
   finishedAt: t.Nullable(t.String()),
   error: t.Nullable(t.String()),
+  stopped: t.Boolean(),
 });
 
 export const managePlugin = new Elysia({ prefix: "/manage/api" })

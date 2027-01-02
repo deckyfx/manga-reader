@@ -9,6 +9,9 @@
  * that slips into the next bubble, because every line after it still reads well. So each key of the answer carries
  * its own Japanese, which the model has to write out just before translating it (tried over a chapter of 333 lines: one
  * page slipped with numbered keys, none with these). Then every key is checked to be there, filled, and in English.
+ *
+ * An answer that can't be used costs only the lines that spoiled it: they are asked for again in halves, down to one
+ * line at a time (see `translate`), so one line the model loops on leaves the rest of the page translated.
  */
 import { runtime } from "@/runtime-config";
 import { resolveTranslationEngine } from "@/services/translation-engine";
@@ -23,6 +26,7 @@ import type { GlossaryEntry } from "@/shared/glossary";
 import { mergeSent, type SentNotes } from "@/shared/sent-notes";
 import { seriesBrief, textTokens, type SeriesNotes } from "@/shared/series-brief";
 import { missedRenderings, type Rendering } from "@/shared/page-checks";
+import { PartialTranslation } from "@/services/partial-translation";
 
 const log = childLogger("llm");
 
@@ -62,6 +66,12 @@ export const NOTES_TOKENS = 600;
 
 /** More than this waiting is a fault somewhere, not a queue. */
 const MAX_WAITING = 50;
+
+/** The temperature a question asked again is asked with: the same question at 0 would be answered the same way. */
+const RETRY_TEMPERATURE = 0.3;
+
+/** How much of an answer that couldn't be used goes in the log: enough to see what the model was doing. */
+const LOGGED_ANSWER = 400;
 
 // ── What it is told ──────────────────────────────────────────────────────────
 
@@ -215,8 +225,14 @@ export function storyStart(sizes: readonly number[], budget: number): number {
 /** The request was longer than what the model can hold. */
 class TooLong extends Error {}
 
-/** Sends one conversation and returns what the model wrote, whatever that is. */
-async function ask(address: RemoteAddress, messages: readonly Message[], lines: readonly Line[], temperature: number, signal?: AbortSignal): Promise<string> {
+/** What the model wrote, whatever that is, and why it stopped writing when the server says (`length`: out of tokens). */
+interface Answer {
+  content: string;
+  finish: string | null;
+}
+
+/** Sends one conversation and returns what the model wrote. */
+async function ask(address: RemoteAddress, messages: readonly Message[], lines: readonly Line[], temperature: number, signal?: AbortSignal): Promise<Answer> {
   const keys = lines.map(keyOf);
   const deadline = AbortSignal.timeout(runtime.LLM_TIMEOUT_MS);
   // The Japanese again, its English, and room to spare: enough for any answer, and an end to one that repeats itself
@@ -262,7 +278,8 @@ async function ask(address: RemoteAddress, messages: readonly Message[], lines: 
   }
   const answer = (await response.json()) as Completion;
   if (answer.timings) log.debug({ read: answer.timings.prompt_n, wrote: answer.timings.predicted_n }, "Asked the language model");
-  return answer.choices?.[0]?.message?.content ?? "";
+  const choice = answer.choices?.[0];
+  return { content: choice?.message?.content ?? "", finish: choice?.finish_reason ?? null };
 }
 
 /** Kana and kanji: an English line has none, whatever else it keeps of the original. */
@@ -278,17 +295,17 @@ function untranslated(targetLang: string): RegExp | null {
 }
 
 /**
- * The lines an answer translated, by place. Each is found by its own key and nothing else, so what isn't there, is
- * empty, or is still Japanese is simply not among them.
+ * The lines an answer translated, by place, and whether it was JSON at all. Each line is found by its own key and
+ * nothing else, so what isn't there, is empty, or is still Japanese is simply not among them.
  */
-function readAnswer(content: string, lines: readonly Line[], targetLang: string): Map<number, string> {
+function readAnswer(content: string, lines: readonly Line[], targetLang: string): { found: Map<number, string>; parsed: boolean } {
   const found = new Map<number, string>();
   let parsed: Partial<Record<string, string | number | null>> | null;
   try {
     // Servers that take no schema like to put the object in a fence
     parsed = JSON.parse(content.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, "")) as typeof parsed;
   } catch {
-    return found;
+    return { found, parsed: false };
   }
   const leftInJapanese = untranslated(targetLang);
   for (const line of lines) {
@@ -297,7 +314,7 @@ function readAnswer(content: string, lines: readonly Line[], targetLang: string)
     if (leftInJapanese?.test(text)) continue;
     found.set(line.place, text.trim());
   }
-  return found;
+  return { found, parsed: true };
 }
 
 /** Where a request goes: llama-server's address, or the one in Settings (with its model, and whether it is Ollama's). */
@@ -335,8 +352,16 @@ export interface LlmResult {
 }
 
 /**
- * Translates texts, in the order they are given. Throws when some are still missing after they were asked for twice: a
- * page with holes in it is not a translated page.
+ * Translates texts, in the order they are given. Throws {@link PartialTranslation}, with what did come back, when some
+ * are still missing after every try: a page with holes in it is not a translated page, but its other lines are kept.
+ *
+ * Lines are asked for together, and what an answer doesn't give is asked for again:
+ * - left out of an answer that was whole (skipped, empty, still Japanese): those lines together, once, with a little
+ *   chance in it (`RETRY_TEMPERATURE`);
+ * - lost with an answer that can't be used (not JSON, or cut off when the model ran out of tokens, which is what a line
+ *   it loops on does to the whole page), or left out again: in halves, each a question of its own, down to one line;
+ * - one line by itself: once more with a little chance, then it is left.
+ * So the lines that spoil an answer are found by halving, and the rest are translated on the way.
  */
 async function translate(address: RemoteAddress, texts: readonly string[], before: TranslatedStory | undefined, given: { dictionary: readonly DictionaryNote[]; glossary: readonly GlossaryEntry[]; related: readonly GlossaryEntry[] }, targetLang: string, signal?: AbortSignal): Promise<LlmResult> {
   const work = texts.map((ja, i): Line => ({ place: before?.places[i] ?? i + 1, ja })).filter((line) => line.ja.trim());
@@ -352,20 +377,24 @@ async function translate(address: RemoteAddress, texts: readonly string[], befor
   const agreeing = settledThatAgree(before?.settled ?? [], renderingsFrom(series, given.glossary));
   // What went with the requests that were answered, for the page's record: a second request may have had to go without
   let sent: SentNotes = { glossary: [], dictionary: [] };
-
   const done = new Map<number, string>();
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    const left = work.filter((line) => !done.has(line.place));
-    if (left.length === 0) break;
-    if (attempt === 2) log.warn({ missing: left.length, of: work.length }, "The language model left lines out; asking for those again");
+
+  /** Asks for lines once, with the lines translated so far as settled; whether the answer was whole (JSON, not cut off). */
+  const askFor = async (lines: readonly Line[], temperature: number): Promise<boolean> => {
     const settled = [...agreeing, ...work.flatMap((line) => (done.has(line.place) ? [{ ...line, en: done.get(line.place)! }] : []))].sort((a, b) => a.place - b.place);
     for (;;) {
       try {
-        // The second time with a little chance in it: the same question would be answered the same way
-        const content = await ask(address, [system, ...story.flat(), ...settledTurn(settled), pageQuestion(left, told)], left, attempt === 1 ? 0 : 0.3, signal);
-        for (const [place, en] of readAnswer(content, left, targetLang)) done.set(place, en);
+        const { content, finish } = await ask(address, [system, ...story.flat(), ...settledTurn(settled), pageQuestion(lines, told)], lines, temperature, signal);
+        const { found, parsed } = readAnswer(content, lines, targetLang);
+        for (const [place, en] of found) done.set(place, en);
         sent = mergeSent(sent, told.told);
-        break;
+        const whole = parsed && finish !== "length";
+        if (!whole || found.size < lines.length) {
+          // What it wrote, so a fault can be seen rather than guessed at: the page's own words, no key or address
+          const why = !parsed ? (finish === "length" ? "ran out of tokens mid-answer" : "didn't answer with JSON") : finish === "length" ? "ran out of tokens" : "left lines out";
+          log.warn({ finish, asked: lines.length, translated: found.size, answer: content.slice(0, LOGGED_ANSWER) }, `The language model's answer ${why}`);
+        }
+        return whole;
       } catch (err) {
         if (!(err instanceof TooLong)) throw err;
         // The story goes first, as it always has; the glossary and the notes only once there is none, as they were
@@ -377,12 +406,33 @@ async function translate(address: RemoteAddress, texts: readonly string[], befor
         } else throw err;
       }
     }
-  }
+  };
+
+  /** Asks for lines until each is translated or has had its chances (see above). */
+  const settle = async (lines: readonly Line[], temperature = 0): Promise<void> => {
+    const whole = await askFor(lines, temperature);
+    const left = lines.filter((line) => !done.has(line.place));
+    if (left.length === 0) return;
+    if (lines.length === 1) {
+      if (temperature === 0) await settle(lines, RETRY_TEMPERATURE);
+      return;
+    }
+    if (whole && temperature === 0 && left.length < lines.length) {
+      log.warn({ missing: left.length, of: lines.length }, "The language model left lines out; asking for those again");
+      await settle(left, RETRY_TEMPERATURE);
+      return;
+    }
+    log.warn({ missing: left.length, of: lines.length }, "Asking the language model for the lines it didn't give in halves");
+    const half = Math.ceil(left.length / 2);
+    await settle(left.slice(0, half));
+    await settle(left.slice(half));
+  };
+
+  if (work.length > 0) await settle(work);
+  const translations = texts.map((_, i) => done.get(before?.places[i] ?? i + 1) ?? "");
   const missing = work.filter((line) => !done.has(line.place));
-  if (missing.length > 0) {
-    throw new Error(`The language model left ${missing.length} of ${work.length} texts untranslated, the first of them 「${flat(missing[0]!.ja).slice(0, 30)}」. Run it again, or translate them by hand`);
-  }
-  return { translations: texts.map((_, i) => done.get(before?.places[i] ?? i + 1) ?? ""), told: sent };
+  if (missing.length > 0) throw new PartialTranslation(translations, missing.map((line) => line.ja), work.length, "The language model");
+  return { translations, told: sent };
 }
 
 // ── One at a time ────────────────────────────────────────────────────────────
@@ -397,14 +447,33 @@ let waiting = 0;
  * Its own line, not the inference queue. That one keeps the processor's models apart and gives each job two minutes; this
  * is another process's work, a page of it can take that long, and somebody reading a bubble shouldn't wait behind it.
  */
-async function inTurn<T>(task: () => Promise<T>): Promise<T> {
+async function inTurn<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
   if (waiting >= MAX_WAITING) throw new Error("Too many pages are waiting for the language model; try again later");
   waiting++;
-  const result = last.then(task);
+  // Stopped while it waited, it never starts: its turn passes straight on to the next
+  const result = last.then(() => {
+    signal?.throwIfAborted();
+    return task();
+  });
   last = result.then(() => {}, () => {});
+  if (!signal) {
+    try {
+      return await result;
+    } finally {
+      waiting--;
+    }
+  }
+  // Nor does whoever stopped it wait for the pages ahead of it to be done
+  let onAbort = (): void => {};
+  const stopped = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason instanceof Error ? signal.reason : new Error("Stopped"));
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
   try {
-    return await result;
+    return await Promise.race([result, stopped]);
   } finally {
+    signal.removeEventListener("abort", onAbort);
     waiting--;
   }
 }
@@ -439,7 +508,7 @@ export function translateWithLlm({ texts, context, targetLang = "en" }: LlmInput
       },
       { signal, baseMs: 1_000, onRetry: ({ attempt, waitMs, reason }) => log.warn({ attempt, waitMs }, `${reason} — trying again`) },
     );
-  });
+  }, signal);
 }
 
 /** Why a translation that waited its turn wasn't done: the engine it was waiting for is no longer the one chosen. */
