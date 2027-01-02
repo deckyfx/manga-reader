@@ -13,6 +13,7 @@ import type { CheckGroup, CheckKind } from "../../../src/shared/page-checks";
 
 /** A check's name in a list. */
 export const CHECK_LABELS: Record<CheckKind, string> = {
+  reader_loop: "reader looped",
   untranslated: "no translation",
   japanese: "Japanese left",
   doubled_word: "doubled word",

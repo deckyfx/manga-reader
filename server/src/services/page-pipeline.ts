@@ -29,6 +29,7 @@ import type { SfxLevel } from "@/shared/sfx-level";
 import { pageContext, type TranslatedLine, type TranslationContext } from "@/services/translation-context";
 import type { SeriesNotes } from "@/stores/series-notes-store";
 import { mergeSent, sentAnything, type SentNotes } from "@/shared/sent-notes";
+import { PartialTranslation, untranslatedMessage } from "@/services/partial-translation";
 import { installedFontsIn, rectArea, shiftArea, storedArea, typesetPage, type StoredArea, type TextStyle, type TypesetEntry } from "@/shared/typeset";
 import { resolveStyle, type StyleLook } from "@/shared/text-styles";
 import { cleanPatch, latestCleaned, RETOUCH_FILE, withRetouch, type CleanPatch } from "@/services/retouch";
@@ -482,6 +483,10 @@ export class PagePipeline {
       notes: async () => (await this.repository.seriesNotes?.()) ?? null,
     });
     const size = Math.max(1, engines.batchSize());
+    // Lines an engine left out while translating the rest (services/partial-translation.ts): the rest are kept, and
+    // the stage fails naming these, which still wait for a translation, so a run again asks for them alone
+    const untranslated: string[] = [];
+    let partlyBy: string | null = null;
     for (let from = 0; from < targets.length; from += size) {
       const batch = targets.slice(from, from + size);
       const upto = Math.min(from + batch.length, targets.length);
@@ -491,11 +496,25 @@ export class PagePipeline {
         fraction: from / targets.length,
         detail: true,
       });
-      const out = await engines.translate(batch.map((b) => b.source_text ?? ""), contextOf(batch, targets.slice(upto)));
+      let out: Awaited<ReturnType<PipelineEngines["translate"]>>;
+      let partly: PartialTranslation | null = null;
+      try {
+        out = await engines.translate(batch.map((b) => b.source_text ?? ""), contextOf(batch, targets.slice(upto)));
+      } catch (err) {
+        if (!(err instanceof PartialTranslation) || err.translations.length !== batch.length) throw err;
+        partly = err;
+        out = { texts: err.translations, engine: "" };
+      }
       // Position is what ties a translation to its block, so anything else is a mismatch rather than a guess
       if (out.texts.length !== batch.length) throw new Error(`the translator answered with ${out.texts.length} translations for ${batch.length} blocks`);
+      if (partly) {
+        untranslated.push(...partly.missing);
+        partlyBy = partly.who;
+      }
       for (const [i, b] of batch.entries()) {
         const translated = out.texts[i] ?? "";
+        // Left out by an engine that translated the others: the block keeps what it had, and still waits for one
+        if (partly && !translated.trim()) continue;
         if (translated !== b.translated_text) {
           b.needs_render = true;
           // A confirmation vouched for the old English
@@ -505,13 +524,14 @@ export class PagePipeline {
         b.needs_translate = false;
         b.translation_edited = false;
       }
-      engine = out.engine;
+      if (out.engine) engine = out.engine;
       if (out.told) sent = mergeSent(sent, out.told);
     }
     await this.writeJob(job);
     // Replaced by every translation that translated something, so what is kept is what went with the latest: nothing,
     // after an engine that takes none
     if (engine) await this.repository.recordSent?.(sentAnything(sent) ? sent : null);
+    if (partlyBy) throw new Error(untranslatedMessage(partlyBy, untranslated, targets.filter((b) => b.source_text?.trim()).length));
     const counted = (n: number, one: string, many: string): string => (n > 0 ? `, ${n} ${n === 1 ? one : many}` : "");
     const told = counted(sent.glossary.length, "glossary entry", "glossary entries") + counted(sent.dictionary.length, "dictionary note", "dictionary notes");
     this.report({ stage: "translating", message: `Translated ${targets.length} text blocks${engine ? ` (${engine}${told})` : ""}`, fraction: 1 });

@@ -6,7 +6,7 @@
 
 /** Every check, by the part of the work it is about. */
 export const CHECKS = {
-  text: ["untranslated", "japanese", "doubled_word", "interrobang", "inconsistent", "glossary"],
+  text: ["reader_loop", "untranslated", "japanese", "doubled_word", "interrobang", "inconsistent", "glossary"],
   lettering: ["overflow", "smallest_size", "missing_glyph", "odd_size", "overlap"],
   page: ["stage", "ink_left", "empty_bubble"],
 } as const;
