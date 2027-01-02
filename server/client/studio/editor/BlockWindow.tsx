@@ -7,7 +7,7 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Link } from "react-router";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   BookMarked,
   BookOpen,
@@ -23,11 +23,11 @@ import {
   WandSparkles,
   X,
 } from "lucide-react";
-import { ApiError, getSettings, runStage, type BlockPatch, type PageChecks, type StudioBlock, type StudioPageDetail, type TextStyle } from "../../api";
+import { getSettings, runStage, type PageChecks, type StudioBlock, type StudioPageDetail, type TextStyle } from "../../api";
 import { ExplainPanel } from "../../components/ExplainPanel";
 import { Tabs } from "../../components/Tabs";
 import { BlockWindowFrame, type WindowPlace } from "../canvas/BlockWindowFrame";
-import { nextVisit, useSaveBlock } from "./block-save";
+import { nextVisit } from "./block-save";
 import { IncludeToggle, useKindChange, type QuickClean } from "./BlockRows";
 import { BlockChecks } from "./ChecksPanel";
 import { StyleEditor, useDebouncedSave } from "./StyleEditor";
@@ -35,7 +35,8 @@ import { MarkupTools } from "./MarkupTools";
 import { useGlossaryTarget } from "./AddToGlossary";
 import { useLettering } from "./lettering-context";
 import { glossaryUnusedNote, readWindowTab, saveWindowTab, WINDOW_TABS, type EngineInUse, type WindowTab } from "./block-list";
-import { useTextDrafts, type DraftField, type TextDraft } from "./text-drafts";
+import type { DraftField, TextDraft } from "./text-drafts";
+import type { TextSaver, TextSaveTarget } from "./text-save";
 import { stripRichText } from "../../../src/shared/rich-text";
 
 export interface BlockWindowProps {
@@ -46,6 +47,8 @@ export interface BlockWindowProps {
   /** The block as the server last said it was, which a refused save is shown against. */
   saved: StudioBlock;
   draft: TextDraft | undefined;
+  /** Saves what is typed here, for this opening of the editor. */
+  texts: TextSaver;
   /** Nothing can change the page (it is running, or locked). */
   disabled: boolean;
   onChanged: (detail: StudioPageDetail) => void;
@@ -73,68 +76,18 @@ export interface BlockWindowProps {
 /** The last focus request a window took, so a window mounted later doesn't take an old one again. */
 let focusTaken = 0;
 
-/** A text save's label on the undo stack, by the fields it changes. */
-const saveLabel = (patch: Pick<BlockPatch, "source_text" | "translated_text">, sfx: boolean): string =>
-  patch.source_text !== undefined && patch.translated_text !== undefined ? "Edit text"
-    : patch.source_text !== undefined ? "Edit source text"
-    : sfx ? "Edit lettering" : "Edit translation";
-
-/** Each block's text saves, one after another: the next reads the revision the last one made (see useTextSave). */
-const textSaves = new Map<string, Promise<void>>();
-
 /**
- * Saving what is typed over a block, after a pause and when the field is left: the drafts' fields, with the text
- * revision they were written over, through the page's block save (the canvas's undo stack while it is open). A save
- * starts only once the block's save before it has landed, so it names the revision that one made; the server refuses it
- * (409) when the block moved on otherwise, and the draft is then kept and marked for a choice rather than written over
- * somebody else's change. A draft there is no longer (taken back) or waiting for that choice saves nothing.
+ * Saving what is typed over a block, after a pause and when the field is left, through the editor's text saver
+ * (text-save.ts): each save carries what was typed and the revision it was written over, and goes after the block's
+ * save before it. A block's visit is a save group: switching blocks closes the last one's, which is then saved without
+ * its pause.
  */
-function useTextSave(pageId: string, sfx: boolean, onChanged: (detail: StudioPageDetail) => void, trackSave: (save: Promise<unknown>) => void) {
-  const saveBlock = useSaveBlock(pageId);
-  const qc = useQueryClient();
+function useTextSave(texts: TextSaver, trackSave: (save: Promise<unknown>) => void) {
   const { registerFlush } = useLettering();
-  const send = (target: { blockId: number; visit: number }): Promise<void> => {
-    const key = `${pageId}:${target.blockId}`;
-    const run = async () => {
-      const store = useTextDrafts.getState();
-      const draft = store.pageId === pageId ? store.drafts.get(target.blockId) : undefined;
-      if (!draft || draft.conflict) return;
-      const texts = {
-        ...(draft.source_text !== undefined ? { source_text: draft.source_text } : {}),
-        ...(draft.translated_text !== undefined ? { translated_text: draft.translated_text } : {}),
-      };
-      try {
-        const detail = await saveBlock(target.blockId, { ...texts, rev: draft.rev }, {
-          label: saveLabel(texts, sfx),
-          merge: `text:${target.blockId}:${target.visit}`,
-        });
-        onChanged(detail);
-        const answered = detail.blocks.find((b) => b.id === target.blockId);
-        if (answered) useTextDrafts.getState().settle(pageId, answered);
-      } catch (err) {
-        // The block moved on since the typing began: kept, for the person to choose (it still fails, so an action
-        // waiting on the saves doesn't run over the page's text as if this had been saved)
-        if (err instanceof ApiError && err.status === 409) {
-          useTextDrafts.getState().conflict(pageId, target.blockId);
-          // What it changed to is read now, so the choice is made looking at it (and Save mine names its revision)
-          void qc.invalidateQueries({ queryKey: ["studio-page", pageId] });
-        }
-        throw err;
-      }
-    };
-    const mine = (textSaves.get(key) ?? Promise.resolve()).then(run);
-    const rest = mine.catch(() => {});
-    textSaves.set(key, rest);
-    void rest.then(() => {
-      if (textSaves.get(key) === rest) textSaves.delete(key);
-    });
-    return mine;
-  };
-  // A block's visit is a save group: switching blocks closes the last one's, which is then saved without its pause
-  const saver = useDebouncedSave<{ blockId: number; visit: number }>(600, send, trackSave, undefined, (target) => `${target.blockId}:${target.visit}`);
+  const saver = useDebouncedSave<TextSaveTarget>(600, (target) => texts.send(target), trackSave, undefined, (target) => `${target.blockId}:${target.visit}`);
   // An action waiting on the saves (Translate again, Burn lettering) sends what waits out its pause first
   useEffect(() => registerFlush(saver.flush), [registerFlush, saver.flush]);
-  return { ...saver, saveNow: (target: { blockId: number; visit: number }) => trackSave(send(target)) };
+  return { ...saver, saveNow: (target: TextSaveTarget) => trackSave(texts.send(target)) };
 }
 
 /** The selected part of a text box, or all of it when nothing is selected. */
@@ -145,9 +98,9 @@ function selectedOr(box: HTMLTextAreaElement | null, whole: string): string {
 }
 
 /** The Text tab: the Japanese and the English (a sound effect's new lettering alone), add to glossary, and a refused save's choice. */
-function TextTab({ pageId, block, saved, draft, disabled, onChanged, trackSave }: Pick<BlockWindowProps, "pageId" | "block" | "saved" | "draft" | "disabled" | "onChanged" | "trackSave">) {
+function TextTab({ block, saved, draft, texts, disabled, trackSave }: Pick<BlockWindowProps, "block" | "saved" | "draft" | "texts" | "disabled" | "trackSave">) {
   const sfx = block.kind !== "text";
-  const { schedule, flush, saving, error, saveNow } = useTextSave(pageId, sfx, onChanged, trackSave);
+  const { schedule, flush, saving, error, saveNow } = useTextSave(texts, trackSave);
   /** Counts visits to the fields: the saves of one visit to one block are one undo step. */
   const visit = useRef(0);
   const sourceField = useRef<HTMLTextAreaElement>(null);
@@ -166,10 +119,9 @@ function TextTab({ pageId, block, saved, draft, disabled, onChanged, trackSave }
   }, [block.id, flush]);
 
   const typed = (field: DraftField, text: string) => {
-    // Written over the block as the page has it, not as shown: the draft is what is shown
-    useTextDrafts.getState().type(pageId, saved, field, text);
     if (visit.current === 0) visit.current = nextVisit();
-    schedule({ blockId: block.id, visit: visit.current });
+    // Written over the block as the page has it, not as shown: the draft is what is shown
+    schedule(texts.type(saved, field, text, visit.current));
   };
   const fieldProps = (field: DraftField) => ({
     "data-window-field": field,
@@ -199,8 +151,9 @@ function TextTab({ pageId, block, saved, draft, disabled, onChanged, trackSave }
               type="button"
               disabled={disabled}
               onClick={() => {
-                useTextDrafts.getState().keepMine(pageId, block.id, saved.text_rev);
-                saveNow({ blockId: block.id, visit: nextVisit() });
+                texts.keepMine(block.id, saved.text_rev);
+                const target = texts.target(block.id, nextVisit());
+                if (target) saveNow(target);
               }}
               className="rounded bg-amber-700/70 px-2 py-0.5 text-amber-50 hover:bg-amber-600 disabled:opacity-40"
             >
@@ -208,7 +161,7 @@ function TextTab({ pageId, block, saved, draft, disabled, onChanged, trackSave }
             </button>
             <button
               type="button"
-              onClick={() => useTextDrafts.getState().drop(pageId, block.id)}
+              onClick={() => texts.drop(block.id)}
               className="rounded border border-amber-700/70 px-2 py-0.5 hover:bg-amber-900/60"
             >
               Take the page's

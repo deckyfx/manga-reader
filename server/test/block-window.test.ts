@@ -13,6 +13,7 @@ import {
   rebaseDraft,
   settleDraft,
   shownPage,
+  newOpening,
   typeDraft,
   useTextDrafts,
   withDrafts,
@@ -117,15 +118,31 @@ describe("text typed in the window", () => {
     expect(conflictDraft(none, 1)).toBe(none);
   });
 
-  test("the store keeps one page's drafts: a save landing after another page opened changes nothing there", () => {
+  test("the store keeps one opening's drafts: a save landing after another page opened changes nothing there", () => {
     const store = useTextDrafts.getState();
-    store.open("a");
-    store.type("a", block(1), "translated_text", "Hi");
+    const first = newOpening();
+    store.open("a", first);
+    store.type(first, block(1), "translated_text", "Hi");
     expect(useTextDrafts.getState().drafts.get(1)?.translated_text).toBe("Hi");
-    store.open("b");
-    store.settle("a", block(1, { translated_text: "Hi", text_rev: 4 }));
-    store.type("a", block(2), "translated_text", "late");
+    store.open("b", newOpening());
+    store.settle(first, block(1, { translated_text: "Hi", text_rev: 4 }));
+    store.type(first, block(2), "translated_text", "late");
     expect(useTextDrafts.getState().drafts.size).toBe(0);
+  });
+
+  test("…nor after the same page was left and opened again: the first visit's answer doesn't take the second's draft", () => {
+    const store = useTextDrafts.getState();
+    const first = newOpening();
+    store.open("a", first);
+    store.type(first, block(1), "translated_text", "Hi");
+    const second = newOpening();
+    store.open("a", second);
+    store.type(second, block(1), "translated_text", "Hi");
+    // The first visit's save answers now, with the very text typed again in the second
+    store.settle(first, block(1, { translated_text: "Hi", text_rev: 4 }));
+    store.drop(first, 1);
+    store.conflict(first, 1);
+    expect(useTextDrafts.getState().drafts.get(1)).toEqual({ translated_text: "Hi", rev: 3 });
   });
 });
 

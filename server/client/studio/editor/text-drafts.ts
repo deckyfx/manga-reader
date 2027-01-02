@@ -121,42 +121,54 @@ export function dropDraft(drafts: Drafts, blockId: number): Drafts {
   return next;
 }
 
+/** Counts the openings of the page editor, so each has drafts of its own (see `newOpening`). */
+let openings = 0;
+
+/**
+ * A new opening of the page editor. Drafts belong to one opening, not to a page: leaving a page and coming back opens
+ * it afresh, and a save answered for the first visit must not settle, mark or drop what is typed in the second.
+ */
+export const newOpening = (): number => ++openings;
+
 interface DraftState {
-  /** The page the drafts are typed over: a save landing after another page opened changes nothing here. */
+  /** The page the drafts are typed over. */
   pageId: string | null;
+  /** The opening of the editor they belong to (0: none yet): a save landing for another changes nothing here. */
+  opening: number;
   drafts: Drafts;
   /** A page opens with nothing typed over it. */
-  open: (pageId: string) => void;
-  type: (pageId: string, block: DraftedBlock, field: DraftField, text: string) => void;
-  settle: (pageId: string, saved: DraftedBlock) => void;
-  conflict: (pageId: string, blockId: number) => void;
-  keepMine: (pageId: string, blockId: number, rev: number) => void;
-  drop: (pageId: string, blockId: number) => void;
+  open: (pageId: string, opening: number) => void;
+  type: (opening: number, block: DraftedBlock, field: DraftField, text: string) => void;
+  settle: (opening: number, saved: DraftedBlock) => void;
+  conflict: (opening: number, blockId: number) => void;
+  keepMine: (opening: number, blockId: number, rev: number) => void;
+  drop: (opening: number, blockId: number) => void;
 }
 
 /** The open page's drafts, shared by the block window (which writes them) and everything that shows a block. */
 export const useTextDrafts = create<DraftState>((set, get) => {
-  /** Applies `change` only while the drafts are this page's. */
-  const onPage = (pageId: string, change: (drafts: Drafts) => Drafts) => {
-    if (get().pageId !== pageId) return;
+  /** Applies `change` only while the drafts are this opening's. */
+  const inOpening = (opening: number, change: (drafts: Drafts) => Drafts) => {
+    if (get().opening !== opening) return;
     const next = change(get().drafts);
     if (next !== get().drafts) set({ drafts: next });
   };
   return {
     pageId: null,
+    opening: 0,
     drafts: new Map(),
-    open: (pageId) => set({ pageId, drafts: new Map() }),
-    type: (pageId, block, field, text) => onPage(pageId, (drafts) => typeDraft(drafts, block, field, text)),
-    settle: (pageId, saved) => onPage(pageId, (drafts) => settleDraft(drafts, saved)),
-    conflict: (pageId, blockId) => onPage(pageId, (drafts) => conflictDraft(drafts, blockId)),
-    keepMine: (pageId, blockId, rev) => onPage(pageId, (drafts) => rebaseDraft(drafts, blockId, rev)),
-    drop: (pageId, blockId) => onPage(pageId, (drafts) => dropDraft(drafts, blockId)),
+    open: (pageId, opening) => set({ pageId, opening, drafts: new Map() }),
+    type: (opening, block, field, text) => inOpening(opening, (drafts) => typeDraft(drafts, block, field, text)),
+    settle: (opening, saved) => inOpening(opening, (drafts) => settleDraft(drafts, saved)),
+    conflict: (opening, blockId) => inOpening(opening, (drafts) => conflictDraft(drafts, blockId)),
+    keepMine: (opening, blockId, rev) => inOpening(opening, (drafts) => rebaseDraft(drafts, blockId, rev)),
+    drop: (opening, blockId) => inOpening(opening, (drafts) => dropDraft(drafts, blockId)),
   };
 });
 
-/** The drafts of page `pageId`, or none while the store holds another page's. */
-export function usePageDrafts(pageId: string): Drafts {
-  const mine = useTextDrafts((state) => state.pageId === pageId);
+/** The drafts of the editor's opening `opening`, or none while the store holds another's. */
+export function usePageDrafts(opening: number): Drafts {
+  const mine = useTextDrafts((state) => state.opening === opening);
   const drafts = useTextDrafts((state) => state.drafts);
   return mine ? drafts : NO_DRAFTS;
 }

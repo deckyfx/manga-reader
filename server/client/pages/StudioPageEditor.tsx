@@ -74,7 +74,8 @@ import { BlockRow, readTranslateClean, type QuickClean } from "../studio/editor/
 import { BlockWindow } from "../studio/editor/BlockWindow";
 import { WindowArea, type WindowPlace } from "../studio/canvas/BlockWindowFrame";
 import { adjacentBlock, blockOrder, windowStep } from "../studio/editor/block-list";
-import { shownPage, usePageDrafts, useTextDrafts } from "../studio/editor/text-drafts";
+import { newOpening, shownPage, usePageDrafts, useTextDrafts } from "../studio/editor/text-drafts";
+import { TextSaver, UnsavedTextError } from "../studio/editor/text-save";
 import { useCanvasStore } from "../stores/canvas";
 import { HistoryPanel } from "../studio/editor/HistoryPanel";
 import { TuningPanel } from "../studio/editor/TuningPanel";
@@ -197,13 +198,22 @@ export function StudioPageEditor() {
       queuedRef.current.delete(key);
       setQueued(new Set(queuedRef.current));
     };
-    // A failed save leaves the server on the old text: don't run OCR, translate, render or publish against it.
+    // A failed save leaves the server on the old text: don't run OCR, translate, render or publish against it. The
+    // drafts are asked last: an empty queue isn't enough, since a draft whose save failed, or was refused and waits for
+    // the person's choice, is shown on the page but isn't the page's text.
     // Releasing right before the action lets React batch it with the mutation's pending state, so the control stays disabled.
     for (const flush of flushers.current) flush();
-    Promise.all([...pendingSaves.current]).then(() => {
+    Promise.all([...pendingSaves.current]).then(() => textSaver.settleAll()).then(() => {
       release();
       action();
-    }, release);
+    }, (err: unknown) => {
+      release();
+      // A failed save shows its own error in its window; a draft left unsaved may be in a window closed since
+      if (!(err instanceof UnsavedTextError)) return;
+      toast.error(err.message);
+      if (err.blockId !== null) openBlockWindow(err.blockId, false);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- textSaver is the editor's for its life, and openBlockWindow reads only the store
   }, []);
 
   // What the editor is showing: shared with the canvas, the block list and the lettering panel. Page-specific
@@ -213,8 +223,22 @@ export function StudioPageEditor() {
   const panelCollapsed = useEditorStore((state) => state.panelCollapsed);
   const windowFocus = useEditorStore((state) => state.windowFocus);
   const { setView, setCanvasImage, selectBlock: setSelectedBlock, setPanelCollapsed, imagesChanged } = useEditorStore.getState();
+  /**
+   * Saves what is typed in the block window, for this opening of the editor: a save carries its text and page, so it
+   * saves after the editor has moved on, and page actions wait on it (see afterSaves). Its callbacks run only after
+   * this render, when saveBlock is there.
+   */
+  const [textSaver] = useState(() => new TextSaver({
+    pageId: id,
+    opening: newOpening(),
+    save: (blockId, patch, step) => saveBlock(blockId, patch, step),
+    changed: (detail) => setDetail(detail),
+    refused: () => void qc.invalidateQueries({ queryKey: ["studio-page", id] }),
+    hasBlock: (blockId) => qc.getQueryData<StudioPageDetail>(["studio-page", id])?.blocks.some((b) => b.id === blockId) ?? true,
+    isSfx: (blockId) => (qc.getQueryData<StudioPageDetail>(["studio-page", id])?.blocks.find((b) => b.id === blockId)?.kind ?? "text") !== "text",
+  }));
   /** What is typed in the block window and not saved yet, laid over the page's blocks wherever a block is shown. */
-  const drafts = usePageDrafts(id);
+  const drafts = usePageDrafts(textSaver.opening);
   // A page opens fresh: nothing selected, no image rewritten yet. In a layout effect, not during render: this
   // editor is keyed by page, so a render-phase reset would notify the outgoing editor while this one renders.
   /** Which opening of the editor this component is, so its own leftovers can be told from the next visit's. */
@@ -222,7 +246,7 @@ export function StudioPageEditor() {
   const location = useLocation();
   useLayoutEffect(() => {
     useEditorStore.getState().openPage(id);
-    useTextDrafts.getState().open(id);
+    useTextDrafts.getState().open(id, textSaver.opening);
     opening.current = useEditorStore.getState().session;
     // Arriving from a check on another page: that check's block, selected
     const arriving = (location.state as { block?: unknown } | null)?.block;
@@ -1173,6 +1197,7 @@ export function StudioPageEditor() {
         block={shown}
         saved={saved}
         draft={drafts.get(blockId)}
+        texts={textSaver}
         disabled={frozen}
         onChanged={setDetail}
         trackSave={trackSave}
