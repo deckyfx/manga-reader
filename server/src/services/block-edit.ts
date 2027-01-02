@@ -3,6 +3,7 @@
  * outdates. One place, so the block edit route and a chapter-wide find and replace are the same edit — the same
  * stages marked stale and the same "written by hand" flags set.
  */
+import type { BlockKind } from "@/lib/mask";
 import type { PageBlock } from "@/services/page-pipeline";
 import { placementOf, resolveStyle, type StyleLook } from "@/shared/text-styles";
 import type { TextStyle } from "@/shared/typeset";
@@ -39,7 +40,22 @@ export interface BlockEdit {
   needs_ocr?: boolean;
   /** Confirms the line (with any text sent along) or takes that back, as the chapter's script does. */
   confirmed?: boolean;
+  /**
+   * What the block is: a line of text (read, translated, cleaned by the text pass) or a sound effect (cleaned by the SFX
+   * pass only). Only with `include`, `include_edited`, `needs_ocr` and `rev`, which an undo sends to put it back as it was.
+   */
+  kind?: BlockKind;
 }
+
+/**
+ * The stages a block of `kind` joining or leaving a page outdates, as drawing or deleting one does. Only a text block
+ * joining is read and translated; either kind leaving takes nothing from the page's reading or translation.
+ */
+const joiningOutdates = (kind: BlockKind): readonly StageName[] =>
+  kind === "sfx" ? ["clean_sfx", "render"] : ["ocr", "translate", "clean_text", "clean_sfx", "render"];
+const leavingOutdates = (kind: BlockKind): readonly StageName[] =>
+  // The sound-effect pass cleans on top of clean-text.png, so whatever outdates the text pass outdates it too
+  kind === "sfx" ? ["clean_sfx", "render"] : ["clean_text", "clean_sfx", "render"];
 
 /** Two lettering styles are the same whatever order their keys were written in (null = automatic). */
 export function sameStyle(a: TextStyle | null, b: TextStyle | null): boolean {
@@ -114,14 +130,38 @@ export function planBlockEdit(
   // one takes back whatever was confirmed before, whichever screen (or find and replace) it was made on
   const textChanged = newSource !== undefined || newTranslation !== undefined;
   const confirmed = edit.confirmed ?? (textChanged && block.confirmed ? false : undefined);
+  const fields: BlockFields = {
+    sourceText: edit.source_text, translatedText: edit.translated_text, include: edit.include, includeEdited, style, styleId: edit.style_id,
+    sourceEdited, translationEdited, confirmed,
+    needsOcr: edit.source_text !== undefined ? edit.needs_ocr : undefined,
+    // The source changed, and nothing sent with it answers it
+    needsTranslate: newSource !== undefined && !translationAnswersSource ? true : undefined,
+  };
+  if (edit.kind !== undefined && edit.kind !== block.kind) Object.assign(fields, kindChange(block, edit, edit.kind, stale));
+  return { fields, stale: [...stale] };
+}
+
+/**
+ * What turning `block` into a `kind` stores, adding the stages it outdates to `stale`: the block leaves one clean pass
+ * and joins the other, as if deleted and drawn again where it is.
+ *
+ * Somebody who says what a block is says they want it cleaned as that, so it is cleaned, and by their choice
+ * (`include_edited`): no sound-effect level excludes a sound effect made by hand, and a text block was never a level's to
+ * begin with. An undo sends the block's old `include` and `include_edited`, giving a level's choice back to the level.
+ * A block made text is read again (unless a person wrote its text) and translated once it has something to translate; its
+ * texts are kept either way, so turning it back loses nothing.
+ */
+function kindChange(block: PageBlock, edit: BlockEdit, kind: BlockKind, stale: Set<StageName>): BlockFields {
+  for (const s of [...leavingOutdates(block.kind), ...joiningOutdates(kind)]) stale.add(s);
+  if (kind === "sfx") return { kind, include: edit.include ?? true, includeEdited: edit.include_edited ?? true, needsOcr: edit.needs_ocr };
+  const source = Boolean(block.source_text?.trim());
   return {
-    fields: {
-      sourceText: edit.source_text, translatedText: edit.translated_text, include: edit.include, includeEdited, style, styleId: edit.style_id,
-      sourceEdited, translationEdited, confirmed,
-      needsOcr: edit.source_text !== undefined ? edit.needs_ocr : undefined,
-      // The source changed, and nothing sent with it answers it
-      needsTranslate: newSource !== undefined && !translationAnswersSource ? true : undefined,
-    },
-    stale: [...stale],
+    kind,
+    include: edit.include ?? true,
+    includeEdited: edit.include_edited ?? true,
+    needsOcr: edit.needs_ocr ?? !block.source_edited,
+    // Waiting for a translation when it says something and has none, or one older than what it says now; a block not
+    // read yet is told by its reading
+    needsTranslate: source && (!block.translated_text?.trim() || block.needs_translate === true),
   };
 }
