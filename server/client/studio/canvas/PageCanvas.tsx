@@ -201,6 +201,8 @@ export function PageCanvas({
     pageId, page, blocks, styles, workspaceId, disabled, selectedId, picked, lettering, textPreviewAvailable, afterSaves,
     onSelect, onPick, onPickArea, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, onToolsetChange, onOpenBlock,
   };
+  // Undo and redo ask when their turn in the queue comes: the page may have started a run, or been locked, since
+  history.frozen = () => live.current.disabled;
 
   // Every toolset change is handed on, so the workspace's next page opens with it
   useEffect(() => {

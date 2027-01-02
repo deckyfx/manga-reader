@@ -27,6 +27,11 @@ export class CommandHistory {
    * the texts it would put back) must not bring its step back onto a stack that has been emptied for a reason.
    */
   private generation = 0;
+  /**
+   * Whether the page can't be changed now (it is running, or locked). Asked when an undo or redo begins, not when it
+   * was asked for: one queued behind other work before the page froze must not put an old text back over the run's.
+   */
+  frozen: () => boolean = () => false;
 
   constructor(
     private readonly onChange: () => void,
@@ -100,8 +105,12 @@ export class CommandHistory {
     this.onChange();
   }
 
-  /** Reverts the latest change. On failure the history is cleared, since it no longer matches the server. */
+  /**
+   * Reverts the latest change. On failure the history is cleared, since it no longer matches the server. Does nothing
+   * while the page is frozen, and keeps the step.
+   */
   async undo(): Promise<void> {
+    if (this.frozen()) return;
     const command = this.past.pop();
     if (!command) return;
     this.lastPush = null;
@@ -117,8 +126,9 @@ export class CommandHistory {
     }
   }
 
-  /** Re-applies the latest undone change. On failure the history is cleared. */
+  /** Re-applies the latest undone change. On failure the history is cleared. Does nothing while the page is frozen. */
   async redo(): Promise<void> {
+    if (this.frozen()) return;
     const command = this.future.pop();
     if (!command) return;
     this.lastPush = null;

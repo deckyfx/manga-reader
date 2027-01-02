@@ -253,7 +253,7 @@ const toolButton = (value: Tool, icon: ReactNode, label: string, shortcut: strin
       <div className="flex items-center gap-0.5">
         <button
           onClick={() => enqueue(() => history.undo())}
-          disabled={!history.canUndo || busyCount > 0}
+          disabled={disabled || !history.canUndo || busyCount > 0}
           title={history.undoLabel ? `Undo: ${history.undoLabel} (Ctrl+Z)` : "Undo (Ctrl+Z)"}
           className="p-1.5 rounded-md text-gray-300 hover:bg-gray-800 disabled:opacity-40"
         >
@@ -261,7 +261,7 @@ const toolButton = (value: Tool, icon: ReactNode, label: string, shortcut: strin
         </button>
         <button
           onClick={() => enqueue(() => history.redo())}
-          disabled={!history.canRedo || busyCount > 0}
+          disabled={disabled || !history.canRedo || busyCount > 0}
           title={history.redoLabel ? `Redo: ${history.redoLabel} (Ctrl+Shift+Z)` : "Redo (Ctrl+Shift+Z)"}
           className="p-1.5 rounded-md text-gray-300 hover:bg-gray-800 disabled:opacity-40"
         >

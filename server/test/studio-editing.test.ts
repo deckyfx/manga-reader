@@ -98,6 +98,35 @@ describe("the undo stack", () => {
 });
 
 describe("the undo stack and the work around it", () => {
+  test("an undo or redo asked for before the page froze does nothing once its turn comes, and keeps its step", async () => {
+    const { server, set } = textOnServer("a");
+    const history = new CommandHistory(() => {});
+    let frozen = false;
+    history.frozen = () => frozen;
+    history.push(set("Type", "a", "b"));
+    server.text = "b";
+    // Queued behind other work, as the canvas queues it; the page starts a run before that work ends
+    let finishEarlier: () => void = () => {};
+    const earlier = new Promise<void>((resolve) => { finishEarlier = resolve; });
+    const undoing = earlier.then(() => history.undo());
+    frozen = true;
+    server.text = "the run's";
+    finishEarlier();
+    await undoing;
+    expect(server.text).toBe("the run's");
+    expect([history.canUndo, history.canRedo]).toEqual([true, false]);
+    await history.redo();
+    expect(server.text).toBe("the run's");
+    // Thawed, the step is there to take
+    frozen = false;
+    await history.undo();
+    expect(server.text).toBe("a");
+    frozen = true;
+    await history.redo();
+    expect(server.text).toBe("a");
+    expect(history.canRedo).toBe(true);
+  });
+
   test("an undo whose answer comes after the history was cleared doesn't bring its step back", async () => {
     let answer: () => void = () => {};
     const history = new CommandHistory(() => {});
