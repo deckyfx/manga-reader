@@ -199,7 +199,7 @@ export class TextSaver {
         // Refused after the editor moved on: kept for the page, and offered with the choice when it is next open (or
         // at once, in another opening of it that has nothing typed over the block), rather than lost with no word
         if (this.here()) useTextDrafts.getState().conflict(opening, target.blockId);
-        else keepRefusedAway(this.deps.pageId, target.blockId, { ...texts, rev, conflict: true });
+        else keepRefusedAway(this.deps.pageId, target.blockId, { ...texts, rev, conflict: true, from: opening });
         refused();
         throw new UnsavedTextError(conflictMessage(1), target.blockId, { cause: err });
       }
@@ -234,12 +234,12 @@ export class TextSaver {
     if (!this.here()) return;
     const retries: { blockId: number; saved: Promise<void> }[] = [];
     for (const [blockId, draft] of useTextDrafts.getState().drafts) {
-      if (draft.conflict) continue;
-      // Its bubble was deleted: there is nothing to save it to
+      // Its bubble was deleted: there is nothing to save it to, nor a window to choose in, refused or not
       if (!this.deps.hasBlock(blockId)) {
         this.drop(blockId);
         continue;
       }
+      if (draft.conflict) continue;
       retries.push({ blockId, saved: this.send({ blockId, visit: nextVisit(), texts: textsOf(draft), rev: draft.rev }) });
     }
     const results = await Promise.allSettled(retries.map((retry) => retry.saved));

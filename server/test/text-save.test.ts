@@ -3,14 +3,22 @@
  * editor moves on, a block's saves name the revision the one before made, and page actions wait on `settleAll`, which
  * saves again what a failure left and refuses while a refused draft waits for the person's choice.
  */
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { ApiError, type BlockPatch, type StudioPageDetail } from "../client/api";
-import { newOpening, useTextDrafts, type DraftedBlock } from "../client/studio/editor/text-drafts";
+import { keepRefusedAway, newOpening, useTextDrafts, type DraftedBlock } from "../client/studio/editor/text-drafts";
 import { TextSaver, UnsavedTextError } from "../client/studio/editor/text-save";
 
 const block = (id: number, fields: Partial<DraftedBlock> = {}): DraftedBlock => ({
   id, source_text: "こんにちは", translated_text: "Hello", text_rev: 3, ...fields,
 });
+
+/**
+ * Each test's pages are its own: text refused on a page stays with it in this tab (the drafts module keeps it), so a
+ * page named "p1" in one test must not be another test's "p1".
+ */
+let testNo = 0;
+beforeEach(() => { testNo += 1; });
+const scoped = (pageId: string): string => `${pageId}#${testNo}`;
 
 /** A server stand-in for one page: saves are answered when the test says, or at once with `auto`. */
 function server(pageId: string, blocks: DraftedBlock[] = [block(1)]) {
@@ -47,10 +55,10 @@ function server(pageId: string, blocks: DraftedBlock[] = [block(1)]) {
 /** A saver for a fresh opening of page `pageId`, as the editor makes it, and the drafts opened for it. */
 function opened(pageId: string, srv: ReturnType<typeof server>) {
   const opening = newOpening();
-  useTextDrafts.getState().open(pageId, opening);
+  useTextDrafts.getState().open(scoped(pageId), opening);
   let refusals = 0;
   const saver = new TextSaver({
-    pageId,
+    pageId: scoped(pageId),
     opening,
     save: srv.save,
     changed: () => {},
@@ -122,6 +130,46 @@ describe("a text save", () => {
     // A run translated the bubble meanwhile
     page.stored.set(1, block(1, { translated_text: "The run's", text_rev: 7 }));
     await expect(saver.send(target)).rejects.toBeInstanceOf(UnsavedTextError);
+    opened("p1", page);
+    expect(useTextDrafts.getState().drafts.get(1)).toMatchObject({ translated_text: "Mine", conflict: true });
+  });
+
+  test("refused from two earlier visits, the later visit's text is the one offered, whichever refusal comes first", async () => {
+    const page = server("p1");
+    page.hold();
+    const first = opened("p1", page);
+    const old = first.saver.send(first.saver.type(block(1), "translated_text", "Old", 1));
+    await flushed();
+    const second = opened("p1", page);
+    const newer = second.saver.send(second.saver.type(block(1), "translated_text", "Newer", 1));
+    // A run translated the bubble meanwhile, and the page is open again before either save is answered
+    page.stored.set(1, block(1, { translated_text: "The run's", text_rev: 7 }));
+    opened("p1", page);
+    page.held.shift()!.answer();
+    await expect(old).rejects.toBeInstanceOf(UnsavedTextError);
+    await flushed();
+    page.held.shift()!.answer();
+    await expect(newer).rejects.toBeInstanceOf(UnsavedTextError);
+    expect(useTextDrafts.getState().drafts.get(1)).toMatchObject({ translated_text: "Newer", conflict: true });
+  });
+
+  test("kept for a page not open, an older visit's refusal arriving late doesn't replace a newer one's", () => {
+    opened("p2", server("p2"));
+    keepRefusedAway(scoped("p1"), 1, { translated_text: "Newer", rev: 3, conflict: true, from: 20 });
+    keepRefusedAway(scoped("p1"), 1, { translated_text: "Old", rev: 3, conflict: true, from: 10 });
+    opened("p1", server("p1"));
+    expect(useTextDrafts.getState().drafts.get(1)).toMatchObject({ translated_text: "Newer", conflict: true });
+  });
+
+  test("refused while the page was open and left before the choice, is offered again when the page is next opened", async () => {
+    const page = server("p1");
+    const { saver } = opened("p1", page);
+    const target = saver.type(block(1), "translated_text", "Mine", 1);
+    page.stored.set(1, block(1, { translated_text: "The run's", text_rev: 7 }));
+    await expect(saver.send(target)).rejects.toBeInstanceOf(UnsavedTextError);
+    expect(useTextDrafts.getState().drafts.get(1)).toMatchObject({ conflict: true });
+    opened("p2", server("p2"));
+    expect(useTextDrafts.getState().drafts.size).toBe(0);
     opened("p1", page);
     expect(useTextDrafts.getState().drafts.get(1)).toMatchObject({ translated_text: "Mine", conflict: true });
   });
@@ -234,6 +282,17 @@ describe("a page action's wait on the drafts", () => {
       await flushed();
     }
     expect(await waiting).toBeInstanceOf(UnsavedTextError);
+  });
+
+  test("lets go of a refused draft whose bubble was deleted since, rather than wait for a choice nobody can make", async () => {
+    const page = server("p1");
+    const { saver } = opened("p1", page);
+    const target = saver.type(block(1), "translated_text", "Mine", 1);
+    page.stored.set(1, block(1, { translated_text: "The run's", text_rev: 5 }));
+    await saver.send(target).catch(() => {});
+    page.stored.delete(1);
+    await saver.settleAll();
+    expect(useTextDrafts.getState().drafts.size).toBe(0);
   });
 
   test("waits for a save under way, and lets go of a draft over a bubble deleted since", async () => {
