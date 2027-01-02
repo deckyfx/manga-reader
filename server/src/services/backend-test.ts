@@ -3,9 +3,13 @@
  * translating anything. DeepL's /v2/usage spends no characters, Sugoi's /health and a language-model server's /models
  * do no work.
  *
+ * An Ollama behind the language model's address is told apart (services/ollama.ts) and asked more: its version, whether
+ * the model is pulled, and the context window it will get.
+ *
  * Never says a key back, and never logs one.
  */
 import { runtime } from "@/runtime-config";
+import { contextVerdict, ollamaContext, ollamaModels, ollamaVersion, sameModel } from "@/services/ollama";
 
 export type Backend = "deepl" | "sugoi" | "llm";
 
@@ -13,6 +17,8 @@ export type Backend = "deepl" | "sugoi" | "llm";
 export interface BackendTest {
   ok: boolean;
   detail: string;
+  /** What works but will go wrong, said beside a passing test (an Ollama context window too small to hold a page). */
+  warning?: string;
 }
 
 /** What a test is run with: what Settings holds, or what an admin typed and hasn't saved yet. */
@@ -100,12 +106,32 @@ async function testLlm(url: string, model: string, key: string): Promise<Backend
   const ids = data
     .map((entry: unknown) => (typeof entry === "object" && entry !== null ? (entry as { id?: unknown }).id : undefined))
     .filter((id): id is string => typeof id === "string");
+  const ollama = await ollamaVersion(url, key);
+  if (ollama) return testOllama(url, model, key, ollama, ids);
   if (model && !ids.includes(model)) {
     if (ids.length === 0) return { ok: false, detail: `It answers, but lists no models, so not ${model}` };
     return { ok: false, detail: `It answers, but has no model called ${model}; it has ${ids.slice(0, 8).join(", ")}${ids.length > 8 ? ", …" : ""}` };
   }
   if (!model && ids.length > 1) return { ok: true, detail: `It answers, with ${ids.length} models: name one, or it uses its default` };
   return { ok: true, detail: `It answers${ids.length > 0 ? `, with ${model || ids[0]}` : ""}` };
+}
+
+/**
+ * The rest of the test for an Ollama: the model has to be named (Ollama has no default) and pulled, and the window it
+ * will get is said — a warning when it is too small or can't be seen, since that fails only by translating worse.
+ */
+async function testOllama(url: string, model: string, key: string, version: string, listed: string[]): Promise<BackendTest> {
+  const who = `Ollama ${version}`;
+  // Its own list says more than /v1/models; that one will do when it doesn't answer
+  const pulled = (await ollamaModels(url, key))?.map((each) => each.name) ?? listed;
+  const some = `${pulled.slice(0, 8).join(", ")}${pulled.length > 8 ? ", …" : ""}`;
+  if (pulled.length === 0)
+    return { ok: false, detail: `${who} answers, but has no models pulled: pull one on that machine (ollama pull <name>) and name it here` };
+  if (!model) return { ok: false, detail: `${who} answers, but needs a model named: it has ${some}` };
+  const found = pulled.find((name) => sameModel(name, model));
+  if (!found) return { ok: false, detail: `${who} answers, but hasn't pulled ${model}: pull it on that machine (ollama pull ${model}), or name one it has: ${some}` };
+  const { said, warning } = contextVerdict(await ollamaContext(url, key, found));
+  return { ok: true, detail: `${who} answers, with ${found}${said ? `, ${said}` : ""}`, ...(warning ? { warning } : {}) };
 }
 
 /** Tests one server with the values given. */

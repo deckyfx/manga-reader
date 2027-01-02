@@ -169,7 +169,8 @@ is never replaced afterwards; nor are files you put in a model folder yourself.
 Four engines, picked in **Settings → Translation** by an admin and remembered across restarts. The picker says, for
 each, whether it can be chosen now and what it still needs; **Test** beside a key or an address asks that server
 whether it answers, without translating anything (DeepL's usage, which spends no characters; Sugoi's `/health`; a
-language-model server's `/models`).
+language-model server's `/models`, and for an Ollama its version, the model and its context window: see
+[Using Ollama](#using-ollama)).
 
 | | needs | notes |
 |---|---|---|
@@ -192,6 +193,38 @@ on a nine-bubble page cut translation from about four seconds to under one; a tr
 or a container still loading) is waited out and tried again, while an answer that makes no sense is not.
 
 Whichever is chosen, the extension and the desktop app use it: they ask whether to translate, not how.
+
+#### Using Ollama
+
+Models that think before answering (Qwen 3.5 and others) are asked not to when translating (`reasoning_effort: "none"`, sent to Ollama only): otherwise the reasoning uses up the answer's tokens and the page comes back empty. Measured on a Mac mini M4 with Ollama 0.40.25 and `qwen3.5-uncensored:9b`: 25 s of thinking and an empty answer with it, 2 s and a whole answer without.
+
+[Ollama](https://ollama.com) on another machine (a Mac mini, say) can be the language-model server. What it needs:
+
+- **The address, with `/v1`**: `http://<that machine>:11434/v1` in *A language-model server of its own instead*, under
+  the language model in **Settings → Translation**. No key, unless a proxy in front of it asks for one.
+- **To be reachable from here**: Ollama listens on `127.0.0.1` alone unless `OLLAMA_HOST=0.0.0.0:11434` is set for
+  `ollama serve`. Run as the macOS app (or a Homebrew service), set it with `launchctl setenv OLLAMA_HOST 0.0.0.0:11434`
+  and restart Ollama (`brew services restart ollama`); a value set so lasts until the Mac restarts.
+- **A context window of at least 16,384 tokens**: a page is sent with the pages before it, the rules and the series'
+  notes, budgeted for 16,384. Ollama's own default is 4,096 on a machine with under 24 GiB of GPU memory, the OpenAI
+  endpoint used here can't ask for more, and a longer prompt is cut from its *start* without a word — the rules and the
+  series' notes go first. Set `OLLAMA_CONTEXT_LENGTH=16384` for `ollama serve` (by `launchctl setenv` as above, then
+  restart it), or give the model `PARAMETER num_ctx 16384` in a Modelfile (`FROM qwen3:8b` and that line, then
+  `ollama create qwen3-16k -f Modelfile`, and name `qwen3-16k` in Settings). `ollama ps` shows the window of a loaded
+  model in its CONTEXT column.
+- **A model pulled there** (`ollama pull <name>`), named in *Model to ask for* as `ollama list` shows it (`qwen3:8b`;
+  a name without a tag means `:latest`). Once the address is saved, the field offers the models pulled there.
+
+**Test** beside the address recognises an Ollama (its `/api/version`) and says its version, whether the model named is
+pulled, and the context window it will get: the model's own `num_ctx` if its Modelfile sets one, else the window it is
+loaded with now (`/api/ps`). Before the model is loaded and without a `num_ctx` of its own, the window is whatever
+`ollama serve` was started with, which its API doesn't say; Test then says so, rather than guess, and a page translated
+loads the model so the next Test can see it. A window under 16,384, or a model trained for less, is warned about.
+
+**Memory**: the model, and the memory its context window takes (about 2 GB more at 16,384 for an 8B model), have to fit
+in what the machine lets its GPU use — on a Mac, roughly two thirds to three quarters of its memory. 16 GB holds an 8B
+model at Q4 (about 5 GB) with room; a 14B at Q4 (about 9 GB, with its window) is tight and may spill onto the processor,
+which is much slower.
 
 ### Connecting the extension
 
@@ -242,8 +275,8 @@ Settings are read from the environment first, then the `.env` in the directory i
 place wins over the same one in a weaker. The environment wins because it is what was set for this run or pinned by a
 deployment; `.env` over `settings.env` because it is the file people edit by hand. `--setup` asks again,
 `--doctor` reports what this machine can and cannot run (libraries, models, fonts, folders) and exits non-zero if
-something would stop the server. `--licenses` prints the licences of the two fallback fonts inside the executable (Dela Gothic One's symbols, and
-Comic Neue Bold for the braces and caret Anime Ace lacks).
+something would stop the server. `--licenses` prints the licences of the three fallback fonts inside the executable (Dela Gothic One's symbols,
+Comic Neue Bold for the braces and caret Anime Ace lacks, and Noto Sans JP, cut down, for Japanese left in a bubble).
 
 `bun run build --archive` also writes `dist/manga-reader-<target>.tar.gz` — the binary and its libraries, ready to hand
 to CI or to a machine. `--target=` picks one of `ubuntu64` (the default), `linux-arm64`, `macos-arm64`,

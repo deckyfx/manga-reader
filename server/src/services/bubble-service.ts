@@ -88,6 +88,8 @@ export function bubbleModelPath(): string {
 }
 
 const detector = holdModel("bubble", {
+  // Heavy: one call at a time with the other heavy models, whoever asks (page-queue modelTurn)
+  oneAtATime: true,
   name: "Bubble detector",
   load: () => BubbleDetector.load(bubbleModelPath()),
   unload: (loaded) => loaded.release(),
@@ -100,10 +102,16 @@ const detector = holdModel("bubble", {
  */
 export async function detectBubbles(image: Buffer, minScore?: number): Promise<BubbleDetection | null> {
   if (!existsSync(bubbleModelPath())) return null;
+  // Whether this call got the detector, rather than the holder's state when the error arrives: taking turns, another
+  // call's load may already be under way by then (state "loading"), and this call's load failure must still fall back
+  let acquired = false;
   try {
-    return await detector.use((loaded) => loaded.detect(image, minScore));
+    return await detector.use((loaded) => {
+      acquired = true;
+      return loaded.detect(image, minScore);
+    });
   } catch (err) {
-    if (detector.state !== "failed") throw err;
+    if (acquired) throw err;
     log.warn({ err }, "Bubble detector unavailable — falling back to text-detector grouping");
     return null;
   }

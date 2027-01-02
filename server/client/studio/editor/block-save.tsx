@@ -47,10 +47,10 @@ export async function saveBlockNow(pageId: string, blockId: number, after: Block
 
 /**
  * What puts back the fields `after` changes, from the block as the server has it: each text with who wrote it, the
- * cleaning choice, the style.
+ * cleaning choice, the kind, the style.
  */
 export function undoPatch(
-  block: Pick<StudioBlock, "source_text" | "source_edited" | "needs_ocr" | "translated_text" | "translation_edited" | "include" | "include_edited" | "style" | "style_id" | "named_style">,
+  block: Pick<StudioBlock, "kind" | "source_text" | "source_edited" | "needs_ocr" | "needs_translate" | "translated_text" | "translation_edited" | "include" | "include_edited" | "style" | "style_id" | "named_style">,
   after: BlockPatch,
   canName: (styleId: number) => boolean = () => true,
 ): BlockPatch {
@@ -60,6 +60,10 @@ export function undoPatch(
   if (after.translated_text !== undefined) Object.assign(before, { translated_text: block.translated_text ?? "", translation_edited: block.translation_edited });
   // And a sound effect a level chose goes back to being the level's
   if (after.include !== undefined) Object.assign(before, { include: block.include, include_edited: block.include_edited });
+  // A new kind also chose what is cleaned, read and translated: all of it goes back, a level's choice to the level
+  if (after.kind !== undefined) {
+    Object.assign(before, { kind: block.kind, include: block.include, include_edited: block.include_edited, needs_ocr: block.needs_ocr, needs_translate: block.needs_translate });
+  }
   if (after.style !== undefined) before.style = (block.style ?? null) as BlockPatch["style"];
   if (after.style_id !== undefined) {
     // A style the page may not name any more (another workspace's, kept by a copied page, which the server takes only

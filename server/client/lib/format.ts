@@ -33,6 +33,24 @@ export function onDay(value: string | Date | null | undefined, never = "never"):
   return Number.isNaN(date.getTime()) ? never : date.toLocaleDateString();
 }
 
+/** The same as a time ago ("5 minutes ago", "yesterday") up to a week back, a date beyond; `now` for tests. */
+export function ago(value: string | Date | null | undefined, never = "never", now = Date.now()): string {
+  if (!value) return never;
+  const date = toDate(value);
+  if (Number.isNaN(date.getTime())) return never;
+  const seconds = Math.round((date.getTime() - now) / 1000);
+  // A clock a little ahead of the server's still says "just now", not "in 3 seconds"
+  if (seconds > -45) return "just now";
+  const words = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+  const minutes = Math.round(seconds / 60);
+  if (minutes > -60) return words.format(minutes, "minute");
+  const hours = Math.round(minutes / 60);
+  if (hours > -24) return words.format(hours, "hour");
+  const days = Math.round(hours / 24);
+  if (days > -7) return words.format(days, "day");
+  return date.toLocaleDateString();
+}
+
 /** A size in bytes as people read it: "812 B", "4.2 MB". */
 export function bytes(size: number): string {
   const units = ["B", "KB", "MB", "GB"];

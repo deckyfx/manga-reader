@@ -282,7 +282,8 @@ describe("testing a server", () => {
     const { cookie } = await signedIn("admin");
     await saveRuntimeSettings({ LLM_URL: `${base}/v1`, LLM_API_KEY: "right-key", LLM_MODEL: "qwen3" });
     expect((await call("POST", "/api/settings/runtime/test", { backend: "llm" }, { cookie })).body).toEqual({ ok: true, detail: "It answers, with qwen3" });
-    expect(seen.at(-1)).toEqual({ path: "/v1/models", authorization: "Bearer right-key" });
+    // Then whether it is an Ollama, which this isn't (no /api/version), so nothing of Ollama's is asked
+    expect(seen).toEqual([{ path: "/v1/models", authorization: "Bearer right-key" }, { path: "/api/version", authorization: "Bearer right-key" }]);
     const other = await call("POST", "/api/settings/runtime/test", { backend: "llm", values: { LLM_MODEL: "llama" } }, { cookie });
     expect(other.body).toMatchObject({ ok: false, detail: expect.stringContaining("no model called llama; it has qwen3, gemma") });
     const wrongKey = await call("POST", "/api/settings/runtime/test", { backend: "llm", values: { LLM_API_KEY: "wrong" } }, { cookie });

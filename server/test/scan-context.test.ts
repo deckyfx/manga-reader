@@ -365,6 +365,9 @@ describe("with the language model", () => {
   const model = Bun.serve({
     port: 0,
     async fetch(request) {
+      // Only what an OpenAI-compatible server answers: anything else (the Ollama probe's /api/version) is a 404, as a
+      // real one would say, not an error thrown here into whatever test is running
+      if (new URL(request.url).pathname !== "/v1/chat/completions") return new Response("no", { status: 404 });
       const body = (await request.json()) as { messages: Message[]; response_format: { json_schema: { schema: { required: string[] } } } };
       asked.push(body.messages);
       const keys = body.response_format.json_schema.schema.required;

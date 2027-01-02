@@ -44,11 +44,11 @@ export function installedFontsIn(styles: readonly TextStyle[]): InstalledFont[] 
 }
 
 /**
- * The font files lettering needs: the variants a block can have, the symbols none of them has (♥ ♪ ★), and the plain
+ * The font files lettering needs: the variants a block can have, the symbols none of them has (♥ ♪ ★), the plain
  * characters a lettering font lacks or draws as something else (`ascii`: Anime Ace's braces are emphasis marks, and it
- * has no caret).
+ * has no caret), and kana and kanji (`japanese`: Japanese left in a bubble, lettered rather than boxed).
  */
-export const FONT_NAMES = [...FONT_VARIANTS, "symbols", "ascii"] as const;
+export const FONT_NAMES = [...FONT_VARIANTS, "symbols", "ascii", "japanese"] as const;
 export type FontName = (typeof FONT_NAMES)[number];
 
 export const TEXT_ALIGNS = ["left", "center", "right"] as const;
@@ -68,8 +68,8 @@ export type LaidOrientation = Exclude<Orientation, "auto">;
 
 /** Every font file, read by `load` — from disk by the server, over HTTP by the Studio. */
 export async function loadFonts(load: (name: FontName) => Promise<ArrayBuffer>): Promise<Record<FontName, ArrayBuffer>> {
-  const [regular, bold, italic, symbols, ascii] = await Promise.all([load("regular"), load("bold"), load("italic"), load("symbols"), load("ascii")]);
-  return { regular, bold, italic, symbols, ascii };
+  const [regular, bold, italic, symbols, ascii, japanese] = await Promise.all(FONT_NAMES.map(load));
+  return { regular, bold, italic, symbols, ascii, japanese };
 }
 
 /** Per-block overrides; every field is optional and falls back to the automatic layout. */
@@ -193,6 +193,14 @@ const DEFAULT_FONT: FontVariant = "bold";
  * a font lacking them should be seen to lack (the page checks say so) rather than be lettered in another font.
  */
 export const isAsciiPunctuation = (char: string): boolean => /^[!-/:-@[-`{-~]$/.test(char);
+/**
+ * Kana, kanji and the marks that go with them (ー, the iteration, closing and ditto marks, the brackets English has no
+ * stand-in for): what the `japanese` fallback font is for. Never the punctuation the stand-ins write the English way
+ * (`「」` as quotes, `、` as a comma, `・`, `〜`), which would otherwise be drawn from it, since what a fallback draws
+ * is taken before a stand-in; and never Latin.
+ */
+const JAPANESE = /^[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}ー゠゛゜〃〆〈〉《》【】〔〕〖〗〘〙〚〛〝〞〟〰〽〒〓※‥ｰﾞﾟ]$/u;
+export const isJapaneseScript = (char: string): boolean => JAPANESE.test(char);
 /**
  * In all three Anime Ace files `I` has crossbars and `i` is the plain capital, and `{` `}` are emphasis marks (short
  * strokes fanning out), not braces.
@@ -761,8 +769,11 @@ export function turnedArea(area: TextArea): TextArea {
 }
 
 
-/** A letter to stack, with its width at MEASURE_SIZE; a word is its letters, and a typed line break starts a column. */
-type StackedLetter = Piece & { width: number };
+/**
+ * A letter to stack, with its width at MEASURE_SIZE; a word is its letters, and a typed line break starts a column.
+ * Japanese also has how far it is drawn above and below the baseline, as shares of the size (see `stacked`).
+ */
+type StackedLetter = Piece & { width: number; reach?: { above: number; below: number } };
 type StackedWord = StackedLetter[] & { newColumn?: boolean; blank?: boolean };
 
 /** The text's words as letters to stack, in capitals unless the style says otherwise. */
@@ -781,7 +792,7 @@ function stackedWords(text: string, spans: readonly LineSpan[], uppercase: boole
       for (const char of word.text) {
         const letter = slicePiece(letters, from, from + char.length);
         from += char.length;
-        column.push({ ...letter, width: measure(looks, letter, MEASURE_SIZE) });
+        column.push({ ...letter, width: measure(looks, letter, MEASURE_SIZE), ...(isJapaneseScript(char) ? { reach: drawnReach(looks, letter) } : {}) });
       }
       // A typed line break starts a column of its own
       if (index === 0 && stacked.length > 0) column.newColumn = true;
@@ -791,6 +802,15 @@ function stackedWords(text: string, spans: readonly LineSpan[], uppercase: boole
   // A blank column with nothing after it would only push the text aside
   while (stacked.at(-1)?.blank) stacked.pop();
   return stacked;
+}
+
+/** How far a letter is drawn above and below the baseline, as shares of the block's size. */
+function drawnReach(looks: readonly RunLook[], letter: Piece): { above: number; below: number } {
+  const look = looks[letter.spans[0]?.run ?? 0];
+  const path = look.path(letter.forms, 0, 0, MEASURE_SIZE);
+  if (path.commands.length === 0) return { above: 0, below: 0 };
+  const box = path.getBoundingBox();
+  return { above: -box.y1 / MEASURE_SIZE, below: box.y2 / MEASURE_SIZE };
 }
 
 /**
@@ -835,8 +855,13 @@ export class Typesetter {
 
   /** Parses the three Anime Ace variants (regular, bold, italic) and the fonts that fill in what they lack. */
   static fromBuffers(buffers: Record<FontName, ArrayBuffer>): Typesetter {
-    // The second only for ASCII punctuation: the dashes and curly quotes it also has are written as stand-ins, as before
-    const fallbacks: FallbackFont[] = [parse(buffers.symbols), { font: parse(buffers.ascii), covers: isAsciiPunctuation }];
+    // The second only for ASCII punctuation: the dashes and curly quotes it also has are written as stand-ins, as before.
+    // The third only for Japanese, which no lettering font has, so that it is lettered rather than drawn as empty boxes
+    const fallbacks: FallbackFont[] = [
+      parse(buffers.symbols),
+      { font: parse(buffers.ascii), covers: isAsciiPunctuation },
+      { font: parse(buffers.japanese), covers: isJapaneseScript },
+    ];
     const face = (variant: FontVariant): LetteringFace => new LetteringFace(parse(buffers[variant]), FACE_TRAITS[variant], fallbacks);
     return new Typesetter({ regular: face("regular"), bold: face("bold"), italic: face("italic") }, fallbacks);
   }
@@ -1063,14 +1088,21 @@ export class Typesetter {
     // own, so the value a style keeps by default (and the editor drops as a default) letters the same either way
     const spacing = STACKED_LINE_HEIGHT * ((style.line_height ?? LINE_HEIGHT) / LINE_HEIGHT);
     const rowScale = words.flat().reduce((most, letter) => Math.max(most, runs[letter.spans[0]?.run ?? 0].scale), 0);
-    const rows = new TextRows(geometry, spacing * rowScale, MEASURE_SIZE);
+    // Japanese is drawn taller than a capital (its fallback font is sized so its capitals match these), and a row a
+    // capital fits in is too short for a kanji: rows run into each other and out of the box while the layout says it
+    // fits. So the row is as tall as the tallest Japanese letter needs, measured both ways from the row's middle, where
+    // the capitals are centred. Latin letters keep the spacing they were tuned for: their accents are drawn squashed
+    const middle = (face.capHeight * rowScale) / 2;
+    const reach = words.flat().reduce((most, { reach: r }) => (r ? Math.max(most, 2 * (r.above - middle), 2 * (r.below + middle)) : most), 0);
+    const rowUnit = spacing * Math.max(rowScale, reach);
+    const rows = new TextRows(geometry, rowUnit, MEASURE_SIZE);
     const align = style.align ?? "center";
     const most = style.font_size ?? Math.floor(maxFontSize);
     const least = style.font_size ?? MIN_FONT_SIZE;
 
     /** The letters placed at this size, or null when they don't fit. */
     const place = (size: number, force: boolean): { lines: LayoutLine[]; broken: boolean } | null => {
-      const lineHeight = Math.max(1, Math.round(size * spacing * rowScale));
+      const lineHeight = Math.max(1, Math.round(size * rowUnit));
       const tallest = Math.max(1, Math.floor(geometry.height / lineHeight));
       for (let cap = tallest; cap >= 1; cap--) {
         const { columns, broken } = packColumns(words, cap);

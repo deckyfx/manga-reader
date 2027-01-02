@@ -10,6 +10,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import sharp from "sharp";
 import { SESSION_COOKIE } from "@/services/auth";
+import { runExclusiveResult } from "@/queue/page-queue";
 import { PageStore, pageDir, type StageName } from "@/stores/page-store";
 import { app, call, png, signedIn } from "./harness";
 
@@ -213,7 +214,7 @@ describe("stage images", () => {
 describe("lettering fonts", () => {
   test("the three faces and their fallbacks are served as TrueType; nothing else is", async () => {
     const { cookie } = await signedIn("contributor");
-    for (const variant of ["regular", "bold", "italic", "symbols", "ascii"]) {
+    for (const variant of ["regular", "bold", "italic", "symbols", "ascii", "japanese"]) {
       const font = await fetchRaw(`/studio/api/fonts/${variant}`, cookie);
       expect(font.status).toBe(200);
       expect(font.headers.get("content-type")).toBe("font/ttf");
@@ -225,7 +226,11 @@ describe("lettering fonts", () => {
 
   test("the fallbacks, which are under the OFL, say where their licence is, and it is there", async () => {
     const { cookie } = await signedIn("contributor");
-    for (const [name, file] of [["symbols", "assets/fonts/dela-gothic-one/OFL.txt"], ["ascii", "assets/fonts/comic-neue/OFL.txt"]] as const) {
+    for (const [name, file] of [
+      ["symbols", "assets/fonts/dela-gothic-one/OFL.txt"],
+      ["ascii", "assets/fonts/comic-neue/OFL.txt"],
+      ["japanese", "assets/fonts/noto-sans-jp/OFL.txt"],
+    ] as const) {
       const link = (await fetchRaw(`/studio/api/fonts/${name}`, cookie)).headers.get("link") ?? "";
       expect(link).toEndWith("rel=\"license\"");
       const licence = await fetchRaw(link.slice(1, link.indexOf(">")), cookie);
@@ -261,5 +266,31 @@ describe("publish history", () => {
 
     expect((await fetchRaw(`/studio/api/pages/${pageId}/history/2`, cookie)).status).toBe(404);
     expect((await call("GET", "/studio/api/pages/no-such-page/history", undefined, { cookie })).status).toBe(404);
+  });
+});
+
+describe("Studio work while another page runs", () => {
+  test("placing text on one page doesn't wait for another page's run to let go of the queue", async () => {
+    const { cookie } = await signedIn("contributor");
+    const pageId = await studioPage(cookie);
+    // Another page's whole run, holding the queue (as one waiting on a remote language model does)
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const run = runExclusiveResult(() => held, "another page's run");
+    try {
+      const answer = await Promise.race([
+        call("POST", `/studio/api/pages/${pageId}/place`, undefined, { cookie }),
+        Bun.sleep(3000).then(() => "still waiting" as const),
+      ]);
+      // Answered while the other run still holds the queue, and by placement itself: this page has nothing cleaned to
+      // place on yet, which only placement finds out (a refusal before it would answer as quickly)
+      expect(answer).not.toBe("still waiting");
+      if (answer === "still waiting") return;
+      expect(answer.status).toBe(409);
+      expect((answer.body as { error?: string }).error).toBe("No cleaned page yet — clean the text blocks first");
+    } finally {
+      release();
+      await run;
+    }
   });
 });

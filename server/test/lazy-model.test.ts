@@ -212,3 +212,85 @@ describe("a model switched off, and an idle time changed", () => {
     expect(model.state).toBe("loaded");
   });
 });
+
+describe("a model that takes turns", () => {
+  test("two heavy models never run at once: each use waits for the turn the other holds", async () => {
+    let tail: Promise<void> = Promise.resolve();
+    const turn = <R>(work: () => Promise<R>): Promise<R> => {
+      const result = tail.then(work);
+      tail = result.then(() => {}, () => {});
+      return result;
+    };
+    const lama = new LazyModel<string>({ name: "LaMa", load: async () => "lama", idleMs: () => 0, turn });
+    const detector = new LazyModel<string>({ name: "Detector", load: async () => "detector", idleMs: () => 0, turn });
+    let inside = 0, most = 0;
+    const work = async () => {
+      inside++;
+      most = Math.max(most, inside);
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      inside--;
+    };
+    await Promise.all([lama.use(work), detector.use(work), lama.use(work)]);
+    expect(most).toBe(1);
+  });
+
+  test("switched off while a use waits for its turn, it is let go when that use ends, not kept", async () => {
+    // The turn is held by another model's work until the test lets it go
+    let tail: Promise<void> = Promise.resolve();
+    const turn = <R>(work: () => Promise<R>): Promise<R> => {
+      const result = tail.then(work);
+      tail = result.then(() => {}, () => {});
+      return result;
+    };
+    const counts = { loads: 0, unloads: 0 };
+    // Kept for good once loaded (idle minutes 0), so only a release lets it go
+    const model = new LazyModel<string>({
+      name: "LaMa",
+      load: async () => `lama ${++counts.loads}`,
+      unload: () => void counts.unloads++,
+      idleMs: () => 0,
+      turn,
+    });
+    await model.use(async () => {});
+    expect(model.state).toBe("loaded");
+
+    let letGo = () => {};
+    const other = turn(() => new Promise<void>((resolve) => (letGo = resolve)));
+    const waiting = model.use(async (m) => m);
+    await Bun.sleep(0);
+    expect(model.inUse).toBe(0);
+    // Switched off now: the use waiting for its turn is about to use it, so it isn't let go under it…
+    await model.releaseWhenIdle();
+    expect(model.state).toBe("loaded");
+    letGo();
+    await other;
+    expect(await waiting).toBe("lama 1");
+    await Bun.sleep(0);
+    // …but once it is done, as a use running at the time would have been
+    expect(model.state).toBe("unloaded");
+    expect(counts).toEqual({ loads: 1, unloads: 1 });
+  });
+
+  test("switched off while one use runs and another waits, it is let go once both are done, not between them", async () => {
+    let tail: Promise<void> = Promise.resolve();
+    const turn = <R>(work: () => Promise<R>): Promise<R> => {
+      const result = tail.then(work);
+      tail = result.then(() => {}, () => {});
+      return result;
+    };
+    const counts = { loads: 0, unloads: 0 };
+    const model = new LazyModel<string>({ name: "LaMa", load: async () => `lama ${++counts.loads}`, unload: () => void counts.unloads++, idleMs: () => 0, turn });
+    let finish = () => {};
+    const running = model.use((m) => new Promise<string>((resolve) => (finish = () => resolve(m))));
+    const waiting = model.use(async (m) => m);
+    await Bun.sleep(0);
+    expect(model.inUse).toBe(1);
+    await model.releaseWhenIdle();
+    finish();
+    // The waiting use gets the model the running one had, rather than loading it again after a release between them
+    expect(await Promise.all([running, waiting])).toEqual(["lama 1", "lama 1"]);
+    await Bun.sleep(0);
+    expect(model.state).toBe("unloaded");
+    expect(counts).toEqual({ loads: 1, unloads: 1 });
+  });
+});

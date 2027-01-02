@@ -66,6 +66,8 @@ export const patchRuntime = (changes: Record<string, string>) => unwrap(api.api.
 /** Whether a translation server answers, with what Settings holds or with the values given. Admin only. */
 export const testBackend = (backend: "deepl" | "sugoi" | "llm", values?: Record<string, string>) =>
   unwrap(api.api.settings.runtime.test.post({ backend, ...(values ? { values } : {}) }));
+/** What an Ollama at the saved language-model address has pulled; `ollama` is null for any other server. Admin only. */
+export const getLlmModels = () => unwrap(api.api.settings.llm.models.get());
 /** Has the server fetch its language model; how that goes is in {@link getSettings}. */
 export const downloadLlm = () => unwrap(api.api.settings.llm.download.post());
 
@@ -472,6 +474,13 @@ export interface BlockPatch {
   confirmed?: boolean;
   /** The text revision the sender read; the server refuses the save when the block holds another. */
   rev?: number;
+  /**
+   * Makes it a text block or a sound effect; cleaned as that by a person's choice, and read when made text. Only with
+   * `include`, `include_edited`, `needs_ocr` and `needs_translate`, which an undo sends with it.
+   */
+  kind?: "text" | "sfx";
+  /** Whether it waits for a translation; an undo sends it with `kind`. */
+  needs_translate?: boolean;
 }
 
 /** The pages a find and replace goes through, and what it looks for (see src/shared/find-replace.ts). */

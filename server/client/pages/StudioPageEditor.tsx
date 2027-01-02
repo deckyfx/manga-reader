@@ -62,12 +62,13 @@ import { buildLettering, relayoutBlock, useInstalledFonts, useTypesetter } from 
 import { placementOf, type StyleLook } from "../../src/shared/text-styles";
 import type { Orientation } from "../../src/shared/typeset";
 import { orientationStep, sizeStep } from "../studio/editor/style-steps";
+import { keyboardOnPage, ownsArrowKeys, plainKeyAction, stepBlock } from "../studio/editor/editor-keys";
 import { LetteringContext, type LetteringContextValue } from "../studio/editor/lettering-context";
 import { StylesPanel } from "../studio/editor/StylesPanel";
 import { readToolset, saveToolset, toolsetScope } from "../studio/toolset";
 import { useEditorPage, useEditorStore } from "../stores/editor";
 import { ProcessingView, StageCompare, FinalizedView } from "../studio/editor/views";
-import { BlockEditor, SfxBlockRow } from "../studio/editor/BlockRows";
+import { BlockEditor, readTranslateClean, SfxBlockRow, type QuickClean } from "../studio/editor/BlockRows";
 import { LetteringPanel } from "../studio/editor/StyleEditor";
 import { HistoryPanel } from "../studio/editor/HistoryPanel";
 import { TuningPanel } from "../studio/editor/TuningPanel";
@@ -311,6 +312,16 @@ export function StudioPageEditor() {
   };
   const cleanTextM = useMutation({ mutationFn: () => runStage(id, "clean_text"), onSuccess: afterClean, onError: failed });
   const cleanSfxM = useMutation({ mutationFn: () => runStage(id, "clean_sfx"), onSuccess: afterClean, onError: failed });
+  /** "Read, translate, clean" for one block: here rather than in its row, which a block made text replaces as it runs. */
+  const quickM = useMutation({
+    mutationFn: (blockId: number) => readTranslateClean(id, blockId, setDetail),
+    onSuccess: ({ detail, said, complete }) => {
+      if (complete) afterClean(detail);
+      if (complete) toast.success(said);
+      else toast.info(said);
+    },
+    onError: failed,
+  });
   const publishM = useMutation({ mutationFn: () => publishPage(id), onSuccess: onPublished, onError: failed });
   /** Set while a Publish asks for the latest checks (and maybe confirms) before it is sent: one at a time. */
   const [askingToPublish, setAskingToPublish] = useState(false);
@@ -347,6 +358,29 @@ export function StudioPageEditor() {
       // Taken from the browser (its bookmarks, address bar, print, reload and zoom) only while the editor has the
       // keyboard, and only when the shortcut had something to do: with no block selected, Ctrl + Plus still zooms
       if (run() !== false) e.preventDefault();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+  /**
+   * What ← / → and Tab do on this page as it is now (see editor-keys.ts); set each render once the page is read, read
+   * by the key handler. Each says whether it had anything to do, and only then is the key taken from the browser.
+   */
+  const plainKeys = useRef<{ turn: (direction: -1 | 1) => boolean; bubble: (step: -1 | 1) => boolean }>({ turn: () => false, bubble: () => false });
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const action = plainKeyAction(e);
+      // A dialog keeps its keys while it is open, as for the other shortcuts
+      if (!action || e.defaultPrevented || document.querySelector("[aria-modal='true']")) return;
+      if (action.kind === "turn") {
+        // Typing moves the caret, and a menu, tab list or slider moves within itself
+        if (isTyping(e.target) || ownsArrowKeys(e.target)) return;
+        if (plainKeys.current.turn(action.direction)) e.preventDefault();
+        return;
+      }
+      // Tab is how the keyboard goes from control to control: taken only while nothing has the focus but the page
+      if (!keyboardOnPage(document.activeElement)) return;
+      if (plainKeys.current.bubble(action.step)) e.preventDefault();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -732,7 +766,13 @@ export function StudioPageEditor() {
     void navigate(`/studio/pages/${pageId}`, { state: { block: blockId } });
   };
   const version = `${page.updated_at}-${page.revision}-${renderStage?.updated_at ?? ""}-${imagesNonce}`;
-  const cleaning = cleanTextM.isPending || cleanSfxM.isPending;
+  // A block's "Read, translate, clean" ends in Clean text
+  const cleaning = cleanTextM.isPending || cleanSfxM.isPending || quickM.isPending;
+  const quick: QuickClean = {
+    run: (blockId) => afterSaves(`quick:${blockId}`, () => quickM.mutate(blockId)),
+    busy: cleaning || busy || [...queued].some((key) => key.startsWith("quick:")),
+    running: quickM.isPending ? quickM.variables ?? null : null,
+  };
 
   /** A stage's status in the latest page data: queued actions re-check it, since the saves they waited for can outdate it. */
   const latestStageStatus = (name: string) =>
@@ -1015,6 +1055,24 @@ export function StudioPageEditor() {
     },
   };
 
+  plainKeys.current = {
+    // As the header's links do: a link leaves the page without waiting for saves, which go on after it
+    turn: (direction) => {
+      if (!(direction === 1 ? nextPage : previousPage)) return false;
+      turnPage(direction);
+      return true;
+    },
+    // In the side panel's order, text blocks then sound effects; not on a page whose blocks aren't shown
+    bubble: (step) => {
+      const current = useEditorStore.getState().selectedBlock;
+      if (current === null || busy || page.finalized) return false;
+      const next = stepBlock([...textBlocks, ...sfxBlocks].map((b) => b.id), current, step);
+      if (next === null) return false;
+      selectBlock(next);
+      return true;
+    },
+  };
+
   const findScope = workspaceId !== null ? { workspace_id: workspaceId } : page.location ? { chapter_id: page.location.chapter_id } : null;
 
   // The series this page is translated for: its chapter's, else its workspace's. Words added from a block go to its notes
@@ -1051,7 +1109,7 @@ export function StudioPageEditor() {
               <Link
                 to={previousPage ? `/studio/pages/${previousPage.id}` : "#"}
                 aria-disabled={!previousPage}
-                title="Previous page in the chapter"
+                title="Previous page in the chapter (←)"
                 aria-label="Previous page in the chapter"
                 className={`rounded p-1 ${previousPage ? "hover:bg-gray-800 hover:text-gray-50" : "pointer-events-none opacity-30"}`}
               >
@@ -1061,7 +1119,7 @@ export function StudioPageEditor() {
               <Link
                 to={nextPage ? `/studio/pages/${nextPage.id}` : "#"}
                 aria-disabled={!nextPage}
-                title="Next page in the chapter"
+                title="Next page in the chapter (→)"
                 aria-label="Next page in the chapter"
                 className={`rounded p-1 ${nextPage ? "hover:bg-gray-800 hover:text-gray-50" : "pointer-events-none opacity-30"}`}
               >
@@ -1083,7 +1141,7 @@ export function StudioPageEditor() {
                 <Link
                   to={previousPage ? `/studio/pages/${previousPage.id}` : "#"}
                   aria-disabled={!previousPage}
-                  title="Previous page in the workspace"
+                  title="Previous page in the workspace (←)"
                   aria-label="Previous page in the workspace"
                   className={`rounded p-1 ${previousPage ? "hover:bg-gray-800 hover:text-gray-50" : "pointer-events-none opacity-30"}`}
                 >
@@ -1093,7 +1151,7 @@ export function StudioPageEditor() {
                 <Link
                   to={nextPage ? `/studio/pages/${nextPage.id}` : "#"}
                   aria-disabled={!nextPage}
-                  title="Next page in the workspace"
+                  title="Next page in the workspace (→)"
                   aria-label="Next page in the workspace"
                   className={`rounded p-1 ${nextPage ? "hover:bg-gray-800 hover:text-gray-50" : "pointer-events-none opacity-30"}`}
                 >
@@ -1317,13 +1375,13 @@ export function StudioPageEditor() {
           {typesetterError && <p className="text-xs text-red-400">Lettering preview unavailable: {typesetterError}</p>}
           {placeError && <p className="text-xs text-amber-400">Couldn't place the lettering yet: {placeError}</p>}
           {textBlocks.map((block) => (
-            <BlockEditor key={block.id} pageId={page.id} block={block} disabled={frozen} onChanged={setDetail} trackSave={trackSave} afterSaves={afterSaves} queued={queued} selected={selectedBlock === block.id} picked={picked.includes(block.id)} onSelect={() => selectBlock(block.id)} onPick={() => pickBlock(block.id)} setBlockStyle={setBlockStyle} onDelete={() => void removeBlock(block.id)} />
+            <BlockEditor key={block.id} pageId={page.id} block={block} disabled={frozen} onChanged={setDetail} trackSave={trackSave} afterSaves={afterSaves} queued={queued} quick={quick} selected={selectedBlock === block.id} picked={picked.includes(block.id)} onSelect={() => selectBlock(block.id)} onPick={() => pickBlock(block.id)} setBlockStyle={setBlockStyle} onDelete={() => void removeBlock(block.id)} />
           ))}
           {sfxBlocks.length > 0 && (
             <div className="pt-2 border-t border-gray-800 space-y-1.5">
               <div className="text-xs text-gray-400">Sound effects · ticked ones are removed by Clean SFX; give one lettering to draw it again</div>
               {sfxBlocks.map((block) => (
-                <SfxBlockRow key={block.id} pageId={page.id} block={block} disabled={frozen} onChanged={setDetail} trackSave={trackSave} selected={selectedBlock === block.id} picked={picked.includes(block.id)} onSelect={() => selectBlock(block.id)} onPick={() => pickBlock(block.id)} setBlockStyle={setBlockStyle} onDelete={() => void removeBlock(block.id)} />
+                <SfxBlockRow key={block.id} pageId={page.id} block={block} disabled={frozen} onChanged={setDetail} trackSave={trackSave} quick={quick} selected={selectedBlock === block.id} picked={picked.includes(block.id)} onSelect={() => selectBlock(block.id)} onPick={() => pickBlock(block.id)} setBlockStyle={setBlockStyle} onDelete={() => void removeBlock(block.id)} />
               ))}
             </div>
           )}

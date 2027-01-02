@@ -85,6 +85,16 @@ describe("a model that fails to load on first use", () => {
     expect(await detectBubbles(Buffer.alloc(0))).toBeNull();
     rmSync(join(dir, "detector-v4-s_int8.onnx"));
   });
+
+  test("two pages asking at once are each done without it, though the second's load starts before the first hears", async () => {
+    writeFileSync(join(dir, "detector-v4-s_int8.onnx"), "not a model");
+    await loadBubbleModel();
+    // Taking turns, the second call's load can be under way when the first learns its own failed: each is judged by
+    // what happened to it, not by what the detector is doing by then
+    const both = await Promise.all([detectBubbles(Buffer.alloc(0)), detectBubbles(Buffer.alloc(0)), detectBubbles(Buffer.alloc(0))]);
+    expect(both).toEqual([null, null, null]);
+    rmSync(join(dir, "detector-v4-s_int8.onnx"));
+  });
 });
 
 describe("the built-in translator", () => {

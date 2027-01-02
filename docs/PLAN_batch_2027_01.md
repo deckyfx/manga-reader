@@ -133,7 +133,7 @@ its series (`workspaces.series_id`, or its chapter's, `WorkspaceStore.seriesFor`
 - **The Lettering panel keeps where it was put**: its pinned position saved in this browser and used on every page,
   rather than reset on each.
 
-## 8. "File into chapter": a bigger dialog, in tabs, that copes with hundreds of chapters — medium
+## 8. "File into chapter": a bigger dialog, in tabs, that copes with hundreds of chapters — medium (done in PR B)
 
 **Today.** `client/components/ChapterPicker.tsx` works in two steps: pick a series (or make one, :191-243), then pick a
 chapter or make one. Volumes are ignored: chapters are flattened into one list (:135), and a new chapter is made with no
@@ -164,7 +164,7 @@ It was the redraw bug (item 12): after the text was changed in the right panel, 
 translation until it was clicked, so it looked as if the glossary had been ignored. The button goes through the same
 translate path as a page run, with the same engine and the same glossary.
 
-## 10. A page run no longer blocks other pages — medium
+## 10. A page run no longer blocks other pages — medium (done in PR B)
 
 **Today.** One lane serialises all heavy work (`runExclusive`, `queue/page-queue.ts:22-40`). A page run holds it for the
 **whole run**, translation included (`page-jobs.ts:198`). So a burn, a text placement or a re-clean on *any* page waits
@@ -294,7 +294,7 @@ for an engine hardly used.
 - `TODO.txt:40` ("DeepL glossary sync…") is ticked off as dropped. It is your local, untracked file, so this is a
   local edit, not part of the PR.
 
-**Say it properly wherever the glossary is set up or used** (in PR E, with the block window). Each place knows the
+**Say it properly wherever the glossary is set up or used** (in PR C, with the block window). Each place knows the
 engine in use, from `/api/settings`:
 - **Settings → Translation**, under DeepL (and under Sugoi and the built-in model), says it uses no glossary, series
   notes or dictionary notes. DeepL still gets the page's surrounding lines as `context`, as now. With `auto`, the same
@@ -419,16 +419,13 @@ CodeRabbit reviews one PR an hour, so these are cut to go one after another:
 
 | PR | Items | Notes |
 |---|---|---|
-| A | 1, 2, 3, 4 | Quick fixes to the lists and the orientation shortcut. |
-| B | 5, 6, 7, 7b | Combobox, shared tabs, the reader's chapters, workspaces by series; Japanese lettering, page and bubble keys, the panel's place. |
-| C | 8 | The filing dialog. |
-| D | 10 | Page runs stop blocking other pages. |
-| E | 12, 14 | The block panel and block window; fixes the redraw bug; DeepL glossary clean-up and notices. |
-| F | 11, 13 | Lettering fit: narrow boxes, then measured ink. Regression burns before and after. |
-| G | 15 | Blinking, with recordings before and after. |
-| H | 16 | Metadata: spike, then the migration, fetchers and the two-column form. |
+| A (#71, merged 2027-01-02) | 1, 2, 3, 4 | Quick fixes to the lists and the orientation shortcut, and what testing it found (braces, size keys, selection actions, the status strip, the glossary-aware retranslation). |
+| B (second batch) | 5, 6, 7, 7b, 8, 10 | Combobox, shared tabs, the reader's chapters, workspaces by series; Japanese lettering, page and bubble keys, the panel's place; Ollama; SFX → text; the filing dialog; page runs stop blocking other pages. |
+| C (third batch) | 12, 14, 15 | The block panel and block window (with the redraw fix); the DeepL glossary clean-up and notices; less blinking. |
+| D | 11, 13 | Lettering fit: narrow boxes, then measured ink. Regression burns before and after. |
+| E | 16 | Metadata: spike, then the migration, fetchers and the two-column form. |
 
-Only H needs a migration. Its number is taken when it is written, never reserved.
+Only E needs a migration. Its number is taken when it is written, never reserved.
 
 ## Decided
 

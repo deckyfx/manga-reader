@@ -14,6 +14,7 @@ import { bootState, type ModelPart } from "@/boot-state";
 import { runtime } from "@/runtime-config";
 import { trimHeap, trimHeapSoon } from "@/lib/heap-trim";
 import { LazyModel, type IdleClock } from "@/lib/lazy-model";
+import { modelTurn } from "@/queue/page-queue";
 
 export type { ModelPart };
 
@@ -33,6 +34,11 @@ export interface HoldOptions<T> {
   name: string;
   load: () => Promise<T>;
   unload?: (model: T) => Promise<void> | void;
+  /**
+   * A heavy model: every use takes its turn with the other heavy ones (`modelTurn`), so two of them never run at once
+   * whoever asks — a page's run and a Studio action on another page alike.
+   */
+  oneAtATime?: boolean;
   /** For the tests. */
   clock?: IdleClock;
 }
@@ -47,8 +53,10 @@ export interface HoldOptions<T> {
 export function holdModel<T>(part: ModelPart, options: HoldOptions<T>): LazyModel<T> {
   const before = held.get(part);
   if (before) void before.releaseWhenIdle();
+  const { oneAtATime, ...rest } = options;
   const holder = new LazyModel<T>({
-    ...options,
+    ...rest,
+    ...(oneAtATime ? { turn: modelTurn } : {}),
     idleMs: () => runtime.MODEL_IDLE_MINUTES * 60_000,
     onLoad: (outcome) => {
       if (outcome.ok) bootState.loadFailures.delete(part);

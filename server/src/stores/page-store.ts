@@ -210,6 +210,8 @@ export interface BlockFields {
   needsOcr?: boolean;
   /** Overrides what the stale stages and `translationEdited` say about needing a translation. */
   needsTranslate?: boolean;
+  /** What the block is now: see `planBlockEdit`, which works out what else a new kind changes. */
+  kind?: PageBlock["kind"];
 }
 
 /**
@@ -222,7 +224,10 @@ function updateBlockIn(tx: Tx, pageId: string, idx: number, fields: BlockFields,
   const needsTranslate = fields.needsTranslate ?? (fields.translationEdited ? false : staleStages.includes("translate") ? true : undefined);
   const needsRender = staleStages.includes("render") ? true : undefined;
   const current = tx
-    .select({ includeEdited: pageBlocks.includeEdited, confirmed: pageBlocks.confirmed, sourceText: pageBlocks.sourceText, translatedText: pageBlocks.translatedText, styleId: pageBlocks.styleId })
+    .select({
+      includeEdited: pageBlocks.includeEdited, confirmed: pageBlocks.confirmed, sourceText: pageBlocks.sourceText, translatedText: pageBlocks.translatedText,
+      styleId: pageBlocks.styleId, kind: pageBlocks.kind,
+    })
     .from(pageBlocks)
     .where(and(eq(pageBlocks.pageId, pageId), eq(pageBlocks.idx, idx)))
     .get();
@@ -231,10 +236,14 @@ function updateBlockIn(tx: Tx, pageId: string, idx: number, fields: BlockFields,
   // start over would lose
   const newChoice = (fields.includeEdited === true && !current?.includeEdited) || (fields.confirmed === true && current?.confirmed === false)
     || (fields.styleId !== undefined && current !== undefined && fields.styleId !== current.styleId);
-  // New text is a new revision of it, whoever wrote it
+  // A block of another kind leaves one clean pass for the other: what the last clean and render made of it was made
+  // as the old kind (a sound effect's area is its box, a line's the bubble round it)
+  const kindChanged = current !== undefined && fields.kind !== undefined && fields.kind !== current.kind;
+  // New text is a new revision of it, whoever wrote it. So is a new kind: a line that became a sound effect is no line
+  // of the script any more, and a writer that read it as one is refused rather than writing over it
   const textChanged = current !== undefined
     && ((fields.sourceText !== undefined && textDiffers(fields.sourceText, current.sourceText))
-      || (fields.translatedText !== undefined && textDiffers(fields.translatedText, current.translatedText)));
+      || (fields.translatedText !== undefined && textDiffers(fields.translatedText, current.translatedText)) || kindChanged);
   const rows = tx
     .update(pageBlocks)
     .set({
@@ -251,6 +260,7 @@ function updateBlockIn(tx: Tx, pageId: string, idx: number, fields: BlockFields,
       textRev: textChanged ? nextTextRev(tx, pageId) : undefined,
       styleJson: fields.style === undefined ? undefined : fields.style === null ? null : JSON.stringify(fields.style),
       styleId: fields.styleId,
+      ...(kindChanged ? { kind: fields.kind, renderJson: null, areaJson: null, cleanJson: null } : {}),
       updatedAt: sql`(datetime('now'))`,
     })
     .where(and(eq(pageBlocks.pageId, pageId), eq(pageBlocks.idx, idx)))

@@ -1,16 +1,22 @@
 /**
  * Characters Anime Ace has no glyph for: accented letters are its own letters with an accent drawn on, hearts, notes
- * and stars come from a second font, and the rest is written another way. What is measured is what is drawn.
+ * and stars come from a second font, kana and kanji from another, and the rest is written another way. What is
+ * measured is what is drawn.
  */
 import { describe, expect, test } from "bun:test";
 import { parse, Path, type PathCommand } from "opentype.js";
 import { LetteringFace, pathData } from "@/shared/lettering-face";
-import { FACE_TRAITS, FONT_VARIANTS, type FontVariant, isAsciiPunctuation, pageMaxFontSize, rectArea, typesetPage } from "@/shared/typeset";
+import { FACE_TRAITS, FONT_VARIANTS, type FontVariant, isAsciiPunctuation, isJapaneseScript, pageMaxFontSize, rectArea, typesetPage } from "@/shared/typeset";
 import { FONT_FILES, getTypesetter } from "@/services/typeset-service";
 
 const load = async (name: keyof typeof FONT_FILES) => parse(await Bun.file(FONT_FILES[name]).arrayBuffer());
-const faceOf = async (variant: FontVariant) =>
-  new LetteringFace(await load(variant), FACE_TRAITS[variant], [await load("symbols"), { font: await load("ascii"), covers: isAsciiPunctuation }]);
+/** The fallbacks as the typesetter has them (see `Typesetter.fromBuffers`). */
+const fallbacks = async () => [
+  await load("symbols"),
+  { font: await load("ascii"), covers: isAsciiPunctuation },
+  { font: await load("japanese"), covers: isJapaneseScript },
+];
+const faceOf = async (variant: FontVariant) => new LetteringFace(await load(variant), FACE_TRAITS[variant], await fallbacks());
 
 /** Where `forms` is drawn at 100 px on baseline 0: y grows downwards, so the top of a letter is negative. */
 const drawn = (face: LetteringFace, forms: string) => face.path(forms, 0, 0, 100).getBoundingBox();
@@ -108,6 +114,69 @@ describe("braces and the caret", () => {
   });
 });
 
+describe("Japanese", () => {
+  /**
+   * Kana, kanji and the marks that go with them, a sample of each kind the font was cut to: jōyō kanji (鬱 and 𠮟 from
+   * beyond JIS's first level) and first-level kanji the jōyō list leaves out (嘘 嬉 喋 噛).
+   */
+  const JAPANESE = "あがゃゝアヴッヽㇰｱ漢字読鬱𠮟叱嘘嬉喋噛々〆〇ー【】";
+
+  test.each([...FONT_VARIANTS])("%s: kana and kanji are lettered in the Japanese font's glyphs, never the empty box", async (variant) => {
+    const face = await faceOf(variant), japanese = await load("japanese");
+    // What a character nothing covers is drawn as: the lettering font's glyph 0
+    const box = outline(face, "한");
+    expect(box).toBe(pathData(new LetteringFace(await load(variant)).path("\u0378", 0, 0, 100)));
+    for (const char of JAPANESE) {
+      expect([char, face.has(char), japanese.charToGlyphIndex(char) > 0]).toEqual([char, true, true]);
+      expect([char, outline(face, char) !== box]).toEqual([char, true]);
+      // The Japanese font's own outline, scaled and moved but point for point
+      expect([char, face.path(char, 0, 0, 100).commands.length]).toEqual([char, japanese.charToGlyph(char).path.commands.length]);
+    }
+  });
+
+  test.each([...FONT_VARIANTS])("%s: sized and set level with the capitals, as the other fallbacks are", async (variant) => {
+    const face = await faceOf(variant);
+    const capital = drawn(face, "H"), height = capital.y2 - capital.y1;
+    for (const char of "漢字あアー") {
+      const glyph = drawn(face, char);
+      // The glyph sits on the Japanese font's baseline, its capitals matched to these: ー lies across the middle
+      expect([char, Math.abs((glyph.y1 + glyph.y2) / 2 - (capital.y1 + capital.y2) / 2) < 8]).toEqual([char, true]);
+      expect(face.advance(char, 100) - (glyph.x2 - glyph.x1)).toBeLessThan(20);
+      expect(glyph.x1).toBeGreaterThan(0);
+    }
+    // A kanji fills more of the em than a capital does, so it stands a little taller than these: as much taller as it
+    // is than the Japanese font's own H (which the font keeps for this), less the fallbacks' 5%
+    const kanji = drawn(face, "漢"), japanese = await load("japanese");
+    const [theirs, theirH] = [japanese.charToGlyph("漢").getBoundingBox(), japanese.charToGlyph("H").getBoundingBox()];
+    expect((kanji.y2 - kanji.y1) / height).toBeCloseTo(((theirs.y2 - theirs.y1) / (theirH.y2 - theirH.y1)) * 0.95, 2);
+  });
+
+  test("only Japanese is taken from it: never Latin, nor what the stand-ins write the English way", async () => {
+    for (const char of "あア漢ー々〆〇【") expect([char, isJapaneseScript(char)]).toEqual([char, true]);
+    for (const char of "「」『』、。〜・…H1!") expect([char, isJapaneseScript(char)]).toEqual([char, false]);
+    const face = await faceOf("bold");
+    expect(face.drawable("「はい」、ね。〜・『漢』")).toBe("\"はい\",ね.~•\"漢\"");
+    // A font without Latin borrows none from it, though the Japanese font has an H (to be sized by)
+    const symbolsOnly = new LetteringFace(await load("symbols"), {}, await fallbacks());
+    expect((await load("japanese")).charToGlyphIndex("H")).toBeGreaterThan(0);
+    expect(symbolsOnly.has("H")).toBe(false);
+    expect(symbolsOnly.has("あ")).toBe(true);
+  });
+
+  test("the typesetter letters a bubble left in Japanese, and English as before", async () => {
+    const typesetter = await getTypesetter();
+    const area = rectArea({ x: 0, y: 0, w: 3000, h: 300 }, false);
+    expect(typesetter.layout("「まだ日本語だ」", area, 60).lines.map((line) => line.text)).toEqual(["\"まだ日本語だ\""]);
+    const width = (text: string) => {
+      const [{ paths }] = typesetPage(typesetter, [{ id: 1, text, area, style: {} }], { width: 3000, height: 3000 }).blocks;
+      return paths!.bounds.x2 - paths!.bounds.x1;
+    };
+    // Five glyphs, each the width of a full square, where five empty boxes are narrow
+    expect(width("まだ日本語")).toBeGreaterThan(width("한한한한한") * 2);
+    expect(typesetter.layout("WAIT, NO!", area, 60).lines.map((line) => line.text)).toEqual(["WAIT, NO!"]);
+  });
+});
+
 describe("what nothing has a glyph for", () => {
   test("is written another way where there is one", async () => {
     const face = await faceOf("bold");
@@ -119,8 +188,8 @@ describe("what nothing has a glyph for", () => {
   test("an emoji is left out, but a letter isn't: losing it would lose words", async () => {
     const face = await faceOf("bold");
     expect(face.drawable("Hi😀!")).toBe("Hi!");
-    expect(face.drawable("漢 ok")).toBe("漢 ok");
-    expect(outline(face, "漢")).not.toBe("");
+    expect(face.drawable("한 ok")).toBe("한 ok");
+    expect(outline(face, "한")).not.toBe("");
   });
 
   test("an accent typed as its own character joins its letter", async () => {

@@ -4,8 +4,9 @@
  * Sampled rather than asked for, because the numbers that matter here aren't in the JS runtime. The models are
  * native allocations inside onnxruntime and libvips — `heapStats()` reports a few hundred kilobytes while the
  * process holds gigabytes — so memory is taken as the process's resident set, and processor time from the whole
- * process. That is fair to a stage because the pipeline's heavy work runs under `runExclusiveResult`: while a
- * stage is measured, nothing else in this server is competing with it.
+ * process. That is mostly fair to a stage: whole-page runs go one at a time (`runExclusiveResult`), and the heavy
+ * models take their turns one call at a time (`modelTurn`). Studio work on another page may run beside a page's run
+ * (`runBeside`), and then the two share the figures while they overlap.
  *
  * The language model is another process (llama.cpp's llama-server, services/llama-server.ts), where most of its memory
  * and processor go, so the process it runs in is read too, from /proc, while it runs: its own figure beside this

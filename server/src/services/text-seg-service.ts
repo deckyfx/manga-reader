@@ -163,6 +163,8 @@ export function textSegModelPath(): string {
 }
 
 const segmenter = holdModel("text_seg", {
+  // Heavy: one call at a time with the other heavy models, whoever asks (page-queue modelTurn)
+  oneAtATime: true,
   name: "Text detector",
   load: () => TextSegmenter.load(textSegModelPath()),
   unload: (loaded) => loaded.release(),

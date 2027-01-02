@@ -100,7 +100,7 @@ const POLICY: { prefix: string; needs: UserRole | "public"; sessionOnly?: boolea
   { prefix: "/api/settings/engine", needs: "admin", sessionOnly: true },
   // Every runtime setting, keys and addresses among them, and the tests that call the servers they name
   { prefix: "/api/settings/runtime", needs: "admin", sessionOnly: true },
-  // Gigabytes onto the server's disk
+  // Gigabytes onto the server's disk, and what a language-model server of its own has pulled
   { prefix: "/api/settings/llm", needs: "admin", sessionOnly: true },
   { prefix: "/api/settings/sfx-level", needs: "admin", sessionOnly: true },
   { prefix: "/api/settings/dictionary-notes", needs: "admin", sessionOnly: true },

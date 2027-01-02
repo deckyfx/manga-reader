@@ -88,6 +88,7 @@ import {
 
 import { CanvasToolbar } from "./CanvasToolbar";
 import { LetteringPanelFrame } from "./LetteringPanelFrame";
+import { clampPanelPin, readPanelPin, savePanelPin, type PanelPin } from "./panel-pin";
 import { hiddenBoxCount, recleanPlan, syncLettering, syncRegions, type Entry } from "./layer-sync";
 import type { PageCanvasProps } from "./props";
 import { useCanvasShortcuts } from "./useCanvasShortcuts";
@@ -168,8 +169,19 @@ export function PageCanvas({
   const letteringRef = useRef(new Map<number, LetteringObject>());
   const panelHostRef = useRef<HTMLDivElement>(null);
   const [panelPosition, setPanelPosition] = useState<{ left: number; top: number } | null>(null);
-  /** Where the user dragged the lettering panel; it stays there for every selection until it's set to follow again. */
-  const [panelPin, setPanelPin] = useState<{ left: number; top: number } | null>(null);
+  /**
+   * Where the user dragged the lettering panel; it stays there for every selection, and every page, until it's set to
+   * follow again. Read as the canvas mounts (once per page) and clamped to this canvas area by updatePanelRef.
+   */
+  const [panelPin, setPanelPin] = useState<PanelPin | null>(readPanelPin);
+  /**
+   * The user's own moves (a drag, Follow) are kept; the re-clamp below is not, so a window made smaller for a moment
+   * doesn't pull the place kept for the next page in with it.
+   */
+  const pinPanel = useCallback((pin: PanelPin | null) => {
+    setPanelPin(pin);
+    savePanelPin(pin);
+  }, []);
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   const historyRef = useRef<CommandHistory | null>(null);
   historyRef.current ??= new CommandHistory(rerender);
@@ -431,6 +443,11 @@ export function PageCanvas({
   /** Whether the clean passes remove several blocks, as one step; undo gives each its own choice back, and whose it was. */
   const includeBlocks = useCallback((ids: readonly number[], include: boolean) => {
     editBlocksAsOne(ids, include ? `Clean ${ids.length} regions` : `Leave ${ids.length} regions uncleaned`, () => ({ include }));
+  }, [editBlocksAsOne]);
+
+  /** Makes several blocks text blocks or sound effects, as one step; undo gives each its kind and cleaning choice back. */
+  const kindBlocks = useCallback((ids: readonly number[], kind: "text" | "sfx") => {
+    editBlocksAsOne(ids, kind === "text" ? `Make ${ids.length} regions text` : `Make ${ids.length} regions sound effects`, () => ({ kind }));
   }, [editBlocksAsOne]);
 
   /**
@@ -1455,12 +1472,7 @@ export function PageCanvas({
     const host = panelHostRef.current;
     // A pinned panel is re-clamped when the canvas area shrinks (window or side panel resize), so it stays reachable
     if (host) {
-      setPanelPin((pin) => {
-        if (!pin) return pin;
-        const left = Math.min(pin.left, Math.max(0, host.clientWidth - PANEL_WIDTH));
-        const top = Math.min(pin.top, Math.max(0, host.clientHeight - PANEL_OUTER_HEIGHT));
-        return left === pin.left && top === pin.top ? pin : { left, top };
-      });
+      setPanelPin((pin) => (pin ? clampPanelPin(pin, host.clientWidth, host.clientHeight) : pin));
     }
     const block = selectedId !== null ? blocks.find((b) => b.id === selectedId) : undefined;
     if (!canvas || !host || mode !== "lettering" || !block || !renderLetteringPanel || (block.kind !== "text" && block.kind !== "sfx")) {
@@ -1545,14 +1557,24 @@ export function PageCanvas({
           styles={styles.filter((s) => s.workspace_id === workspaceId)}
           onNamedStyle={(styleId) => onNamedStyle?.(picked, styleId)}
           onInclude={(include) => includeBlocks(picked, include)}
+          onKind={(kind) => kindBlocks(picked, kind)}
           onDelete={() => deleteWhenSaved(picked)}
           onClear={() => onSelect(null)}
         />
       )}
       <div ref={panelHostRef} className="relative flex-1 min-h-0 overflow-hidden">
-        <div ref={hostRef} className="absolute inset-0" />
+        <div
+          ref={hostRef}
+          className="absolute inset-0"
+          // Working on the page takes the keyboard back from a toolbar button left focused, so Tab walks the bubbles
+          // (editor-keys.ts: only while the page has the keyboard) rather than the controls
+          onPointerDown={() => {
+            const active = document.activeElement;
+            if (active instanceof HTMLElement && active.matches("button, a, [role='button'], [role='tab'], [role='radio']")) active.blur();
+          }}
+        />
         {mode === "lettering" && panelPosition && panelSpot && selectedId !== null && renderLetteringPanel && (
-          <LetteringPanelFrame spot={panelSpot} pinned={panelPin !== null} onPin={setPanelPin} hostRef={panelHostRef}>
+          <LetteringPanelFrame spot={panelSpot} pinned={panelPin !== null} onPin={pinPanel} hostRef={panelHostRef}>
             {renderLetteringPanel(selectedId)}
           </LetteringPanelFrame>
         )}

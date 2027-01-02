@@ -444,13 +444,16 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
     "/volumes",
     async ({ body, status }) => {
       if (!(await SeriesStore.findById(body.series_id))) return status(404, { error: "series not found" });
-      await VolumeStore.insert({
+      const volume = await VolumeStore.insert({
         seriesId: body.series_id,
         title: body.title,
         number: body.number ?? null,
         sortOrder: body.sort_order ?? (await VolumeStore.nextOrder(body.series_id)),
       });
-      return (await seriesDetail(body.series_id)) ?? status(404, { error: "series not found" });
+      const detail = await seriesDetail(body.series_id);
+      // As the chapter route answers: the whole series, plus which volume this request made, so the caller can put a
+      // chapter straight into it (a volume of the same title made at the same moment would look no different)
+      return detail ? { ...detail, volume_id: volume.id } : status(404, { error: "series not found" });
     },
     {
       body: t.Object({
@@ -459,7 +462,7 @@ export const managePlugin = new Elysia({ prefix: "/manage/api" })
         number: t.Optional(t.Nullable(t.String({ maxLength: 20 }))),
         sort_order: t.Optional(t.Integer({ minimum: 0 })),
       }),
-      response: { 200: SeriesDetail, 404: ErrBody },
+      response: { 200: t.Composite([SeriesDetail, t.Object({ volume_id: t.Integer() })]), 404: ErrBody },
     },
   )
 

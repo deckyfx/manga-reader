@@ -15,9 +15,9 @@
  * PATCH /studio/api/pages/:id/blocks/:idx        edit source text / translation / include-in-cleaning / lettering style / named style (marks later stages stale)
  * POST  /studio/api/pages/:id/blocks/edit        the same edit on several blocks at once, all or none, answering with them as they were, confirm a line
  * GET   /studio/api/fonts                        the installed fonts a style can use besides Anime Ace
- * GET   /studio/api/fonts/:name                  a lettering font (regular / bold / italic / symbols), for the Studio's live preview
+ * GET   /studio/api/fonts/:name                  a lettering font (regular / bold / italic / symbols / ascii / japanese), for the Studio's live preview
  * GET   /studio/api/fonts/installed/:file        an installed font, for the Studio's live preview
- * GET   /studio/api/fonts/symbols/OFL.txt        the licence the symbol font comes under
+ * GET   /studio/api/fonts/symbols/OFL.txt        the licence the symbol font comes under (likewise ascii/, japanese/)
  * POST  /studio/api/pages/:id/place              find and store each block's text area (no burn), for the live preview
  * PUT   /studio/api/pages/:id/mask/:layer        save a painted mask layer (add / erase) as a PNG
  * DELETE /studio/api/pages/:id/mask/:layer       clear a painted mask layer
@@ -45,7 +45,7 @@ import { join } from "node:path";
 import type { Page, PageStageRow } from "@/db/schema";
 import { childLogger } from "@/lib/logger";
 import { ErrBody, optionalEnum } from "@/lib/schemas";
-import { runExclusiveResult, withPageLock } from "@/queue/page-queue";
+import { runBeside, withPageLock } from "@/queue/page-queue";
 import { fetchImage } from "@/services/image-fetch";
 import { enginesNotReady, ocrNotReady, pageEngines } from "@/services/page-engines";
 import { historyFile, listHistory, restoreResult } from "@/services/page-history";
@@ -65,7 +65,7 @@ import { FONT_NAMES, INSTALLED_FONT_PATTERN, type TextStyle } from "@/shared/typ
 import { LookSchema, NamedStyleSchema, StyleSchema, toNamedStyle } from "@/plugins/studio/style-schemas";
 import { stylesPlugin } from "@/plugins/studio/styles";
 import { TextStyleStore, type NamedStyle } from "@/stores/text-style-store";
-import { ASCII_FONT_LICENCE, SYMBOL_FONT_LICENCE } from "@/lib/licences";
+import { ASCII_FONT_LICENCE, JAPANESE_FONT_LICENCE, SYMBOL_FONT_LICENCE } from "@/lib/licences";
 import { imageSize, maskFromImage, maskToPng } from "@/lib/mask";
 import { pageDir, PageStore, type BlockFields, type StageName } from "@/stores/page-store";
 import { planBlockEdit } from "@/services/block-edit";
@@ -88,6 +88,9 @@ const PAGE_FILES = [
   "original.png", "overlay.png", "mask.png", "mask-add.png", "mask-erase.png",
   "clean-text.png", "clean-sfx.png", RETOUCH_FILE, "render-overlay.png", "result.png",
 ] as const;
+
+/** The bundled fonts under the OFL, each served with a link to its licence (at `/fonts/<name>/OFL.txt`). */
+const FALLBACK_FONT_LICENCES: ReadonlySet<string> = new Set(["symbols", "ascii", "japanese"]);
 
 /** Largest encoded mask layer accepted (a 1-bit page PNG is far smaller). */
 const MAX_MASK_BYTES = 8 * 1024 * 1024;
@@ -307,7 +310,7 @@ const RecleanResult = t.Object({ ...PageDetail.properties, patch: t.Nullable(Cle
  */
 async function refreshInk(pageId: string, label: string): Promise<void> {
   try {
-    await runExclusiveResult(async () => {
+    await runBeside(async () => {
       const pipeline = new PagePipeline(pageDir(pageId), () => {}, PageStore.repository(pageId));
       const job = await pipeline.readJob();
       if (job) {
@@ -453,6 +456,15 @@ const BlockEditBody = {
    * The canvas sends none, and writes over whatever is there.
    */
   rev: t.Optional(t.Integer({ minimum: 0 })),
+  /**
+   * Makes it a text block or a sound effect (the detector took one for the other): it leaves one clean pass for the
+   * other, is cleaned as the new kind by a person's choice, and a block made text is read and translated. Only with
+   * `include`, `include_edited`, `needs_ocr` and `needs_translate`, which an undo sends to put back what the change
+   * replaced. Not `t.UnionEnum`, whose default Elysia would fill into every edit that says nothing of the kind.
+   */
+  kind: optionalEnum(["text", "sfx"] as const),
+  /** Whether the block waits for a translation, as an undo of a kind change puts it back. Only alongside `kind`. */
+  needs_translate: t.Optional(t.Boolean()),
 };
 
 /** Why an edit of `block` can't be made as sent, or null when it can. */
@@ -462,18 +474,28 @@ function editRefusal(
   body: {
     source_text?: string | null; translated_text?: string; include?: boolean; include_edited?: boolean; style?: TextStyle | null;
     style_id?: number | null; clear_look?: boolean; source_edited?: boolean; translation_edited?: boolean; needs_ocr?: boolean; confirmed?: boolean; rev?: number;
+    kind?: "text" | "sfx"; needs_translate?: boolean;
   },
 ): { code: 404 | 409 | 422; error: string } | null {
   if (body.source_text === undefined && body.translated_text === undefined && body.include === undefined && body.style === undefined
-    && body.style_id === undefined && !body.clear_look && body.confirmed === undefined) {
+    && body.style_id === undefined && !body.clear_look && body.confirmed === undefined && body.kind === undefined) {
     return { code: 422, error: "nothing to update" };
+  }
+  // A new kind decides what is cleaned and read by itself: texts, styles or a confirmation sent with it would be planned
+  // for the block as the old kind
+  if (body.kind !== undefined && (body.source_text !== undefined || body.translated_text !== undefined || body.style !== undefined
+    || body.style_id !== undefined || body.clear_look || body.confirmed !== undefined)) {
+    return { code: 422, error: "a block's kind is changed by itself, with only whether it is cleaned and read" };
   }
   if (body.clear_look && body.style !== undefined) return { code: 422, error: "a style is either sent or its look cleared, not both" };
   if ((body.source_edited !== undefined && body.source_text === undefined) || (body.translation_edited !== undefined && body.translated_text === undefined)) {
     return { code: 422, error: "who wrote a text can only be said along with that text" };
   }
-  if (body.needs_ocr !== undefined && body.source_text === undefined) return { code: 422, error: "whether to read a region again goes with its source text" };
+  if (body.needs_ocr !== undefined && body.source_text === undefined && body.kind === undefined) {
+    return { code: 422, error: "whether to read a region again goes with its source text or its kind" };
+  }
   if (body.include_edited !== undefined && body.include === undefined) return { code: 422, error: "whose choice the cleaning is goes with that choice" };
+  if (body.needs_translate !== undefined && body.kind === undefined) return { code: 422, error: "whether a block waits for a translation goes with its kind" };
   const box = body.style?.box;
   if (box && (box.x + box.w > page.width || box.y + box.h > page.height)) return { code: 422, error: "text box extends outside the page" };
   if (!block) return { code: 404, error: "block not found" };
@@ -610,7 +632,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
         "content-type": "font/ttf",
         "cache-control": "public, max-age=86400",
         // A browser is handed a copy of the font, and so is told where its licence is
-        ...(params.name === "symbols" || params.name === "ascii" ? { link: `</studio/api/fonts/${params.name}/OFL.txt>; rel="license"` } : {}),
+        ...(FALLBACK_FONT_LICENCES.has(params.name) ? { link: `</studio/api/fonts/${params.name}/OFL.txt>; rel="license"` } : {}),
       },
     }),
     { params: t.Object({ name: t.UnionEnum([...FONT_NAMES]) }) },
@@ -620,6 +642,9 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
     headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=86400" },
   }))
   .get("/fonts/ascii/OFL.txt", () => new Response(ASCII_FONT_LICENCE, {
+    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=86400" },
+  }))
+  .get("/fonts/japanese/OFL.txt", () => new Response(JAPANESE_FONT_LICENCE, {
     headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=86400" },
   }))
 
@@ -911,8 +936,9 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       const sfxLevel = level === "off" && asked === undefined ? sfxLevelWhenOn() : level;
 
       try {
-        // The page lock keeps edits out while this reads, processes and writes the blocks; the global queue shares the CPU
-        await runExclusiveResult(() => {
+        // The page lock keeps edits out (and waits for the page's own run) while this reads, processes and writes the
+        // blocks; it doesn't wait for other pages' runs (runBeside), and the heavy models take their turns call by call
+        await runBeside(() => {
           const pipeline = new PagePipeline(pageDir(params.id), () => {}, PageStore.repository(params.id));
           return runPageStage(params.id, pipeline, stage, pageEngines, { blockIds: body.block_ids, sfxLevel });
         }, `page ${params.id} ${stage}`);
@@ -942,7 +968,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
       const check = await editablePage(params.id);
       if ("code" in check) return status(check.code, { error: check.error });
       try {
-        await runExclusiveResult(async () => {
+        await runBeside(async () => {
           const job = await PageStore.readJob(params.id);
           if (!job) throw new Error("page has no blocks yet");
           const pipeline = new PagePipeline(pageDir(params.id), () => {}, PageStore.repository(params.id));
@@ -1029,7 +1055,7 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
         // Marked before the cleaned image is rewritten, so a failure after the write can't leave render looking fresh.
         await PageStore.markStale(params.id, ["render"]);
         await PageStore.noteHandEdit(params.id);
-        patch = await runExclusiveResult(async () => {
+        patch = await runBeside(async () => {
           const pipeline = new PagePipeline(pageDir(params.id), () => {}, PageStore.repository(params.id));
           return (await pipeline.recleanAreas(body.areas, painted)).patch;
         }, `page ${params.id} re-clean`);

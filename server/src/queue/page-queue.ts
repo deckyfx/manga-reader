@@ -8,10 +8,49 @@ let pageQueue: Promise<void> = Promise.resolve();
 
 /** What the queue is running, while it runs it. Only labelled work says what it is; the rest reads as busy. */
 let running: string | null = null;
+/** Studio work running beside the queue (`runBeside`), by label. */
+const beside = new Set<string>();
 
-/** What the server is working on at this moment, or null when the queue is idle. */
+/** What the server is working on at this moment, or null when it is idle. */
 export function currentWork(): string | null {
-  return running;
+  const all = [running, ...beside].filter((label): label is string => label !== null);
+  return all.length > 0 ? all.join(" · ") : null;
+}
+
+/**
+ * Studio work on one page (a burn, a stage on chosen blocks, placing text, a re-clean) runs beside the page queue, not
+ * in it: a whole page's run holds the queue for its every stage, translation included — which, with a remote language
+ * model, is mostly waiting on the network — and work on another page had to wait all that time for nothing. What
+ * keeps it safe is elsewhere: the caller holds the page's own lock (so it still waits for that page's run), and the
+ * heavy models take their turns one call at a time (`modelTurn`), whoever asks. Measured and logged like queue work.
+ */
+export async function runBeside<T>(task: () => Promise<T>, label: string): Promise<T> {
+  const probe = startProbe();
+  // Two with the same label (the same page, which its lock doesn't allow) would share one entry: made unique
+  const entry = beside.has(label) ? `${label} (${crypto.randomUUID().slice(0, 4)})` : label;
+  beside.add(entry);
+  try {
+    return await task();
+  } finally {
+    beside.delete(entry);
+    const usage = probe.stop();
+    log.info({ work: label, beside: true, ...usageFields(usage) }, `${label} · ${describeUsage(usage)}`);
+  }
+}
+
+/** Tail of the heavy models' turns: see `modelTurn`. */
+let modelQueue: Promise<void> = Promise.resolve();
+
+/**
+ * One call at a time to the heavy models (the text detector, the bubble detector, LaMa), whoever asks: a page's run
+ * and a Studio action on another page no longer wait for each other as a whole, but two of these calls at once would
+ * hold two working memories (LaMa alone has taken gigabytes on a heavy page). Their holders take it on every use
+ * (`holdModel`'s `oneAtATime`). A call must not ask for another heavy model inside its turn.
+ */
+export function modelTurn<T>(task: () => Promise<T>): Promise<T> {
+  const result = modelQueue.then(task);
+  modelQueue = result.then(() => {}, () => {});
+  return result;
 }
 
 /**
