@@ -69,8 +69,12 @@ import { readToolset, saveToolset, toolsetScope } from "../studio/toolset";
 import { useEditorPage, useEditorStore } from "../stores/editor";
 import { ProcessingOverlay, StageCompare, FinalizedView } from "../studio/editor/views";
 import { useHeldWhile, useImageVersions } from "../studio/editor/image-versions";
-import { BlockEditor, readTranslateClean, SfxBlockRow, type QuickClean } from "../studio/editor/BlockRows";
-import { LetteringPanel } from "../studio/editor/StyleEditor";
+import { BlockRow, readTranslateClean, type QuickClean } from "../studio/editor/BlockRows";
+import { BlockWindow } from "../studio/editor/BlockWindow";
+import { WindowArea, type WindowPlace } from "../studio/canvas/BlockWindowFrame";
+import { adjacentBlock, blockOrder, windowStep } from "../studio/editor/block-list";
+import { shownPage, usePageDrafts, useTextDrafts } from "../studio/editor/text-drafts";
+import { useCanvasStore } from "../stores/canvas";
 import { HistoryPanel } from "../studio/editor/HistoryPanel";
 import { TuningPanel } from "../studio/editor/TuningPanel";
 import { SentNotesPanel } from "../studio/editor/SentNotesPanel";
@@ -204,9 +208,12 @@ export function StudioPageEditor() {
   // What the editor is showing: shared with the canvas, the block list and the lettering panel. Page-specific
   // state comes through useEditorPage, which holds the defaults until the store is this page's; the panel is a
   // habit of the person's, not a property of the page
-  const { view, canvasImage, selectedBlock, picked, imagesNonce } = useEditorPage(id);
+  const { view, canvasImage, selectedBlock, picked, imagesNonce, blockWindow } = useEditorPage(id);
   const panelCollapsed = useEditorStore((state) => state.panelCollapsed);
+  const windowFocus = useEditorStore((state) => state.windowFocus);
   const { setView, setCanvasImage, selectBlock: setSelectedBlock, setPanelCollapsed, imagesChanged } = useEditorStore.getState();
+  /** What is typed in the block window and not saved yet, laid over the page's blocks wherever a block is shown. */
+  const drafts = usePageDrafts(id);
   // A page opens fresh: nothing selected, no image rewritten yet. In a layout effect, not during render: this
   // editor is keyed by page, so a render-phase reset would notify the outgoing editor while this one renders.
   /** Which opening of the editor this component is, so its own leftovers can be told from the next visit's. */
@@ -214,6 +221,7 @@ export function StudioPageEditor() {
   const location = useLocation();
   useLayoutEffect(() => {
     useEditorStore.getState().openPage(id);
+    useTextDrafts.getState().open(id);
     opening.current = useEditorStore.getState().session;
     // Arriving from a check on another page: that check's block, selected
     const arriving = (location.state as { block?: unknown } | null)?.block;
@@ -246,6 +254,17 @@ export function StudioPageEditor() {
   const pickBlocks = (blockIds: readonly number[]): void => {
     if (thisEditor()) useEditorStore.getState().pickBlocks(blockIds);
   };
+  /** Opens the block window on a block; `focus` moves the keyboard into it. Only for the editor that asked, like selecting. */
+  const openBlockWindow = (blockId: number, focus: boolean): void => {
+    if (thisEditor()) useEditorStore.getState().openBlockWindow(blockId, focus);
+  };
+  // In Lettering mode the window follows the selection on the canvas, as the lettering panel it replaces did; the
+  // keyboard stays on the page, so the canvas's keys keep working until the window is entered
+  const canvasMode = useCanvasStore((state) => state.mode);
+  useEffect(() => {
+    if (canvasMode === "lettering" && selectedBlock !== null && view === "canvas") openBlockWindow(selectedBlock, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- openBlockWindow is a new function every render and reads only the store
+  }, [canvasMode, selectedBlock, view]);
   const canvasHandle = useRef<PageCanvasHandle>(null);
   /**
    * How the side panel and the lettering panel save a block: through the canvas, onto its undo stack, while it is
@@ -374,14 +393,28 @@ export function StudioPageEditor() {
       // A dialog keeps its keys while it is open, as for the other shortcuts
       if (!action || e.defaultPrevented || document.querySelector("[aria-modal='true']")) return;
       if (action.kind === "turn") {
-        // Typing moves the caret, and a menu, tab list or slider moves within itself
-        if (isTyping(e.target) || ownsArrowKeys(e.target)) return;
+        // Typing moves the caret, and a menu, tab list or slider moves within itself; nor from inside the block window,
+        // where the page leaving under it would be a surprise
+        if (isTyping(e.target) || ownsArrowKeys(e.target) || (e.target instanceof Element && e.target.closest("[role='dialog']"))) return;
         if (plainKeys.current.turn(action.direction)) e.preventDefault();
         return;
       }
       // Tab is how the keyboard goes from control to control: taken only while nothing has the focus but the page
       if (!keyboardOnPage(document.activeElement)) return;
       if (plainKeys.current.bubble(action.step)) e.preventDefault();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+  /** What Alt+↑ / Alt+↓ do on this page as it is now: the block before or after the selected one; set each render. */
+  const windowKeys = useRef<(step: -1 | 1) => boolean>(() => false);
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const step = windowStep(e);
+      // A dialog keeps its keys, and a list box opens on Alt+↓; typing doesn't stop it (what is typed is a draft, and
+      // its save is sent as the window moves on), so the texts of one block after another can be written in a row
+      if (step === null || e.defaultPrevented || document.querySelector("[aria-modal='true']") || (e.target instanceof HTMLSelectElement)) return;
+      if (windowKeys.current(step)) e.preventDefault();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -501,12 +534,6 @@ export function StudioPageEditor() {
       current && { ...current, blocks: current.blocks.map((b) => (b.id === blockId ? { ...b, style } : b)) });
   }, [qc, id]);
 
-  /** Shows typed lettering right away; the save that follows replaces it with the server's answer. */
-  const setBlockText = useCallback((blockId: number, text: string) => {
-    qc.setQueryData<StudioPageDetail>(["studio-page", id], (current) =>
-      current && { ...current, blocks: current.blocks.map((b) => (b.id === blockId ? { ...b, translated_text: text } : b)) });
-  }, [qc, id]);
-
   /**
    * Letters a block in a named style (null: none). The style's look replaces the look the block had; where its text
    * sits stays. Shown at once, but saved only after every save already scheduled or under way — a look override typed
@@ -616,9 +643,12 @@ export function StudioPageEditor() {
     });
   }, []);
 
-  // Lettering as the burn would draw it, from the same shared typesetter the server uses
+  // Lettering as the burn would draw it, from the same shared typesetter the server uses. Built from the page as it is
+  // shown, what is typed and not saved yet included, so the page redraws as the block window is typed in: the canvas
+  // is the window's preview. (Built from the saved page alone, typed text reached the canvas only once saved, which the
+  // side panel's old fields did when they were left — a click on the page.)
   const { typesetter, error: typesetterError } = useTypesetter();
-  const previewDetail = pageQ.data;
+  const previewDetail = useMemo(() => shownPage(pageQ.data, drafts), [pageQ.data, drafts]);
   const fontsQ = useQuery({ queryKey: ["studio-fonts"], queryFn: listFonts, staleTime: 60_000 });
   const fontArrivals = useInstalledFonts(typesetter, previewDetail, fontsQ.data?.installed);
   const letteringPlan = useMemo(
@@ -765,13 +795,16 @@ export function StudioPageEditor() {
   if (!detail) return <p className="m-4 text-sm text-red-400">{pageQ.error?.message ?? "Page not found"}</p>;
 
   const { page, stages, blocks } = detail;
+  /** The blocks as every view shows them: what is typed over them included. */
+  const shownBlocks = previewDetail?.blocks ?? blocks;
   const stageStatus = (name: string) => stages.find((s) => s.stage === name)?.status;
   const renderStage = stages.find((s) => s.stage === "render");
   const busy = isBusy(page.status);
   /** Nothing on the page can be changed: it is being translated, or it is locked (shown as it is, read-only). */
   const frozen = busy || page.locked;
-  const textBlocks = blocks.filter((b) => b.kind === "text");
-  const sfxBlocks = blocks.filter((b) => b.kind !== "text");
+  const textBlocks = shownBlocks.filter((b) => b.kind === "text");
+  const sfxBlocks = shownBlocks.filter((b) => b.kind !== "text");
+  const order = blockOrder(shownBlocks);
   const openChecks = checksQ.data?.open ?? 0;
   // The pages the server compares this one's lines with: its chapter's when it has one, as for translation context
   const checkScope: CheckScope | null = chapterId !== null ? { kind: "chapter", id: chapterId } : workspaceId !== null ? { kind: "workspace", id: workspaceId } : null;
@@ -1087,11 +1120,21 @@ export function StudioPageEditor() {
     bubble: (step) => {
       const current = useEditorStore.getState().selectedBlock;
       if (current === null || busy || page.finalized) return false;
-      const next = stepBlock([...textBlocks, ...sfxBlocks].map((b) => b.id), current, step);
+      const next = stepBlock(order, current, step);
       if (next === null) return false;
       selectBlock(next);
       return true;
     },
+  };
+  // In the list's order, stopping at either end; the window, when open, moves with the selection
+  windowKeys.current = (step) => {
+    const current = useEditorStore.getState().selectedBlock;
+    if (current === null || busy || page.finalized) return false;
+    const next = adjacentBlock(order, current, step);
+    if (next === null) return true;
+    if (useEditorStore.getState().blockWindow) openBlockWindow(next, false);
+    else selectBlock(next);
+    return true;
   };
 
   const findScope = workspaceId !== null ? { workspace_id: workspaceId } : page.location ? { chapter_id: page.location.chapter_id } : null;
@@ -1105,6 +1148,45 @@ export function StudioPageEditor() {
   const glossaryTarget: GlossaryTarget | null = seriesOfPage && !frozen
     ? { seriesId: seriesOfPage.id, seriesTitle: seriesOfPage.title, add: (ja, en) => setGlossaryAdd({ ja, en }) }
     : null;
+
+  /**
+   * The block window on block `blockId`, where the canvas (beside its bubble) or the Compare view places it: the block
+   * as it is shown, over the block as saved, writing through the same saves as everything else.
+   */
+  const renderWindow = (blockId: number, place: WindowPlace) => {
+    const shown = shownBlocks.find((b) => b.id === blockId);
+    const saved = blocks.find((b) => b.id === blockId);
+    if (!shown || !saved || (shown.kind !== "text" && shown.kind !== "sfx")) return null;
+    // Cleaned again on the canvas, where the page's text has been cleaned at all
+    const canReclean = view === "canvas" && !frozen && stageStatus("clean_text") !== undefined;
+    return (
+      <BlockWindow
+        place={place}
+        pageId={page.id}
+        block={shown}
+        saved={saved}
+        draft={drafts.get(blockId)}
+        disabled={frozen}
+        onChanged={setDetail}
+        trackSave={trackSave}
+        afterSaves={afterSaves}
+        queued={queued}
+        quick={quick}
+        setBlockStyle={setBlockStyle}
+        onDelete={() => void removeBlock(blockId)}
+        checks={checksQ.data}
+        checksLoading={checksQ.isFetching}
+        onChecksChanged={setChecks}
+        previous={adjacentBlock(order, blockId, -1)}
+        next={adjacentBlock(order, blockId, 1)}
+        onStep={(to) => openBlockWindow(to, false)}
+        onClose={() => useEditorStore.getState().closeBlockWindow()}
+        reclean={canReclean ? () => afterSaves(`reclean:${blockId}`, () => canvasHandle.current?.recleanBlock(blockId)) : null}
+        focusRequest={windowFocus}
+      />
+    );
+  };
+  const windowShown = blockWindow && selectedBlock !== null && !page.finalized;
 
   return (
     <GlossaryTargetContext.Provider value={glossaryTarget}>
@@ -1284,7 +1366,7 @@ export function StudioPageEditor() {
             imageUrl={imageUrl(canvasImage)}
             originalUrl={imageUrl("original.png")}
             page={{ width: page.width, height: page.height }}
-            blocks={blocks}
+            blocks={shownBlocks}
             styles={detail.styles}
             workspaceId={workspaceId}
             onNamedStyle={applyStyleToMany}
@@ -1310,22 +1392,9 @@ export function StudioPageEditor() {
               if (mode === "lettering") showCleaned();
             }}
             onWantsCleaned={showCleaned}
-            renderLetteringPanel={(blockId) => {
-              const block = blocks.find((b) => b.id === blockId);
-              return block ? (
-                <LetteringPanel
-                  key={block.id}
-                  pageId={page.id}
-                  block={block}
-                  disabled={frozen}
-                  onChanged={setDetail}
-                  trackSave={trackSave}
-                  setBlockStyle={setBlockStyle}
-                  setBlockText={setBlockText}
-                  onDelete={() => void removeBlock(block.id)}
-                />
-              ) : null;
-            }}
+            windowOpen={windowShown}
+            renderBlockWindow={renderWindow}
+            onOpenBlock={(blockId) => openBlockWindow(blockId, true)}
             toolbarStart={
               <select
                 aria-label="Canvas background image"
@@ -1344,7 +1413,10 @@ export function StudioPageEditor() {
             }
           />
         ) : (
-          <StageCompare imageUrl={imageUrl} onTurnPage={turnPage} />
+          // No bubble to put the window beside here: it keeps a place of its own
+          <WindowArea window={windowShown && selectedBlock !== null ? (place) => renderWindow(selectedBlock, place) : null}>
+            <StageCompare imageUrl={imageUrl} onTurnPage={turnPage} />
+          </WindowArea>
         )}
 
         {panelCollapsed ? (
@@ -1396,14 +1468,17 @@ export function StudioPageEditor() {
           {checkScope && <GroupChecks scope={checkScope} currentPageId={page.id} onOpen={openCheck} />}
           {typesetterError && <p className="text-xs text-red-400">Lettering preview unavailable: {typesetterError}</p>}
           {placeError && <p className="text-xs text-amber-400">Couldn't place the lettering yet: {placeError}</p>}
-          {textBlocks.map((block) => (
-            <BlockEditor key={block.id} pageId={page.id} block={block} disabled={frozen} onChanged={setDetail} trackSave={trackSave} afterSaves={afterSaves} queued={queued} quick={quick} selected={selectedBlock === block.id} picked={picked.includes(block.id)} onSelect={() => selectBlock(block.id)} onPick={() => pickBlock(block.id)} setBlockStyle={setBlockStyle} onDelete={() => void removeBlock(block.id)} />
-          ))}
+          {/* To read; a row opens the block window, where the block is edited */}
+          <div className="space-y-1.5" aria-label="Text blocks">
+            {textBlocks.map((block) => (
+              <BlockRow key={block.id} block={block} styles={detail.styles} draft={drafts.get(block.id)} checks={checksQ.data?.issues ?? []} selected={selectedBlock === block.id} picked={picked.includes(block.id)} onOpen={() => openBlockWindow(block.id, true)} onPick={() => pickBlock(block.id)} />
+            ))}
+          </div>
           {sfxBlocks.length > 0 && (
-            <div className="pt-2 border-t border-gray-800 space-y-1.5">
+            <div className="pt-2 border-t border-gray-800 space-y-1.5" aria-label="Sound effects">
               <div className="text-xs text-gray-400">Sound effects · ticked ones are removed by Clean SFX; give one lettering to draw it again</div>
               {sfxBlocks.map((block) => (
-                <SfxBlockRow key={block.id} pageId={page.id} block={block} disabled={frozen} onChanged={setDetail} trackSave={trackSave} quick={quick} selected={selectedBlock === block.id} picked={picked.includes(block.id)} onSelect={() => selectBlock(block.id)} onPick={() => pickBlock(block.id)} setBlockStyle={setBlockStyle} onDelete={() => void removeBlock(block.id)} />
+                <BlockRow key={block.id} block={block} styles={detail.styles} draft={drafts.get(block.id)} checks={checksQ.data?.issues ?? []} selected={selectedBlock === block.id} picked={picked.includes(block.id)} onOpen={() => openBlockWindow(block.id, true)} onPick={() => pickBlock(block.id)} />
               ))}
             </div>
           )}

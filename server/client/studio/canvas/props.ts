@@ -7,6 +7,7 @@ import type { LetteringItem } from "../text/typesetter";
 import type { SaveBlock } from "../editor/block-save";
 import type { Toolset } from "../toolset";
 import type { EditMode } from "./config";
+import type { WindowPlace } from "./BlockWindowFrame";
 import type { PageSize } from "./geometry";
 
 /** What the page editor can ask the canvas to do. */
@@ -26,6 +27,8 @@ export interface PageCanvasHandle {
    * once the change is saved, or has failed.
    */
   applyStyleToBlocks: (ids: readonly number[], styleId: number | null) => Promise<void>;
+  /** Cleans a block's region again on the cleaned page, as Re-clean does the selected one's, after the queued changes. */
+  recleanBlock: (id: number) => void;
 }
 
 export interface PageCanvasProps {
@@ -85,8 +88,12 @@ export interface PageCanvasProps {
   onModeChange?: (mode: EditMode) => void;
   /** The retouch tool was picked: its brushes paint over the cleaned page, so that is what the background should be. */
   onWantsCleaned?: () => void;
-  /** Floating editor shown next to the selected block in Lettering mode. */
-  renderLetteringPanel?: (id: number) => ReactNode;
+  /** Whether the block window is open, on the selected block. */
+  windowOpen?: boolean;
+  /** The block window, placed by the canvas beside its bubble (or where it was dragged). */
+  renderBlockWindow?: (id: number, place: WindowPlace) => ReactNode;
+  /** A bubble double-clicked, or Enter pressed with one selected: its block window is asked for, with the keyboard. */
+  onOpenBlock?: (id: number) => void;
   /** The toolset the previous page was left with; read once, when the canvas opens. */
   initialToolset?: Toolset;
   /** Told whenever the toolset changes, so the next page can start from it. */

@@ -17,6 +17,7 @@ import {
   type CleanPatch,
   updateBlock,
   updateBlockGeometry,
+  ApiError,
   type BlockGeometry,
   type BlockPatch,
   type MaskLayerName,
@@ -36,7 +37,7 @@ import {
   type RegionKind,
 } from "./geometry";
 import { CommandHistory, type Command } from "./history";
-import { MaskLayers, type StrokeRecord } from "./mask-layers";
+import { MaskLayers, type Area, type StrokeRecord } from "./mask-layers";
 import { CloneAim } from "./brush";
 import { patchOf, RetouchLayer, type RemoveRecord, type RetouchRecord } from "./retouch-layer";
 import { LetteringObject, letteringIdOf } from "./lettering-object";
@@ -80,15 +81,14 @@ import {
   MIN_ZOOM,
   NOT_CLEANED,
   paints,
-  PANEL_OUTER_HEIGHT,
+  PANEL_PLACING_HEIGHT,
   PICK_COLOR,
   PANEL_WIDTH,
   type CanvasActions,
 } from "./config";
 
 import { CanvasToolbar } from "./CanvasToolbar";
-import { LetteringPanelFrame } from "./LetteringPanelFrame";
-import { clampPanelPin, readPanelPin, savePanelPin, type PanelPin } from "./panel-pin";
+import { clampPanelPin, readPanelPin, savePanelPin, windowSpot, type PanelPin } from "./panel-pin";
 import { hiddenBoxCount, recleanPlan, syncLettering, syncRegions, type Entry } from "./layer-sync";
 import type { PageCanvasProps } from "./props";
 import { useCanvasShortcuts } from "./useCanvasShortcuts";
@@ -113,7 +113,7 @@ const IMAGE_FAILED = "Could not load the page image";
  */
 export function PageCanvas({
   pageId, imageUrl, originalUrl, page, blocks, styles = [], workspaceId = null, disabled, selectedId, onSelect, picked: pickedIds, onPick, onPickArea, afterSaves, onDetail, onReload, toolbarStart, onImagesChanged,
-  lettering, textPreviewAvailable, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, renderLetteringPanel, initialToolset, onToolsetChange, onNamedStyle, ref,
+  lettering, textPreviewAvailable, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, windowOpen = false, renderBlockWindow, onOpenBlock, initialToolset, onToolsetChange, onNamedStyle, ref,
 }: PageCanvasProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   // Only blocks the page still has: one chosen may have been deleted, or the page reloaded, since
@@ -195,11 +195,11 @@ export function PageCanvas({
   const showTextLayer = showsTextLayer(useCanvasStore.getState(), textPreviewAvailable);
   const live = useRef({
     pageId, page, blocks, styles, workspaceId, disabled, selectedId, picked, lettering, textPreviewAvailable, afterSaves,
-    onSelect, onPick, onPickArea, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, onToolsetChange,
+    onSelect, onPick, onPickArea, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, onToolsetChange, onOpenBlock,
   });
   live.current = {
     pageId, page, blocks, styles, workspaceId, disabled, selectedId, picked, lettering, textPreviewAvailable, afterSaves,
-    onSelect, onPick, onPickArea, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, onToolsetChange,
+    onSelect, onPick, onPickArea, onDetail, onReload, onImagesChanged, onStylePreview, relayout, onTurnPage, onModeChange, onWantsCleaned, onPageRetouched, onToolsetChange, onOpenBlock,
   };
 
   // Every toolset change is handed on, so the workspace's next page opens with it
@@ -240,9 +240,9 @@ export function PageCanvas({
     });
   }, [enqueue, history]);
 
-  /** Puts the keyboard in the floating panel's lettering text field. */
-  const focusLetteringText = () => {
-    requestAnimationFrame(() => panelHostRef.current?.querySelector<HTMLTextAreaElement>("[data-lettering-text]")?.focus());
+  /** Asks for the block window on a block, with the keyboard in it (a double-click, or Enter). */
+  const openBlock = (id: number | null | undefined) => {
+    if (id !== null && id !== undefined) live.current.onOpenBlock?.(id);
   };
 
   /** Highest block id in a detail: a newly created block always gets the next index. */
@@ -467,6 +467,8 @@ export function PageCanvas({
       return detail;
     };
     enqueue(async () => {
+      /** The save names the text revision it was written over (the block window's do): refused, it changed nothing. */
+      let named = false;
       try {
         // A save that continues the step before (the same visit to a field) is undone with that step, and needs no
         // "before" of its own; asked and pushed at one moment, so the answer can't change in between
@@ -474,8 +476,12 @@ export function PageCanvas({
         // An edit worked out from the block reads it now, in its turn
         const stored = typeof edit === "function" || !history.joins(step, at) ? await getBlock(pageId, history.resolve(id)) : null;
         const after = typeof edit === "function" ? edit(stored!) : edit;
+        named = after.rev !== undefined;
         const before = history.joins(step, at) || !stored ? null : undoPatch(stored, after, canName);
         const detail = await apply(after);
+        // The text revision a save named is the one it was written over: a redo, after an undo made another, writes
+        // over that one as every step of the history does
+        const { rev: _named, ...again } = after;
         history.push({
           label: step.label,
           merge: step.merge,
@@ -483,11 +489,14 @@ export function PageCanvas({
           undo: async () => {
             if (before) await apply(before);
           },
-          redo: async () => void (await apply(after)),
+          redo: async () => void (await apply(again)),
         }, at);
         resolve(detail);
       } catch (err) {
         reject(err);
+        // Refused because the block's text moved on since the save's text was written (it named that revision):
+        // nothing changed, so the history stands; the caller says so and offers the choice
+        if (named && err instanceof ApiError && err.status === 409) return;
         // The queue shows the error, forgets the history and reloads the page, as for any failed change
         throw err;
       }
@@ -514,6 +523,10 @@ export function PageCanvas({
     saveBlock,
     exclusive,
     applyStyleToBlocks,
+    recleanBlock: (id: number) => {
+      const block = live.current.blocks.find((b) => b.id === id);
+      if (block && !live.current.disabled) reclean([{ x: block.x, y: block.y, w: block.w, h: block.h }], []);
+    },
     clearHistory: () => history.clear(),
     forgetWork: () => {
       history.clear();
@@ -876,13 +889,14 @@ export function PageCanvas({
       canvas.requestRenderAll();
     };
 
-    const finishPolygon = () => {
-      if (!polygon) return;
+    const finishPolygon = (): boolean => {
+      if (!polygon) return false;
       const points = polygon.points;
       cancelDrawing();
-      if (points.length < 3) return;
+      if (points.length < 3) return true;
       const geometry = polygonGeometry(points, live.current.page);
       if (geometry.w >= MIN_REGION && geometry.h >= MIN_REGION) createRegion(canvasState().kind, geometry);
+      return true;
     };
 
     const addPolygonPoint = (scene: { x: number; y: number }) => {
@@ -1138,12 +1152,14 @@ export function PageCanvas({
       if (geometry.w >= MIN_REGION && geometry.h >= MIN_REGION) createRegion(canvasState().kind, geometry);
     });
 
-    canvas.on("mouse:dblclick", () => {
+    canvas.on("mouse:dblclick", (opt) => {
       if (canvasState().mode === "lettering") {
-        focusLetteringText();
+        openBlock(letteringIdOf(opt.target) ?? live.current.selectedId);
         return;
       }
       if (canvasState().tool === "polygon") finishPolygon();
+      // A region double-clicked with the pointer opens its window; a drawing tool's double-click is only two clicks
+      else if (canvasState().tool === "select") openBlock(blockIdOf(opt.target));
     });
 
     // Live re-wrap while a lettering box is resized (once per frame)
@@ -1413,6 +1429,9 @@ export function PageCanvas({
     updatePanelRef.current();
   }, [lettering, mode, showTextLayer, showBoxes, disabled, selectedId, createRegion, deleteRegions, reshapeRegion, paintStroke, restyle]);
 
+  // The block window opening (or closing) is placed beside its bubble at once, not at the next render of the canvas
+  useEffect(() => updatePanelRef.current(), [windowOpen]);
+
   /** Loads the original for the restore brush; a failure shows the error, and picking the tool again tries again. */
   function loadOriginal(layer: RetouchLayer): void {
     layer.loadOriginal().catch((err: unknown) => {
@@ -1468,34 +1487,37 @@ export function PageCanvas({
   }, [pageId, history, setPaintedAreas]);
 
   // Keyboard: tools, undo / redo, delete, polygon finish / cancel, fit, space to pan
-  useCanvasShortcuts({ enqueue, history, canvasRef, spaceRef, actionsRef, live, focusLetteringText });
+  useCanvasShortcuts({ enqueue, history, canvasRef, spaceRef, actionsRef, live, openBlock });
 
-  /** Keeps the floating lettering panel next to the selected block, above or below it depending on the room. */
+  /** Keeps the block window beside the selected block, on the side with more room (see windowSpot). */
   const updatePanelRef = useRef<() => void>(() => {});
   updatePanelRef.current = () => {
     const canvas = canvasRef.current;
     const host = panelHostRef.current;
-    // A pinned panel is re-clamped when the canvas area shrinks (window or side panel resize), so it stays reachable
+    // A pinned window is re-clamped when the canvas area shrinks (window or side panel resize), so it stays reachable
     if (host) {
       setPanelPin((pin) => (pin ? clampPanelPin(pin, host.clientWidth, host.clientHeight) : pin));
     }
     const block = selectedId !== null ? blocks.find((b) => b.id === selectedId) : undefined;
-    if (!canvas || !host || mode !== "lettering" || !block || !renderLetteringPanel || (block.kind !== "text" && block.kind !== "sfx")) {
+    if (!canvas || !host || !windowOpen || !block || !renderBlockWindow) {
       setPanelPosition((current) => (current === null ? current : null));
       return;
     }
+    // Beside its lettering where it has some (moved, resized or turned), else beside its region
     const obj = letteringRef.current.get(block.id);
     const corners = obj
       ? obj.getCoords()
       : [new Point(block.x, block.y), new Point(block.x + block.w, block.y + block.h)];
     const screen = corners.map((p) => util.transformPoint(p, canvas.viewportTransform));
     const xs = screen.map((p) => p.x), ys = screen.map((p) => p.y);
-    const panelWidth = PANEL_WIDTH, panelHeight = PANEL_OUTER_HEIGHT, gap = 12;
-    const left = Math.min(Math.max(8, (Math.min(...xs) + Math.max(...xs)) / 2 - panelWidth / 2), Math.max(8, host.clientWidth - panelWidth - 8));
-    const below = Math.max(...ys) + gap;
-    const top = below + panelHeight <= host.clientHeight ? below : Math.max(8, Math.min(...ys) - gap - panelHeight);
-    setPanelPosition((current) =>
-      current && Math.abs(current.left - left) < 1 && Math.abs(current.top - top) < 1 ? current : { left: Math.round(left), top: Math.round(top) });
+    const area = { width: host.clientWidth, height: host.clientHeight };
+    const height = Math.min(PANEL_PLACING_HEIGHT, window.innerHeight * 0.8, area.height - 16);
+    const { left, top } = windowSpot(
+      { left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) },
+      area,
+      { width: Math.min(PANEL_WIDTH, area.width - 16), height },
+    );
+    setPanelPosition((current) => (current && Math.abs(current.left - left) < 1 && Math.abs(current.top - top) < 1 ? current : { left, top }));
   };
 
   const panelSpot = panelPin ?? panelPosition;
@@ -1503,10 +1525,11 @@ export function PageCanvas({
   // Re-clean targets: the painted spots when there are any, otherwise the selected region's box
   const { targets: recleanTargets, title: recleanTitle } = recleanPlan(paintedAreas, blocks, selectedId);
 
-  /** Runs after pending saves (so the painted layers are on the server); a failure only shows the error. */
-  const reclean = () => {
-    const used = paintedAreas;
-    const areas = recleanTargets;
+  /**
+   * Runs after pending saves (so the painted layers are on the server); a failure only shows the error. Cleans `areas`
+   * (the painted spots, or the selected region's box), and forgets the painted spots in `used` once done.
+   */
+  const reclean = (areas: Area[] = recleanTargets, used: Area[] = paintedAreas) => {
     // The areas belong to this page: the queued run must not re-clean, or update, a page opened meanwhile
     const targetPageId = pageId;
     if (areas.length === 0) return;
@@ -1544,7 +1567,7 @@ export function PageCanvas({
         toolbarStart={toolbarStart}
         disabled={disabled}
         textPreviewAvailable={textPreviewAvailable}
-        reclean={reclean}
+        reclean={() => reclean()}
         recleanTargets={recleanTargets}
         recleanTitle={recleanTitle}
         enqueue={enqueue}
@@ -1578,11 +1601,8 @@ export function PageCanvas({
             if (active instanceof HTMLElement && active.matches("button, a, [role='button'], [role='tab'], [role='radio']")) active.blur();
           }}
         />
-        {mode === "lettering" && panelPosition && panelSpot && selectedId !== null && renderLetteringPanel && (
-          <LetteringPanelFrame spot={panelSpot} pinned={panelPin !== null} onPin={pinPanel} hostRef={panelHostRef}>
-            {renderLetteringPanel(selectedId)}
-          </LetteringPanelFrame>
-        )}
+        {windowOpen && panelPosition && panelSpot && selectedId !== null && renderBlockWindow
+          && renderBlockWindow(selectedId, { spot: panelSpot, pinned: panelPin !== null, onPin: pinPanel, hostRef: panelHostRef })}
       </div>
     </section>
   );
