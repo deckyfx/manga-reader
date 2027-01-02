@@ -25,6 +25,12 @@ export interface TextDraft {
   rev: number;
   /** The server refused its save: the block changed since `rev`. Cleared by a choice. */
   conflict?: boolean;
+  /**
+   * The opening of the editor it was typed in, when that isn't the one holding it now: text refused after its editor
+   * moved on, offered again later. Of two such texts for a block, the later opening's is the newer. Typing over it, or
+   * choosing, makes it this opening's.
+   */
+  from?: number;
 }
 
 export type Drafts = ReadonlyMap<number, TextDraft>;
@@ -73,7 +79,9 @@ export function shownPage<P extends { blocks: DraftedBlock[] }>(page: P | undefi
  */
 export function typeDraft(drafts: Drafts, block: DraftedBlock, field: DraftField, text: string): Drafts {
   const current = drafts.get(block.id);
-  return new Map(drafts).set(block.id, { ...(current ?? { rev: block.text_rev }), [field]: text });
+  const draft: TextDraft = { ...(current ?? { rev: block.text_rev }), [field]: text };
+  delete draft.from;
+  return new Map(drafts).set(block.id, draft);
 }
 
 /**
@@ -110,6 +118,7 @@ export function rebaseDraft(drafts: Drafts, blockId: number, rev: number): Draft
   if (!current) return drafts;
   const draft: TextDraft = { ...current, rev };
   delete draft.conflict;
+  delete draft.from;
   return new Map(drafts).set(blockId, draft);
 }
 
@@ -152,17 +161,34 @@ interface DraftState {
 const refusedAway = new Map<string, Map<number, TextDraft>>();
 
 /**
- * Keeps text refused after its editor moved on. The page open in another opening takes it at once, unless something is
- * typed over that block there already (which is newer); any other page gets it when next opened.
+ * Whether `incoming`, text refused after its editor moved on (so it names `from`), is newer than `held` for the same
+ * block. A draft without `from` was typed in the opening holding it, `holder`, which is later than any opening whose
+ * refusal arrives there. Within one opening a block's saves run one after another, so a later refusal is a later edit.
+ */
+const newerThan = (incoming: TextDraft, held: TextDraft | undefined, holder: number): boolean =>
+  !held || (incoming.from ?? 0) >= (held.from ?? holder);
+
+/** Puts `draft` among the texts kept for `pageId` unless a newer one for that block is kept there already. */
+function keepAway(pageId: string, blockId: number, draft: TextDraft): void {
+  const kept = refusedAway.get(pageId) ?? new Map<number, TextDraft>();
+  if (newerThan(draft, kept.get(blockId), Infinity)) kept.set(blockId, draft);
+  refusedAway.set(pageId, kept);
+}
+
+/**
+ * Keeps text refused after its editor moved on (`draft.from` names that opening). The page open in another opening
+ * takes it at once, unless what is there for that block is newer (typed there, or refused from a later opening); any
+ * other page gets it when next opened.
  */
 export function keepRefusedAway(pageId: string, blockId: number, draft: TextDraft): void {
   const state = useTextDrafts.getState();
   if (state.pageId === pageId && state.opening !== 0) {
-    if (!state.drafts.has(blockId)) useTextDrafts.setState({ drafts: new Map(state.drafts).set(blockId, draft) });
+    if (newerThan(draft, state.drafts.get(blockId), state.opening)) {
+      useTextDrafts.setState({ drafts: new Map(state.drafts).set(blockId, draft) });
+    }
     return;
   }
-  const kept = refusedAway.get(pageId) ?? new Map<number, TextDraft>();
-  refusedAway.set(pageId, kept.set(blockId, draft));
+  keepAway(pageId, blockId, draft);
 }
 
 /** The open page's drafts, shared by the block window (which writes them) and everything that shows a block. */
@@ -177,8 +203,15 @@ export const useTextDrafts = create<DraftState>((set, get) => {
     pageId: null,
     opening: 0,
     drafts: new Map(),
-    // A page opens with nothing typed over it, but for text refused while it wasn't open, offered again for the choice
+    // A page opens with nothing typed over it, but for text refused while it wasn't open, offered again for the choice.
+    // What the page left waits for a choice nobody made is kept the same way, so coming back offers it again
     open: (pageId, opening) => {
+      const left = get();
+      if (left.pageId !== null && left.opening !== 0) {
+        for (const [blockId, draft] of left.drafts) {
+          if (draft.conflict) keepAway(left.pageId, blockId, { ...draft, from: draft.from ?? left.opening });
+        }
+      }
       const kept = refusedAway.get(pageId);
       refusedAway.delete(pageId);
       set({ pageId, opening, drafts: new Map(kept ?? []) });
