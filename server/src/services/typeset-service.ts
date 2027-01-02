@@ -90,15 +90,25 @@ export async function listInstalledFonts(): Promise<InstalledFontFile[]> {
   return fonts.sort((a, b) => a.file.localeCompare(b.file));
 }
 
+/** An installed font's file, and whether it is the one that comes with the server rather than the fonts folder's. */
+export interface InstalledFontSource {
+  file: ReturnType<typeof Bun.file>;
+  /**
+   * Read from the executable (see {@link BUNDLED_FONTS}). Said here rather than worked out from the file: in a
+   * compiled executable a bundled file's `name` is its bare file name, not the path it was imported as.
+   */
+  bundled: boolean;
+}
+
 /**
  * An installed font's file, or null when there is no such font: the fonts folder's, else the one that comes with the
  * server by that name. The name is checked, so it can't reach elsewhere.
  */
-export async function installedFontFile(name: string): Promise<ReturnType<typeof Bun.file> | null> {
+export async function installedFontFile(name: string): Promise<InstalledFontSource | null> {
   if (!isInstalledFont(name)) return null;
   const file = Bun.file(join(fontsDir(), name));
-  if (await file.exists()) return file;
-  return isBundledFont(name) ? Bun.file(BUNDLED_FONTS[name]) : null;
+  if (await file.exists()) return { file, bundled: false };
+  return isBundledFont(name) ? { file: Bun.file(BUNDLED_FONTS[name]), bundled: true } : null;
 }
 
 /** Grey levels from the bubble background still counted as background when flood-filling the interior. */
@@ -293,9 +303,9 @@ export async function getTypesetter(installed: readonly InstalledFont[] = []): P
     const state = await fileState(name);
     if (unreadable.get(name) === state) continue;
     try {
-      const file = await installedFontFile(name);
-      if (!file) throw new Error("no such file in the fonts folder");
-      typesetter.addFont(name, await file.arrayBuffer());
+      const found = await installedFontFile(name);
+      if (!found) throw new Error("no such file in the fonts folder");
+      typesetter.addFont(name, await found.file.arrayBuffer());
       unreadable.delete(name);
     } catch (err) {
       unreadable.set(name, state);
