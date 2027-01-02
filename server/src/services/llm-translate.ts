@@ -364,8 +364,44 @@ export interface LlmResult {
 }
 
 /**
+ * What a page's translation has so far, kept across the tries {@link translateWithLlm} makes of it: the lines answered,
+ * by place, and what went with the requests that answered them. A try after a failure worth trying again for asks only
+ * for the lines still missing, with these as settled English; a failure that ends the tries keeps them
+ * ({@link PartialTranslation}).
+ */
+interface Progress {
+  done: Map<number, string>;
+  sent: SentNotes;
+}
+
+/** The texts as lines of the page, by place and in reading order; empty texts aren't lines. */
+function linesOf(texts: readonly string[], before: TranslatedStory | undefined): Line[] {
+  const work = texts.map((ja, i): Line => ({ place: before?.places[i] ?? i + 1, ja })).filter((line) => line.ja.trim());
+  // A conversation in reading order, whatever order they are stored in
+  return work.sort((a, b) => a.place - b.place);
+}
+
+/**
+ * The translations so far, in the order the texts were given, and a {@link PartialTranslation} when some are missing
+ * (null when none are). `cause` is the failure that ended the translation, when one did.
+ */
+function outcome(texts: readonly string[], before: TranslatedStory | undefined, progress: Progress, cause?: unknown): { translations: string[]; partial: PartialTranslation | null } {
+  const translations = texts.map((_, i) => progress.done.get(before?.places[i] ?? i + 1) ?? "");
+  const work = linesOf(texts, before);
+  const missing = work.filter((line) => !progress.done.has(line.place));
+  if (missing.length === 0) return { translations, partial: null };
+  const partial = new PartialTranslation(translations, missing.map((line) => line.ja), work.length, "The language model", {
+    engine: "llm",
+    told: progress.sent,
+    ...(cause === undefined ? {} : { cause }),
+  });
+  return { translations, partial };
+}
+
+/**
  * Translates texts, in the order they are given. Throws {@link PartialTranslation}, with what did come back, when some
  * are still missing after every try: a page with holes in it is not a translated page, but its other lines are kept.
+ * Lines already in `progress` (from an earlier try) aren't asked for again.
  *
  * Lines are asked for together, and what an answer doesn't give is asked for again:
  * - left out of an answer that was whole (skipped, empty, still Japanese): those lines together, once, with a little
@@ -375,10 +411,8 @@ export interface LlmResult {
  * - one line by itself: once more with a little chance, then it is left.
  * So the lines that spoil an answer are found by halving, and the rest are translated on the way.
  */
-async function translate(address: RemoteAddress, texts: readonly string[], before: TranslatedStory | undefined, given: { dictionary: readonly DictionaryNote[]; glossary: readonly GlossaryEntry[]; related: readonly GlossaryEntry[] }, targetLang: string, signal?: AbortSignal): Promise<LlmResult> {
-  const work = texts.map((ja, i): Line => ({ place: before?.places[i] ?? i + 1, ja })).filter((line) => line.ja.trim());
-  // A conversation in reading order, whatever order they are stored in
-  work.sort((a, b) => a.place - b.place);
+async function translate(address: RemoteAddress, texts: readonly string[], before: TranslatedStory | undefined, given: { dictionary: readonly DictionaryNote[]; glossary: readonly GlossaryEntry[]; related: readonly GlossaryEntry[] }, targetLang: string, progress: Progress, signal?: AbortSignal): Promise<LlmResult> {
+  const work = linesOf(texts, before);
   // Everything that is the same for every page of the series first, so the model's reading of it is kept from page to page
   const series = await before?.notes();
   const system: Message = { role: "system", content: instructions(targetLang) + seriesBrief(series) };
@@ -387,9 +421,9 @@ async function translate(address: RemoteAddress, texts: readonly string[], befor
   let told = referenceWithin(given.glossary, given.dictionary, series, given.related);
   // The page's other lines, as far as they don't contradict the series' words
   const agreeing = settledThatAgree(before?.settled ?? [], renderingsFrom(series, given.glossary));
-  // What went with the requests that were answered, for the page's record: a second request may have had to go without
-  let sent: SentNotes = { glossary: [], dictionary: [] };
-  const done = new Map<number, string>();
+  // What went with the requests that were answered is `progress.sent`, for the page's record: a second request may have
+  // had to go without
+  const done = progress.done;
 
   /** Asks for lines once, with the lines translated so far as settled; whether the answer was whole (JSON, not cut off). */
   const askFor = async (lines: readonly Line[], temperature: number): Promise<boolean> => {
@@ -399,7 +433,7 @@ async function translate(address: RemoteAddress, texts: readonly string[], befor
         const { content, finish } = await ask(address, [system, ...story.flat(), ...settledTurn(settled), pageQuestion(lines, told)], lines, temperature, signal);
         const { found, parsed } = readAnswer(content, lines, targetLang);
         for (const [place, en] of found) done.set(place, en);
-        sent = mergeSent(sent, told.told);
+        progress.sent = mergeSent(progress.sent, told.told);
         const whole = parsed && finish !== "length";
         if (!whole || found.size < lines.length) {
           // What it wrote, so a fault can be seen rather than guessed at: the page's own words, no key or address
@@ -421,7 +455,10 @@ async function translate(address: RemoteAddress, texts: readonly string[], befor
   };
 
   /** Asks for lines until each is translated or has had its chances (see above). */
-  const settle = async (lines: readonly Line[], temperature = 0): Promise<void> => {
+  const settle = async (asked: readonly Line[], temperature = 0): Promise<void> => {
+    // Never a request with no lines in it: a half can be empty, or answered already
+    const lines = asked.filter((line) => !done.has(line.place));
+    if (lines.length === 0) return;
     const whole = await askFor(lines, temperature);
     const left = lines.filter((line) => !done.has(line.place));
     if (left.length === 0) return;
@@ -440,11 +477,10 @@ async function translate(address: RemoteAddress, texts: readonly string[], befor
     await settle(left.slice(half));
   };
 
-  if (work.length > 0) await settle(work);
-  const translations = texts.map((_, i) => done.get(before?.places[i] ?? i + 1) ?? "");
-  const missing = work.filter((line) => !done.has(line.place));
-  if (missing.length > 0) throw new PartialTranslation(translations, missing.map((line) => line.ja), work.length, "The language model");
-  return { translations, told: sent };
+  await settle(work);
+  const { translations, partial } = outcome(texts, before, progress);
+  if (partial) throw partial;
+  return { translations, told: progress.sent };
 }
 
 // ── One at a time ────────────────────────────────────────────────────────────
@@ -501,8 +537,30 @@ export interface LlmInput {
   context?: { story?: TranslatedStory; dictionary?: DictionaryNote[]; glossary?: GlossaryEntry[]; related?: GlossaryEntry[] };
 }
 
-/** Translates with the language model this server is set to: the one at the address in Settings, or its own, started if it isn't running. */
-export function translateWithLlm({ texts, context, targetLang = "en" }: LlmInput, signal?: AbortSignal): Promise<LlmResult> {
+/**
+ * Translates with the language model this server is set to: the one at the address in Settings, or its own, started if
+ * it isn't running.
+ *
+ * A failure after some lines came back (a time limit, a refusal, the last of the tries a busy server is given) throws
+ * {@link PartialTranslation} with those lines and the failure as its cause, so the page keeps them. Being stopped
+ * (`signal` aborted) is not such a failure: the stop is thrown as it came, whatever was answered, so every caller sees a
+ * stopped translation as stopped. A page run keeps the batches it finished before (services/page-pipeline.ts), not the
+ * lines of the one it was stopped in.
+ */
+export async function translateWithLlm({ texts, context, targetLang = "en" }: LlmInput, signal?: AbortSignal): Promise<LlmResult> {
+  const progress: Progress = { done: new Map(), sent: { glossary: [], dictionary: [] } };
+  try {
+    return await translateInTurn({ texts, context, targetLang }, progress, signal);
+  } catch (err) {
+    if (err instanceof PartialTranslation || signal?.aborted || progress.done.size === 0) throw err;
+    const { partial } = outcome(texts, context?.story, progress, err);
+    // Every line answered and a failure anyway (nothing asks after the last answer today): the failure is the answer
+    throw partial ?? err;
+  }
+}
+
+/** {@link translateWithLlm} in its turn, the tries sharing `progress`. */
+function translateInTurn({ texts, context, targetLang = "en" }: LlmInput, progress: Progress, signal?: AbortSignal): Promise<LlmResult> {
   return inTurn(async () => {
     // Asked for while it was the engine, and only now its turn: somebody may have chosen another since, and starting
     // gigabytes of model for them would be the one thing they chose against
@@ -514,9 +572,9 @@ export function translateWithLlm({ texts, context, targetLang = "en" }: LlmInput
         const given = { dictionary: context?.dictionary ?? [], glossary: context?.glossary ?? [], related: context?.related ?? [] };
         if (runtime.LLM_URL) {
           const remote = { url: runtime.LLM_URL, key: runtime.LLM_API_KEY, model: runtime.LLM_MODEL };
-          return translate({ ...remote, ollama: await isOllama(remote.url, remote.key) }, texts, context?.story, given, targetLang, signal);
+          return translate({ ...remote, ollama: await isOllama(remote.url, remote.key) }, texts, context?.story, given, targetLang, progress, signal);
         }
-        return llamaServer.use((address) => translate(address, texts, context?.story, given, targetLang, signal));
+        return llamaServer.use((address) => translate(address, texts, context?.story, given, targetLang, progress, signal));
       },
       { signal, baseMs: 1_000, onRetry: ({ attempt, waitMs, reason }) => log.warn({ attempt, waitMs }, `${reason} — trying again`) },
     );
