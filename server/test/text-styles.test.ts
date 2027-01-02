@@ -595,7 +595,7 @@ describe("installed fonts", () => {
 });
 
 describe("Comic Neue, which comes with the server", () => {
-  const FAMILY = ["ComicNeue-Bold.ttf", "ComicNeue-BoldItalic.ttf", "ComicNeue-Italic.ttf", "ComicNeue-Regular.ttf"];
+  const FAMILY: InstalledFont[] = ["ComicNeue-Bold.ttf", "ComicNeue-BoldItalic.ttf", "ComicNeue-Italic.ttf", "ComicNeue-Regular.ttf"];
 
   test("is listed, served with its licence and lettered in with an empty fonts folder", () => withFontsDir(async () => {
     const { cookie } = await signedIn("contributor");
