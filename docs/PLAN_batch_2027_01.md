@@ -294,7 +294,7 @@ for an engine hardly used.
 - `TODO.txt:40` ("DeepL glossary sync…") is ticked off as dropped. It is your local, untracked file, so this is a
   local edit, not part of the PR.
 
-**Say it properly wherever the glossary is set up or used** (in PR E, with the block window). Each place knows the
+**Say it properly wherever the glossary is set up or used** (in PR C, with the block window). Each place knows the
 engine in use, from `/api/settings`:
 - **Settings → Translation**, under DeepL (and under Sugoi and the built-in model), says it uses no glossary, series
   notes or dictionary notes. DeepL still gets the page's surrounding lines as `context`, as now. With `auto`, the same
@@ -419,14 +419,13 @@ CodeRabbit reviews one PR an hour, so these are cut to go one after another:
 
 | PR | Items | Notes |
 |---|---|---|
-| A | 1, 2, 3, 4 | Quick fixes to the lists and the orientation shortcut. |
-| B | 5, 6, 7, 7b, 8, 10 | Combobox, shared tabs, the reader's chapters, workspaces by series; Japanese lettering, page and bubble keys, the panel's place; Ollama; SFX → text; page runs stop blocking other pages; the filing dialog (PRs C and D folded in). |
-| E | 12, 14 | The block panel and block window; fixes the redraw bug; DeepL glossary clean-up and notices. |
-| F | 11, 13 | Lettering fit: narrow boxes, then measured ink. Regression burns before and after. |
-| G | 15 | Blinking, with recordings before and after. |
-| H | 16 | Metadata: spike, then the migration, fetchers and the two-column form. |
+| A (#71, merged 2027-01-02) | 1, 2, 3, 4 | Quick fixes to the lists and the orientation shortcut, and what testing it found (braces, size keys, selection actions, the status strip, the glossary-aware retranslation). |
+| B (second batch) | 5, 6, 7, 7b, 8, 10 | Combobox, shared tabs, the reader's chapters, workspaces by series; Japanese lettering, page and bubble keys, the panel's place; Ollama; SFX → text; the filing dialog; page runs stop blocking other pages. |
+| C (third batch) | 12, 14, 15 | The block panel and block window (with the redraw fix); the DeepL glossary clean-up and notices; less blinking. |
+| D | 11, 13 | Lettering fit: narrow boxes, then measured ink. Regression burns before and after. |
+| E | 16 | Metadata: spike, then the migration, fetchers and the two-column form. |
 
-Only H needs a migration. Its number is taken when it is written, never reserved.
+Only E needs a migration. Its number is taken when it is written, never reserved.
 
 ## Decided
 
