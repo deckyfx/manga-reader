@@ -4,10 +4,10 @@
  * sharp. Finding a block's text area needs the cleaned page and the bubble detector, so that stays on the server; the
  * area is stored with the block and reused here.
  */
-import { parse, type Font } from "opentype.js";
+import { parse } from "opentype.js";
 import { hyphenateSync } from "hyphen/en";
 import { chooseMember, faceKindOf, familyOf, type FaceKind } from "./font-family";
-import { LetteringFace, letterForms, pathData, transform as movePoints, type FaceTraits } from "./lettering-face";
+import { LetteringFace, letterForms, pathData, transform as movePoints, type FaceTraits, type FallbackFont } from "./lettering-face";
 import { LineBreaker, type BlockStyle } from "./line-breaks";
 import { isName } from "./name-words";
 import { parseRichText, PLAIN_RUN, sameStyle, type RunStyle } from "./rich-text";
@@ -43,8 +43,12 @@ export function installedFontsIn(styles: readonly TextStyle[]): InstalledFont[] 
   return [...new Set(styles.flatMap((style) => (style.font !== undefined && isInstalledFont(style.font) ? [style.font] : [])))];
 }
 
-/** The font files lettering needs: the variants a block can have, and the symbols none of them has (♥ ♪ ★). */
-export const FONT_NAMES = [...FONT_VARIANTS, "symbols"] as const;
+/**
+ * The font files lettering needs: the variants a block can have, the symbols none of them has (♥ ♪ ★), and the plain
+ * characters a lettering font lacks or draws as something else (`ascii`: Anime Ace's braces are emphasis marks, and it
+ * has no caret).
+ */
+export const FONT_NAMES = [...FONT_VARIANTS, "symbols", "ascii"] as const;
 export type FontName = (typeof FONT_NAMES)[number];
 
 export const TEXT_ALIGNS = ["left", "center", "right"] as const;
@@ -64,8 +68,8 @@ export type LaidOrientation = Exclude<Orientation, "auto">;
 
 /** Every font file, read by `load` — from disk by the server, over HTTP by the Studio. */
 export async function loadFonts(load: (name: FontName) => Promise<ArrayBuffer>): Promise<Record<FontName, ArrayBuffer>> {
-  const [regular, bold, italic, symbols] = await Promise.all([load("regular"), load("bold"), load("italic"), load("symbols")]);
-  return { regular, bold, italic, symbols };
+  const [regular, bold, italic, symbols, ascii] = await Promise.all([load("regular"), load("bold"), load("italic"), load("symbols"), load("ascii")]);
+  return { regular, bold, italic, symbols, ascii };
 }
 
 /** Per-block overrides; every field is optional and falls back to the automatic layout. */
@@ -184,8 +188,16 @@ export interface TextPatch {
 }
 
 const DEFAULT_FONT: FontVariant = "bold";
-/** In all three Anime Ace files `I` has crossbars and `i` is the plain capital. */
-const ANIME_ACE: FaceTraits = { plainI: "i" };
+/**
+ * ASCII punctuation and symbols (`{ } ^ ~ @`…): what the `ascii` fallback font is for. Never a letter or a digit, which
+ * a font lacking them should be seen to lack (the page checks say so) rather than be lettered in another font.
+ */
+export const isAsciiPunctuation = (char: string): boolean => /^[!-/:-@[-`{-~]$/.test(char);
+/**
+ * In all three Anime Ace files `I` has crossbars and `i` is the plain capital, and `{` `}` are emphasis marks (short
+ * strokes fanning out), not braces.
+ */
+const ANIME_ACE: FaceTraits = { plainI: "i", borrowed: "{}" };
 /** A font added here says for itself whether its I works that way. */
 export const FACE_TRAITS: Record<FontVariant, FaceTraits> = { regular: ANIME_ACE, bold: ANIME_ACE, italic: ANIME_ACE };
 const LINE_HEIGHT = 1.1;
@@ -510,10 +522,12 @@ const BREAK_INSIDE = /(?<=\/)|(?<=[\p{L}\p{N}](?:--|\.{2,}|…)["'”’]?)(?=["
  * asked, each with the runs its letters are in). Capitals are made run by run, since a letter's capital may be longer
  * than it (ŉ) and each run has to keep its own.
  */
-function typedLines(text: string, spans: readonly LineSpan[], uppercase: boolean): { typed: string[]; words: Piece[] }[] {
+function typedLines(text: string, spans: readonly LineSpan[], uppercase: boolean): { typed: string[]; words: Piece[]; exactBefore: boolean; exactAfter: boolean }[] {
   const whole: Piece = { text, forms: text, spans: [...spans] };
   let lineStart = 0;
-  return text.split(/\r\n|[\r\n]/).map((line) => {
+  // What ends each line: a newline, or `[br]`'s line separator (EXACT_BREAK), which is kept exactly
+  const ends = [...text.matchAll(/\r\n|[\r\n\u2028]/g)].map((match) => match[0] === "\u2028");
+  return text.split(/\r\n|[\r\n\u2028]/).map((line, row) => {
     const found = [...line.matchAll(/\S+/g)];
     const words = found.map((match) => {
       const at = lineStart + match.index;
@@ -529,20 +543,27 @@ function typedLines(text: string, spans: readonly LineSpan[], uppercase: boolean
       return { text: word, forms: word, spans: wordSpans };
     });
     lineStart += line.length + (text.startsWith("\r\n", lineStart + line.length) ? 2 : 1);
-    return { typed: found.map((match) => match[0]), words };
+    return { typed: found.map((match) => match[0]), words, exactBefore: ends[row - 1] ?? false, exactAfter: ends[row] ?? false };
   });
 }
 
 /**
  * The text as wrappable pieces. Line breaks typed into the text are kept: the first word after one starts a new line.
- * Several breaks in a row count as one — a blank line inside a bubble is wasted space, not a paragraph. `spans` say
- * which run each part of `text` is in; a word may be in several.
+ * Several newlines in a row count as one — a blank line inside a bubble is mostly wasted space, left by a reader or an
+ * engine. `[br]` is kept exactly (EXACT_BREAK): an empty line between two of them is a blank line, an empty piece of
+ * its own. `spans` say which run each part of `text` is in; a word may be in several.
  */
 function tokenize(text: string, spans: readonly LineSpan[], uppercase: boolean, face: LetteringFace, looks: readonly RunLook[]): Token[] {
   const tokens: Token[] = [];
   let broken = false;
-  for (const [row, { typed, words }] of typedLines(text, spans, uppercase).entries()) {
+  for (const [row, { typed, words, exactBefore, exactAfter }] of typedLines(text, spans, uppercase).entries()) {
     if (words.length === 0) {
+      // Between two `[br]`s, after some text: a blank line that was asked for
+      if (exactBefore && exactAfter && tokens.length > 0) {
+        tokens.push({ text: "", forms: "", spans: [], width: 0, glue: false, startsLine: true, name: false });
+        broken = true;
+        continue;
+      }
       broken ||= row > 0;
       continue;
     }
@@ -567,6 +588,8 @@ function tokenize(text: string, spans: readonly LineSpan[], uppercase: boolean, 
     }
     broken = true;
   }
+  // A blank line with nothing after it would only push the text up
+  while (tokens.length > 0 && tokens.at(-1)!.text === "") tokens.pop();
   return tokens;
 }
 
@@ -740,12 +763,17 @@ export function turnedArea(area: TextArea): TextArea {
 
 /** A letter to stack, with its width at MEASURE_SIZE; a word is its letters, and a typed line break starts a column. */
 type StackedLetter = Piece & { width: number };
-type StackedWord = StackedLetter[] & { newColumn?: boolean };
+type StackedWord = StackedLetter[] & { newColumn?: boolean; blank?: boolean };
 
 /** The text's words as letters to stack, in capitals unless the style says otherwise. */
 function stackedWords(text: string, spans: readonly LineSpan[], uppercase: boolean, face: LetteringFace, looks: readonly RunLook[]): StackedWord[] {
   const stacked: StackedWord[] = [];
-  for (const { words } of typedLines(text, spans, uppercase)) {
+  for (const { words, exactBefore, exactAfter } of typedLines(text, spans, uppercase)) {
+    // Between two `[br]`s, after some text: a blank line, which is an empty column here
+    if (words.length === 0 && exactBefore && exactAfter && stacked.length > 0) {
+      stacked.push(Object.assign([] as StackedLetter[], { newColumn: true, blank: true }));
+      continue;
+    }
     for (const [index, word] of words.entries()) {
       const letters: Piece = { ...word, forms: letterForms(word.text, face.traits) };
       const column: StackedWord = [];
@@ -760,6 +788,8 @@ function stackedWords(text: string, spans: readonly LineSpan[], uppercase: boole
       stacked.push(column);
     }
   }
+  // A blank column with nothing after it would only push the text aside
+  while (stacked.at(-1)?.blank) stacked.pop();
   return stacked;
 }
 
@@ -771,6 +801,11 @@ function packColumns(words: readonly StackedWord[], cap: number): { columns: (St
   const columns: (StackedLetter | null)[][] = [];
   let broken = false;
   for (const word of words) {
+    // A blank line: a column of its own with nothing in it, which takes a column's gap of room
+    if (word.blank) {
+      columns.push([]);
+      continue;
+    }
     const column = columns.at(-1);
     if (column && !word.newColumn && column.length + 1 + word.length <= cap) {
       column.push(null, ...word);
@@ -795,18 +830,20 @@ export class Typesetter {
   /** Installed fonts parsed so far, by file name (see {@link addFont}). */
   private readonly installed = new Map<InstalledFont, LetteringFace>();
 
-  constructor(private readonly faces: Record<FontVariant, LetteringFace>, private readonly symbols: Font) {}
+  /** `fallbacks` draw, in order, what a face can't (see {@link LetteringFace}). */
+  constructor(private readonly faces: Record<FontVariant, LetteringFace>, private readonly fallbacks: readonly FallbackFont[]) {}
 
-  /** Parses the three Anime Ace variants (regular, bold, italic) and the font that fills in their symbols. */
+  /** Parses the three Anime Ace variants (regular, bold, italic) and the fonts that fill in what they lack. */
   static fromBuffers(buffers: Record<FontName, ArrayBuffer>): Typesetter {
-    const symbols = parse(buffers.symbols);
-    const face = (variant: FontVariant): LetteringFace => new LetteringFace(parse(buffers[variant]), FACE_TRAITS[variant], symbols);
-    return new Typesetter({ regular: face("regular"), bold: face("bold"), italic: face("italic") }, symbols);
+    // The second only for ASCII punctuation: the dashes and curly quotes it also has are written as stand-ins, as before
+    const fallbacks: FallbackFont[] = [parse(buffers.symbols), { font: parse(buffers.ascii), covers: isAsciiPunctuation }];
+    const face = (variant: FontVariant): LetteringFace => new LetteringFace(parse(buffers[variant]), FACE_TRAITS[variant], fallbacks);
+    return new Typesetter({ regular: face("regular"), bold: face("bold"), italic: face("italic") }, fallbacks);
   }
 
   /** Parses an installed font so styles naming it letter in it. Throws when the bytes aren't a font opentype.js reads. */
   addFont(name: InstalledFont, buffer: ArrayBuffer): void {
-    this.installed.set(name, new LetteringFace(parse(buffer), {}, this.symbols));
+    this.installed.set(name, new LetteringFace(parse(buffer), {}, this.fallbacks));
   }
 
   /** Whether this installed font has been added. */
@@ -1282,16 +1319,19 @@ export class Typesetter {
       if (next === tokens.length && carry === null) break;
       const available = frame.right[row] - frame.left[row];
       let line: Piece = { text: "", forms: "", spans: [] }, width = 0;
+      // Whether the row has taken a piece: a blank line (`[br][br]`) is an empty piece, and its row is taken all the same
+      let used = false;
       while (next < tokens.length || carry !== null) {
         const fromCarry = carry !== null;
         // A break typed into the text ends the line here, however much room is left
-        if (!fromCarry && line.text !== "" && tokens[next].startsLine) break;
+        if (!fromCarry && used && tokens[next].startsLine) break;
         const piece: Piece = carry ?? tokens[next];
         const pieceWidth = fromCarry ? measure(looks, piece, size) : tokens[next].width * scale;
         const gap = line.text === "" || (!fromCarry && tokens[next].glue) ? 0 : space;
         if (width + gap + pieceWidth <= available) {
           line = joinPieces(line, piece, gap !== 0);
           width += gap + pieceWidth;
+          used = true;
           if (fromCarry) carry = null;
           else next++;
           continue;

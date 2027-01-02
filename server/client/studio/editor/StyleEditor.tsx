@@ -7,6 +7,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { AlignCenter, AlignLeft, AlignRight, Loader2, Trash2, X } from "lucide-react";
 import { MarkupTools } from "./MarkupTools";
 import {
+  type BlockPatch,
   type FontChoice,
   type InstalledFont,
   type LookField,
@@ -80,6 +81,9 @@ const FIELD_LABELS: Record<LookField, string> = {
   orientation: "orientation",
 };
 
+/** How the editor's shortcuts' modifier is written on this machine. */
+const SHORTCUT_MOD = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl+";
+
 /** How each orientation is offered (see ORIENTATIONS in src/shared/typeset.ts). */
 const ORIENTATION_LABELS: Record<Orientation, string> = {
   auto: "Auto",
@@ -104,7 +108,8 @@ export function LookFields({ shown, base, onChange, disabled, installedFonts }: 
   installedFonts: readonly InstalledFont[];
 }) {
   const pick = <K extends LookField>(key: K, value: StyleLook[K]) =>
-    onChange(lookOverride({ [key]: value }, base) as Partial<StyleLook>);
+    // A number being stepped through stays set even at the automatic value (see lookOverride)
+    onChange(lookOverride({ [key]: value }, base, key !== "line_height" && key !== "font_size") as Partial<StyleLook>);
   const font = shown.font ?? "bold";
   // A font a style names that the folder no longer has is still shown, so it can be seen and changed
   const fonts = installedFonts.includes(font as InstalledFont) || !isInstalledFont(font) ? installedFonts : [...installedFonts, font as InstalledFont];
@@ -132,11 +137,11 @@ export function LookFields({ shown, base, onChange, disabled, installedFonts }: 
           )}
         </select>
       </label>
-      <NumberField label="Size" value={shown.font_size} min={6} max={400} step={1} placeholder="auto" disabled={disabled}
+      <NumberField label="Size" value={shown.font_size} min={6} max={400} step={1} start={12} placeholder="auto" disabled={disabled}
         onChange={(v) => pick("font_size", v === undefined ? undefined : Math.round(v))} />
       <NumberField label="Scale" value={shown.scale} min={0.3} max={3} step={0.05} placeholder="1" disabled={disabled || shown.font_size !== undefined}
         onChange={(v) => pick("scale", v)} />
-      <NumberField label="Line height" value={shown.line_height} min={0.6} max={3} step={0.05} placeholder="1.1" disabled={disabled}
+      <NumberField label="Line height" value={shown.line_height} min={0.6} max={3} step={0.05} start={1} placeholder="1.1" disabled={disabled}
         onChange={(v) => pick("line_height", v)} />
       <ColorField label="Fill" value={shown.fill} fallback="#000000" disabled={disabled} onChange={(v) => pick("fill", v)} />
       <ColorField label="Outline" value={shown.stroke} fallback="#ffffff" disabled={disabled} onChange={(v) => pick("stroke", v)} />
@@ -162,7 +167,7 @@ export function LookFields({ shown, base, onChange, disabled, installedFonts }: 
       </div>
       <label
         className="flex items-center justify-between gap-2"
-        title="Auto letters across unless the box is too narrow for its words; Sideways turns the text to read downwards; Stacked puts one letter under another, for a short title or sign"
+        title={`Auto letters across unless the box is too narrow for its words; Sideways turns the text to read downwards; Stacked puts one letter under another, for a short title or sign. ${SHORTCUT_MOD}← / ${SHORTCUT_MOD}→ turn the selected block to the next one`}
       >
         Orientation
         <select
@@ -202,41 +207,74 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
   /** Starts expanded (the floating lettering panel). */
   open?: boolean;
 }) {
-  const { styles, workspaceId, installedFonts, applyStyle, choosingStyle, registerFlush, heldStyles } = useLettering();
+  const { styles, workspaceId, installedFonts, applyStyle, choosingStyle, registerFlush, heldStyles, editStamp, afterShortcuts, pressCount } = useLettering();
   // While a style chosen for the block waits to be saved, its look stays as it is: the choice replaces it on landing.
   // So does the look of a block whose style is being deleted, which gives the block the look it has then
   const choosing = choosingStyle.has(block.id) || (block.style_id !== null && heldStyles.has(block.style_id));
   const locked = disabled || choosing;
   /**
-   * The latest style scheduled for saving: later edits build on it (not on `block.style`, which a page refresh can
-   * reset before the save lands), so quick successive changes can't drop each other. Cleared once that save is done.
+   * The fields changed here and not saved yet (an unset one as undefined). What the form shows is the block's style
+   * with these over it — not a copy of the whole style, which a page refresh could reset before the save lands, and
+   * which would hide a change made meanwhile elsewhere (a shortcut). A save sends these fields alone, over the style as
+   * the server has it when its turn comes, so it can't take back such a change either. Cleared once its save is done.
    */
-  const draft = useRef<{ style: TextStyle | null } | null>(null);
+  const draft = useRef<Partial<TextStyle> | null>(null);
+  /**
+   * Fields sent and not yet answered: shown until they land, but never sent again by a later save, which carries only
+   * what changed after them (so a field a shortcut changed meanwhile isn't put back by it).
+   */
+  const sent = useRef<Partial<TextStyle>>({});
+  /** When each draft was last changed, in the order of edits and shortcut presses (see `afterShortcuts`). */
+  const stamps = useRef(new WeakMap<Partial<TextStyle>, number>());
+  /** How many shortcut presses there had been when each draft began: its save group (see `pressCount`). */
+  const pressesAt = useRef(new WeakMap<Partial<TextStyle>, number>());
   const qc = useQueryClient();
   const saveBlock = useSaveBlock(pageId);
-  const style = (draft.current ? draft.current.style ?? {} : block.style ?? {}) as TextStyle;
-  const { schedule, flush, saving, error } = useDebouncedSave<TextStyle | null>(
+  const pending = { ...sent.current, ...(draft.current ?? {}) };
+  const style = (Object.keys(pending).length > 0 ? compactStyle({ ...(block.style ?? {}), ...pending }) ?? {} : block.style ?? {}) as TextStyle;
+  const { schedule, flush, saving, error } = useDebouncedSave<Partial<TextStyle>>(
     400,
-    (next) => saveBlock(block.id, { style: next }, {
-      label: "Change lettering style",
-      merge: `style:${block.id}`,
-      mergeWithin: STYLE_STEP_MS,
-    }).then(onChanged).finally(() => {
-      if (draft.current?.style === next) draft.current = null;
-    }),
+    async (fields) => {
+      // From here these are on their way: a later change starts a draft of its own
+      sent.current = { ...sent.current, ...fields };
+      if (draft.current === fields) draft.current = null;
+      // Made after a shortcut press still waiting on an earlier save: it goes after that press, not ahead of it
+      await afterShortcuts(stamps.current.get(fields) ?? 0);
+      return saveBlock(block.id, (stored) => ({ style: compactStyle({ ...((stored.style ?? {}) as TextStyle), ...fields }) as BlockPatch["style"] }), {
+        label: "Change lettering style",
+        merge: `style:${block.id}`,
+        mergeWithin: STYLE_STEP_MS,
+      }).then(onChanged).finally(() => {
+        // Answered: what the server has now shows them; one sent again since (another value) stays until it lands
+        const left = { ...sent.current } as Record<string, unknown>;
+        for (const [key, value] of Object.entries(fields)) if (left[key] === value) delete left[key];
+        sent.current = left as Partial<TextStyle>;
+      });
+    },
     trackSave,
     // The preview showed the unsaved style: go back to what the server has
     () => void qc.invalidateQueries({ queryKey: ["studio-page", pageId] }),
+    // A draft begun after a shortcut press is a save of its own, never folded into one from before the press
+    (fields) => String(pressesAt.current.get(fields) ?? 0),
   );
 
   // A style chosen for the block sends this waiting look first, rather than waiting out its pause
   useEffect(() => registerFlush(flush), [registerFlush, flush]);
 
   const change = (patch: Partial<TextStyle>) => {
-    const next = compactStyle({ ...style, ...patch });
-    draft.current = { style: next };
-    setBlockStyle(block.id, next);
-    schedule(next);
+    // Every field changed since the last save began; those sent already aren't in it, but still show until they land
+    // A press since the draft began: that draft stays a save of its own (the press waits for it), shown as on its
+    // way, and this edit begins a new one
+    const presses = pressCount();
+    const earlier = draft.current;
+    const startOver = earlier !== null && (pressesAt.current.get(earlier) ?? 0) !== presses;
+    if (startOver) sent.current = { ...sent.current, ...earlier };
+    const fields = { ...(startOver ? {} : earlier ?? {}), ...patch };
+    draft.current = fields;
+    stamps.current.set(fields, editStamp());
+    pressesAt.current.set(fields, presses);
+    setBlockStyle(block.id, compactStyle({ ...(block.style ?? {}), ...sent.current, ...fields }));
+    schedule(fields);
   };
 
   const named = block.style_id === null ? undefined : styles.find((s) => s.id === block.style_id);
@@ -433,12 +471,17 @@ export function LetteringPanel({ pageId, block, disabled, onChanged, trackSave, 
 }
 
 /** A number input that only reports values inside [min, max]; empty means unset. Shows the saved value on blur. */
-export function NumberField({ label, value, min, max, step, placeholder, disabled, onChange }: {
+export function NumberField({ label, value, min, max, step, start, placeholder, disabled, onChange }: {
   label: string;
   value: number | undefined;
   min: number;
   max: number;
   step: number;
+  /**
+   * Where stepping an empty (automatic) field starts, with the arrow keys or the spinner: the browser would start from
+   * `min`. Left out, the browser decides.
+   */
+  start?: number;
   placeholder: string;
   disabled: boolean;
   onChange: (value: number | undefined) => void;
@@ -446,6 +489,11 @@ export function NumberField({ label, value, min, max, step, placeholder, disable
   const shown = value === undefined ? "" : String(value);
   const [text, setText] = useState(shown);
   useEffect(() => setText(shown), [shown]);
+  const begin = () => {
+    if (start === undefined) return;
+    setText(String(start));
+    onChange(start);
+  };
   return (
     <label className="flex items-center justify-between gap-2">
       {label}
@@ -458,8 +506,15 @@ export function NumberField({ label, value, min, max, step, placeholder, disable
         step={step}
         placeholder={placeholder}
         disabled={disabled}
+        onKeyDown={(e) => {
+          if (text !== "" || start === undefined || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+          e.preventDefault();
+          begin();
+        }}
         onChange={(e) => {
           const next = e.target.value;
+          // The spinner stepping an empty field: typing and pasting say what they insert, a step says nothing
+          if (text === "" && next !== "" && start !== undefined && !(e.nativeEvent as InputEvent).inputType) return begin();
           setText(next);
           if (next === "") return onChange(undefined);
           const n = Number(next);

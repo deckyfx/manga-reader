@@ -10,6 +10,7 @@ import animeAceItalic from "../../assets/fonts/anime-ace/animeace_i.ttf" with { 
 // To add one: pyftsubset DelaGothicOne-Regular.ttf --text='♥♡♪…' --layout-features='' --no-hinting --name-IDs='*'
 //   --notdef-outline --drop-tables+=GSUB,GPOS,GDEF,BASE,vhea,vmtx,DSIG,gasp
 import symbols from "../../assets/fonts/dela-gothic-one/dela-gothic-symbols.ttf" with { type: "file" };
+import ascii from "../../assets/fonts/comic-neue/ComicNeue-Bold.ttf" with { type: "file" };
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { env } from "@/env";
@@ -23,7 +24,7 @@ export type { TextArea } from "@/shared/typeset";
 const log = childLogger("typeset");
 
 /** Bundled font files (embedded in the single-file build). */
-export const FONT_FILES: Record<FontName, string> = { regular: animeAce, bold: animeAceBold, italic: animeAceItalic, symbols };
+export const FONT_FILES: Record<FontName, string> = { regular: animeAce, bold: animeAceBold, italic: animeAceItalic, symbols, ascii };
 
 /**
  * Where installed fonts are: any TrueType or OpenType file put here can be chosen for a style. Read when asked, so a

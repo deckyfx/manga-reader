@@ -3,11 +3,16 @@
  * the server is handed on — the bare executable, its archive, the Docker image — carries them without being told to.
  */
 import ofl from "../../assets/fonts/dela-gothic-one/OFL.txt" with { type: "text" };
+import comicNeueOfl from "../../assets/fonts/comic-neue/OFL.txt" with { type: "text" };
 
 /** The symbol font's copyright notice and licence. The OFL asks for both in every copy of the font. */
 export const SYMBOL_FONT_LICENCE: string = ofl;
 
+/** Likewise for the font that draws the plain characters a lettering font lacks (Comic Neue Bold). */
+export const ASCII_FONT_LICENCE: string = comicNeueOfl;
+
 /** What `--licenses` prints. */
 export const printLicences = (): void => console.log(
-  `Dela Gothic One, cut down to the symbols lettering needs, is included in this program under the licence below.\n\n${SYMBOL_FONT_LICENCE.trim()}`,
+  `Dela Gothic One, cut down to the symbols lettering needs, is included in this program under the licence below.\n\n${SYMBOL_FONT_LICENCE.trim()}` +
+    `\n\n----\n\nComic Neue Bold, which draws the braces and the caret Anime Ace lacks, is included in this program under the licence below.\n\n${ASCII_FONT_LICENCE.trim()}`,
 );

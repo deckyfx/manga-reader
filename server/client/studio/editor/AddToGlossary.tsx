@@ -112,20 +112,34 @@ export function AddToGlossaryDialog({ seriesId, seriesTitle, ja: startJa, en: st
       }
     >
       <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); if (ready) add(); }}>
-        <div className="flex gap-1" role="radiogroup" aria-label="Kind of entry">
+        {/*
+          One entry, and this is where it goes: the fields below are the same either way, so switching keeps what was
+          typed (a word that turns out to be a name). Native radio buttons, so it reads as a choice, not as tabs.
+        */}
+        <fieldset className="space-y-1.5">
+          <legend className="mb-1 text-xs text-gray-400">Add as</legend>
           {(["term", "character"] as const).map((value) => (
-            <button
+            <label
               key={value}
-              type="button"
-              role="radio"
-              aria-checked={kind === value}
-              onClick={() => setKind(value)}
-              className={`rounded-md px-3 py-1.5 text-sm ${kind === value ? "bg-gray-800 font-medium text-gray-100" : "text-gray-400 hover:text-gray-100"}`}
+              className="flex cursor-pointer items-start gap-2 rounded-md border border-gray-800 px-2.5 py-1.5 has-checked:border-indigo-500/70 has-checked:bg-indigo-950/30"
             >
-              {value === "term" ? "Glossary term" : "Character"}
-            </button>
+              <input
+                type="radio"
+                name="glossary-kind"
+                value={value}
+                checked={kind === value}
+                onChange={() => setKind(value)}
+                className="mt-1 accent-indigo-500"
+              />
+              <span className="min-w-0">
+                <span className="block text-sm text-gray-100">{value === "term" ? "A glossary term" : "A character"}</span>
+                <span className="block text-xs text-gray-500">
+                  {value === "term" ? "A word always translated the same way, in the series' glossary" : "A person's name, on the series' character sheet"}
+                </span>
+              </span>
+            </label>
           ))}
-        </div>
+        </fieldset>
         <label className="block space-y-1">
           <span className="text-xs text-gray-400">Japanese, as the page writes it</span>
           <input value={ja} onChange={(e) => setJa(e.target.value)} maxLength={100} autoFocus className={fieldClass} />

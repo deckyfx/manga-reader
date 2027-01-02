@@ -19,15 +19,18 @@ export const AUTOMATIC_LOOK: StyleLook = { font: "bold", align: "center", upperc
 /**
  * A change of a block's own look fields, over `base` (its named style's look, or none): a value it would have anyway
  * without setting it — the style's, or the automatic one — is left unset, so the block keeps following its style there.
- * Other fields, and unset ones, pass as they are.
+ * Other fields, and unset ones, pass as they are. With `automatic` false only the style's value counts: a number being
+ * stepped through (the line height) stays set at the automatic value, rather than the field going blank under the
+ * person stepping it.
  */
-export function lookOverride(patch: Partial<TextStyle>, base: StyleLook | null | undefined): Partial<TextStyle> {
+export function lookOverride(patch: Partial<TextStyle>, base: StyleLook | null | undefined, automatic = true): Partial<TextStyle> {
   const out: Record<string, unknown> = { ...patch };
   // Colours are #rrggbb in either case: the same colour in another case is the same colour
   const same = (field: LookField, a: unknown, b: unknown): boolean =>
     (field === "fill" || field === "stroke") && typeof a === "string" && typeof b === "string" ? a.toLowerCase() === b.toLowerCase() : a === b;
   for (const field of LOOK_FIELDS) {
-    if (patch[field] !== undefined && same(field, patch[field], base?.[field] ?? AUTOMATIC_LOOK[field])) out[field] = undefined;
+    const would = automatic ? base?.[field] ?? AUTOMATIC_LOOK[field] : base?.[field];
+    if (patch[field] !== undefined && would !== undefined && same(field, patch[field], would)) out[field] = undefined;
   }
   return out as Partial<TextStyle>;
 }

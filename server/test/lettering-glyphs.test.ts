@@ -5,11 +5,12 @@
 import { describe, expect, test } from "bun:test";
 import { parse, Path, type PathCommand } from "opentype.js";
 import { LetteringFace, pathData } from "@/shared/lettering-face";
-import { FACE_TRAITS, FONT_VARIANTS, type FontVariant, pageMaxFontSize, rectArea, typesetPage } from "@/shared/typeset";
+import { FACE_TRAITS, FONT_VARIANTS, type FontVariant, isAsciiPunctuation, pageMaxFontSize, rectArea, typesetPage } from "@/shared/typeset";
 import { FONT_FILES, getTypesetter } from "@/services/typeset-service";
 
 const load = async (name: keyof typeof FONT_FILES) => parse(await Bun.file(FONT_FILES[name]).arrayBuffer());
-const faceOf = async (variant: FontVariant) => new LetteringFace(await load(variant), FACE_TRAITS[variant], await load("symbols"));
+const faceOf = async (variant: FontVariant) =>
+  new LetteringFace(await load(variant), FACE_TRAITS[variant], [await load("symbols"), { font: await load("ascii"), covers: isAsciiPunctuation }]);
 
 /** Where `forms` is drawn at 100 px on baseline 0: y grows downwards, so the top of a letter is negative. */
 const drawn = (face: LetteringFace, forms: string) => face.path(forms, 0, 0, 100).getBoundingBox();
@@ -65,6 +66,45 @@ describe.each([...FONT_VARIANTS])("%s", (variant) => {
       expect(symbol.x2).toBeLessThan(face.advance(char, 100));
       expect(face.advance(char, 100) - (symbol.x2 - symbol.x1)).toBeLessThan(20);
     }
+  });
+});
+
+describe("braces and the caret", () => {
+  test.each([...FONT_VARIANTS])("%s: braces are real braces, not Anime Ace's emphasis marks, and the caret is drawn", async (variant) => {
+    const face = await faceOf(variant), font = await load(variant);
+    const capital = drawn(face, "H");
+    for (const char of "{}") {
+      // Anime Ace has a glyph in the brace's slot, but it is a fan of short strokes: that one isn't what is drawn
+      expect(font.charToGlyphIndex(char)).not.toBe(0);
+      // (Contours are closed here and not there: see the first test)
+      expect(outline(face, char).replaceAll("Z", "")).not.toBe(pathData(font.getPath(char, 0, 0, 100)).replaceAll("Z", ""));
+      // A brace reaches above the capitals' top and below their foot, about as tall as a capital and a bit
+      const brace = drawn(face, char);
+      expect([char, brace.y2 - brace.y1 > (capital.y2 - capital.y1) * 1.05]).toEqual([char, true]);
+      expect(face.drawable(`{A}`)).toBe("{A}");
+    }
+    // The caret Anime Ace lacks: drawn rather than left out, and above the middle of the capitals
+    expect(face.drawable("X^2")).toBe("X^2");
+    const caret = drawn(face, "^");
+    expect(caret.y2).toBeLessThan((capital.y1 + capital.y2) / 2);
+  });
+
+  test("the typesetter borrows only ASCII punctuation: the dashes and quotes are still written as stand-ins", async () => {
+    const typesetter = await getTypesetter();
+    const area = rectArea({ x: 0, y: 0, w: 3000, h: 300 }, false);
+    const said = typesetter.layout("WAIT—NO {A} X^2", area, 60).lines.map((line) => line.text).join(" ");
+    // (A line may end after the dash)
+    expect(said).toContain("WAIT--");
+    expect(said).not.toContain("—");
+    expect(said).toContain("{A} X^2");
+  });
+
+  test("an installed font draws its own braces", async () => {
+    // Comic Neue stands in for an installed font: nothing is borrowed from it, so its glyph is what is drawn
+    const font = await load("ascii");
+    const face = new LetteringFace(font, {}, [await load("symbols")]);
+    // Contours are closed here and not there (see the first test)
+    expect(outline(face, "{").replaceAll("Z", "")).toBe(pathData(font.getPath("{", 0, 0, 100)).replaceAll("Z", ""));
   });
 });
 

@@ -72,7 +72,7 @@ describe("lettering", () => {
   const view = { mode: "lettering", disabled: false, selectedId: null, showBoxes: true, showTextLayer: true } as const;
   const items: Parameters<typeof syncLettering>[2] = [1, 2].map((id) => {
     const box = { x: id * 100, y: 0, w: 80, h: 40 };
-    return { id, kind: "text", box, baseBox: box, hasExplicitBox: false, rotation: 0, placed: true, fits: true, emphasis: null, paths: null };
+    return { id, kind: "text", box, baseBox: box, hasExplicitBox: false, rotation: 0, placed: true, fits: true, emphasis: null, paths: null, fontSize: null };
   });
   type Objects = Parameters<typeof syncLettering>[1];
   const movable = (objects: Objects): number[] => [...objects].filter(([, obj]) => obj.selectable && obj.evented).map(([id]) => id);

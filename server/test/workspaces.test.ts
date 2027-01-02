@@ -7,6 +7,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { withPageLock } from "@/queue/page-queue";
 import * as pageChecks from "@/services/page-checks";
+import * as pageJobs from "@/services/page-jobs";
 import { pageDir, PageStore } from "@/stores/page-store";
 import { call, png, signedIn } from "./harness";
 
@@ -212,6 +213,8 @@ describe("running a workspace", () => {
     }
     expect(state).toMatchObject({ running: false, total: 2, done: 0, failed: 2 });
     expect(state.error).toContain("not ready");
+    // A finished run still says what a new one would take, so Run all can tell there's nothing left (here: both)
+    expect((await call("GET", `/studio/api/workspaces/${id}/run`, undefined, { cookie })).body).toMatchObject({ running: false, pending: 2 });
   });
 });
 
@@ -458,5 +461,137 @@ describe("an archive's pages", () => {
     const refused = await call<{ error: string }>("POST", `/studio/api/workspaces/${id}/pages/archive`, notArchive, { cookie });
     expect(refused.status).toBe(422);
     expect(refused.body.error).toContain("isn't an archive");
+  });
+});
+
+describe("the Studio's page list and workspaces", () => {
+  type Listed = { id: string; workspace_id: number | null; worked_in: { id: number; name: string } | null };
+
+  test("a workspace's page filed into a chapter is in 'chapter' and 'all', and names its workspace", async () => {
+    const series = await call<{ series: { id: number } }>("POST", "/manage/api/series", { title: `Listed ${crypto.randomUUID()}` }, { cookie });
+    const made = await call<{ unsorted: { id: number }[] }>("POST", "/manage/api/chapters", { series_id: series.body.series.id, title: "One" }, { cookie });
+    const chapterId = made.body.unsorted[0]!.id;
+    const name = `Filed list ${crypto.randomUUID()}`;
+    const id = await create({ name });
+    const uploaded = await call("POST", `/studio/api/workspaces/${id}/pages`, await batch(0, ["a.png"]), { cookie });
+    const pageId: string = uploaded.body.pages[0].id;
+    // Before filing it is the workspace's only: listed with it, not among the loose pages (the newest page, so the
+    // list's limit can't be what leaves it out)
+    const before = await call<Listed[]>("GET", "/studio/api/pages?filed=all", undefined, { cookie });
+    expect(before.body.some((p) => p.id === pageId)).toBe(false);
+
+    await call("POST", `/studio/api/workspaces/${id}/file`, { chapter_id: chapterId }, { cookie });
+
+    for (const filed of ["chapter", "all"]) {
+      const listed = await call<Listed[]>("GET", `/studio/api/pages?filed=${filed}`, undefined, { cookie });
+      const page = listed.body.find((p) => p.id === pageId);
+      expect(page, `listed under ${filed}`).toBeDefined();
+      expect(page!.worked_in).toEqual({ id, name });
+    }
+    const inbox = await call<Listed[]>("GET", "/studio/api/pages?filed=inbox", undefined, { cookie });
+    expect(inbox.body.some((p) => p.id === pageId)).toBe(false);
+  });
+
+  test("a chapter page sent to the Studio names the workspace its draft is in", async () => {
+    const series = await call<{ series: { id: number } }>("POST", "/manage/api/series", { title: `Drafted ${crypto.randomUUID()}` }, { cookie });
+    const made = await call<{ unsorted: { id: number }[] }>("POST", "/manage/api/chapters", { series_id: series.body.series.id, title: "One" }, { cookie });
+    const chapterId = made.body.unsorted[0]!.id;
+    const form = new FormData();
+    form.append("files", new File([await png("#335577")], "p0.png"));
+    await call("POST", `/manage/api/chapters/${chapterId}/pages`, form, { cookie });
+    const before = await call<Listed[]>("GET", `/studio/api/pages?filed=chapter&chapter_id=${chapterId}`, undefined, { cookie });
+    const originId = before.body[0]!.id;
+    // Worked on nowhere yet
+    expect(before.body[0]!.worked_in).toBeNull();
+
+    const sent = await call("POST", `/manage/api/chapters/${chapterId}/to-studio`, undefined, { cookie });
+    const workspace = await call("GET", `/studio/api/workspaces/${sent.body.workspace_id}`, undefined, { cookie });
+
+    const listed = await call<Listed[]>("GET", "/studio/api/pages?filed=chapter", undefined, { cookie });
+    const origin = listed.body.find((p) => p.id === originId);
+    expect(origin!.workspace_id).toBeNull();
+    expect(origin!.worked_in).toEqual({ id: sent.body.workspace_id, name: workspace.body.workspace.name });
+  });
+
+  test("a loose Inbox page is worked on nowhere", async () => {
+    const { page: made } = await PageStore.findOrCreate(crypto.randomUUID(), "upload");
+    const pageId = made.id;
+    const inbox = await call<Listed[]>("GET", "/studio/api/pages?filed=inbox", undefined, { cookie });
+    const page = inbox.body.find((p) => p.id === pageId);
+    expect(page).toBeDefined();
+    expect(page!.worked_in).toBeNull();
+  });
+});
+
+describe("running picked pages again", () => {
+  test("a forced run of picked pages runs those alone, not the rest nor pages that arrive meanwhile", async () => {
+    const id = await create({ name: `Picked ${crypto.randomUUID()}` });
+    const uploaded = await call("POST", `/studio/api/workspaces/${id}/pages`, await batch(0, ["1.png", "2.png", "3.png"]), { cookie });
+    const [first, , third] = uploaded.body.pages.map((p: { id: string }) => p.id) as string[];
+    const started = await call("POST", `/studio/api/workspaces/${id}/run`, { force: true, page_ids: [first, third, "not-in-it"] }, { cookie });
+    expect(started.status).toBe(202);
+    expect(started.body).toMatchObject({ workspaceId: id, total: 2 });
+    let state = started.body;
+    for (let i = 0; i < 50 && state.running; i++) {
+      await Bun.sleep(20);
+      state = (await call("GET", `/studio/api/workspaces/${id}/run`, undefined, { cookie })).body;
+    }
+    // The models aren't loaded in a test run, so each is refused and counted: two, not three
+    expect(state).toMatchObject({ running: false, total: 2 });
+  });
+
+  test("a locked page picked is still left as it is", async () => {
+    const id = await create({ name: `Picked locked ${crypto.randomUUID()}` });
+    const uploaded = await call("POST", `/studio/api/workspaces/${id}/pages`, await batch(0, ["1.png", "2.png"]), { cookie });
+    const [first, second] = uploaded.body.pages.map((p: { id: string }) => p.id) as string[];
+    expect((await call("POST", `/studio/api/pages/${second}/lock`, { locked: true }, { cookie })).status).toBe(200);
+    const started = await call("POST", `/studio/api/workspaces/${id}/run`, { force: true, page_ids: [first, second] }, { cookie });
+    expect(started.body).toMatchObject({ total: 1 });
+  });
+});
+
+describe("an import during a Re-run", () => {
+  test("a page imported while picked pages run again is run after them, by an ordinary run", async () => {
+    const id = await create({ name: `Import during rerun ${crypto.randomUUID()}` });
+    const uploaded = await call("POST", `/studio/api/workspaces/${id}/pages`, await batch(0, ["picked.png"]), { cookie });
+    const picked: string = uploaded.body.pages[0].id;
+
+    // The picked page's run is held until the import has asked for its own run
+    const original = pageJobs.runStoredPage;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const ran: string[] = [];
+    /** Each run asked for, in order, and whether it was to start the page over from its original. */
+    const runs: { pageId: string; force: boolean }[] = [];
+    const spy = spyOn(pageJobs, "runStoredPage").mockImplementation(async (pageId, options) => {
+      ran.push(pageId);
+      runs.push({ pageId, force: options?.force ?? false });
+      if (pageId === picked) await held;
+      return original(pageId, options);
+    });
+    try {
+      expect((await call("POST", `/studio/api/workspaces/${id}/run`, { force: true, page_ids: [picked] }, { cookie })).status).toBe(202);
+      // An import lands a page and asks for a run, as the extension does: refused while the Re-run goes
+      const form = new FormData();
+      form.append("files", new File([await png("#aa3311")], "imported.png"));
+      form.append("start_index", "1");
+      const imported = await call("POST", `/studio/api/workspaces/${id}/pages`, form, { cookie });
+      // The answer lists the workspace's pages: the imported one is the one that isn't the picked page
+      const importedId: string = (imported.body.pages as { id: string }[]).find((p) => p.id !== picked)!.id;
+      expect(ran).not.toContain(importedId);
+      expect((await call("POST", `/studio/api/workspaces/${id}/run`, {}, { cookie })).status).toBe(409);
+      release();
+      // The Re-run ends, and an ordinary run takes the imported page
+      for (let i = 0; i < 100 && !ran.includes(importedId); i++) await Bun.sleep(20);
+      expect(ran).toContain(importedId);
+      // The picked page was started over, as asked; the imported one is run by an ordinary run, not started over (the
+      // ordinary run may take the picked page again too, since it failed here: that one isn't forced either)
+      expect(runs[0]).toEqual({ pageId: picked, force: true });
+      expect(runs.filter((r) => r.pageId === importedId)).toEqual([{ pageId: importedId, force: false }]);
+      expect(runs.slice(1).every((r) => !r.force)).toBe(true);
+    } finally {
+      release();
+      spy.mockRestore();
+    }
   });
 });

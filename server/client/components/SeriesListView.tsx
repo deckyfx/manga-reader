@@ -106,24 +106,34 @@ export function SeriesListView({ series, mode, ...slots }: SeriesListViewProps) 
 type ItemProps = Omit<SeriesListViewProps, "series" | "mode"> & { entry: SeriesSummary };
 
 /**
- * The cover, linking where the title does. Left out of the tab order and of what a screen reader announces: the
- * title beside it is the same link, said in words.
+ * The whole card opens the series: the title's link is stretched over it (its `::after` fills the card, which is
+ * `relative`), since a link can't hold the buttons a card has. What is clickable on a card of its own — tag filters,
+ * "+N" tags, the page's actions — is lifted above the stretched link with `INTERACTIVE`.
  */
-function Cover({ entry, href, coverUrl, className }: Pick<ItemProps, "entry" | "href" | "coverUrl"> & { className: string }) {
+const CARD = "relative transition-colors hover:border-indigo-500/60 focus-within:border-indigo-500/60";
+const INTERACTIVE = "relative z-10";
+
+/** The cover: a picture only, since the title's link already covers the card. */
+function Cover({ entry, coverUrl, className }: Pick<ItemProps, "entry" | "coverUrl"> & { className: string }) {
   return (
-    <Link to={href(entry)} tabIndex={-1} aria-hidden className={`flex aspect-2/3 shrink-0 items-center justify-center overflow-hidden bg-gray-950 ${className}`}>
+    <div className={`flex aspect-2/3 shrink-0 items-center justify-center overflow-hidden bg-gray-950 ${className}`}>
       {entry.has_cover ? (
         <img src={coverUrl(entry)} alt="" loading="lazy" className="h-full w-full object-cover" />
       ) : (
         <BookOpen size={28} className="text-gray-700" />
       )}
-    </Link>
+    </div>
   );
 }
 
+/** The series' link, stretched over its card (see `CARD`). */
 function Title({ entry, href, className }: Pick<ItemProps, "entry" | "href"> & { className: string }) {
   return (
-    <Link to={href(entry)} title={entry.title} className={`font-medium break-words hover:text-indigo-300 ${className}`}>
+    <Link
+      to={href(entry)}
+      title={entry.title}
+      className={`font-medium break-words after:absolute after:inset-0 hover:text-indigo-300 focus:outline-none focus-visible:text-indigo-300 ${className}`}
+    >
       {entry.title}
     </Link>
   );
@@ -169,7 +179,7 @@ function Tags({ entry, tagFilter, limit }: Pick<ItemProps, "entry" | "tagFilter"
         onClick={() => !active && tagFilter.onSelect(tag)}
         title={active ? `Already showing “${tag}”` : `Show only series tagged “${tag}”`}
         aria-pressed={active}
-        className={`${chipClass} transition-colors ${
+        className={`${chipClass} ${INTERACTIVE} transition-colors ${
           active ? "border-indigo-500 text-indigo-300" : "border-gray-800 text-gray-500 hover:border-indigo-500 hover:text-indigo-300"
         }`}
       >
@@ -185,7 +195,7 @@ function Tags({ entry, tagFilter, limit }: Pick<ItemProps, "entry" | "tagFilter"
         <details className="group open:basis-full">
           <summary
             title={`${rest.length} more tag${rest.length === 1 ? "" : "s"}`}
-            className="inline-block list-none rounded-full px-1 text-[11px] text-gray-500 hover:text-indigo-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [&::-webkit-details-marker]:hidden"
+            className="relative z-10 inline-block list-none rounded-full px-1 text-[11px] text-gray-500 hover:text-indigo-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [&::-webkit-details-marker]:hidden"
           >
             <span className="group-open:hidden">+{rest.length}</span>
             <span className="hidden group-open:inline">Fewer tags</span>
@@ -205,12 +215,12 @@ function Synopsis({ entry, lines }: { entry: SeriesSummary; lines: "line-clamp-2
 /** A row: a 96 px cover, then title, facts, tags and the start of the description; the page's actions at the end. */
 function ListRow({ entry, href, coverUrl, tagFilter, actions }: ItemProps) {
   return (
-    <li className="flex gap-4 rounded-lg border border-gray-800 bg-gray-900 p-3">
-      <Cover entry={entry} href={href} coverUrl={coverUrl} className="w-24 rounded-md" />
+    <li className={`flex gap-4 rounded-lg border border-gray-800 bg-gray-900 p-3 ${CARD}`}>
+      <Cover entry={entry} coverUrl={coverUrl} className="w-24 rounded-md" />
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <div className="flex items-start gap-2">
           <Title entry={entry} href={href} className="min-w-0 flex-1 text-base line-clamp-2" />
-          {actions && <div className="flex shrink-0 items-center gap-0.5">{actions(entry)}</div>}
+          {actions && <div className={`flex shrink-0 items-center gap-0.5 ${INTERACTIVE}`}>{actions(entry)}</div>}
         </div>
         <Facts entry={entry} long />
         <Tags entry={entry} tagFilter={tagFilter} limit={TAG_LIMIT.list} />
@@ -223,14 +233,14 @@ function ListRow({ entry, href, coverUrl, tagFilter, actions }: ItemProps) {
 /** A card: a 112 px cover on the left, the details and a longer start of the description on the right. */
 function GridCard({ entry, href, coverUrl, tagFilter, actions }: ItemProps) {
   return (
-    <li className="flex gap-3 rounded-lg border border-gray-800 bg-gray-900 p-2.5">
-      <Cover entry={entry} href={href} coverUrl={coverUrl} className="w-28 self-start rounded-md" />
+    <li className={`flex gap-3 rounded-lg border border-gray-800 bg-gray-900 p-2.5 ${CARD}`}>
+      <Cover entry={entry} coverUrl={coverUrl} className="w-28 self-start rounded-md" />
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <Title entry={entry} href={href} className="text-sm line-clamp-2" />
         <Facts entry={entry} />
         <Tags entry={entry} tagFilter={tagFilter} limit={TAG_LIMIT.grid} />
         <Synopsis entry={entry} lines="line-clamp-3" />
-        {actions && <div className="mt-auto flex items-center gap-0.5 pt-1">{actions(entry)}</div>}
+        {actions && <div className={`mt-auto flex w-fit items-center gap-0.5 pt-1 ${INTERACTIVE}`}>{actions(entry)}</div>}
       </div>
     </li>
   );
@@ -239,13 +249,13 @@ function GridCard({ entry, href, coverUrl, tagFilter, actions }: ItemProps) {
 /** A tile: the cover at full width, with the title, counts and tags below it rather than over it. */
 function CoverTile({ entry, href, coverUrl, tagFilter, actions }: ItemProps) {
   return (
-    <li className="flex flex-col overflow-hidden rounded-lg border border-gray-800 bg-gray-900 transition-colors hover:border-indigo-500/60">
-      <Cover entry={entry} href={href} coverUrl={coverUrl} className="w-full" />
+    <li className={`flex flex-col overflow-hidden rounded-lg border border-gray-800 bg-gray-900 ${CARD}`}>
+      <Cover entry={entry} coverUrl={coverUrl} className="w-full" />
       <div className="flex flex-1 flex-col gap-1.5 p-2.5">
         <Title entry={entry} href={href} className="text-sm line-clamp-2" />
         <Facts entry={entry} />
         <Tags entry={entry} tagFilter={tagFilter} limit={TAG_LIMIT.cover} />
-        {actions && <div className="mt-auto flex items-center gap-0.5 pt-1">{actions(entry)}</div>}
+        {actions && <div className={`mt-auto flex w-fit items-center gap-0.5 pt-1 ${INTERACTIVE}`}>{actions(entry)}</div>}
       </div>
     </li>
   );

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BookMarked, BookOpen, Check, CheckSquare, FolderInput, Library, Loader2, Lock, LockOpen, Pencil, Play, Plus, ScrollText, Send, Trash2 } from "lucide-react";
+import { ArrowLeft, BookMarked, BookOpen, Check, CheckSquare, FolderInput, Library, Loader2, Lock, LockOpen, Pencil, Play, Plus, ScrollText, Trash2 } from "lucide-react";
 import {
   deleteWorkspace,
   getWorkspace,
@@ -33,6 +33,9 @@ import { useLockToggle } from "../hooks/useLockToggle";
 const RUN_POLL_MS = 1500;
 
 /** One workspace: its pages in import order, what a run is doing, and the ways to add to or close it. */
+/** The most pages one Re-run can take (the run route's limit). */
+const MAX_RERUN_PAGES = 5000;
+
 export function StudioWorkspacePage() {
   const { id: rawId } = useParams();
   const id = Number(rawId);
@@ -110,6 +113,15 @@ export function StudioWorkspacePage() {
     refetchInterval: (query) => ("running" in (query.state.data ?? {}) && (query.state.data as { running: boolean }).running ? RUN_POLL_MS : false),
   });
 
+  // What a run would take is asked again whenever the pages are read again (a page unlocked, added or edited), so Run
+  // all isn't left disabled, or counting, by what was true before. A run going reports its own count
+  const pagesRead = workspaceQ.dataUpdatedAt;
+  useEffect(() => {
+    if (pagesRead === 0 || (runQ.data && "running" in runQ.data && runQ.data.running)) return;
+    void qc.invalidateQueries({ queryKey: ["workspace-run", id] });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the pages were read again, not on every poll of the run
+  }, [pagesRead, id, qc]);
+
   // Polling stops the moment a run reports itself finished, so the page data it changed is reloaded once, here
   const seenFinish = useRef<string | null>(null);
   const finishedAt = runQ.data && "finishedAt" in runQ.data ? runQ.data.finishedAt : null;
@@ -120,15 +132,51 @@ export function StudioWorkspacePage() {
     void qc.invalidateQueries({ queryKey: ["workspaces"] });
   }, [finishedAt, id, qc]);
 
+  // While a run goes, pages are queued one at a time as their turn comes, so the grid is reloaded each time the run
+  // moves on (a page starts, one finishes or fails), showing each page's state and thumbnail as it changes rather
+  // than only once the whole run is over
+  const progress = runQ.data && "running" in runQ.data && runQ.data.running
+    ? `${id}:${runQ.data.currentPageId ?? ""}:${runQ.data.done}:${runQ.data.failed}`
+    : null;
+  const seenProgress = useRef<string | null>(null);
+  useEffect(() => {
+    if (progress === null || seenProgress.current === progress) return;
+    seenProgress.current = progress;
+    void qc.invalidateQueries({ queryKey: ["workspace", id] });
+  }, [progress, id, qc]);
+
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["workspace", id] });
     void qc.invalidateQueries({ queryKey: ["workspaces"] });
     void qc.invalidateQueries({ queryKey: ["workspace-run", id] });
   };
 
+  /** The workspace shown now, for answers that arrive after the route has moved on. */
+  const shownWorkspace = useRef(id);
+  shownWorkspace.current = id;
+  /** The picks as they are now (each change makes a new set), for the same reason. */
+  const selectedNow = useRef(selection.selected);
+  selectedNow.current = selection.selected;
   const runM = useMutation({
     mutationFn: () => startWorkspaceRun(id),
     onSuccess: refresh,
+    onError: (error) => toast.error(error.message),
+  });
+  /** The picked pages started over from their originals; the workspace goes in with the call, as for publishing. */
+  const rerunM = useMutation({
+    mutationFn: ({ workspaceId, pageIds }: { workspaceId: number; pageIds: string[]; picks: ReadonlySet<string> }) =>
+      startWorkspaceRun(workspaceId, { force: true, page_ids: pageIds }),
+    onSuccess: (state, { workspaceId, picks }) => {
+      void qc.invalidateQueries({ queryKey: ["workspace", workspaceId] });
+      void qc.invalidateQueries({ queryKey: ["workspaces"] });
+      void qc.invalidateQueries({ queryKey: ["workspace-run", workspaceId] });
+      // Nothing started (the pages were locked or finalized meanwhile, or couldn't be read): said, and the picks kept
+      if (state.error) return void toast.error(`Re-run didn't start: ${state.error}`);
+      if (state.total === 0) return void toast.info("No page was run again: the picked pages are locked or finalized now");
+      // Only the picks it was asked for are this answer's to clear: not another workspace's (the page stays mounted
+      // when the route moves on), nor picks made since it was asked
+      if (workspaceId === shownWorkspace.current && selectedNow.current === picks) selection.stop();
+    },
     onError: (error) => toast.error(error.message),
   });
   // The workspace goes in with the call: the page stays mounted when the route moves to another workspace, and a
@@ -204,23 +252,45 @@ export function StudioWorkspacePage() {
   const run = runQ.data && "running" in runQ.data ? runQ.data : null;
   const pending = runQ.data && "pending" in runQ.data ? runQ.data.pending : null;
   // A draft's badge is measured against the chapter page it replaces, so this counts what readers can't see yet
-  const unpublished = pages.filter((page) => page.has_edits).length;
+  const pickedToPublish = pages.filter((page) => selection.selected.has(page.id) && page.has_edits).map((page) => page.id);
   /**
-   * Publishes the edited pages, first saying how many checks are open on them. Never refused for them: the person
-   * decides, and a failure to ask is no reason to hold the publish back either.
+   * Of the picked pages, those a re-run would start over: not locked, not finalized (a batch never takes a finalized
+   * page; one with its original is redone from its own editor, with Redo job).
    */
-  const publishEdited = async () => {
+  const pickedToRerun = pages.filter((page) => selection.selected.has(page.id) && !page.locked && !page.finalized);
+  /**
+   * Publishes the picked pages that have something new for readers, first saying how many checks are open on them.
+   * Never refused for them: the person decides, and a failure to ask is no reason to hold the publish back either.
+   */
+  const publishPicked = async () => {
     // This render's workspace and pages: what the checks are read for is what gets published
     const target = id;
+    const going = new Set(pickedToPublish);
     setAskingChecks(true);
     const listed = await getWorkspaceChecks(target).catch(() => null);
     setAskingChecks(false);
-    const going = new Set(pages.filter((page) => page.has_edits).map((page) => page.id));
     const open = listed?.pages.filter((page) => going.has(page.page_id)).reduce((sum, page) => sum + page.open, 0) ?? 0;
     if (open > 0 && !(await confirm(publishWarning(open, `${going.size} page${going.size === 1 ? "" : "s"}`)))) return;
     // Exactly the pages counted: one edited since this was shown isn't published without its checks being told
     publishM.mutate({ workspaceId: target, pageIds: [...going] });
   };
+  /** Starts the picked pages over, once it is confirmed what that replaces. */
+  const rerunPicked = async () => {
+    const target = id;
+    const going = pickedToRerun.map((page) => page.id);
+    const skipped = picked.length - going.length;
+    const ok = await confirm({
+      title: going.length === 1 ? "Run this page again?" : `Run ${going.length} pages again?`,
+      message: `Every stage runs again from the original image. Regions you drew, text you edited and lettering styles are replaced by what the run finds. What readers see doesn't change until you publish.${
+        skipped > 0 ? ` ${skipped} picked page${skipped === 1 ? " is" : "s are"} locked or finalized, and left as ${skipped === 1 ? "it is" : "they are"} (a finalized page that kept its original is redone from its own editor, with Redo job).` : ""
+      }`,
+      confirmLabel: "Run again",
+      danger: true,
+    });
+    if (ok) rerunM.mutate({ workspaceId: target, pageIds: going, picks: selection.selected });
+  };
+  /** Nothing left to run: every page is processed (the button is disabled, and its tooltip says how to start pages over). */
+  const allProcessed = pending === 0 && pages.length > 0;
 
   /**
    * Closes the workspace and goes back to the Studio at once, with the workspace already off the list: deleting its
@@ -331,7 +401,7 @@ export function StudioWorkspacePage() {
             onClick={() => (selection.selecting ? selection.stop() : selection.start())}
             aria-pressed={selection.selecting}
             disabled={pages.length === 0}
-            title="Pick pages to finalize together"
+            title="Pick pages to publish, run again or finalize together"
             className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm transition-colors disabled:opacity-40 ${
               selection.selecting ? "border-indigo-500 text-indigo-300" : "border-gray-700 text-gray-300 hover:bg-gray-800"
             }`}
@@ -358,33 +428,28 @@ export function StudioWorkspacePage() {
           ) : (
             <Link
               to={`/manage/chapters/${workspace.chapter_id}`}
-              title="This workspace works on that chapter"
+              title="The chapter this workspace is filed into, in Manage"
               className="flex items-center gap-2 rounded-lg border border-gray-700 px-3 py-1.5 text-sm text-gray-300 transition-colors hover:bg-gray-800"
             >
-              <BookOpen size={14} /> Its chapter
+              <BookOpen size={14} /> Filed chapter
             </Link>
           )}
-          {unpublished > 0 && (
-            <button
-              onClick={() => void publishEdited()}
-              disabled={publishM.isPending || askingChecks || workspace.chapter_id === null}
-              title={workspace.chapter_id === null
-                ? "File this workspace into a chapter first; readers only see pages that belong to one"
-                : "Copy each edited draft over its chapter page and publish it"}
-              className="flex items-center gap-2 rounded-lg bg-amber-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-amber-500 disabled:opacity-50"
-            >
-              {publishM.isPending || askingChecks ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
-              Publish {unpublished}
-            </button>
-          )}
-          <button
-            onClick={() => runM.mutate()}
-            disabled={runM.isPending || run?.running === true || pages.length === 0}
-            title={run?.running ? "A run is going" : "Translate the pages that need it, keeping edits made to them"}
-            className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-indigo-500 disabled:opacity-40"
+          {/* The tooltip is on a wrapper: some browsers show none for a disabled button */}
+          <span
+            title={run?.running
+              ? "A run is going"
+              : allProcessed
+                ? "All pages have been processed. To start some over from their originals, pick them with Select and use Re-run"
+                : "Translate the pages that need it, keeping edits made to them. To start finished pages over, pick them with Select and use Re-run"}
           >
-            <Play size={14} /> Run all{pending ? ` (${pending})` : ""}
-          </button>
+            <button
+              onClick={() => runM.mutate()}
+              disabled={runM.isPending || run?.running === true || pages.length === 0 || allProcessed}
+              className="flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-indigo-500 disabled:opacity-40"
+            >
+              <Play size={14} /> Run all{pending ? ` (${pending})` : ""}
+            </button>
+          </span>
           <button
             onClick={() => setClosing({ keepPages: false })}
             aria-label="Close workspace"
@@ -418,6 +483,21 @@ export function StudioWorkspacePage() {
           onSelectAll={() => selection.selectAll(pages.map((page) => page.id))}
           onFinalize={() => setFinalizingIds(picked)}
           onCancel={selection.stop}
+          publish={{
+            onSelect: () => void publishPicked(),
+            count: pickedToPublish.length,
+            pending: publishM.isPending || askingChecks,
+            unavailable: workspace.chapter_id === null
+              ? "File this workspace into a chapter first; readers only see pages that belong to one"
+              : picked.length > 0 && pickedToPublish.length === 0 ? "None of the picked pages has anything new to publish" : null,
+          }}
+          rerun={{
+            onSelect: () => void rerunPicked(),
+            pending: rerunM.isPending,
+            unavailable: run?.running ? "A run is going"
+              : picked.length > 0 && pickedToRerun.length === 0 ? "The picked pages are locked or finalized (a finalized page that kept its original is redone from its own editor, with Redo job)"
+              : pickedToRerun.length > MAX_RERUN_PAGES ? `At most ${MAX_RERUN_PAGES} pages at a time` : null,
+          }}
         />
       )}
 

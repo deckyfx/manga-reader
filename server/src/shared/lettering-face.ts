@@ -12,7 +12,18 @@ export interface FaceTraits {
    * barred I is for the pronoun and for initialisms, and every other I is a plain stroke.
    */
   plainI?: string;
+  /**
+   * Characters the font has a glyph for that isn't that character (a comic font's decorations in ASCII's slots), so
+   * they are drawn by the fallback fonts instead.
+   */
+  borrowed?: string;
 }
+
+/**
+ * A font that draws what a lettering font can't, and, when `covers` is given, only those characters (so a font meant
+ * for a few plain characters doesn't also take over the dashes and quotes the stand-ins write another way).
+ */
+export type FallbackFont = Font | { font: Font; covers: (char: string) => boolean };
 
 /** A run of letters, with the apostrophes inside it: `I'LL`, `DON'T`. */
 const LETTER_RUN = /\p{L}+(?:['’]\p{L}+)*/gu;
@@ -109,7 +120,7 @@ const ACCENT_GAP = 0.03;
 const ACCENTED_HEIGHT = 0.9;
 /** How much of a letter's height counts as its top (or foot), for finding where an accent is centred on it. */
 const ACCENT_REACH = 0.25;
-/** Symbols from the fallback font, against the size at which its capitals would match this font's. */
+/** Symbols from a fallback font, against the size at which its capitals would match this font's. */
 const SYMBOL_SCALE = 0.95;
 /** Space either side of a symbol, in ems. The fallback font sets them in the middle of a full-width square. */
 const SYMBOL_BEARING = 0.07;
@@ -179,14 +190,20 @@ function edgeMiddle(commands: readonly PathCommand[], extent: Extent, below: boo
 }
 
 /**
- * A lettering font, and what stands in for the characters it lacks. In order: its own glyph; its own letter with an
- * accent drawn on; the glyph of the `symbols` font (hearts, notes, stars). What is left is a character of a script
- * nothing here covers, drawn as the font's empty box so that it is noticed.
+ * A lettering font, and what stands in for the characters it lacks. In order: its own glyph (unless the font's glyph
+ * for it is something else: `borrowed`); its own letter with an accent drawn on; the glyph of the first `fallbacks`
+ * font that has it (hearts, notes, stars; braces, the caret). What is left is a character of a script nothing here
+ * covers, drawn as the font's empty box so that it is noticed.
  */
 export class LetteringFace {
   private readonly letters = new Map<string, Letter | null>();
 
-  constructor(private readonly font: Font, readonly traits: FaceTraits = {}, private readonly symbols?: Font) {}
+  private readonly fallbacks: readonly { font: Font; covers?: (char: string) => boolean }[];
+
+  constructor(private readonly font: Font, readonly traits: FaceTraits = {}, fallbacks: FallbackFont | readonly FallbackFont[] = []) {
+    const list: readonly FallbackFont[] = Array.isArray(fallbacks) ? fallbacks : [fallbacks as FallbackFont];
+    this.fallbacks = list.map((entry) => ("covers" in entry ? entry : { font: entry }));
+  }
 
   /** Whether this character can be drawn, by the font itself or by what stands in for it. */
   has(char: string): boolean {
@@ -201,7 +218,8 @@ export class LetteringFace {
     let result = "";
     for (const char of text.normalize("NFC")) {
       const plain = FULL_WIDTH.test(char) ? String.fromCharCode(char.charCodeAt(0) - FULL_WIDTH_OFFSET) : char;
-      if (/[\r\n]/.test(plain) || this.has(plain)) result += plain;
+      // Line breaks pass as they are, `[br]`'s line separator among them (see EXACT_BREAK in rich-text.ts)
+      if (/[\r\n\u2028]/.test(plain) || this.has(plain)) result += plain;
       else result += STAND_INS[plain] ?? (DISPENSABLE.test(plain) ? "" : plain);
     }
     return result;
@@ -239,7 +257,8 @@ export class LetteringFace {
   private letter(char: string): Letter | null {
     let letter = this.letters.get(char);
     if (letter === undefined) {
-      letter = ownLetter(this.font, char) ?? this.accented(char) ?? this.symbol(char);
+      const own = this.traits.borrowed?.includes(char) ? null : ownLetter(this.font, char);
+      letter = own ?? this.accented(char) ?? this.symbol(char);
       this.letters.set(char, letter);
     }
     return letter;
@@ -280,11 +299,21 @@ export class LetteringFace {
     return { advance: base.advance + before + after, commands: transform(commands, (x, y) => [x + before, y]) };
   }
 
-  /** A symbol from the fallback font, as tall as this font's capitals and level with them. */
+  /**
+   * A character from the first fallback font that has it, sized so that font's capitals would match this one's and
+   * level with them.
+   */
   private symbol(char: string): Letter | null {
-    const { symbols } = this;
-    const source = symbols && ownLetter(symbols, char);
-    if (!source) return null;
+    let symbols: Font | undefined, source: Letter | null = null;
+    for (const { font, covers } of this.fallbacks) {
+      if (covers && !covers(char)) continue;
+      source = ownLetter(font, char);
+      if (source) {
+        symbols = font;
+        break;
+      }
+    }
+    if (!source || !symbols) return null;
     const own = capitalExtent(this.font), theirs = capitalExtent(symbols);
     const scale = ((own.y2 - own.y1) / (theirs.y2 - theirs.y1)) * SYMBOL_SCALE;
     const middle = (own.y1 + own.y2) / 2, theirMiddle = (theirs.y1 + theirs.y2) / 2;

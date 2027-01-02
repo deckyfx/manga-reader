@@ -50,7 +50,7 @@ import { fetchImage } from "@/services/image-fetch";
 import { enginesNotReady, ocrNotReady, pageEngines } from "@/services/page-engines";
 import { historyFile, listHistory, restoreResult } from "@/services/page-history";
 import { finalizePage, planFinalize } from "@/services/page-finalize";
-import { pageLocation, pageLocations } from "@/services/page-location";
+import { pageLocation, pageLocations, pageWorkspaces } from "@/services/page-location";
 import { publishBlocker, publishDraft } from "@/services/draft-publish";
 import { discardPage } from "@/services/page-discard";
 import { publishPage } from "@/services/page-publish";
@@ -65,7 +65,7 @@ import { FONT_NAMES, INSTALLED_FONT_PATTERN, type TextStyle } from "@/shared/typ
 import { LookSchema, NamedStyleSchema, StyleSchema, toNamedStyle } from "@/plugins/studio/style-schemas";
 import { stylesPlugin } from "@/plugins/studio/styles";
 import { TextStyleStore, type NamedStyle } from "@/stores/text-style-store";
-import { SYMBOL_FONT_LICENCE } from "@/lib/licences";
+import { ASCII_FONT_LICENCE, SYMBOL_FONT_LICENCE } from "@/lib/licences";
 import { imageSize, maskFromImage, maskToPng } from "@/lib/mask";
 import { pageDir, PageStore, type BlockFields, type StageName } from "@/stores/page-store";
 import { planBlockEdit } from "@/services/block-edit";
@@ -501,8 +501,8 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
         ...(query.chapter_id !== undefined ? { chapterId: query.chapter_id } : {}),
         ...(query.q !== undefined ? { search: query.q } : {}),
       });
-      const located = await pageLocations(pages);
-      return pages.map((page) => ({ ...toSummary(page), location: located.get(page.id) ?? null }));
+      const [located, workedIn] = await Promise.all([pageLocations(pages), pageWorkspaces(pages)]);
+      return pages.map((page) => ({ ...toSummary(page), location: located.get(page.id) ?? null, worked_in: workedIn.get(page.id) ?? null }));
     },
     {
       query: t.Object({
@@ -610,13 +610,16 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
         "content-type": "font/ttf",
         "cache-control": "public, max-age=86400",
         // A browser is handed a copy of the font, and so is told where its licence is
-        ...(params.name === "symbols" ? { link: "</studio/api/fonts/symbols/OFL.txt>; rel=\"license\"" } : {}),
+        ...(params.name === "symbols" || params.name === "ascii" ? { link: `</studio/api/fonts/${params.name}/OFL.txt>; rel="license"` } : {}),
       },
     }),
     { params: t.Object({ name: t.UnionEnum([...FONT_NAMES]) }) },
   )
 
   .get("/fonts/symbols/OFL.txt", () => new Response(SYMBOL_FONT_LICENCE, {
+    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=86400" },
+  }))
+  .get("/fonts/ascii/OFL.txt", () => new Response(ASCII_FONT_LICENCE, {
     headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=86400" },
   }))
 

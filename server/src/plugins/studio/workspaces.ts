@@ -80,6 +80,8 @@ const WorkspaceRun = t.Object({
   startedAt: t.String(),
   finishedAt: t.Nullable(t.String()),
   error: t.Nullable(t.String()),
+  /** How many pages a run would take now; sent with a run that has finished, so Run all knows there is nothing left. */
+  pending: t.Optional(t.Integer()),
 });
 
 const Skipped = t.Object({ name: t.String(), index: t.Integer(), reason: t.String() });
@@ -91,7 +93,21 @@ const SkippedUrl = t.Object({ url: t.Nullable(t.String()), name: t.String(), ind
 const runKey = (id: number): string => `workspace:${id}`;
 
 /** The workspace's pages a run would translate now. */
-const pagesToRun = async (id: number, force: boolean, sfxLevel?: SfxLevel) => pagesNeedingRun(await WorkspaceStore.pages(id), force, sfxLevel);
+/**
+ * An ordinary run of the workspace (the pages that need it, following new ones), started when a run of picked pages
+ * ends with a start request it refused. Under the workspace's lock, as a start from the route is; a workspace gone
+ * meanwhile, or a run going again, is left as it is.
+ */
+async function startFollowingRun(id: number): Promise<void> {
+  await withWorkspaceLock(id, async () => {
+    if (!(await WorkspaceStore.findById(id))) return;
+    await startBatchRun(runKey(id), () => pagesToRun(id, false), { publish: false, force: false, follow: true });
+  }).catch((err: unknown) => log.warn({ err, workspaceId: id }, "The run an import asked for during a Re-run couldn't start"));
+}
+
+/** The workspace's pages a run would process; with `only`, of those pages alone (the ones picked for it). */
+const pagesToRun = async (id: number, force: boolean, sfxLevel?: SfxLevel, only?: ReadonlySet<string>) =>
+  pagesNeedingRun((await WorkspaceStore.pages(id)).filter((page) => !only || only.has(page.id)), force, sfxLevel);
 
 /** Stored tags, read back. A value that isn't a list of strings (hand-edited, say) reads as none rather than failing. */
 function parseTags(json: string): string[] {
@@ -443,12 +459,16 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
       const started = await withWorkspaceLock(params.id, async () => {
         if (!(await WorkspaceStore.findById(params.id))) return "missing" as const;
         const sfxLevel = requestedSfxLevel(body);
-        return startBatchRun(runKey(params.id), () => pagesToRun(params.id, body?.force ?? false, sfxLevel), {
+        // Pages picked for the run (the Studio's "Re-run"): those alone, and none that arrive meanwhile
+        const only = body?.page_ids ? new Set(body.page_ids) : undefined;
+        return startBatchRun(runKey(params.id), () => pagesToRun(params.id, body?.force ?? false, sfxLevel, only), {
           sfxLevel,
           publish: false,
           force: body?.force ?? false,
           // An import uploads a page at a time while this run is translating: keep picking up new ones as they land
-          follow: true,
+          follow: only === undefined,
+          // A run of picked pages doesn't follow: an import that asked for a run meanwhile gets an ordinary one after it
+          afterRefused: only === undefined ? undefined : () => void startFollowingRun(params.id),
         });
       });
       if (started === "missing") return status(404, { error: "workspace not found" });
@@ -458,7 +478,12 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
     },
     {
       params: WorkspaceParams,
-      body: t.Optional(t.Object({ force: t.Optional(t.Boolean()), ...SfxRequest })),
+      body: t.Optional(t.Object({
+        force: t.Optional(t.Boolean()),
+        /** Only these of the workspace's pages (others named are ignored); left out, all of them. */
+        page_ids: t.Optional(t.Array(t.String({ maxLength: 64 }), { minItems: 1, maxItems: 5000 })),
+        ...SfxRequest,
+      })),
       response: { 202: WorkspaceRun, 404: ErrBody, 409: ErrBody },
     },
   )
@@ -468,8 +493,10 @@ export const workspacesPlugin = new Elysia({ prefix: "/workspaces" })
     async ({ params, status }) => {
       if (!(await WorkspaceStore.findById(params.id))) return status(404, { error: "workspace not found" });
       const state = batchRun(runKey(params.id));
-      // No run yet: report what one would do now, so the button can show the count
-      if (state) return { ...state, workspaceId: params.id };
+      // No run yet, or one that has finished: what one would do now, so the button can show the count (a run going
+      // has its own count)
+      if (state?.running) return { ...state, workspaceId: params.id };
+      if (state) return { ...state, workspaceId: params.id, pending: (await pagesToRun(params.id, false)).length };
       return { workspace_id: params.id, pending: (await pagesToRun(params.id, false)).length };
     },
     {

@@ -113,11 +113,18 @@ export async function startBatchRun(
      * first ones — without it, every page uploaded after the run started would wait for a run of its own.
      */
     follow?: boolean;
+    /**
+     * For a run that doesn't follow: what to do when it ends if a start was refused while it went (an import asking for
+     * its pages to be run, taking the refusal as "the run going will pick them up"). Without it that request is lost.
+     */
+    afterRefused?: () => void;
   },
 ): Promise<BatchRunState | null> {
   if (runs.get(key)?.running) {
-    // Refused, but noted: a following run takes it as "look again" (a run that doesn't follow ignores it)
-    rescanRequested.add(key);
+    // Refused, but noted when it was an ordinary start (one that would follow, as an import's is): a following run
+    // takes it as "look again", and one that doesn't follow hands it on when it ends (`afterRefused`). A refused run of
+    // picked pages asks for those alone, so it is no reason to run the rest
+    if (options.follow) rescanRequested.add(key);
     return null;
   }
 
@@ -243,9 +250,10 @@ export async function startBatchRun(
     state.currentPageId = null;
     state.running = false;
     state.finishedAt = new Date().toISOString();
-    // A request left over from a run that didn't follow means nothing to the next run
-    rescanRequested.delete(key);
+    // A request left over from a run that didn't follow is handed on, or means nothing to the next run
+    const refused = rescanRequested.delete(key);
     log.info({ key, done: state.done, failed: state.failed }, "Run finished");
+    if (refused && !options.follow) options.afterRefused?.();
   });
 
   return state;

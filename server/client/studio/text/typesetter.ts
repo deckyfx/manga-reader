@@ -131,6 +131,8 @@ export interface LetteringItem {
   emphasis: number | null;
   /** False until the server has found this block's text area; until then it's previewed in its region box. */
   placed: boolean;
+  /** The size it is lettered at (page pixels); null while it has nothing laid out. */
+  fontSize: number | null;
 }
 
 export interface LetteringPlan {
@@ -161,6 +163,7 @@ export function buildLettering(detail: StudioPageDetail, typesetter: Typesetter)
       fits: typeset?.layout.fits ?? false,
       emphasis: typeset?.emphasis ?? null,
       placed: p.placed,
+      fontSize: typeset && typeset.layout.fontSize > 0 ? typeset.layout.fontSize : null,
     };
   });
   return { items, pageFontSize: result.pageFontSize };

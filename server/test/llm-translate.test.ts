@@ -401,6 +401,25 @@ describe("a part of a page", () => {
     expect(result).toEqual(new Map([[1, "Who's there?"], [2, english("02 俺だ")], [3, null], [4, "Go home."]]));
   });
 
+  test("goes without the page's lines that say the series' words otherwise, which the model would follow over the notes", async () => {
+    const chapter = await newChapter({
+      notes: "",
+      characters: [{ ja_name: "営業さん", en_name: "Sales-san", pronoun: null, speech: null, first_person: null, calls_others: null, note: null }],
+      terms: [],
+    });
+    const page = await chapterPage(chapter, 1, [
+      block(1, "営業さんと客先訪問", { translated_text: "Sales Reps and Client Visits" }),
+      block(2, "今日は晴れ", { translated_text: "It's sunny today" }),
+      block(3, "営業さんは喋るのが得意"),
+    ]);
+    await translate(page, [3]);
+    const { messages } = asked.at(-1)!.body;
+    // The sunny line is still there to read the page by; the "Sales Reps" one, written before the notes said otherwise, isn't
+    const settled = messages.filter((m) => m.role === "assistant").flatMap((m) => pairs(m));
+    expect(settled).toContainEqual(["02 今日は晴れ", "It's sunny today"]);
+    expect(settled.some(([, en]) => en.includes("Sales Reps"))).toBe(false);
+  });
+
   test("leaves a line somebody wrote to them when the whole page is translated", async () => {
     const page = await loosePage([block(1, "誰だ", { translated_text: "Who goes there?", translation_edited: true }), block(2, "俺だ")]);
     const result = await translate(page);

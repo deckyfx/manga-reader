@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNotNull, isNull, notInArray, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { randomUUIDv7 } from "bun";
 import { existsSync } from "node:fs";
 import { readdir, rename, rm } from "node:fs/promises";
@@ -320,7 +320,8 @@ export class PageStore {
 
   /**
    * Pages for the Studio's list: the Inbox, the pages inside chapters, or both, newest first. `search` matches the
-   * page name and its source.
+   * page name and its source. "All" is exactly the other two together, so a workspace's page filed into a chapter,
+   * which "chapter" lists, is in "all" too.
    */
   static async listFiltered(options: { filed?: "inbox" | "chapter" | "all"; chapterId?: number; search?: string; limit?: number } = {}): Promise<Page[]> {
     const filters = [];
@@ -328,7 +329,7 @@ export class PageStore {
     // Pages in a workspace are listed with it, not among the loose ones. A chapter-scoped query still returns them:
     // asking for a chapter's pages means all of them, wherever they are being worked on.
     else if (options.filed === "inbox") filters.push(isNull(pages.chapterId), isNull(pages.workspaceId));
-    else if (options.filed === "all") filters.push(isNull(pages.workspaceId));
+    else if (options.filed === "all") filters.push(or(isNull(pages.workspaceId), isNotNull(pages.chapterId))!);
     else if (options.filed === "chapter") filters.push(isNotNull(pages.chapterId));
     const search = options.search?.trim();
     if (search) {

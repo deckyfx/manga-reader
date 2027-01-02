@@ -36,6 +36,7 @@ import {
   rerunPage,
   runStage,
   listFonts,
+  type BlockPatch,
   type TextStyle,
   type PageImage,
   type StudioPageDetail,
@@ -51,7 +52,6 @@ import { ChapterPicker } from "../components/ChapterPicker";
 import { FinalizeDialog } from "../components/FinalizeDialog";
 import { DiscardPageDialog } from "../components/DiscardPageDialog";
 import { useConfirm } from "../components/ConfirmDialog";
-import { pageStatus, StatusBadge } from "../components/StatusBadge";
 import { usePageJobEvents } from "../hooks/usePageJobEvents";
 import { isTyping } from "../studio/canvas/config";
 import { useToast } from "../components/Toast";
@@ -59,7 +59,9 @@ import { useToast } from "../components/Toast";
 import { pageTurner } from "../studio/canvas/page-turner";
 import { PageCanvas, type PageCanvasHandle } from "../studio/canvas/PageCanvas";
 import { buildLettering, relayoutBlock, useInstalledFonts, useTypesetter } from "../studio/text/typesetter";
-import { placementOf } from "../../src/shared/text-styles";
+import { placementOf, type StyleLook } from "../../src/shared/text-styles";
+import type { Orientation } from "../../src/shared/typeset";
+import { orientationStep, sizeStep } from "../studio/editor/style-steps";
 import { LetteringContext, type LetteringContextValue } from "../studio/editor/lettering-context";
 import { StylesPanel } from "../studio/editor/StylesPanel";
 import { readToolset, saveToolset, toolsetScope } from "../studio/toolset";
@@ -73,6 +75,15 @@ import { SentNotesPanel } from "../studio/editor/SentNotesPanel";
 import { BlockSaveContext, saveBlockNow, type SaveBlock } from "../studio/editor/block-save";
 import { FindReplaceDialog } from "../studio/editor/FindReplaceDialog";
 import { ChecksPanel, GroupChecks, publishWarning, type CheckScope } from "../studio/editor/ChecksPanel";
+
+/** Keys whose shortcut may be held down: the text size's. */
+const REPEATABLE_KEYS = new Set(["+", "=", "-"]);
+/** How far one press of the size keys moves a block's text size, in page pixels. */
+const SIZE_STEP = 1;
+const MIN_SIZE = 6, MAX_SIZE = 400;
+
+/** How the orientation shortcut names what it chose. */
+const ORIENTATION_NAMES: Record<Orientation, string> = { auto: "Auto", horizontal: "Horizontal", sideways: "Sideways", stacked: "Stacked" };
 
 /** How the shortcuts' modifier is written on this machine. */
 const MOD = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl+";
@@ -151,11 +162,12 @@ export function StudioPageEditor() {
 
   // Text saves run on blur, which fires just before a button's click: actions wait for them so they see the new text
   const pendingSaves = useRef(new Set<Promise<unknown>>());
-  const trackSave = useCallback((save: Promise<unknown>) => {
+  const trackSave = useCallback((save: Promise<unknown>): Promise<unknown> => {
     const tracked = save.finally(() => pendingSaves.current.delete(tracked));
     // The block shows its own save error; this only keeps the rejection from being reported as unhandled
     void tracked.catch(() => {});
     pendingSaves.current.add(tracked);
+    return tracked;
   }, []);
   // Edits that wait before saving (the page tuning panel's): an action sends them first, so it waits for them too
   const flushers = useRef(new Set<() => void>());
@@ -166,6 +178,10 @@ export function StudioPageEditor() {
   // Actions waiting on saves, by key: the ref rejects a second click synchronously, the state disables its control
   const queuedRef = useRef(new Set<string>());
   const [queued, setQueued] = useState<ReadonlySet<string>>(() => new Set());
+  /** Sends the edits still waiting out their pause, so what comes next is queued after them. */
+  const flushPending = useCallback(() => {
+    for (const flush of flushers.current) flush();
+  }, []);
   const afterSaves = useCallback((key: string, action: () => void) => {
     if (queuedRef.current.has(key)) return;
     queuedRef.current.add(key);
@@ -233,8 +249,34 @@ export function StudioPageEditor() {
    * How the side panel and the lettering panel save a block: through the canvas, onto its undo stack, while it is
    * open; straight to the server in the Compare view, which has nothing to undo with.
    */
-  const saveBlock: SaveBlock = useCallback((blockId, after, step) =>
-    canvasHandle.current ? canvasHandle.current.saveBlock(blockId, after, step) : saveBlockNow(id, blockId, after), [id]);
+  // Saves keep one order across both paths. Straight to the server (no canvas: the Compare view) they go one at a time,
+  // as the canvas's queue does, so an edit worked out from the block reads what the one before it saved; and a save
+  // on the canvas waits for those to land before the canvas reads the block (after switching from Compare to Canvas).
+  // A canvas save lets the next one go as soon as it is queued, since the canvas keeps its own order from there. The
+  // path is chosen when a save's turn comes
+  const saveTurn = useRef<Promise<void>>(Promise.resolve());
+  /** The last save handed to the canvas, which a save without one waits for (the canvas may just have gone for Compare). */
+  const lastCanvasSave = useRef<Promise<unknown>>(Promise.resolve());
+  const saveBlock: SaveBlock = useCallback((blockId, after, step) => {
+    let next!: () => void;
+    const turn = new Promise<void>((resolve) => { next = resolve; });
+    const before = saveTurn.current;
+    saveTurn.current = turn;
+    return before.then(async () => {
+      const canvas = canvasHandle.current;
+      if (canvas) {
+        const queued = canvas.saveBlock(blockId, after, step);
+        lastCanvasSave.current = queued;
+        next();
+        return queued;
+      }
+      // Switching from Canvas to Compare leaves the canvas's saves still landing: read the block after they have
+      await Promise.allSettled([lastCanvasSave.current]);
+      const direct = saveBlockNow(id, blockId, after);
+      void direct.then(next, next);
+      return direct;
+    });
+  }, [id]);
   const [findOpen, setFindOpen] = useState(false);
 
   // Opened from the script on one of its lines (`?block=`): that block starts selected, once the page has it
@@ -250,27 +292,33 @@ export function StudioPageEditor() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- selectBlock is a new function every render and reads only the store
   }, [pageQ.data, askedBlock]);
 
-  const [published, setPublished] = useState<{ revision: number; notified: number; open_checks?: number | null } | null>(null);
+  /** A publish (or a rollback, which publishes an older revision) said as a notice, so the toolbar doesn't move. */
   const onPublished = (result: { revision: number; notified: number; open_checks?: number | null }) => {
-    setPublished(result);
+    toast.success(
+      `Published rev ${result.revision} · ${result.notified} open tab${result.notified === 1 ? "" : "s"} updated` +
+        (result.open_checks ? ` · ${result.open_checks} check${result.open_checks === 1 ? "" : "s"} still open` : ""),
+    );
     void qc.invalidateQueries({ queryKey: ["studio-page", id] });
     void qc.invalidateQueries({ queryKey: ["studio-history", id] });
   };
-  const renderM = useMutation({ mutationFn: () => runStage(id, "render"), onSuccess: setDetail });
-  const translateAllM = useMutation({ mutationFn: () => runStage(id, "translate"), onSuccess: setDetail });
+  /** A page action's failure, said as a notice each time it happens, not as a line that pushes the toolbar down. */
+  const failed = (error: Error) => toast.error(error.message);
+  const renderM = useMutation({ mutationFn: () => runStage(id, "render"), onSuccess: setDetail, onError: failed });
+  const translateAllM = useMutation({ mutationFn: () => runStage(id, "translate"), onSuccess: setDetail, onError: failed });
   const afterClean = (detail: StudioPageDetail) => {
     setDetail(detail);
     if (showingThisPage()) imagesChanged();
   };
-  const cleanTextM = useMutation({ mutationFn: () => runStage(id, "clean_text"), onSuccess: afterClean });
-  const cleanSfxM = useMutation({ mutationFn: () => runStage(id, "clean_sfx"), onSuccess: afterClean });
-  const publishM = useMutation({ mutationFn: () => publishPage(id), onSuccess: onPublished });
+  const cleanTextM = useMutation({ mutationFn: () => runStage(id, "clean_text"), onSuccess: afterClean, onError: failed });
+  const cleanSfxM = useMutation({ mutationFn: () => runStage(id, "clean_sfx"), onSuccess: afterClean, onError: failed });
+  const publishM = useMutation({ mutationFn: () => publishPage(id), onSuccess: onPublished, onError: failed });
   /** Set while a Publish asks for the latest checks (and maybe confirms) before it is sent: one at a time. */
   const [askingToPublish, setAskingToPublish] = useState(false);
   // The whole pipeline again from the original; the page turns busy and the processing view follows the job
   const rerunM = useMutation({
     mutationFn: () => rerunPage(id),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["studio-page", id] }),
+    onError: failed,
   });
   const navigate = useNavigate();
   const [discarding, setDiscarding] = useState(false);
@@ -282,17 +330,23 @@ export function StudioPageEditor() {
   const confirm = useConfirm();
   const lock = useLockToggle();
   const toast = useToast();
-  /** What Ctrl (⌘) + B, L, P and R do on this page as it is now; set each render, read by the key handler. */
-  const shortcuts = useRef<Record<string, () => void>>({});
+  /**
+   * What Ctrl (⌘) + B, L, P, R, ← / → and Plus / Minus do on this page as it is now; set each render, read by the key
+   * handler. One that returns false had nothing to do, and leaves the key to the browser.
+   */
+  const shortcuts = useRef<Record<string, () => boolean | void>>({});
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.repeat) return;
-      const run = shortcuts.current[e.key.toLowerCase()];
+      const key = e.key.toLowerCase();
+      // Ctrl + Plus is Shift + = on most keyboards; the size keys may be held down to keep stepping
+      const sizing = REPEATABLE_KEYS.has(key);
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || (e.shiftKey && key !== "+") || (e.repeat && !sizing)) return;
+      const run = shortcuts.current[key];
       // Typing keeps its keys (Ctrl+B in a text box is the box's), and so does a dialog while it is open
       if (!run || isTyping(e.target) || document.querySelector("[aria-modal='true']")) return;
-      // Taken from the browser (its bookmarks, address bar, print and reload) only while the editor has the keyboard
-      e.preventDefault();
-      run();
+      // Taken from the browser (its bookmarks, address bar, print, reload and zoom) only while the editor has the
+      // keyboard, and only when the shortcut had something to do: with no block selected, Ctrl + Plus still zooms
+      if (run() !== false) e.preventDefault();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -383,6 +437,7 @@ export function StudioPageEditor() {
       setDetail(next);
       selectBlock(null);
     },
+    onError: failed,
   });
   /** Deletes a region: undoable through the canvas when it's open, otherwise after a confirmation. */
   const removeBlock = async (blockId: number) => {
@@ -424,6 +479,19 @@ export function StudioPageEditor() {
    * waiting are saved in the order they were made, and the last one stands.
    */
   const styleChoices = useRef(Promise.resolve());
+  /** The order lettering edits and shortcut presses were made in, and the presses still saving, by moment. */
+  const editClock = useRef(0);
+  const pressesSaving = useRef(new Map<number, Promise<unknown>>());
+  const editStamp = useCallback(() => ++editClock.current, []);
+  const presses = useRef(0);
+  const pressCount = useCallback(() => presses.current, []);
+  const afterShortcuts = useCallback(async (stamp: number) => {
+    await Promise.allSettled([...pressesSaving.current].filter(([at]) => at < stamp).map(([, save]) => save));
+  }, []);
+  /** The shortcuts' own saves, which later presses don't wait for (see stepBlockStyle). */
+  const shortcutSaves = useRef(new Set<Promise<unknown>>());
+  /** When the next press may be queued: once the one before is on the canvas's queue, or saved without a canvas. */
+  const shortcutTurn = useRef<Promise<void>>(Promise.resolve());
   /** Style choices still waiting to be saved, per block; the block's look controls are held while any is. */
   const choicesWaiting = useRef(new Map<number, number>());
   const [choosingStyle, setChoosingStyle] = useState<ReadonlySet<number>>(() => new Set());
@@ -474,7 +542,6 @@ export function StudioPageEditor() {
    * the style choices before it, as one block's choice waits (see applyStyle).
    */
   /** Why the last style chosen for several blocks wasn't saved; cleared by the next one that is. */
-  const [styleError, setStyleError] = useState<string | null>(null);
   const applyStyleToMany = useCallback((ids: readonly number[], styleId: number | null) => {
     for (const flush of flushers.current) flush();
     const earlier = [...pendingSaves.current];
@@ -491,7 +558,7 @@ export function StudioPageEditor() {
     styleChoices.current = save.catch(() => {});
     // Burn lettering and the other page actions wait for it, and stop if it fails; the failure is shown
     trackSave(save);
-    save.then(() => setStyleError(null), (err: unknown) => setStyleError(err instanceof Error ? err.message : String(err)));
+    save.catch((err: unknown) => toast.error(`Style not applied: ${err instanceof Error ? err.message : String(err)}`));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- setDetail is a new function every render and reads only qc and id
   }, [id, trackSave]);
 
@@ -536,7 +603,10 @@ export function StudioPageEditor() {
     whenSaved,
     heldStyles,
     holdStyle,
-  }), [pageStyles, workspaceId, fontsQ.data, applyStyle, choosingStyle, registerFlush, whenSaved, heldStyles, holdStyle]);
+    editStamp,
+    afterShortcuts,
+    pressCount,
+  }), [pageStyles, workspaceId, fontsQ.data, applyStyle, choosingStyle, registerFlush, whenSaved, heldStyles, holdStyle, editStamp, afterShortcuts, pressCount]);
 
   // The keys 1–9 letter the selected block in the workspace's first nine styles
   useEffect(() => {
@@ -663,7 +733,6 @@ export function StudioPageEditor() {
   };
   const version = `${page.updated_at}-${page.revision}-${renderStage?.updated_at ?? ""}-${imagesNonce}`;
   const cleaning = cleanTextM.isPending || cleanSfxM.isPending;
-  const actionError = cleanTextM.error ?? cleanSfxM.error ?? renderM.error ?? translateAllM.error ?? publishM.error ?? rerunM.error ?? deleteBlockM.error;
 
   /** A stage's status in the latest page data: queued actions re-check it, since the saves they waited for can outdate it. */
   const latestStageStatus = (name: string) =>
@@ -732,7 +801,8 @@ export function StudioPageEditor() {
       label: "Publish",
       icon: <Send size={14} />,
       shortcut: `${MOD}P`,
-      hint: "Replace the image in open extension tabs",
+      hint: "Send the latest burn to readers, and replace it in open extension tabs",
+      tone: "safe",
       onSelect: () => afterSaves("publish", () => {
         // A text edit it waited for may have made the render stale: publishing would push the old image
         if (latestStageStatus("render") === "stale") return;
@@ -774,7 +844,10 @@ export function StudioPageEditor() {
       key: "finalize",
       label: "Finalize…",
       icon: <Archive size={14} />,
-      hint: "Remove the working files, keeping the final image",
+      hint: "Delete the working files (regions, masks, passes, history), keeping only the final image",
+      tone: "warning",
+      // It stands apart from publishing when there is no filing between them
+      separated: workspaceId !== null,
       onSelect: () => setFinalizing("finalize"),
       unavailable: unavailableWhen(translating, [!page.has_result, "No finished image yet"]),
     },
@@ -832,6 +905,8 @@ export function StudioPageEditor() {
         ...pageActions.filter((action) => action.key === "delete"),
       ]
     : pageActions;
+  // A workspace's page is filed with its workspace (from the workspace's page), never on its own
+  const shownActions = workspaceId === null ? menuActions : menuActions.filter((action) => action.key !== "file");
 
   // The keys do what the menu and the Lock button would, asked the same way, and say why when they can't
   const fromMenu = (key: string) => () => {
@@ -840,7 +915,91 @@ export function StudioPageEditor() {
     else if (action.unavailable) toast.info(action.unavailable);
     else action.onSelect();
   };
+  /**
+   * A change to the selected block's own style from a shortcut (orientation, size), made as the Lettering form would.
+   * Every press counts, in order: each is a save on the block's queue (the canvas's), worked out by `change` from the
+   * block as the server has it when its turn comes, so presses made while one is still saving, an Undo before it, the
+   * Lettering form's pending change (sent first) or a named style just chosen are built on, never lost. The preview
+   * steps on at once from what is shown. False when there is no block to change, so the key is left to the browser.
+   */
+  const stepBlockStyle = (
+    label: string,
+    change: (own: TextStyle | null, base: StyleLook | undefined) => { style: TextStyle | null; said: string },
+  ): boolean => {
+    const blockId = selectedBlock;
+    if (blockId === null) return false;
+    if (page.locked) {
+      toast.info("This page is locked: unlock it first (Ctrl+L)");
+      return true;
+    }
+    if (busy || page.finalized) return true;
+    const current = qc.getQueryData<StudioPageDetail>(["studio-page", id]);
+    const block = current?.blocks.find((b) => b.id === blockId);
+    if (!current || !block) return false;
+    const baseOf = (styleId: number | null) => (styleId === null ? undefined : current.styles.find((s) => s.id === styleId)?.style);
+    // Edits still waiting out their pause (the Lettering form's) go into the queue ahead of this one
+    flushPending();
+    const shown = change(block.style as TextStyle | null, baseOf(block.style_id));
+    setBlockStyle(blockId, shown.style);
+    toast.info(shown.said);
+    // It waits for the saves made before it that aren't presses (a Lettering form edit in flight holds its next one
+    // back until it lands, and that one saves the form's whole style), and for named styles still waiting their turn
+    // (`applyStyle`), so a press after either changes what they made, as the preview does. Presses wait for each other
+    // only until the one before is queued (on the canvas, or in line for the server without one: `saveBlock`), which
+    // keeps them in order without holding each back for the server
+    // Its moment: a form edit made after it waits for it (`afterShortcuts`), one made before doesn't; and it starts a
+    // new save group for the form, so an edit after it never joins one from before that this press waits for
+    const at = editStamp();
+    presses.current++;
+    const earlier = [...pendingSaves.current].filter((tracked) => !shortcutSaves.current.has(tracked));
+    // The choices made before this press, taken now: one made while it waits waits for it, and must not be waited for
+    const choicesBefore = styleChoices.current;
+    const ready = shortcutTurn.current.then(() => Promise.allSettled(earlier)).then(() => choicesBefore);
+    const save = ready.then(() => saveBlock(
+      blockId,
+      (stored) => ({ style: change(stored.style as TextStyle | null, baseOf(stored.style_id)).style as BlockPatch["style"] }),
+      { label, merge: `${label}:${blockId}`, mergeWithin: 2000 },
+    ));
+    shortcutTurn.current = ready.then(() => {}, () => {});
+    // Tracked as it is, so an action waiting on the saves doesn't run after this one failed
+    const tracked = trackSave(save);
+    shortcutSaves.current.add(tracked);
+    pressesSaving.current.set(at, tracked);
+    void tracked.catch(() => {}).finally(() => {
+      shortcutSaves.current.delete(tracked);
+      pressesSaving.current.delete(at);
+    });
+    save.then(
+      (detail) => { if (thisEditor()) setDetail(detail); },
+      (error: Error) => {
+        toast.error(error.message);
+        void qc.invalidateQueries({ queryKey: ["studio-page", id] });
+      },
+    );
+    return true;
+  };
+  /** Ctrl (⌘) + ← / →: the next orientation, or the previous (Auto → Horizontal → Sideways → Stacked → Auto). */
+  const cycleOrientation = (step: 1 | -1) => stepBlockStyle("Change orientation", (own, base) => {
+    const next = orientationStep(own, base, step);
+    return { style: next.style, said: `Orientation: ${ORIENTATION_NAMES[next.orientation]}` };
+  });
+  /**
+   * Ctrl (⌘) + Plus / Minus: the text a size larger or smaller. A block lettered at an automatic size starts from the
+   * size it is lettered at now, which the press then sets as its own.
+   */
+  const stepSize = (step: 1 | -1) => {
+    const lettered = letteringPlan.items.find((item) => item.id === selectedBlock)?.fontSize ?? null;
+    return stepBlockStyle("Change text size", (own, base) => {
+      const next = sizeStep(own, base, lettered, step * SIZE_STEP, MIN_SIZE, MAX_SIZE);
+      return { style: next.style, said: next.size === null ? "Nothing lettered to size yet" : `Text size: ${next.size}` };
+    });
+  };
   shortcuts.current = {
+    arrowright: () => cycleOrientation(1),
+    arrowleft: () => cycleOrientation(-1),
+    "+": () => stepSize(1),
+    "=": () => stepSize(1),
+    "-": () => stepSize(-1),
     b: fromMenu("render"),
     r: fromMenu("rerun"),
     p: fromMenu("publish"),
@@ -955,21 +1114,9 @@ export function StudioPageEditor() {
             <ScrollText size={14} aria-hidden /> Script
           </Link>
         )}
-        <StatusBadge status={pageStatus(page)} />
-        {page.has_edits ? (
-          <span
-            className="rounded-full bg-amber-900/60 px-2 py-0.5 text-xs font-medium text-amber-300"
-            title={page.published
-              ? "Burned since the last publish — readers still get the published version until you publish again"
-              : "This page has never been published, so nobody is reading it yet"}
-          >
-            {page.published ? "edited since publish" : "unpublished"}
-          </span>
-        ) : (
-          <span className="text-xs text-gray-500" title={page.published ? "Readers are seeing this revision" : undefined}>rev {page.revision}</span>
-        )}
         <div className="flex flex-wrap gap-1.5">
-          <StageSummary stages={stages} />
+          {/* The page's state, whether readers have its latest burn, and its stages: two chips at most, the rest folded */}
+          <StageSummary page={page} stages={stages} />
           {openChecks > 0 && (
             <button
               onClick={() => setPanelCollapsed(false)}
@@ -998,6 +1145,7 @@ export function StudioPageEditor() {
               key={value}
               onClick={() => chooseView(value)}
               aria-pressed={view === value}
+              title={value === "canvas" ? "Edit the page: regions, masks and lettering" : "Compare the page's stages side by side"}
               className={`px-2.5 py-1 ${view === value ? "bg-indigo-600 text-white" : "text-gray-400 hover:bg-gray-800"}`}
             >
               {value === "canvas" ? "Canvas" : "Compare"}
@@ -1006,14 +1154,6 @@ export function StudioPageEditor() {
         </div>
 
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          {actionError && <span className="text-xs text-red-400">{actionError.message}</span>}
-          {styleError && <span className="text-xs text-red-400">Style not applied: {styleError}</span>}
-          {published && !publishM.isPending && (
-            <span className="text-xs text-emerald-400">
-              Published rev {published.revision} · {published.notified} open tab{published.notified === 1 ? "" : "s"} updated
-              {published.open_checks ? ` · ${published.open_checks} check${published.open_checks === 1 ? "" : "s"} still open` : ""}
-            </span>
-          )}
           {(!page.finalized || page.locked) && (
             // A state of the page rather than a step of its work, so beside the Actions menu rather than in it. A finalized
             // page shows it only while locked, to be unlocked (and then redone)
@@ -1039,7 +1179,7 @@ export function StudioPageEditor() {
               {page.locked ? "Locked" : "Lock"}
             </button>
           )}
-          <ActionsMenu actions={menuActions} />
+          <ActionsMenu actions={shownActions} title="What can be done to this page: clean, translate, burn, publish, finalize, run again" />
         </div>
       </div>
 

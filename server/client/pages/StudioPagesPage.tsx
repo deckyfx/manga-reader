@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, BookOpen, CheckSquare, Flag, FolderInput, FolderPlus, ImageUp, Layers, Loader2, Plus, Search, Trash2, X } from "lucide-react";
+import { Ban, BookOpen, CheckSquare, ChevronRight, Flag, FolderInput, FolderPlus, ImageUp, Layers, Loader2, Plus, Search, Trash2, X } from "lucide-react";
 import { createWorkspace, listPages, listReports, listWorkspaces, pageFileUrl, type PageScope, type StudioPageSummary } from "../api";
+
+type PageLocation = NonNullable<StudioPageSummary["location"]>;
 import { ChapterPicker } from "../components/ChapterPicker";
 import { useReadingStore } from "../stores/reading";
 import { DiscardPageDialog } from "../components/DiscardPageDialog";
@@ -59,6 +61,54 @@ export function StudioPagesPage() {
     },
     onError: (error) => toast.error(error.message),
   });
+
+  /** One page's card, with what can be done to it from here. */
+  const card = (page: StudioPageSummary) => {
+    const busy = page.status === "queued" || page.status === "running";
+    return (
+      <StudioPageCard
+        key={page.id}
+        page={page}
+        selecting={selection.selecting}
+        selected={selection.selected.has(page.id)}
+        onToggleSelect={() => selection.toggle(page.id)}
+        badge={page.worked_in ? <WorkspaceChip workspace={page.worked_in} own={page.workspace_id === page.worked_in.id} /> : undefined}
+        actions={
+          <>
+            {page.location ? (
+              <Link
+                to={`/manage/chapters/${page.location.chapter_id}`}
+                title={`${page.location.series_title} · ${page.location.chapter_title}`}
+                aria-label="Open the chapter in Manage"
+                className="rounded-md bg-gray-900/90 p-1.5 text-gray-400 hover:bg-gray-800 hover:text-gray-50"
+              >
+                <BookOpen size={14} />
+              </Link>
+            ) : (
+              <button
+                onClick={() => setFiling(page)}
+                disabled={busy}
+                title="File this draft into a chapter"
+                aria-label="File into a chapter"
+                className="rounded-md bg-gray-900/90 p-1.5 text-gray-400 hover:bg-gray-800 hover:text-gray-50 disabled:opacity-40"
+              >
+                <FolderInput size={14} />
+              </button>
+            )}
+            <button
+              onClick={() => setDiscarding(page)}
+              disabled={busy}
+              title={busy ? "Can't discard while the page is being translated" : "Discard page"}
+              aria-label="Discard page"
+              className="rounded-md bg-gray-900/90 p-1.5 text-gray-400 hover:bg-gray-800 hover:text-red-400 disabled:opacity-40"
+            >
+              <Trash2 size={14} />
+            </button>
+          </>
+        }
+      />
+    );
+  };
 
   return (
     <div className="flex h-full flex-col">
@@ -197,9 +247,6 @@ export function StudioPagesPage() {
           </section>
         )}
 
-        {workspaces.length > 0 && (
-          <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-gray-500">Loose pages</h2>
-        )}
         {pagesQ.isLoading && <Loader2 className="animate-spin text-gray-500" />}
         {pagesQ.error && <p className="text-sm text-red-400">{pagesQ.error.message}</p>}
         {!pagesQ.isLoading && pages.length === 0 && (
@@ -212,55 +259,37 @@ export function StudioPagesPage() {
           </p>
         )}
 
-        <div className="grid gap-4 grid-cols-[repeat(auto-fill,minmax(180px,1fr))]">
-          {pages.map((page) => {
-            const busy = page.status === "queued" || page.status === "running";
-            return (
-              <StudioPageCard
-                key={page.id}
-                page={page}
-                selecting={selection.selecting}
-                selected={selection.selected.has(page.id)}
-                onToggleSelect={() => selection.toggle(page.id)}
-                actions={
-                  <>
-                    {page.location ? (
-                      <Link
-                        to={`/manage/chapters/${page.location.chapter_id}`}
-                        title={`${page.location.series_title} · ${page.location.chapter_title}`}
-                        aria-label="Open the chapter in Manage"
-                        className="rounded-md bg-gray-900/90 p-1.5 text-gray-400 hover:bg-gray-800 hover:text-gray-50"
-                      >
-                        <BookOpen size={14} />
-                      </Link>
-                    ) : (
-                      <button
-                        onClick={() => setFiling(page)}
-                        disabled={busy}
-                        title="File this draft into a chapter"
-                        aria-label="File into a chapter"
-                        className="rounded-md bg-gray-900/90 p-1.5 text-gray-400 hover:bg-gray-800 hover:text-gray-50 disabled:opacity-40"
-                      >
-                        <FolderInput size={14} />
-                      </button>
-                    )}
-                    <button
-                      onClick={() => setDiscarding(page)}
-                      disabled={busy}
-                      title={busy ? "Can't discard while the page is being translated" : "Discard page"}
-                      aria-label="Discard page"
-                      className="rounded-md bg-gray-900/90 p-1.5 text-gray-400 hover:bg-gray-800 hover:text-red-400 disabled:opacity-40"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </>
-                }
-              />
-            );
-          })}
-        </div>
+        {groupPages(pages).map((group) =>
+          group.chapter === null ? (
+            <section key="loose" className="mb-6">
+              {/* Loose: in no chapter and no workspace. Named only when something else is listed beside them */}
+              {(workspaces.length > 0 || pages.length > group.pages.length) && (
+                <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-gray-500">Loose pages</h2>
+              )}
+              <PageGrid pages={group.pages} card={card} />
+            </section>
+          ) : (
+            <details key={group.chapter.chapter_id} open className="group/chapter mb-6">
+              <summary className="mb-2 flex cursor-pointer list-none items-center gap-2 text-xs text-gray-500 hover:text-gray-300 [&::-webkit-details-marker]:hidden">
+                <ChevronRight size={13} className="transition-transform group-open/chapter:rotate-90" aria-hidden />
+                <span className="font-medium uppercase tracking-wide">{group.chapter.series_title}</span>
+                <span className="truncate text-gray-400">· {chapterName(group.chapter)}</span>
+                <span>— {group.pages.length} page{group.pages.length === 1 ? "" : "s"}</span>
+                <Link
+                  to={`/manage/chapters/${group.chapter.chapter_id}`}
+                  onClick={(e) => e.stopPropagation()}
+                  title="Open the chapter in Manage"
+                  aria-label={`Open ${chapterName(group.chapter)} in Manage`}
+                  className="rounded p-0.5 text-gray-500 hover:bg-gray-800 hover:text-gray-50"
+                >
+                  <BookOpen size={13} />
+                </Link>
+              </summary>
+              <PageGrid pages={group.pages} card={card} />
+            </details>
+          ),
+        )}
       </div>
-
       {adding && (
         <AddPagesDialog
           target={{ kind: "studio" }}
@@ -374,6 +403,47 @@ function ReportsLink() {
     >
       <Flag size={12} /> Reported lines
       {open > 0 && <span className="rounded-full bg-amber-600/30 px-1.5 tabular-nums">{open}</span>}
+    </Link>
+  );
+}
+
+/** Pages grouped for the list: the loose ones (in no chapter) first, then one group per chapter, in the order met. */
+function groupPages(pages: StudioPageSummary[]): { chapter: PageLocation | null; pages: StudioPageSummary[] }[] {
+  const loose: StudioPageSummary[] = [];
+  const chapters = new Map<number, { chapter: PageLocation; pages: StudioPageSummary[] }>();
+  for (const page of pages) {
+    if (!page.location) {
+      loose.push(page);
+      continue;
+    }
+    const group = chapters.get(page.location.chapter_id) ?? { chapter: page.location, pages: [] };
+    group.pages.push(page);
+    chapters.set(page.location.chapter_id, group);
+  }
+  // A chapter's pages in reading order
+  for (const group of chapters.values()) group.pages.sort((a, b) => (a.location?.index ?? 0) - (b.location?.index ?? 0));
+  return [...(loose.length > 0 ? [{ chapter: null, pages: loose }] : []), ...chapters.values()];
+}
+
+/** "Ch. 12 · Title", or the title alone when the chapter has no number. */
+function chapterName(chapter: PageLocation): string {
+  return chapter.chapter_number ? `Ch. ${chapter.chapter_number} · ${chapter.chapter_title}` : chapter.chapter_title;
+}
+
+function PageGrid({ pages, card }: { pages: StudioPageSummary[]; card: (page: StudioPageSummary) => ReactNode }) {
+  return <div className="grid gap-4 grid-cols-[repeat(auto-fill,minmax(180px,1fr))]">{pages.map(card)}</div>;
+}
+
+/** Where a page is worked on: its own workspace, or the one holding a draft of it. */
+function WorkspaceChip({ workspace, own }: { workspace: { id: number; name: string }; own: boolean }) {
+  return (
+    <Link
+      to={`/studio/w/${workspace.id}`}
+      title={own ? `In the workspace “${workspace.name}”` : `A draft of it is being worked on in “${workspace.name}”`}
+      className="flex max-w-full items-center gap-1 truncate rounded-full bg-gray-900/90 px-2 py-0.5 text-[11px] text-indigo-300 hover:bg-gray-800 hover:text-indigo-200"
+    >
+      <Layers size={11} className="shrink-0" aria-hidden />
+      <span className="truncate">{own ? workspace.name : `draft in ${workspace.name}`}</span>
     </Link>
   );
 }

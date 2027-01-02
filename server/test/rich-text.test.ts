@@ -3,7 +3,7 @@
  * the typesetter, stripped for everything that reads the translation as words, and never losing a character typed.
  */
 import { describe, expect, test } from "bun:test";
-import { hasRichText, parseRichText, PLAIN_RUN, stripRichText } from "@/shared/rich-text";
+import { EXACT_BREAK, hasRichText, parseRichText, PLAIN_RUN, stripRichText } from "@/shared/rich-text";
 import { chooseMember, faceKindOf, familyName, familyOf } from "@/shared/font-family";
 
 const run = (text: string, style: Partial<typeof PLAIN_RUN> = {}) => ({ ...PLAIN_RUN, ...style, text });
@@ -141,16 +141,17 @@ describe("font families", () => {
 });
 
 describe("a line break as a tag", () => {
-  test("[br], [br/] and [/br], in any case, are the line break they stand for", () => {
+  test("[br], [br/] and [/br], in any case, are the line break they stand for: exact for the lettering, a newline as text", () => {
     for (const tag of ["[br]", "[BR/]", "[br /]", "[/br]"]) {
-      expect(parseRichText(`A${tag}B`)).toEqual([{ ...PLAIN_RUN, text: "A\nB" }]);
+      expect(parseRichText(`A${tag}B`)).toEqual([{ ...PLAIN_RUN, text: `A${EXACT_BREAK}B` }]);
       expect(stripRichText(`A${tag}B`)).toBe("A\nB");
     }
+    expect(stripRichText("A[br][br]B")).toBe("A\n\nB");
     expect(hasRichText("A[br]B")).toBe(true);
   });
 
   test("breaks inside other tags keep their style, and [break] isn't one", () => {
-    expect(parseRichText("[b]A[br]B[/b]")).toEqual([{ ...PLAIN_RUN, bold: true, text: "A\nB" }]);
+    expect(parseRichText("[b]A[br]B[/b]")).toEqual([{ ...PLAIN_RUN, bold: true, text: `A${EXACT_BREAK}B` }]);
     expect(stripRichText("A[break]B")).toBe("A[break]B");
   });
 });

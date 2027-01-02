@@ -57,7 +57,10 @@ export function FinalizeDialog({ pageIds, onlyRaw = false, onClose, onDone }: Fi
           <button
             onClick={() => finalizeM.mutate()}
             disabled={!plan || ready.length === 0 || finalizeM.isPending}
-            className="flex items-center gap-2 rounded-lg bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-50"
+            // Deleting the original too is deleting (red); finalizing keeps what readers get (yellow)
+            className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50 ${
+              onlyRaw ? "bg-red-600 hover:bg-red-500" : "bg-amber-600 hover:bg-amber-500"
+            }`}
           >
             {finalizeM.isPending && <Loader2 size={14} className="animate-spin" />}
             {onlyRaw ? "Delete the original" : ready.length === 1 ? "Finalize" : `Finalize ${ready.length}`}
