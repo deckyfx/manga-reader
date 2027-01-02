@@ -215,13 +215,16 @@ export function storyStart(sizes: readonly number[], budget: number): number {
 /** The request was longer than what the model can hold. */
 class TooLong extends Error {}
 
-/** Sends one conversation and returns what the model wrote, whatever that is. */
-async function ask(address: RemoteAddress, messages: readonly Message[], lines: readonly Line[], temperature: number, signal?: AbortSignal): Promise<string> {
+/**
+ * Sends one conversation and returns what the model wrote, whatever that is. `leaveThinking` sends no thinking level
+ * whatever the server is: the second ask of an Ollama that refused it.
+ */
+async function ask(address: RemoteAddress, messages: readonly Message[], lines: readonly Line[], temperature: number, signal?: AbortSignal, leaveThinking = false): Promise<string> {
   const keys = lines.map(keyOf);
   const deadline = AbortSignal.timeout(runtime.LLM_TIMEOUT_MS);
   // The Japanese again, its English, and room to spare: enough for any answer, and an end to one that repeats itself
   const maxTokens = 128 + lines.reduce((sum, line) => sum + 32 + line.ja.length * 5, 0);
-  const thinkingOff = address.ollama === true && takesThinkingOff(address.url);
+  const thinkingOff = !leaveThinking && address.ollama === true && takesThinkingOff(address.url);
   let response: Response;
   try {
     response = await fetch(`${address.url}/chat/completions`, {
@@ -261,11 +264,11 @@ async function ask(address: RemoteAddress, messages: readonly Message[], lines: 
     if (response.status === 429 || response.status >= 500) throw new Transient(`The language model answered ${response.status}: ${said}`, retryAfterMs(response.headers.get("retry-after")));
     if (response.status === 400 && /context/i.test(said)) throw new TooLong(`The page is too long for the language model: ${said}`);
     // An older Ollama takes a thinking level only for gpt-oss and refuses the request for any other model: asked again
-    // without it, once (remembered, so the second ask goes without), and the model thinks as it would have before
+    // without it, once (and remembered, so the next pages go without), and the model thinks as it would have before
     if (response.status === 400 && thinkingOff && refusesThinkingOff(said)) {
       log.info({ said }, "The language model's Ollama refused reasoning_effort: asking without it");
       refusedThinkingOffAt(address.url);
-      return ask(address, messages, lines, temperature, signal);
+      return ask(address, messages, lines, temperature, signal, true);
     }
     throw new Error(`The language model answered ${response.status}: ${said}`);
   }
