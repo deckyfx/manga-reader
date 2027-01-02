@@ -3,7 +3,7 @@
  * compared (zoomed and moved like the editing canvas), and a finalized page. Split out of pages/StudioPageEditor.tsx.
  */
 import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefObject, type SyntheticEvent } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2, Square } from "lucide-react";
 import { PAGE_IMAGES, type PageImage } from "../../api";
 import { JobProgress } from "../../components/JobProgress";
 import { usePageJobEvents } from "../../hooks/usePageJobEvents";
@@ -44,8 +44,18 @@ function useWheelTurns(ref: RefObject<HTMLElement | null>, onTurnPage: TurnPage)
  * Laid over the editor while the page runs in the pipeline (re-run here, or reached by a workspace run): its progress,
  * over the page as it was, which stays up and read-only beneath it. Only the card takes the pointer, so the wheel still
  * zooms, moves and turns the page underneath.
+ *
+ * Stop ends the run as "Stopped" (POST …/pages/:id/stop). Nothing is asked first: what the run finished is kept, and
+ * the page can be run again. A run working on this machine stops before its next stage, so the card says it is stopping
+ * until it has; it is gone with the run, which is what ends "stopping".
  */
-export function ProcessingOverlay({ status, job }: { status: string; job: ReturnType<typeof usePageJobEvents> }) {
+export function ProcessingOverlay({ status, job, onStop }: { status: string; job: ReturnType<typeof usePageJobEvents>; onStop: () => Promise<unknown> }) {
+  const [stopping, setStopping] = useState(false);
+  const stop = () => {
+    setStopping(true);
+    // Refused (it ended meanwhile) or failed: the button comes back; the caller has said why
+    onStop().catch(() => setStopping(false));
+  };
   return (
     <div className="pointer-events-none absolute inset-0 z-30 bg-gray-950/35">
       <div
@@ -54,7 +64,17 @@ export function ProcessingOverlay({ status, job }: { status: string; job: Return
       >
         <div className="flex items-center gap-2 text-sm">
           <Loader2 size={14} className="animate-spin text-indigo-400" />
-          <span className="font-medium">{status === "queued" ? "Waiting in the queue…" : "Translating this page…"}</span>
+          <span className="font-medium">{stopping ? "Stopping…" : status === "queued" ? "Waiting in the queue…" : "Translating this page…"}</span>
+          <button
+            type="button"
+            onClick={stop}
+            disabled={stopping}
+            title="Stop this run: what it finished is kept, and the page can be run again"
+            className="ml-auto flex items-center gap-1 rounded-md border border-gray-700 px-2 py-0.5 text-xs text-gray-300 hover:border-red-500/60 hover:text-red-300 disabled:opacity-50"
+          >
+            <Square size={10} className="fill-current" />
+            Stop
+          </button>
         </div>
         <p className="text-xs text-gray-400">
           Editing is paused while the page runs; its new images come in when the run is over.

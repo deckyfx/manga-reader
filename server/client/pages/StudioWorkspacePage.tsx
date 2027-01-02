@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BookMarked, BookOpen, Check, CheckSquare, FolderInput, Library, Loader2, Lock, LockOpen, Pencil, Play, Plus, ScrollText, Trash2 } from "lucide-react";
+import { ArrowLeft, BookMarked, BookOpen, Check, CheckSquare, FolderInput, Library, Loader2, Lock, LockOpen, Pencil, Play, Plus, ScrollText, Square, Trash2 } from "lucide-react";
 import {
   deleteWorkspace,
   getWorkspace,
@@ -10,6 +10,7 @@ import {
   publishWorkspace,
   renameWorkspace,
   startWorkspaceRun,
+  stopWorkspaceRun,
   translateWorkspaceAgain,
 } from "../api";
 import { AddPagesDialog, type Placer } from "../components/AddPagesDialog";
@@ -160,6 +161,15 @@ export function StudioWorkspacePage() {
   const runM = useMutation({
     mutationFn: () => startWorkspaceRun(id),
     onSuccess: refresh,
+    onError: (error) => toast.error(error.message),
+  });
+  /**
+   * Stops the run: the page it is on ends "Stopped" and none after it starts. Nothing is asked first: what the run
+   * finished is kept, and Run all carries on from there. The workspace goes in with the call, as for publishing.
+   */
+  const stopRunM = useMutation({
+    mutationFn: (workspaceId: number) => stopWorkspaceRun(workspaceId),
+    onSuccess: (_, workspaceId) => void qc.invalidateQueries({ queryKey: ["workspace-run", workspaceId] }),
     onError: (error) => toast.error(error.message),
   });
   /** The picked pages started over from their originals; the workspace goes in with the call, as for publishing. */
@@ -464,15 +474,26 @@ export function StudioWorkspacePage() {
       {run?.running && (
         <div className="flex items-center gap-3 border-b border-gray-800 bg-gray-900/60 px-4 py-2 text-xs text-gray-300">
           <Loader2 size={14} className="animate-spin text-indigo-400" />
-          Translating page {run.done + run.failed + 1} of {run.total}
+          {run.stopped ? "Stopping…" : `Translating page ${run.done + run.failed + 1} of ${run.total}`}
           {run.failed > 0 && <span className="text-amber-400">· {run.failed} failed</span>}
-          {run.error && <span className="truncate text-gray-500" title={run.error}>· {run.error}</span>}
+          {run.error && !run.stopped && <span className="truncate text-gray-500" title={run.error}>· {run.error}</span>}
+          <button
+            type="button"
+            onClick={() => stopRunM.mutate(id)}
+            // Once asked, the run says so itself (`stopped`) until it has ended
+            disabled={run.stopped || stopRunM.isPending}
+            title="Stop the run: the page it is on stops, and no page after it starts. What it finished is kept"
+            className="ml-auto flex shrink-0 items-center gap-1 rounded-md border border-gray-700 px-2 py-0.5 text-gray-300 hover:border-red-500/60 hover:text-red-300 disabled:opacity-50"
+          >
+            <Square size={10} className="fill-current" />
+            Stop all
+          </button>
         </div>
       )}
-      {run && !run.running && run.finishedAt && (run.done > 0 || run.failed > 0) && (
+      {run && !run.running && run.finishedAt && (run.done > 0 || run.failed > 0 || run.stopped) && (
         <div className="border-b border-gray-800 bg-gray-900/60 px-4 py-2 text-xs text-gray-400">
-          Last run: {run.done} translated{run.failed > 0 && `, ${run.failed} failed`}
-          {run.error && <span className="text-gray-500"> · {run.error}</span>}
+          Last run: {run.done} translated{run.failed > 0 && `, ${run.failed} failed`}{run.stopped && ", then stopped"}
+          {run.error && !run.stopped && <span className="text-gray-500"> · {run.error}</span>}
         </div>
       )}
 
