@@ -190,7 +190,11 @@ export function StudioPageEditor() {
   const flushPending = useCallback(() => {
     for (const flush of flushers.current) flush();
   }, []);
-  const afterSaves = useCallback((key: string, action: () => void) => {
+  /**
+   * Runs `action` after the saves under way and the edits still waiting. `drafts: false` leaves out the drafts a failed
+   * or refused save kept: unlocking is what lets them be saved, so it mustn't wait on them.
+   */
+  const afterSaves = useCallback((key: string, action: () => void, { drafts = true }: { drafts?: boolean } = {}) => {
     if (queuedRef.current.has(key)) return;
     queuedRef.current.add(key);
     setQueued(new Set(queuedRef.current));
@@ -203,7 +207,7 @@ export function StudioPageEditor() {
     // the person's choice, is shown on the page but isn't the page's text.
     // Releasing right before the action lets React batch it with the mutation's pending state, so the control stays disabled.
     for (const flush of flushers.current) flush();
-    Promise.all([...pendingSaves.current]).then(() => textSaver.settleAll()).then(() => {
+    Promise.all([...pendingSaves.current]).then(() => (drafts ? textSaver.settleAll() : undefined)).then(() => {
       release();
       action();
     }, (err: unknown) => {
@@ -1130,11 +1134,12 @@ export function StudioPageEditor() {
       if (page.finalized && !page.locked) return;
       if (busy) toast.info("The page is being translated");
       // As the Lock button does: after the saves and what the canvas was still doing
+      // Unlocking doesn't wait on drafts kept by refused saves: it is what lets them be saved
       else afterSaves("lock", () => {
         const canvas = canvasHandle.current;
         if (canvas) void canvas.exclusive(() => lock.toggleAsync(page));
         else lock.toggle(page);
-      });
+      }, { drafts: !page.locked });
     },
   };
 
@@ -1356,7 +1361,7 @@ export function StudioPageEditor() {
                 const canvas = canvasHandle.current;
                 if (canvas) void canvas.exclusive(() => lock.toggleAsync(page));
                 else lock.toggle(page);
-              })}
+              }, { drafts: !page.locked })}
               disabled={busy || lock.pendingId === page.id || queued.has("lock")}
               aria-pressed={page.locked}
               title={page.locked

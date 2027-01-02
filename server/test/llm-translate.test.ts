@@ -513,6 +513,16 @@ describe("an answer", () => {
     expect([...result.values()].every((en) => en !== null)).toBe(true);
   });
 
+  test("that never answers usably gives up after a descent's worth of tries, not three per line", async () => {
+    const lines = Array.from({ length: 20 }, (_, i) => `台詞${i + 1}`);
+    const page = await loosePage(lines.map((ja, i) => block(i + 1, ja)));
+    const prose = (): Response => Response.json({ choices: [{ message: { content: "Sure! Here is the translation of your page:" }, finish_reason: "stop" }] });
+    script = Array.from({ length: 80 }, () => prose);
+    await expect(translate(page)).rejects.toThrow(/gave no usable answer 7 times in a row/);
+    // ceil(log2(20)) + 2: enough to halve down to one line, against 59 requests before
+    expect(asked.length).toBe(7);
+  });
+
   test("lost halfway through its halves keeps the lines the first half gave, and says why the rest weren't", async () => {
     const page = await three();
     script = [() => Response.json({ choices: [{ message: { content: '{"01 一つ": "One", "02' }, finish_reason: "length" }] }), translated, () => new Response("no such model", { status: 404 })];
@@ -599,6 +609,21 @@ describe("a page in batches", () => {
     await expect(translateWith(page, engines)).rejects.toThrow(/left 1 of 2 texts untranslated, the first of them 「二つ」, when it failed: took too long\./);
     expect(await stored(page)).toEqual(new Map([[1, "EN 一つ"], [2, null]]));
     expect(PageStore.sentNotesOf((await PageStore.findById(page))!)).toEqual(told);
+  });
+
+  test("that brought nothing back leaves the notes that went with the page's last translation", async () => {
+    const page = await loosePage([block(1, "一つ", { translated_text: "One" }), block(2, "二つ", { translated_text: "Two" })]);
+    const before = { glossary: [{ ja: "一つ", en: "One", note: null }], dictionary: [] };
+    await PageStore.setSentNotes(page, before);
+    const engines = {
+      batchSize: () => 40,
+      translate: async () => {
+        throw new PartialTranslation(["", ""], ["一つ", "二つ"], 2, "The language model", { engine: "llm", told, cause: new Error("nothing usable") });
+      },
+    };
+    await expect(translateWith(page, engines)).rejects.toThrow(/left 2 of 2 texts untranslated/);
+    expect(await stored(page)).toEqual(new Map([[1, "One"], [2, "Two"]]));
+    expect(PageStore.sentNotesOf((await PageStore.findById(page))!)).toEqual(before);
   });
 });
 

@@ -81,6 +81,8 @@ export const STOPPED = "Stopped";
 /** A page's run from the moment it is queued: how to stop it, and whether its turn has come. */
 interface RunHandle {
   stop: AbortController;
+  /** Its last stage is done and it is being recorded as translated: too late to stop. */
+  committed?: boolean;
   /** Its turn came and the pipeline is under way; before that, stopping it ends it at once. */
   started: boolean;
 }
@@ -98,7 +100,7 @@ const liveRuns = new Map<string, RunHandle>();
  */
 export function stopPageRun(id: string): boolean {
   const run = liveRuns.get(id);
-  if (!run || run.stop.signal.aborted) return false;
+  if (!run || run.stop.signal.aborted || run.committed) return false;
   log.info({ jobId: id, started: run.started }, "Page run stopped");
   run.stop.abort(new Error(STOPPED));
   // Said at once for a run still waiting: its turn may be minutes away, and when it comes it only lets go
@@ -138,7 +140,7 @@ async function clearPipelineFiles(id: string, keepOriginal = false): Promise<voi
  * event. With `resume` the page keeps its blocks and only the stages that are out of date run; otherwise it is detected
  * anew, which replaces them. `stop` stopped, it ends {@link STOPPED} (see {@link stopPageRun}).
  */
-async function runJob(id: string, page: Buffer, options: RunOptions, resume: boolean, stop: AbortSignal): Promise<void> {
+async function runJob(id: string, page: Buffer, options: RunOptions, resume: boolean, stop: AbortSignal, onCommit: () => void = () => {}): Promise<void> {
   const started = Date.now();
   const emit = (event: PageJobEvent): void => translationJobs.emit(id, event);
   const onProgress = ({ stage, message, fraction, detail }: ProgressUpdate): void => {
@@ -168,8 +170,16 @@ async function runJob(id: string, page: Buffer, options: RunOptions, resume: boo
     } else {
       await PageStore.update(id, { status: "running", sfxLevel: options.sfxLevel, handEdited: false, errorMessage: null });
       await PageStore.clearStages(id);
-      // Stopped while its turn began (clearing the files, or the page's row): detection doesn't start
-      stop.throwIfAborted();
+      // Stopped while its turn began (clearing the files, or the page's row): detection doesn't start. An upload's
+      // original went with the files, and detection is what would have written it: it is put back, so the page can be
+      // run again rather than sent again
+      if (stop.aborted) {
+        if (!existsSync(pipeline.path("original.png"))) {
+          await mkdir(pageDir(id), { recursive: true });
+          await Bun.write(pipeline.path("original.png"), page);
+        }
+        stop.throwIfAborted();
+      }
       await measure("detect", () => pipeline.detect(page, options.source));
       await PageStore.setStage(id, "detect", "fresh");
     }
@@ -179,12 +189,13 @@ async function runJob(id: string, page: Buffer, options: RunOptions, resume: boo
       current = stage;
       return measure(stage, work);
     });
-    // Stopped during the last stage, which has no next one to stop before: the run ends stopped, not translated. What
-    // the stage finished is kept, as any stage's is
-    stop.throwIfAborted();
-    await PageStore.update(id, { status: "done", sfxLevel: options.sfxLevel });
-
     const result = Buffer.from(await Bun.file(pipeline.path("result.png")).arrayBuffer()).toString("base64");
+    // Stopped during the last stage, which has no next one to stop before: the run ends stopped, not translated. What
+    // the stage finished is kept, as any stage's is. Past this point it is done: a stop from now on is refused, so the
+    // person asking isn't told "stopped" about a page that ends translated
+    stop.throwIfAborted();
+    onCommit();
+    await PageStore.update(id, { status: "done", sfxLevel: options.sfxLevel });
     emit({ type: "done", stage: "done", message: "Translation complete", progress: 1, result, result_url: resultUrl(id), elapsed_ms: Date.now() - started });
     const total = totalUsage(costs);
     log.info({ jobId: id, stage: "total", ...usageFields(total) }, `Page translated · ${describeUsage(total)}`);
@@ -214,10 +225,15 @@ async function runJob(id: string, page: Buffer, options: RunOptions, resume: boo
  */
 async function startRun(
   id: string,
-  page: Buffer,
+  image: Buffer,
   options: RunOptions,
   { keepOriginal = false } = {},
 ): Promise<{ done: Promise<void> }> {
+  /**
+   * The page's image, let go when the run is stopped before its turn: its slot is given back then, and a run still
+   * holding the image until a long run ahead of it ends would let start-and-stop get round MAX_PENDING_PAGES.
+   */
+  let page: Buffer | null = image;
   // Stoppable from here on, before its first await: a stop can come while it waits for anything
   const run: RunHandle = { stop: new AbortController(), started: false };
   const stop = run.stop.signal;
@@ -287,7 +303,8 @@ async function startRun(
         await failJob(id, err);
         return;
       }
-      await runJob(id, page, options, resume, stop);
+      if (!page) return;
+      await runJob(id, page, options, resume, stop, () => { run.committed = true; });
     }, undefined, stop).catch((err: unknown) => {
       if (err !== stop.reason) throw err;
     });
@@ -300,6 +317,7 @@ async function startRun(
   const done = new Promise<void>((resolve) => {
     const onStop = (): void => {
       if (entered) return;
+      page = null;
       release();
       resolve();
     };
