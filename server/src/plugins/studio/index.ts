@@ -59,7 +59,7 @@ import { decodeBase64Image, MAX_IMAGE_BYTES, runStoredPage, stopPageRun, submitP
 import { MASK_LAYER_FILES, PagePipeline, sfxChosen, type BlockShape, type PageBlock } from "@/services/page-pipeline";
 import { runPageStage, sfxLevelFor, type RunnableStage } from "@/services/page-stages";
 import { lockPage, resetPage, unlockPage } from "@/services/page-lock";
-import { BUNDLED_FONTS, FONT_FILES, installedFontFile, isBundledFont, listInstalledFonts } from "@/services/typeset-service";
+import { FONT_FILES, installedFontFile, listInstalledFonts } from "@/services/typeset-service";
 import { applyTuning, staleStagesFor, tuningError, type TuningKey } from "@/shared/page-tuning";
 import { bakeStyle, type StyleLook } from "@/shared/text-styles";
 import { FONT_NAMES, INSTALLED_FONT_PATTERN, type TextStyle } from "@/shared/typeset";
@@ -620,14 +620,14 @@ export const studioPlugin = new Elysia({ prefix: "/studio/api" })
   .get(
     "/fonts/installed/:file",
     async ({ params, status }) => {
-      const file = await installedFontFile(params.file);
-      if (!file) return status(404, { error: "no such font" });
-      return new Response(file, {
+      const found = await installedFontFile(params.file);
+      if (!found) return status(404, { error: "no such font" });
+      return new Response(found.file, {
         headers: {
           "content-type": params.file.toLowerCase().endsWith(".otf") ? "font/otf" : "font/ttf",
           "cache-control": "no-cache",
           // One that comes with the server is handed on with its licence, as the fallbacks are
-          ...(isBundledFont(params.file) && file.name === BUNDLED_FONTS[params.file] ? { link: `</studio/api/fonts/ascii/OFL.txt>; rel="license"` } : {}),
+          ...(found.bundled ? { link: `</studio/api/fonts/ascii/OFL.txt>; rel="license"` } : {}),
         },
       });
     },

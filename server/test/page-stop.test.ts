@@ -13,9 +13,9 @@ import { dirname, join } from "node:path";
 import { bootState } from "@/boot-state";
 import { maskToPng } from "@/lib/mask";
 import { inferenceHandlers, inferenceQueue } from "@/queue/inference-queue";
-import { runExclusive } from "@/queue/page-queue";
+import { hasPendingLock, runExclusive } from "@/queue/page-queue";
 import { pageEngines } from "@/services/page-engines";
-import { runStoredPage, STOPPED } from "@/services/page-jobs";
+import { pageRunLive, runStoredPage, stopPageRun, STOPPED } from "@/services/page-jobs";
 import { PagePipeline } from "@/services/page-pipeline";
 import { inpaintModelPath } from "@/services/inpaint-service";
 import { textSegModelPath } from "@/services/text-seg-service";
@@ -111,10 +111,25 @@ beforeEach(() => {
 /** What a test holds up: let go after it, so one that fails midway leaves nothing waiting. */
 const gates: (() => void)[] = [];
 const runs: Promise<unknown>[] = [];
+/**
+ * Every page and workspace a test started a run of: stopped after it, whatever the test's own stop answered, since a
+ * run of a page whose translation waits for a stop would otherwise hold the page queue for every later test.
+ */
+const startedPages = new Set<string>();
+const startedWorkspaces = new Set<number>();
+
+/** Whether the workspace's run is still going. */
+const workspaceRunning = async (id: number): Promise<boolean> =>
+  (await call<{ running: boolean }>("GET", `/studio/api/workspaces/${id}/run`, undefined, { cookie })).body.running;
 
 afterEach(async () => {
+  for (const id of startedPages) stopPageRun(id);
+  for (const id of startedWorkspaces) await call("POST", `/studio/api/workspaces/${id}/run/stop`, undefined, { cookie });
   for (const open of gates.splice(0)) open();
   await Promise.allSettled(runs.splice(0));
+  for (const id of startedWorkspaces) await until(async () => !(await workspaceRunning(id)), "a workspace's run to end").catch(() => {});
+  startedPages.clear();
+  startedWorkspaces.clear();
   mock.restore();
 });
 
@@ -132,6 +147,7 @@ async function newWorkspace(count: number): Promise<{ id: number; pages: string[
 async function startRun(pageId: string): Promise<{ done: Promise<void> }> {
   const started = await runStoredPage(pageId, { source: "test", force: true });
   if (!started.ok) throw new Error(started.error);
+  startedPages.add(pageId);
   runs.push(started.done);
   return { done: started.done };
 }
@@ -181,6 +197,64 @@ describe("stopping a page", () => {
     expect((await stop(pageId!)).status).toBe(409);
   });
 
+  test("waiting its turn lets go of the page at once, not when the work ahead of it ends", async () => {
+    const { pages: [pageId] } = await newWorkspace(1);
+    const other = Promise.withResolvers<void>();
+    gates.push(other.resolve);
+    runs.push(runExclusive(() => other.promise));
+    const { done } = await startRun(pageId!);
+    await until(async () => (await PageStore.findById(pageId!))?.status === "queued", "the page to be queued");
+
+    expect((await stop(pageId!)).status).toBe(202);
+    // Its end, its lock and its handle, while the other page's work still holds the queue
+    const ended = await Promise.race([done.then(() => true), Bun.sleep(1_000).then(() => false)]);
+    expect(ended).toBe(true);
+    expect(hasPendingLock(pageId!)).toBe(false);
+    expect(pageRunLive(pageId!)).toBe(false);
+    expect(await PageStore.findById(pageId!)).toMatchObject({ status: "error", errorMessage: STOPPED });
+
+    // Its turn, when it comes, does nothing
+    other.resolve();
+    await runExclusive(async () => {});
+    expect(detections).toBe(0);
+    expect(await PageStore.findById(pageId!)).toMatchObject({ status: "error", errorMessage: STOPPED });
+  });
+
+  test("as its turn begins, before it detects, never detects", async () => {
+    const { pages: [pageId] } = await newWorkspace(1);
+    const clear = PageStore.clearStages.bind(PageStore);
+    spyOn(PageStore, "clearStages").mockImplementation(async (id) => {
+      // The stop lands while the run readies the page, after its turn began
+      if (id === pageId) stopPageRun(id);
+      await clear(id);
+    });
+    const { done } = await startRun(pageId!);
+    await done;
+    expect(detections).toBe(0);
+    expect(await PageStore.findById(pageId!)).toMatchObject({ status: "error", errorMessage: STOPPED });
+  });
+
+  test("during its last stage ends it stopped, not translated", async () => {
+    const { pages: [pageId] } = await newWorkspace(1);
+    spyOn(pageEngines, "translate").mockImplementation(async (texts) => ({ texts: texts.map((ja) => `EN ${ja}`), engine: "llm" }));
+    spyOn(PagePipeline.prototype, "clean").mockImplementation(async function (this: PagePipeline, _job, kind) {
+      if (kind === "text") await Bun.write(this.path("clean-text.png"), Bun.file(this.path("original.png")));
+      return null;
+    });
+    spyOn(PagePipeline.prototype, "render").mockImplementation(async function (this: PagePipeline) {
+      // Nothing in the burn listens for a stop: it finishes, and only then is the stop looked at
+      stopPageRun(pageId!);
+      await Bun.write(this.path("result.png"), Bun.file(this.path("original.png")));
+      return { input: "clean-text.png", pageFontSize: 0, blocks: [], skipped: [] };
+    });
+    const { done } = await startRun(pageId!);
+    const events = eventsOf(pageId!);
+    await done;
+    expect(await PageStore.findById(pageId!)).toMatchObject({ status: "error", errorMessage: STOPPED });
+    expect(events.some((event) => event.type === "done")).toBe(false);
+    expect(events.at(-1)).toMatchObject({ type: "error", error: STOPPED });
+  });
+
   test("being translated drops the language model's request at once, and ends it stopped with what it had finished", async () => {
     const { pages: [pageId] } = await newWorkspace(1);
     const { done } = await startRun(pageId!);
@@ -220,6 +294,8 @@ describe("stopping a workspace's run", () => {
       return [page?.status, page?.errorMessage ?? null];
     }));
     const was = await statuses(workspace.pages);
+    startedWorkspaces.add(workspace.id);
+    for (const id of workspace.pages) startedPages.add(id);
     expect((await call("POST", `/studio/api/workspaces/${workspace.id}/run`, {}, { cookie })).status).toBe(202);
     await until(() => translating.length === 1, "the first page to be translated");
 

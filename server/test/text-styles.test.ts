@@ -10,7 +10,7 @@ import sharp from "sharp";
 import { env } from "@/env";
 import { withPageLock } from "@/queue/page-queue";
 import { PagePipeline } from "@/services/page-pipeline";
-import { FONT_FILES, getTypesetter } from "@/services/typeset-service";
+import { FONT_FILES, getTypesetter, installedFontFile } from "@/services/typeset-service";
 import { bakeStyle, lookOverride, overriddenFields, resolveStyle } from "@/shared/text-styles";
 import { pageMaxFontSize, rectArea, typesetBlock, typesetPage, type FontChoice, type InstalledFont, type TypesetEntry } from "@/shared/typeset";
 import { pageDir, PageStore } from "@/stores/page-store";
@@ -622,6 +622,16 @@ describe("Comic Neue, which comes with the server", () => {
     expect(draw("ComicNeue-Regular.ttf", true, "Hello there")).toBe(draw("ComicNeue-Regular.ttf", false, "HELLO THERE"));
     expect(draw("ComicNeue-Regular.ttf", false, "Hello there")).not.toBe(draw("regular", false, "Hello there"));
   });
+
+  test("says which file it read, not by the file's name (a compiled executable's is bare)", () => withFontsDir(async (dir) => {
+    const bundled = await installedFontFile("ComicNeue-Regular.ttf");
+    expect(bundled?.bundled).toBe(true);
+    await copyFile(FONT_FILES.italic, join(dir, "ComicNeue-Regular.ttf"));
+    const folder = await installedFontFile("ComicNeue-Regular.ttf");
+    expect(folder?.bundled).toBe(false);
+    expect(folder?.file.size).toBe(Bun.file(FONT_FILES.italic).size);
+    expect(await installedFontFile("Nowhere.ttf")).toBeNull();
+  }));
 
   test("gives way to a file of the same name in the fonts folder", () => withFontsDir(async (dir) => {
     const { cookie } = await signedIn("contributor");

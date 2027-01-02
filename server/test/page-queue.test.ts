@@ -81,6 +81,48 @@ describe("the one-at-a-time queue", () => {
   });
 });
 
+describe("giving up a turn", () => {
+  test("before it comes stops the wait at once, and the task never runs; once started, the task has it", async () => {
+    const log: string[] = [];
+    const ahead = Promise.withResolvers<void>();
+    const holding = runExclusive(() => ahead.promise);
+    const giveUp = new AbortController();
+    const reason = new Error("Stopped");
+    const waiting = runExclusiveResult(async () => { log.push("waiting ran"); }, undefined, giveUp.signal);
+    const behind = runExclusiveResult(recorder(log, "behind"));
+    giveUp.abort(reason);
+    try {
+      // Said while the work ahead still holds the queue
+      const said = await Promise.race([waiting.then(() => "resolved", (err: unknown) => err), Bun.sleep(500).then(() => "still waiting")]);
+      expect(said).toBe(reason);
+    } finally {
+      // Let go however that went, so a failure here doesn't hold the queue for every test after it
+      ahead.resolve();
+    }
+    await holding;
+    await behind;
+    expect(log).toEqual(["behind in", "behind out"]);
+
+    // A task under way isn't let go of: it ends itself, with what it gives back
+    const running = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const going = runExclusiveResult(async () => {
+      started.resolve();
+      await finish.promise;
+      return running.signal.aborted ? "ended itself" : "finished";
+    }, undefined, running.signal);
+    await started.promise;
+    running.abort(new Error("Stopped"));
+    finish.resolve();
+    await expect(going).resolves.toBe("ended itself");
+    // Aborted already when asked, it doesn't wait at all
+    const late = new AbortController();
+    late.abort(reason);
+    await expect(runExclusiveResult(async () => "ran", undefined, late.signal)).rejects.toBe(reason);
+  });
+});
+
 describe("what the queue says it is doing", () => {
   test("labelled work names itself while it runs, and nothing claims the queue when it is idle", async () => {
     expect(currentWork()).toBeNull();
