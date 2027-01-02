@@ -166,12 +166,13 @@ export function SeriesCombobox({ list, value, onChange, onCreate, disabled, busy
         onChange={(e) => {
           setQuery(e.target.value);
           setOpen(true);
-          setActive(initialActive(seriesOptions(list, e.target.value), value, e.target.value.trim() !== ""));
+          // Typed: the best match; emptied: "No series", so clearing the field and pressing Enter takes the series off
+          setActive(initialActive(seriesOptions(list, e.target.value), value, true));
         }}
         onClick={openList}
         onKeyDown={onKeyDown}
         onBlur={(e) => {
-          // Focus going into the list (it never should, but a click on its scrollbar can) isn't leaving
+          // Focus moving within the picker isn't leaving it
           if (e.relatedTarget instanceof Node && wrapRef.current?.contains(e.relatedTarget)) return;
           if (open) close();
         }}
@@ -271,6 +272,9 @@ function SeriesListbox({ id, base, anchor, options, active, value, onHover, onPi
       role="listbox"
       popover="manual"
       aria-label="Series"
+      // Keeps focus in the field, on a line or the scrollbar alike: the list is never focused, only pointed at by
+      // aria-activedescendant, and the field's blur would close it
+      onMouseDown={(e) => e.preventDefault()}
       style={{ position: "fixed", right: "auto", margin: 0, ...place }}
       // z-index only matters where there is no top layer (no popover support): above the dialog's backdrop
       className="z-[110] overflow-y-auto rounded-lg border border-gray-700 bg-gray-900 p-1 text-sm text-gray-100 shadow-xl"
@@ -283,8 +287,6 @@ function SeriesListbox({ id, base, anchor, options, active, value, onHover, onPi
             id={`${base}-option-${index}`}
             role="option"
             aria-selected={selected}
-            // Keeps focus in the field: the list is never focused, only pointed at by aria-activedescendant
-            onMouseDown={(e) => e.preventDefault()}
             onMouseMove={() => index !== active && onHover(index)}
             onClick={() => onPick(index)}
             className={`flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 ${index === active ? "bg-indigo-600/30 text-gray-50" : ""} ${
