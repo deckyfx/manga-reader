@@ -443,7 +443,7 @@ CodeRabbit reviews one PR an hour, so these are cut to go one after another:
 |---|---|---|
 | A (#71, merged 2027-01-02) | 1, 2, 3, 4 | Quick fixes to the lists and the orientation shortcut, and what testing it found (braces, size keys, selection actions, the status strip, the glossary-aware retranslation). |
 | B (#72, merged 2027-01-02) | 5, 6, 7, 7b, 8, 10 | Combobox, shared tabs, the reader's chapters, workspaces by series; Japanese lettering, page and bubble keys, the panel's place; Ollama; SFX → text; the filing dialog; page runs stop blocking other pages. |
-| C (third batch, in review) | 12, 14, 15, 15b | The block panel and block window (with the redraw fix); the DeepL glossary clean-up and notices; less blinking; the reader-loop guard, split retry and Stop; Comic Neue built in. |
+| C (#73, in review) | 12, 14, 15, 15b | The block panel and block window (with the redraw fix); the DeepL glossary clean-up and notices; less blinking; the reader-loop guard, split retry and Stop; Comic Neue built in. |
 | D | 11, 13 | Lettering fit: narrow boxes, then measured ink. Regression burns before and after. |
 | E | 16 | Metadata: spike, then the migration, fetchers and the two-column form. |
 
