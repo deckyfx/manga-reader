@@ -76,26 +76,32 @@ describe("a run that doesn't follow", () => {
   test("hands a start it refused on when it ends (a Re-run of picked pages while an import asks for its run)", async () => {
     const key = `handed:${crypto.randomUUID()}`;
     let handed = 0;
+    let second: unknown = "not asked";
     const loadPages = async (): Promise<Page[]> => {
-      // An import's page lands and asks for a run while this one is going: refused
-      expect(await startBatchRun(key, async () => [], { publish: false, follow: true })).toBeNull();
+      // An import's page lands and asks for a run while this one is going: refused (checked out here: a failure
+      // thrown in the loader is caught by the run)
+      second = await startBatchRun(key, async () => [], { publish: false, follow: true });
       return [page("picked")];
     };
     await startBatchRun(key, loadPages, { publish: false, force: true, afterRefused: () => handed++ });
     await finished(key);
+    expect(second).toBeNull();
     expect(handed).toBe(1);
   });
 
   test("a refused run of picked pages is no reason to run the rest", async () => {
     const key = `picked-twice:${crypto.randomUUID()}`;
     let handed = 0;
+    let second: unknown = "not asked";
     const loadPages = async (): Promise<Page[]> => {
-      // Someone asks to run picked pages again while this run of picked pages goes: refused, and not handed on
-      expect(await startBatchRun(key, async () => [], { publish: false, force: true })).toBeNull();
+      // Someone asks to run picked pages again while this run of picked pages goes: refused, and not handed on. Kept
+      // to be checked out here, since a failure thrown in the loader is caught by the run
+      second = await startBatchRun(key, async () => [], { publish: false, force: true });
       return [page("picked")];
     };
     await startBatchRun(key, loadPages, { publish: false, force: true, afterRefused: () => handed++ });
     await finished(key);
+    expect(second).toBeNull();
     expect(handed).toBe(0);
   });
 

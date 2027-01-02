@@ -207,7 +207,7 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
   /** Starts expanded (the floating lettering panel). */
   open?: boolean;
 }) {
-  const { styles, workspaceId, installedFonts, applyStyle, choosingStyle, registerFlush, heldStyles } = useLettering();
+  const { styles, workspaceId, installedFonts, applyStyle, choosingStyle, registerFlush, heldStyles, editStamp, afterShortcuts } = useLettering();
   // While a style chosen for the block waits to be saved, its look stays as it is: the choice replaces it on landing.
   // So does the look of a block whose style is being deleted, which gives the block the look it has then
   const choosing = choosingStyle.has(block.id) || (block.style_id !== null && heldStyles.has(block.style_id));
@@ -224,16 +224,20 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
    * what changed after them (so a field a shortcut changed meanwhile isn't put back by it).
    */
   const sent = useRef<Partial<TextStyle>>({});
+  /** When each draft was last changed, in the order of edits and shortcut presses (see `afterShortcuts`). */
+  const stamps = useRef(new WeakMap<Partial<TextStyle>, number>());
   const qc = useQueryClient();
   const saveBlock = useSaveBlock(pageId);
   const pending = { ...sent.current, ...(draft.current ?? {}) };
   const style = (Object.keys(pending).length > 0 ? compactStyle({ ...(block.style ?? {}), ...pending }) ?? {} : block.style ?? {}) as TextStyle;
   const { schedule, flush, saving, error } = useDebouncedSave<Partial<TextStyle>>(
     400,
-    (fields) => {
+    async (fields) => {
       // From here these are on their way: a later change starts a draft of its own
       sent.current = { ...sent.current, ...fields };
       if (draft.current === fields) draft.current = null;
+      // Made after a shortcut press still waiting on an earlier save: it goes after that press, not ahead of it
+      await afterShortcuts(stamps.current.get(fields) ?? 0);
       return saveBlock(block.id, (stored) => ({ style: compactStyle({ ...((stored.style ?? {}) as TextStyle), ...fields }) as BlockPatch["style"] }), {
         label: "Change lettering style",
         merge: `style:${block.id}`,
@@ -257,6 +261,7 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
     // Every field changed since the last save began; those sent already aren't in it, but still show until they land
     const fields = { ...(draft.current ?? {}), ...patch };
     draft.current = fields;
+    stamps.current.set(fields, editStamp());
     setBlockStyle(block.id, compactStyle({ ...(block.style ?? {}), ...sent.current, ...fields }));
     schedule(fields);
   };

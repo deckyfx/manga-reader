@@ -28,6 +28,13 @@ export interface LetteringContextValue {
   heldStyles: ReadonlySet<number>;
   /** Holds a style's blocks' look while it is deleted; returns the way to let go. */
   holdStyle: (styleId: number) => () => void;
+  /** The moment of a lettering edit, in the order edits and shortcut presses were made (see `afterShortcuts`). */
+  editStamp: () => number;
+  /**
+   * Waits for the shortcut presses made before the moment given: an edit made after a press saves after it (it would
+   * otherwise overtake the press waiting on an earlier save), and one made before doesn't wait, which keeps the order.
+   */
+  afterShortcuts: (stamp: number) => Promise<void>;
 }
 
 export const LetteringContext = createContext<LetteringContextValue>({
@@ -40,6 +47,8 @@ export const LetteringContext = createContext<LetteringContextValue>({
   whenSaved: async () => {},
   heldStyles: new Set(),
   holdStyle: () => () => {},
+  editStamp: () => 0,
+  afterShortcuts: async () => {},
 });
 
 export const useLettering = (): LetteringContextValue => useContext(LetteringContext);

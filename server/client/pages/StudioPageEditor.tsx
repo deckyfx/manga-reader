@@ -479,6 +479,13 @@ export function StudioPageEditor() {
    * waiting are saved in the order they were made, and the last one stands.
    */
   const styleChoices = useRef(Promise.resolve());
+  /** The order lettering edits and shortcut presses were made in, and the presses still saving, by moment. */
+  const editClock = useRef(0);
+  const pressesSaving = useRef(new Map<number, Promise<unknown>>());
+  const editStamp = useCallback(() => ++editClock.current, []);
+  const afterShortcuts = useCallback(async (stamp: number) => {
+    await Promise.allSettled([...pressesSaving.current].filter(([at]) => at < stamp).map(([, save]) => save));
+  }, []);
   /** The shortcuts' own saves, which later presses don't wait for (see stepBlockStyle). */
   const shortcutSaves = useRef(new Set<Promise<unknown>>());
   /** When the next press may be queued: once the one before is on the canvas's queue, or saved without a canvas. */
@@ -594,7 +601,9 @@ export function StudioPageEditor() {
     whenSaved,
     heldStyles,
     holdStyle,
-  }), [pageStyles, workspaceId, fontsQ.data, applyStyle, choosingStyle, registerFlush, whenSaved, heldStyles, holdStyle]);
+    editStamp,
+    afterShortcuts,
+  }), [pageStyles, workspaceId, fontsQ.data, applyStyle, choosingStyle, registerFlush, whenSaved, heldStyles, holdStyle, editStamp, afterShortcuts]);
 
   // The keys 1–9 letter the selected block in the workspace's first nine styles
   useEffect(() => {
@@ -935,6 +944,8 @@ export function StudioPageEditor() {
     // (`applyStyle`), so a press after either changes what they made, as the preview does. Presses wait for each other
     // only until the one before is queued (on the canvas, or in line for the server without one: `saveBlock`), which
     // keeps them in order without holding each back for the server
+    // Its moment: a form edit made after it waits for it (`afterShortcuts`), one made before doesn't
+    const at = editStamp();
     const earlier = [...pendingSaves.current].filter((tracked) => !shortcutSaves.current.has(tracked));
     // The choices made before this press, taken now: one made while it waits waits for it, and must not be waited for
     const choicesBefore = styleChoices.current;
@@ -948,7 +959,11 @@ export function StudioPageEditor() {
     // Tracked as it is, so an action waiting on the saves doesn't run after this one failed
     const tracked = trackSave(save);
     shortcutSaves.current.add(tracked);
-    void tracked.catch(() => {}).finally(() => shortcutSaves.current.delete(tracked));
+    pressesSaving.current.set(at, tracked);
+    void tracked.catch(() => {}).finally(() => {
+      shortcutSaves.current.delete(tracked);
+      pressesSaving.current.delete(at);
+    });
     save.then(
       (detail) => { if (thisEditor()) setDetail(detail); },
       (error: Error) => {
