@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Loader2, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Loader2, XCircle } from "lucide-react";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { patchRuntime, testBackend, type getSettings } from "../../api";
 import { useConfirm } from "../../components/ConfirmDialog";
@@ -28,7 +28,8 @@ export function useSaveRuntime() {
 /**
  * One runtime setting: what it is now and, for an admin, a field to change it. A secret is never shown: only whether
  * one is set and its last four characters, with Replace and Clear. A field for a server somebody else runs has Test,
- * which tries what is typed (or, with nothing typed, what is saved) without saving it.
+ * which tries what is typed (or, with nothing typed, what is saved) without saving it. A field with suggestions offers
+ * them as it is typed in, and still takes anything else.
  */
 export function SettingField({
   name,
@@ -40,6 +41,7 @@ export function SettingField({
   type = "text",
   test,
   testWith,
+  suggestions,
 }: {
   /** The setting's name, as runtime-config.ts knows it. */
   name: string;
@@ -53,8 +55,12 @@ export function SettingField({
   test?: "deepl" | "sugoi" | "llm";
   /** Other unsaved values the test should use with this one. */
   testWith?: Record<string, string>;
+  /** Values to offer as it is typed in (the models a server has), each with what to say beside it. */
+  suggestions?: { value: string; label?: string }[];
 }) {
   const id = useId();
+  const listId = useId();
+  const offered = suggestions && suggestions.length > 0 && !value.secret;
   const confirm = useConfirm();
   const save = useSaveRuntime();
   // A secret starts empty (there is nothing to show); anything else starts as it is
@@ -113,6 +119,7 @@ export function SettingField({
               autoComplete="off"
               spellCheck={false}
               value={text}
+              list={offered ? listId : undefined}
               placeholder={value.secret ? "Paste the key" : placeholder}
               onChange={(e) => {
                 setDraft(e.target.value);
@@ -128,6 +135,11 @@ export function SettingField({
             />
           ) : (
             <button type="button" id={id} onClick={() => setReplacing(true)} className={secondary}>Replace</button>
+          )}
+          {offered && (
+            <datalist id={listId}>
+              {suggestions.map((each) => <option key={each.value} value={each.value}>{each.label}</option>)}
+            </datalist>
           )}
           {editing && dirty && (
             <button type="button" onClick={() => commit(text)} disabled={save.isPending} className={primary}>
@@ -152,6 +164,11 @@ export function SettingField({
       {testM.data && (
         <p role="status" className={`flex items-center gap-1.5 text-xs ${testM.data.ok ? "text-emerald-400" : "text-red-400"}`}>
           {testM.data.ok ? <CheckCircle2 size={13} /> : <XCircle size={13} />} {testM.data.detail}
+        </p>
+      )}
+      {testM.data?.warning && (
+        <p className="flex items-start gap-1.5 rounded-lg border border-amber-400/40 bg-amber-400/10 px-2 py-1.5 text-xs text-amber-200">
+          <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden /> <span>{testM.data.warning}</span>
         </p>
       )}
       {(save.error ?? testM.error) && <p className="text-xs text-red-400">{(save.error ?? testM.error)?.message}</p>}

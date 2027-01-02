@@ -66,6 +66,8 @@ export const patchRuntime = (changes: Record<string, string>) => unwrap(api.api.
 /** Whether a translation server answers, with what Settings holds or with the values given. Admin only. */
 export const testBackend = (backend: "deepl" | "sugoi" | "llm", values?: Record<string, string>) =>
   unwrap(api.api.settings.runtime.test.post({ backend, ...(values ? { values } : {}) }));
+/** What an Ollama at the saved language-model address has pulled; `ollama` is null for any other server. Admin only. */
+export const getLlmModels = () => unwrap(api.api.settings.llm.models.get());
 /** Has the server fetch its language model; how that goes is in {@link getSettings}. */
 export const downloadLlm = () => unwrap(api.api.settings.llm.download.post());
 

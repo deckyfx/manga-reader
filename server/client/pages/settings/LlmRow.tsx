@@ -1,7 +1,7 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Cpu, Download } from "lucide-react";
 import { useId } from "react";
-import { downloadLlm, type getSettings } from "../../api";
+import { downloadLlm, getLlmModels, type getSettings } from "../../api";
 import { useConfirm } from "../../components/ConfirmDialog";
 import { downloadSize } from "../../../src/shared/download-size";
 import { fieldClass } from "../../lib/styles";
@@ -28,6 +28,10 @@ export function LlmRow({ llm, values, mayChange }: { llm: Llm; values: Settings[
   const missing = !llm.ready && !llm.installing;
   const remote = llm.url !== "";
   const chosen = llm.catalogue.find((model) => model.id === llm.local_model);
+  // Only an Ollama says what it has pulled; asked again whenever the saved address changes. Admin only, as the route is.
+  const ollamaQ = useQuery({ queryKey: ["llm-models", llm.url], queryFn: getLlmModels, enabled: remote && mayChange, retry: false });
+  const ollama = remote ? ollamaQ.data?.ollama ?? null : null;
+  const pulled = ollama ? ollamaQ.data?.models ?? [] : [];
 
   const download = async () => {
     const confirmed = await confirm({
@@ -125,10 +129,30 @@ export function LlmRow({ llm, values, mayChange }: { llm: Llm; values: Settings[
             here. What a page says is sent there, and free hosted services often keep it.
           </p>
           <SettingField name="LLM_URL" label="Address, up to /v1" value={values.LLM_URL!} mayChange={mayChange} placeholder="http://127.0.0.1:11434/v1" test="llm" />
-          <SettingField name="LLM_MODEL" label="Model to ask for" description="Most servers need it; one with a single model doesn't" value={values.LLM_MODEL!} mayChange={mayChange} />
+          <SettingField
+            name="LLM_MODEL"
+            label="Model to ask for"
+            description={ollama ? "Ollama needs one: a name ollama list shows on that machine" : "Most servers need it; one with a single model doesn't"}
+            value={values.LLM_MODEL!}
+            mayChange={mayChange}
+            suggestions={pulled.map((model) => ({ value: model.name, label: modelFacts(model) }))}
+          />
+          {ollama && (
+            <p role="status" className="px-1 text-xs text-gray-500">
+              {ollamaQ.data?.error
+                ?? (pulled.length === 0
+                  ? `Ollama ${ollama.version}, with no models pulled yet: pull one on that machine (ollama pull <name>), then name it above.`
+                  : `Ollama ${ollama.version}, with ${pulled.length === 1 ? "one model" : `${pulled.length} models`} pulled, offered as the model is typed. Test says the context window it gets.`)}
+            </p>
+          )}
           <SettingField name="LLM_API_KEY" label="API key" value={values.LLM_API_KEY!} mayChange={mayChange} />
         </div>
       </details>
     </div>
   );
+}
+
+/** What Ollama says about a model it has pulled, for the list the model field offers: `8.2B · Q4_K_M · 5.2 GB`. */
+function modelFacts(model: { size: number | null; parameter_size: string | null; quantization: string | null }): string {
+  return [model.parameter_size, model.quantization, model.size === null ? null : downloadSize(model.size)].filter((part) => part !== null).join(" · ");
 }

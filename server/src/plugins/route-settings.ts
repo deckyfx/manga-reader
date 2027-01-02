@@ -26,6 +26,7 @@ import { followSwitch, partActivity, partEnabled, PART_SWITCHES } from "@/servic
 import { ocrEngineServing } from "@/services/ocr-engine";
 import { llmModelFileHere } from "@/services/llm-files";
 import { savedBackendValues, testBackend, type Backend } from "@/services/backend-test";
+import { ollamaModels, ollamaVersion } from "@/services/ollama";
 import { modelState, readRecord } from "@/services/model-record";
 import { llmProcessInfo } from "@/services/llama-server";
 import type { ModelPart } from "@/boot-state";
@@ -40,6 +41,21 @@ import { routeJitendex } from "@/plugins/route-jitendex";
 import { API_VERSION } from "@/shared/client-compat";
 
 const log = childLogger("settings");
+
+/** What an Ollama behind the language model's address has pulled; `ollama` null when what is there isn't one. */
+const OllamaModelsSchema = t.Object({
+  ollama: t.Nullable(t.Object({ version: t.String() })),
+  models: t.Array(t.Object({
+    name: t.String(),
+    /** Bytes on disk. */
+    size: t.Nullable(t.Number()),
+    /** As Ollama writes them: `8.2B`, `Q4_K_M`. */
+    parameter_size: t.Nullable(t.String()),
+    quantization: t.Nullable(t.String()),
+  })),
+  /** Why there is no list from an Ollama that answered. */
+  error: t.Optional(t.String()),
+});
 
 const LlmSchema = t.Object({
   /** Whether pages can be translated with it. */
@@ -418,8 +434,25 @@ export const routeSettings = new Elysia({ prefix: "/api/settings" })
     },
     {
       body: t.Object({ backend: t.UnionEnum(["deepl", "sugoi", "llm"] as const), values: t.Optional(t.Record(t.String(), t.String())) }),
-      response: { 200: t.Object({ ok: t.Boolean(), detail: t.String() }), 400: ErrBody },
+      response: { 200: t.Object({ ok: t.Boolean(), detail: t.String(), warning: t.Optional(t.String()) }), 400: ErrBody },
     },
+  )
+  // What an Ollama at the saved address has pulled, for the model field to offer; nothing for any other server
+  .get(
+    "/llm/models",
+    async () => {
+      const url = runtime.LLM_URL;
+      const key = runtime.LLM_API_KEY;
+      const version = await ollamaVersion(url, key);
+      if (!version) return { ollama: null, models: [] };
+      const models = await ollamaModels(url, key);
+      return {
+        ollama: { version },
+        models: (models ?? []).map((model) => ({ name: model.name, size: model.size, parameter_size: model.parameterSize, quantization: model.quantization })),
+        ...(models ? {} : { error: `Ollama ${version} answers, but didn't list its models` }),
+      };
+    },
+    { response: { 200: OllamaModelsSchema } },
   )
   // Starts the download and answers at once: it takes minutes, and GET /api/settings says how it goes
   .post(
