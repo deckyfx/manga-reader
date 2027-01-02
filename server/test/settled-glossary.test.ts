@@ -3,7 +3,7 @@
  * that says a series' word otherwise than its notes do would be an example for the model to follow over the notes.
  */
 import { describe, expect, test } from "bun:test";
-import { settledThatAgree } from "@/services/llm-translate";
+import { renderingsFrom, settledThatAgree } from "@/services/llm-translate";
 
 const line = (place: number, ja: string, en: string) => ({ place, ja, en });
 
@@ -19,6 +19,14 @@ describe("settled lines beside a glossary", () => {
     ];
     // "colleagues" says "colleague" only inside a longer word, as the glossary check reads it: it is left out too
     expect(settledThatAgree(settled, renderings).map((l) => l.place)).toEqual([2, 3]);
+  });
+
+  test("a series' own term wins over the server glossary's for the same word, as it does in the question", () => {
+    const series = { notes: "", characters: [], terms: [{ ja: "結界", en: "barrier", note: null }] };
+    const renderings = renderingsFrom(series, [{ ja: "結 界", en: "ward", note: null }, { ja: "魔王", en: "Demon King", note: null }]);
+    expect(renderings).toEqual([{ ja: "結界", en: "barrier" }, { ja: "魔王", en: "Demon King" }]);
+    // So a line that follows the series' term stays, though it doesn't say the server's "ward"
+    expect(settledThatAgree([line(1, "結界を張った", "I put up a barrier.")], renderings)).toHaveLength(1);
   });
 
   test("with nothing listed, every line stays", () => {

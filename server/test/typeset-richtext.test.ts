@@ -208,6 +208,29 @@ describe("a line break tag in the lettering", () => {
     expect(two[2]!.baseline - two[0]!.baseline).toBeGreaterThan(one[1]!.baseline - one[0]!.baseline);
   });
 
+  test("a blank line is kept where a word has to be broken to fit, or the block overflows", () => {
+    // Narrow enough that SOMETHING is hyphenated: the fitting that breaks words still leaves the blank line its row
+    const narrow = rectArea({ x: 0, y: 0, w: 180, h: 400 }, false);
+    const lines = lay("SOMETHING[br][br]TWO", {}, narrow).lines.map((line) => line.text);
+    expect(lines.at(-1)).toBe("TWO");
+    expect(lines.at(-2)).toBe("");
+    // Too short for the blank line: it overflows rather than losing it
+    const short = lay("SOMETHING[br][br]TWO", {}, rectArea({ x: 0, y: 0, w: 180, h: 120 }, false));
+    expect(short.fits).toBe(false);
+    expect(short.lines.slice(-2).map((line) => line.text)).toEqual(["", "TWO"]);
+  });
+
+  test("stacked, a blank line is an empty column: the words beside it stand further apart", () => {
+    const square = rectArea({ x: 0, y: 0, w: 300, h: 300 }, false);
+    const spread = (text: string) => {
+      const letters = lay(text, { orientation: "stacked" }, square).lines;
+      return letters.at(-1)!.x - letters[0]!.x;
+    };
+    expect(spread("A[br][br]B")).toBeGreaterThan(spread("A[br]B"));
+    // …and not at either end
+    expect(spread("[br][br]A[br]B[br][br]")).toBeCloseTo(spread("A[br]B"), 5);
+  });
+
   test("blank lines before the text or after it aren't lettered", () => {
     expect(lay("[br][br]ONE[br][br]").lines.map((line) => line.text)).toEqual(["ONE"]);
   });

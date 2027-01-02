@@ -249,8 +249,15 @@ export function StudioPageEditor() {
    * How the side panel and the lettering panel save a block: through the canvas, onto its undo stack, while it is
    * open; straight to the server in the Compare view, which has nothing to undo with.
    */
-  const saveBlock: SaveBlock = useCallback((blockId, after, step) =>
-    canvasHandle.current ? canvasHandle.current.saveBlock(blockId, after, step) : saveBlockNow(id, blockId, after), [id]);
+  // Saves straight to the server (no canvas: the Compare view) go one at a time too, as the canvas's queue does, so an
+  // edit worked out from the block reads what the one before it saved. The path is chosen when a save runs
+  const directTurn = useRef<Promise<unknown>>(Promise.resolve());
+  const saveBlock: SaveBlock = useCallback((blockId, after, step) => {
+    if (canvasHandle.current) return canvasHandle.current.saveBlock(blockId, after, step);
+    const run = directTurn.current.then(() => saveBlockNow(id, blockId, after));
+    directTurn.current = run.then(() => {}, () => {});
+    return run;
+  }, [id]);
   const [findOpen, setFindOpen] = useState(false);
 
   // Opened from the script on one of its lines (`?block=`): that block starts selected, once the page has it
@@ -275,21 +282,24 @@ export function StudioPageEditor() {
     void qc.invalidateQueries({ queryKey: ["studio-page", id] });
     void qc.invalidateQueries({ queryKey: ["studio-history", id] });
   };
-  const renderM = useMutation({ mutationFn: () => runStage(id, "render"), onSuccess: setDetail });
-  const translateAllM = useMutation({ mutationFn: () => runStage(id, "translate"), onSuccess: setDetail });
+  /** A page action's failure, said as a notice each time it happens, not as a line that pushes the toolbar down. */
+  const failed = (error: Error) => toast.error(error.message);
+  const renderM = useMutation({ mutationFn: () => runStage(id, "render"), onSuccess: setDetail, onError: failed });
+  const translateAllM = useMutation({ mutationFn: () => runStage(id, "translate"), onSuccess: setDetail, onError: failed });
   const afterClean = (detail: StudioPageDetail) => {
     setDetail(detail);
     if (showingThisPage()) imagesChanged();
   };
-  const cleanTextM = useMutation({ mutationFn: () => runStage(id, "clean_text"), onSuccess: afterClean });
-  const cleanSfxM = useMutation({ mutationFn: () => runStage(id, "clean_sfx"), onSuccess: afterClean });
-  const publishM = useMutation({ mutationFn: () => publishPage(id), onSuccess: onPublished });
+  const cleanTextM = useMutation({ mutationFn: () => runStage(id, "clean_text"), onSuccess: afterClean, onError: failed });
+  const cleanSfxM = useMutation({ mutationFn: () => runStage(id, "clean_sfx"), onSuccess: afterClean, onError: failed });
+  const publishM = useMutation({ mutationFn: () => publishPage(id), onSuccess: onPublished, onError: failed });
   /** Set while a Publish asks for the latest checks (and maybe confirms) before it is sent: one at a time. */
   const [askingToPublish, setAskingToPublish] = useState(false);
   // The whole pipeline again from the original; the page turns busy and the processing view follows the job
   const rerunM = useMutation({
     mutationFn: () => rerunPage(id),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["studio-page", id] }),
+    onError: failed,
   });
   const navigate = useNavigate();
   const [discarding, setDiscarding] = useState(false);
@@ -408,6 +418,7 @@ export function StudioPageEditor() {
       setDetail(next);
       selectBlock(null);
     },
+    onError: failed,
   });
   /** Deletes a region: undoable through the canvas when it's open, otherwise after a confirmation. */
   const removeBlock = async (blockId: number) => {
@@ -665,13 +676,6 @@ export function StudioPageEditor() {
   }, [id, qc]);
 
   const detail = pageQ.data;
-  // A page action's failure is said as a notice, once per failure, rather than as a line that pushes the toolbar down
-  const actionError = cleanTextM.error ?? cleanSfxM.error ?? renderM.error ?? translateAllM.error ?? publishM.error ?? rerunM.error ?? deleteBlockM.error;
-  useEffect(() => {
-    if (actionError) toast.error(actionError.message);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per failure: the toast helper isn't what changes
-  }, [actionError]);
-
   if (pageQ.isLoading) return <Loader2 className="m-4 animate-spin text-gray-500" />;
   if (!detail) return <p className="m-4 text-sm text-red-400">{pageQ.error?.message ?? "Page not found"}</p>;
 
@@ -910,8 +914,8 @@ export function StudioPageEditor() {
     // It waits for the saves made before it that aren't presses (a Lettering form edit in flight holds its next one
     // back until it lands, and that one saves the form's whole style), and for named styles still waiting their turn
     // (`applyStyle`), so a press after either changes what they made, as the preview does. Presses wait for each other
-    // only until the one before is queued on the canvas, which keeps them in order without holding each back for the
-    // server; with no canvas (Compare), nothing queues them, so each waits for the one before to finish
+    // only until the one before is queued (on the canvas, or in line for the server without one: `saveBlock`), which
+    // keeps them in order without holding each back for the server
     const earlier = [...pendingSaves.current].filter((tracked) => !shortcutSaves.current.has(tracked));
     // The choices made before this press, taken now: one made while it waits waits for it, and must not be waited for
     const choicesBefore = styleChoices.current;
@@ -921,7 +925,7 @@ export function StudioPageEditor() {
       (stored) => ({ style: change(stored.style as TextStyle | null, baseOf(stored.style_id)).style as BlockPatch["style"] }),
       { label, merge: `${label}:${blockId}`, mergeWithin: 2000 },
     ));
-    shortcutTurn.current = (canvasHandle.current ? ready : save).then(() => {}, () => {});
+    shortcutTurn.current = ready.then(() => {}, () => {});
     // Tracked as it is, so an action waiting on the saves doesn't run after this one failed
     const tracked = trackSave(save);
     shortcutSaves.current.add(tracked);

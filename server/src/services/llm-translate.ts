@@ -307,12 +307,16 @@ export function settledThatAgree(settled: readonly TranslatedLine[], renderings:
   return settled.filter((line) => missedRenderings(line.ja, line.en, renderings).length === 0);
 }
 
-/** The words the series' notes and the glossary entries given give one English for, as the glossary check reads them. */
-function renderingsFrom(series: SeriesNotes | null | undefined, glossary: readonly GlossaryEntry[]): Rendering[] {
+/**
+ * The words the series' notes and the glossary entries given give one English for, as the glossary check reads them.
+ * A series' own term wins over the server's entry for the same word, as it does in the question (`referenceWithin`).
+ */
+export function renderingsFrom(series: SeriesNotes | null | undefined, glossary: readonly GlossaryEntry[]): Rendering[] {
+  const seriesWords = new Set((series?.terms ?? []).map((term) => word(term.ja)));
   return [
     ...(series?.terms.map((term) => ({ ja: term.ja, en: term.en })) ?? []),
     ...(series?.characters.map((c) => ({ ja: c.ja_name, en: c.en_name })) ?? []),
-    ...glossary.map((entry) => ({ ja: entry.ja, en: entry.en })),
+    ...glossary.filter((entry) => !seriesWords.has(word(entry.ja))).map((entry) => ({ ja: entry.ja, en: entry.en })),
   ];
 }
 

@@ -7,6 +7,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { AlignCenter, AlignLeft, AlignRight, Loader2, Trash2, X } from "lucide-react";
 import { MarkupTools } from "./MarkupTools";
 import {
+  type BlockPatch,
   type FontChoice,
   type InstalledFont,
   type LookField,
@@ -212,21 +213,23 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
   const choosing = choosingStyle.has(block.id) || (block.style_id !== null && heldStyles.has(block.style_id));
   const locked = disabled || choosing;
   /**
-   * The latest style scheduled for saving: later edits build on it (not on `block.style`, which a page refresh can
-   * reset before the save lands), so quick successive changes can't drop each other. Cleared once that save is done.
+   * The fields changed here and not saved yet (an unset one as undefined). What the form shows is the block's style
+   * with these over it — not a copy of the whole style, which a page refresh could reset before the save lands, and
+   * which would hide a change made meanwhile elsewhere (a shortcut). A save sends these fields alone, over the style as
+   * the server has it when its turn comes, so it can't take back such a change either. Cleared once its save is done.
    */
-  const draft = useRef<{ style: TextStyle | null } | null>(null);
+  const draft = useRef<Partial<TextStyle> | null>(null);
   const qc = useQueryClient();
   const saveBlock = useSaveBlock(pageId);
-  const style = (draft.current ? draft.current.style ?? {} : block.style ?? {}) as TextStyle;
-  const { schedule, flush, saving, error } = useDebouncedSave<TextStyle | null>(
+  const style = (draft.current ? compactStyle({ ...(block.style ?? {}), ...draft.current }) ?? {} : block.style ?? {}) as TextStyle;
+  const { schedule, flush, saving, error } = useDebouncedSave<Partial<TextStyle>>(
     400,
-    (next) => saveBlock(block.id, { style: next }, {
+    (fields) => saveBlock(block.id, (stored) => ({ style: compactStyle({ ...((stored.style ?? {}) as TextStyle), ...fields }) as BlockPatch["style"] }), {
       label: "Change lettering style",
       merge: `style:${block.id}`,
       mergeWithin: STYLE_STEP_MS,
     }).then(onChanged).finally(() => {
-      if (draft.current?.style === next) draft.current = null;
+      if (draft.current === fields) draft.current = null;
     }),
     trackSave,
     // The preview showed the unsaved style: go back to what the server has
@@ -237,10 +240,11 @@ export function StyleEditor({ pageId, block, disabled, onChanged, trackSave, set
   useEffect(() => registerFlush(flush), [registerFlush, flush]);
 
   const change = (patch: Partial<TextStyle>) => {
-    const next = compactStyle({ ...style, ...patch });
-    draft.current = { style: next };
-    setBlockStyle(block.id, next);
-    schedule(next);
+    // Every field changed since the last save that landed: a later save carries the earlier ones too
+    const fields = { ...(draft.current ?? {}), ...patch };
+    draft.current = fields;
+    setBlockStyle(block.id, compactStyle({ ...(block.style ?? {}), ...fields }));
+    schedule(fields);
   };
 
   const named = block.style_id === null ? undefined : styles.find((s) => s.id === block.style_id);

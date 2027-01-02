@@ -38,6 +38,8 @@ interface StatusItem {
   /** How much it wants to be seen: higher first; 0 is calm, and only shown when nothing else wants attention. */
   weight: number;
   title: string;
+  /** Why it failed, for a failed stage: listed when the strip is opened, whether it is a chip or folded. */
+  error?: string | null;
 }
 
 /** The page's chips in the order they are read: its state, then readers, then the stages in pipeline order. */
@@ -78,6 +80,7 @@ function statusItems(page: PageFacts, stages: readonly StageRow[]): StatusItem[]
       tone: s.status,
       weight: s.status === "error" ? 4 : s.status === "fresh" ? 0 : 1,
       title: s.error ?? `${LABELS[s.stage] ?? s.stage}: ${s.status}, last run ${s.updated_at}`,
+      error: s.error,
     });
   }
   return items;
@@ -97,7 +100,9 @@ export function StageSummary({ page, stages }: { page: PageFacts; stages: readon
   const shown = wanting.length > 0 ? wanting.slice(0, SHOWN_MAX) : items.slice(0, 1);
   const folded = items.filter((item) => !shown.includes(item));
   const foldedWanting = folded.some((item) => item.weight > 0);
-  const foldable = folded.length > 0;
+  // Why stages failed is read in the list, not only in a tooltip (which keyboard and touch don't reach)
+  const failures = items.filter((item) => item.error);
+  const foldable = folded.length > 0 || failures.length > 0;
 
   // A press anywhere else, or Escape, closes the list
   useEffect(() => {
@@ -131,7 +136,7 @@ export function StageSummary({ page, stages }: { page: PageFacts; stages: readon
             <StatusBadge status={item.tone} label={item.key.startsWith("stage:") ? item.name : item.value} />
           </span>
         ))}
-        {foldable && (
+        {folded.length > 0 && (
           <span className={`text-xs ${foldedWanting ? "text-amber-400" : "text-gray-500"}`}>+{folded.length}</span>
         )}
         {foldable && <ChevronDown size={12} className={`text-gray-500 transition-transform ${open ? "rotate-180" : ""}`} />}
@@ -142,6 +147,11 @@ export function StageSummary({ page, stages }: { page: PageFacts; stages: readon
             <li key={item.key} className="flex items-center justify-between gap-2 text-xs" title={item.title}>
               <span className="text-gray-300">{item.name}</span>
               <StatusBadge status={item.tone} label={item.value} />
+            </li>
+          ))}
+          {failures.map((item) => (
+            <li key={`error:${item.key}`} className={`text-[11px] text-red-300 ${folded.length > 0 ? "border-t border-gray-800 pt-1" : ""}`}>
+              {item.name}: {item.error}
             </li>
           ))}
         </ul>

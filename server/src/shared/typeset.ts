@@ -763,12 +763,17 @@ export function turnedArea(area: TextArea): TextArea {
 
 /** A letter to stack, with its width at MEASURE_SIZE; a word is its letters, and a typed line break starts a column. */
 type StackedLetter = Piece & { width: number };
-type StackedWord = StackedLetter[] & { newColumn?: boolean };
+type StackedWord = StackedLetter[] & { newColumn?: boolean; blank?: boolean };
 
 /** The text's words as letters to stack, in capitals unless the style says otherwise. */
 function stackedWords(text: string, spans: readonly LineSpan[], uppercase: boolean, face: LetteringFace, looks: readonly RunLook[]): StackedWord[] {
   const stacked: StackedWord[] = [];
-  for (const { words } of typedLines(text, spans, uppercase)) {
+  for (const { words, exactBefore, exactAfter } of typedLines(text, spans, uppercase)) {
+    // Between two `[br]`s, after some text: a blank line, which is an empty column here
+    if (words.length === 0 && exactBefore && exactAfter && stacked.length > 0) {
+      stacked.push(Object.assign([] as StackedLetter[], { newColumn: true, blank: true }));
+      continue;
+    }
     for (const [index, word] of words.entries()) {
       const letters: Piece = { ...word, forms: letterForms(word.text, face.traits) };
       const column: StackedWord = [];
@@ -783,6 +788,8 @@ function stackedWords(text: string, spans: readonly LineSpan[], uppercase: boole
       stacked.push(column);
     }
   }
+  // A blank column with nothing after it would only push the text aside
+  while (stacked.at(-1)?.blank) stacked.pop();
   return stacked;
 }
 
@@ -794,6 +801,11 @@ function packColumns(words: readonly StackedWord[], cap: number): { columns: (St
   const columns: (StackedLetter | null)[][] = [];
   let broken = false;
   for (const word of words) {
+    // A blank line: a column of its own with nothing in it, which takes a column's gap of room
+    if (word.blank) {
+      columns.push([]);
+      continue;
+    }
     const column = columns.at(-1);
     if (column && !word.newColumn && column.length + 1 + word.length <= cap) {
       column.push(null, ...word);
@@ -1307,16 +1319,19 @@ export class Typesetter {
       if (next === tokens.length && carry === null) break;
       const available = frame.right[row] - frame.left[row];
       let line: Piece = { text: "", forms: "", spans: [] }, width = 0;
+      // Whether the row has taken a piece: a blank line (`[br][br]`) is an empty piece, and its row is taken all the same
+      let used = false;
       while (next < tokens.length || carry !== null) {
         const fromCarry = carry !== null;
         // A break typed into the text ends the line here, however much room is left
-        if (!fromCarry && line.text !== "" && tokens[next].startsLine) break;
+        if (!fromCarry && used && tokens[next].startsLine) break;
         const piece: Piece = carry ?? tokens[next];
         const pieceWidth = fromCarry ? measure(looks, piece, size) : tokens[next].width * scale;
         const gap = line.text === "" || (!fromCarry && tokens[next].glue) ? 0 : space;
         if (width + gap + pieceWidth <= available) {
           line = joinPieces(line, piece, gap !== 0);
           width += gap + pieceWidth;
+          used = true;
           if (fromCarry) carry = null;
           else next++;
           continue;

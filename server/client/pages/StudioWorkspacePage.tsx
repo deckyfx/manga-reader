@@ -151,6 +151,9 @@ export function StudioWorkspacePage() {
     void qc.invalidateQueries({ queryKey: ["workspace-run", id] });
   };
 
+  /** The workspace shown now, for answers that arrive after the route has moved on. */
+  const shownWorkspace = useRef(id);
+  shownWorkspace.current = id;
   const runM = useMutation({
     mutationFn: () => startWorkspaceRun(id),
     onSuccess: refresh,
@@ -163,7 +166,8 @@ export function StudioWorkspacePage() {
       void qc.invalidateQueries({ queryKey: ["workspace", workspaceId] });
       void qc.invalidateQueries({ queryKey: ["workspaces"] });
       void qc.invalidateQueries({ queryKey: ["workspace-run", workspaceId] });
-      selection.stop();
+      // The page stays mounted when the route moves to another workspace: its picks aren't this answer's to clear
+      if (workspaceId === shownWorkspace.current) selection.stop();
     },
     onError: (error) => toast.error(error.message),
   });
