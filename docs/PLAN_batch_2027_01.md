@@ -341,6 +341,10 @@ engine in use, from `/api/settings`:
 **Do.**
 1. Version each image by the stage that writes it: that stage's `updated_at`, plus the layers' nonce (`IMAGE_STAGE`,
    :83-89). A block save then changes no image address, and a burn changes only the result's.
+   *Changed in review:* a stage's row can't say when its file changed (a stage rewritten and then gone stale between
+   two polls kept its old stamp, and an area re-cleaned in one editor reloaded in no other), so every image but the
+   result is versioned by its file: the page detail's `image_versions`, each file's mtime in ms and size
+   (`src/plugins/studio/image-versions.ts`). The result keeps `result_seq`, and the nonce is gone.
 2. Compare view keys failures by stage and version, and swaps an image only once the new one has loaded.
 3. The canvas stays mounted while busy, with the processing state as an overlay, read-only until done.
 4. Thumbnails are versioned by the render stage, not `updated_at`.

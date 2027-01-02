@@ -127,7 +127,10 @@ model changes. Sizes shown for downloads are decimal (`shared/download-size.ts`)
   there is a draft (`editor/text-drafts.ts`) laid over the page query's blocks wherever a block is shown
   (`shownPage`), so the canvas letters it as it is typed; its save names the draft's `rev`, and a 409 keeps the draft
   for the person to choose (Save mine / Take the page's). The canvas's redo leaves a save's `rev` out, and a save
-  refused that way keeps the undo history.
+  refused that way keeps the undo history. Drafts belong to one opening of the editor, not to a page; a save
+  (`editor/text-save.ts`) carries its text and page, so one still waiting when the editor moves on saves what it
+  carries, and page actions (`afterSaves`) wait on `settleAll`, which saves again what a failure left and refuses
+  while a refused draft waits for the choice.
   Pages are added through one dialog (`client/components/AddPagesDialog.tsx`): from the Studio's "+ New → Pages", one
   image or address is a page translated at once and more become a new workspace, named there; from a workspace they
   are added to it. A folder (read by the browser) and a zip or tar archive (`POST …/workspaces/:id/pages/archive`,
