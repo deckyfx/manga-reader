@@ -503,7 +503,6 @@ export function StudioPageEditor() {
    * the style choices before it, as one block's choice waits (see applyStyle).
    */
   /** Why the last style chosen for several blocks wasn't saved; cleared by the next one that is. */
-  const [styleError, setStyleError] = useState<string | null>(null);
   const applyStyleToMany = useCallback((ids: readonly number[], styleId: number | null) => {
     for (const flush of flushers.current) flush();
     const earlier = [...pendingSaves.current];
@@ -520,7 +519,7 @@ export function StudioPageEditor() {
     styleChoices.current = save.catch(() => {});
     // Burn lettering and the other page actions wait for it, and stop if it fails; the failure is shown
     trackSave(save);
-    save.then(() => setStyleError(null), (err: unknown) => setStyleError(err instanceof Error ? err.message : String(err)));
+    save.catch((err: unknown) => toast.error(`Style not applied: ${err instanceof Error ? err.message : String(err)}`));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- setDetail is a new function every render and reads only qc and id
   }, [id, trackSave]);
 
@@ -666,6 +665,13 @@ export function StudioPageEditor() {
   }, [id, qc]);
 
   const detail = pageQ.data;
+  // A page action's failure is said as a notice, once per failure, rather than as a line that pushes the toolbar down
+  const actionError = cleanTextM.error ?? cleanSfxM.error ?? renderM.error ?? translateAllM.error ?? publishM.error ?? rerunM.error ?? deleteBlockM.error;
+  useEffect(() => {
+    if (actionError) toast.error(actionError.message);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per failure: the toast helper isn't what changes
+  }, [actionError]);
+
   if (pageQ.isLoading) return <Loader2 className="m-4 animate-spin text-gray-500" />;
   if (!detail) return <p className="m-4 text-sm text-red-400">{pageQ.error?.message ?? "Page not found"}</p>;
 
@@ -692,7 +698,6 @@ export function StudioPageEditor() {
   };
   const version = `${page.updated_at}-${page.revision}-${renderStage?.updated_at ?? ""}-${imagesNonce}`;
   const cleaning = cleanTextM.isPending || cleanSfxM.isPending;
-  const actionError = cleanTextM.error ?? cleanSfxM.error ?? renderM.error ?? translateAllM.error ?? publishM.error ?? rerunM.error ?? deleteBlockM.error;
 
   /** A stage's status in the latest page data: queued actions re-check it, since the saves they waited for can outdate it. */
   const latestStageStatus = (name: string) =>
@@ -1104,8 +1109,6 @@ export function StudioPageEditor() {
         </div>
 
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          {actionError && <span className="text-xs text-red-400">{actionError.message}</span>}
-          {styleError && <span className="text-xs text-red-400">Style not applied: {styleError}</span>}
           {(!page.finalized || page.locked) && (
             // A state of the page rather than a step of its work, so beside the Actions menu rather than in it. A finalized
             // page shows it only while locked, to be unlocked (and then redone)
