@@ -117,15 +117,13 @@ its series (`workspaces.series_id`, or its chapter's, `WorkspaceStore.seriesFor`
   - A section with a running page unfolds by itself, so progress isn't hidden.
 - A "Newest first" switch keeps the flat list for whoever wants it.
 
-## 7b. From testing PR A (added 2027-01-02, going with PR B)
+## 7b. From testing PR A (added 2027-01-02, done in PR B)
 
 - **Japanese lettered as squares** (e.g. a bubble whose English is still Japanese). By design a character no font draws
   is its empty box, so that it is noticed; Anime Ace and both fallbacks (Dela Gothic's symbols, Comic Neue Bold's
-  punctuation) cover Latin only. Options, to decide in PR B:
-  - a Japanese fallback font bundled (Noto Sans JP is several MB whole; it would need cutting down with font tools
-    this machine hasn't got), used only for kana and kanji;
-  - a Japanese `.ttf` / `.otf` put in `data/fonts` used as that fallback when there is one;
-  - and in any case, the "Japanese left over" check said louder where it happens.
+  punctuation) cover Latin only. **Done:** Noto Sans JP Bold, cut down by `bun run fonts:subset` (with the
+  `subset-font` dev dependency) to kana, the jōyō and JIS first-level kanji (981 kB), is bundled as a fallback for
+  kana and kanji only.
 - **← / → turn to the previous / next page** in the editor (the workspace's or chapter's order, as the page strip),
   not while typing, and distinct from Ctrl/⌘ + ← / → (orientation).
 - **Tab / Shift+Tab select the next / previous bubble**, in reading order, only while a bubble is selected and the focus
@@ -210,7 +208,7 @@ staying horizontal). Lines are broken and scored in `shared/line-breaks.ts`, and
 - Measured before and after on the regression pages' narrow bubbles, since this changes lines on pages already burned.
   A page changes only when it is burned again.
 
-## 12. The Studio's block panel: read-only rows, one block window in tabs — medium to hard
+## 12. The Studio's block panel: read-only rows, one block window in tabs — medium to hard (done in PR C)
 
 **Today.** The right panel draws a full typeset form for every bubble, which clutters it. It also has a bug: a change
 made there, to the text or to the style, isn't drawn on the page until the page is clicked, so the old lettering stays
@@ -277,7 +275,7 @@ on screen (this is what looked like item 9).
 - A before/after burn of the regression pages.
 - Done after item 11, since both change how lines fit.
 
-## 14. ~~A glossary for DeepL~~ — dropped: DeepL takes no glossary
+## 14. ~~A glossary for DeepL~~ — dropped: DeepL takes no glossary (clean-up and notices done in PR C)
 
 **Why.** The language model is the engine in use, and it already gets the series glossary, the server glossary and the
 dictionary notes. DeepL is rarely used. Its glossaries match words literally, with no forms or other spellings, so the
@@ -325,7 +323,7 @@ engine in use, from `/api/settings`:
   - whether `context` and a glossary go together.
 - Live DeepL calls are approved for this (your key, which has credit to spare).
 
-## 15. Less blinking in the Studio — hard
+## 15. Less blinking in the Studio — hard (done in PR C, but the recording check in step 6 is still owed)
 
 **Found**, in order of how much each shows:
 1. **Every action reloads the page image.** Its version is `${page.updated_at}-${revision}-…`
@@ -349,6 +347,30 @@ engine in use, from `/api/settings`:
 5. Spinners appear only after about 300 ms, so fast saves show none.
 6. Checked by recording the editor through each action before and after (headless Chrome against your dev server,
    frames compared), since "blinks less" otherwise has no test.
+
+## 15b. From testing PR B (added 2027-01-02, done in PR C)
+
+- **A page stuck on a looping read.** The reader wrote one character dozens of times (a bubble ending in 66 グ). The
+  language model copied the key, looped until it ran out of tokens, and its cut-off JSON lost the whole page. Four
+  fixes:
+  - **Reader-loop guard** (`shared/reader-loops.ts`): a run of 10 or more of one letter, or 20 or more of a mark that
+    lettering stretches (ー ！ ・ …), is cut to three before it goes to any engine. Pages, single bubbles, `/ocr` and
+    `/translate` are all covered, context lines too. The block keeps the text as read, and a new `reader_loop` check
+    flags it.
+  - **Split retry:** a cut-off or unparseable answer is asked again in halves, down to single lines. The lines that
+    came back are kept (`PartialTranslation`), the stage fails naming only the missing ones, and a new run asks for
+    those alone.
+  - **Raw answers logged:** every rejected answer is logged with why it stopped and its first 400 characters, and so is
+    an unusable Sugoi or DeepL answer.
+  - **Stop:** a Stop button on a running page (`POST /studio/api/pages/:id/stop`) and Stop all on a workspace run
+    (`POST /studio/api/workspaces/:id/run/stop`). A remote request is dropped at once, and Ollama stops generating. A
+    model on this machine finishes its call, and the run stops before the next stage. A run that hasn't started leaves
+    the page as it was.
+- **Capitals couldn't be switched off.** Anime Ace has no lower case: its lower-case letters are drawn as capitals.
+  - Comic Neue now comes with the server (all four faces, from google/fonts), listed under "Built in" beside the fonts
+    folder's.
+  - The capitals switch is disabled while Anime Ace is the font, with an (i) saying why.
+- Not covered: re-translating one bubble from the editor isn't a page run, so it can't be stopped.
 
 ## 16. Series metadata from MangaUpdates (Baka-Updates) and MangaDex — hardest
 
@@ -420,8 +442,8 @@ CodeRabbit reviews one PR an hour, so these are cut to go one after another:
 | PR | Items | Notes |
 |---|---|---|
 | A (#71, merged 2027-01-02) | 1, 2, 3, 4 | Quick fixes to the lists and the orientation shortcut, and what testing it found (braces, size keys, selection actions, the status strip, the glossary-aware retranslation). |
-| B (second batch) | 5, 6, 7, 7b, 8, 10 | Combobox, shared tabs, the reader's chapters, workspaces by series; Japanese lettering, page and bubble keys, the panel's place; Ollama; SFX → text; the filing dialog; page runs stop blocking other pages. |
-| C (third batch) | 12, 14, 15 | The block panel and block window (with the redraw fix); the DeepL glossary clean-up and notices; less blinking. |
+| B (#72, merged 2027-01-02) | 5, 6, 7, 7b, 8, 10 | Combobox, shared tabs, the reader's chapters, workspaces by series; Japanese lettering, page and bubble keys, the panel's place; Ollama; SFX → text; the filing dialog; page runs stop blocking other pages. |
+| C (third batch, in review) | 12, 14, 15, 15b | The block panel and block window (with the redraw fix); the DeepL glossary clean-up and notices; less blinking; the reader-loop guard, split retry and Stop; Comic Neue built in. |
 | D | 11, 13 | Lettering fit: narrow boxes, then measured ink. Regression burns before and after. |
 | E | 16 | Metadata: spike, then the migration, fetchers and the two-column form. |
 
